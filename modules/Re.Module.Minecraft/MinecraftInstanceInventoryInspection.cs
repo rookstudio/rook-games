@@ -1,0 +1,28 @@
+using Re.Abi;
+using Re.Application.Doctor;
+using Re.Eco.Minecraft.Instances;
+
+namespace Re.Cli.App;
+
+/// <summary>Projects Minecraft's internal instance health into the doctor's neutral inventory port.
+/// Only this module sees both the ecosystem descriptor and the application seam.</summary>
+internal sealed class MinecraftInstanceInventoryInspection(IStore store)
+    : IInstanceInventoryInspection
+{
+    private readonly MinecraftInstanceHealthInspector _inspector =
+        new(store ?? throw new ArgumentNullException(nameof(store)));
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<EcosystemInstanceHealth>> ReadAsync(CancellationToken ct)
+    {
+        var instances = await _inspector.ReadAsync(ct).ConfigureAwait(false);
+        return instances.Select(instance => new EcosystemInstanceHealth(
+            instance.InstanceId,
+            instance.LayoutOutdated,
+            instance.InstallIncomplete,
+            instance.ContentPending,
+            instance.ExplicitJavaTargetMissing,
+            instance.ManagedJavaRuntimePending,
+            instance.ManagedJavaRuntimeUnresolved)).ToArray();
+    }
+}
