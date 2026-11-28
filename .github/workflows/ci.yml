@@ -82,6 +82,10 @@ jobs:
         with:
           global-json-file: global.json
 
+      # ReLib's NuGet configuration points at this workspace-local feed. An empty directory keeps
+      # restore deterministic without publishing local packages.
+      - run: mkdir -p _release/local-feed
+
       - run: ./gate.sh
         env:
           RookRoot: ${{ github.workspace }}/launcher
