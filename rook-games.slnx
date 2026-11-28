@@ -1,0 +1,76 @@
+<Solution>
+  <Folder Name="/games/" />
+  <Folder Name="/games/minecraft/" />
+  <Folder Name="/games/minecraft/modules/">
+    <Project Path="games/minecraft/modules/Re.Module.Minecraft/Re.Module.Minecraft.csproj" />
+  </Folder>
+  <Folder Name="/games/minecraft/src/">
+    <Project Path="games/minecraft/src/Re.Eco.Minecraft/Re.Eco.Minecraft.csproj" />
+  </Folder>
+  <Folder Name="/games/minecraft/tests/">
+    <Project Path="games/minecraft/tests/Re.Eco.Minecraft.Tests/Re.Eco.Minecraft.Tests.csproj" />
+  </Folder>
+  <Folder Name="/games/rimworld/" />
+  <Folder Name="/games/rimworld/modules/">
+    <Project Path="games/rimworld/modules/Re.Module.RimWorld/Re.Module.RimWorld.csproj" />
+  </Folder>
+  <Folder Name="/games/rimworld/src/">
+    <Project Path="games/rimworld/src/Re.Eco.RimWorld/Re.Eco.RimWorld.csproj" />
+  </Folder>
+  <Folder Name="/games/rimworld/tests/">
+    <Project Path="games/rimworld/tests/Re.Eco.RimWorld.Tests/Re.Eco.RimWorld.Tests.csproj" />
+    <Project Path="games/rimworld/tests/Re.Module.RimWorld.Tests/Re.Module.RimWorld.Tests.csproj" />
+  </Folder>
+  <Folder Name="/games/sunrise/" />
+  <Folder Name="/games/sunrise/modules/">
+    <Project Path="games/sunrise/modules/Re.Module.Sunrise/Re.Module.Sunrise.csproj" />
+  </Folder>
+  <Folder Name="/games/sunrise/src/">
+    <Project Path="games/sunrise/src/Re.Eco.Sunrise/Re.Eco.Sunrise.csproj" />
+  </Folder>
+  <Folder Name="/games/sunrise/tests/">
+    <Project Path="games/sunrise/tests/Re.Eco.Sunrise.Tests/Re.Eco.Sunrise.Tests.csproj" />
+  </Folder>
+  <Folder Name="/games/terraria/" />
+  <Folder Name="/games/terraria/modules/">
+    <Project Path="games/terraria/modules/Re.Module.Terraria/Re.Module.Terraria.csproj" />
+  </Folder>
+  <Folder Name="/games/terraria/src/">
+    <Project Path="games/terraria/src/Re.Eco.Terraria/Re.Eco.Terraria.csproj" />
+  </Folder>
+  <Folder Name="/games/terraria/tests/">
+    <Project Path="games/terraria/tests/Re.Eco.Terraria.Tests/Re.Eco.Terraria.Tests.csproj" />
+  </Folder>
+  <Folder Name="/games/valheim/" />
+  <Folder Name="/games/valheim/modules/">
+    <Project Path="games/valheim/modules/Re.Module.Valheim/Re.Module.Valheim.csproj" />
+  </Folder>
+  <Folder Name="/games/valheim/src/">
+    <Project Path="games/valheim/src/Re.Eco.Valheim/Re.Eco.Valheim.csproj" />
+  </Folder>
+  <Folder Name="/games/valheim/tests/">
+    <Project Path="games/valheim/tests/Re.Eco.Valheim.Tests/Re.Eco.Valheim.Tests.csproj" />
+    <Project Path="games/valheim/tests/Re.Module.Valheim.Tests/Re.Module.Valheim.Tests.csproj" />
+  </Folder>
+  <Project Path="../../_NEW_NEW_NEW_/dev/Respect.CommandLine/src/Respect.CommandLine.Abstractions/Respect.CommandLine.Abstractions.csproj" />
+  <Project Path="../../_NEW_NEW_NEW_/dev/Respect.CommandLine/src/Respect.CommandLine.Completion/Respect.CommandLine.Completion.csproj" />
+  <Project Path="../../_NEW_NEW_NEW_/dev/Respect.CommandLine/src/Respect.CommandLine/Respect.CommandLine.csproj" />
+  <Project Path="../launcher-core/src/Re.Abi/Re.Abi.csproj" />
+  <Project Path="../launcher-core/src/Re.Contracts.Commands/Re.Contracts.Commands.csproj" />
+  <Project Path="../launcher-core/src/Re.Contracts.Games/Re.Contracts.Games.csproj" />
+  <Project Path="../launcher-core/src/Re.Kernel.Contracts/Re.Kernel.Contracts.csproj" />
+  <Project Path="../launcher-core/src/Re.Testing/Re.Testing.csproj" />
+  <Project Path="../launcher-core/src/Re.Vocab.Core/Re.Vocab.Core.csproj" />
+  <Project Path="../launcher/src/Re.Accounts/Re.Accounts.csproj" />
+  <Project Path="../launcher/src/Re.Application/Re.Application.csproj" />
+  <Project Path="../launcher/src/Re.Cli.UiKit/Re.Cli.UiKit.csproj" />
+  <Project Path="../launcher/src/Re.Cli/Re.Cli.csproj" />
+  <Project Path="../launcher/src/Re.Host/Re.Host.csproj" />
+  <Project Path="../launcher/src/Re.Kernel/Re.Kernel.csproj" />
+  <Project Path="../launcher/src/Re.Module.Sdk/Re.Module.Sdk.csproj" />
+  <Project Path="../launcher/src/Re.Module.Testing/Re.Module.Testing.csproj" />
+  <Project Path="../launcher/src/Re.Modules/Re.Modules.csproj" />
+  <Project Path="../launcher/src/Re.Platform.Local/Re.Platform.Local.csproj" />
+  <Project Path="../launcher/src/Re.Product/Re.Product.csproj" />
+  <Project Path="../launcher/src/Re.Steam/Re.Steam.csproj" />
+</Solution>
