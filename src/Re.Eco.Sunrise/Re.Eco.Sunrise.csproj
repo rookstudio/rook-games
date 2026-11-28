@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>Re.Eco.Sunrise</AssemblyName>
+    <RootNamespace>Re.Eco.Sunrise</RootNamespace>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- rl owns Sunrise installation, preparation, local instances and session projection. This
+         ecosystem only needs the neutral contracts and the vocabulary; it must not learn about
+         the app surface or the kernel internals. -->
+    <InternalsVisibleTo Include="Re.Eco.Sunrise.Tests" />
+    <InternalsVisibleTo Include="rl" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(CoreRoot)\src\Re.Abi\Re.Abi.csproj" />
+    <ProjectReference Include="$(CoreRoot)\src\Re.Kernel.Contracts\Re.Kernel.Contracts.csproj" />
+    <ProjectReference Include="$(CoreRoot)\src\Re.Vocab.Core\Re.Vocab.Core.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,739 @@
+using Re.Abi;
+using Re.Application;
+using Re.Application.Launching;
+using Re.Cli.Commands.Product;
+using Re.Contracts.Commands;
+using Re.Eco.Sunrise;
+using Re.Vocab.Core;
+
+namespace Re.Cli.App;
+
+/// <summary>The separate Sunrise product surface. It owns local installation, preparation,
+/// instances and the selected session, and routes Play through the same consented launch workflow
+/// as any other ecosystem.</summary>
+internal sealed class SunriseProductPlugin(
+    ISunriseLauncher launcher,
+    LaunchWorkflow launch,
+    ISunriseSessionSource? sessions = null,
+    SunriseInstaller? installer = null,
+    SunrisePreparation? preparation = null,
+    SunriseState? state = null,
+    IProgress<OperationProgress>? operationProgress = null) : IPlugin
+{
+    internal static readonly PluginId Id = new("re.product.sunrise");
+
+    public void Configure(IPluginBuilder builder)
+    {
+        builder.Export<ISunriseOperations>(_ =>
+            new SunriseOperationsAdapter(
+                launcher, launch, sessions, installer, preparation, state, operationProgress));
+        builder.Export<ISunriseInstanceListing>(_ => new SunriseInstanceListing(launcher));
+        builder.AddSunriseCommands();
+    }
+
+    public Task ActivateAsync(IActivationContext context, CancellationToken ct) =>
+        Task.CompletedTask;
+
+    public Task DeactivateAsync(CancellationToken ct) => Task.CompletedTask;
+}
+
+/// <summary>Turns local Sunrise facts into the same product result shape every other command uses,
+/// so JSON scripts and the terminal see one contract.</summary>
+internal sealed class SunriseOperationsAdapter(
+    ISunriseLauncher launcher,
+    LaunchWorkflow launch,
+    ISunriseSessionSource? sessions = null,
+    SunriseInstaller? installer = null,
+    SunrisePreparation? preparation = null,
+    SunriseState? state = null,
+    IProgress<OperationProgress>? operationProgress = null) : ISunriseOperations
+{
+    public async Task<ProductCommandResult> ExecuteAsync(
+        string operation,
+        object input,
+        IExecutionContext context,
+        CancellationToken ct)
+    {
+        try
+        {
+            return (operation, input) switch
+            {
+                ("sunrise.status", SunriseStatusInput) => await StatusAsync(ct),
+                ("sunrise.instances", SunriseInstancesInput) => await InstancesAsync(ct),
+                ("sunrise.show", SunriseShowInput value) => await ShowAsync(value, ct),
+                ("sunrise.play", SunrisePlayInput value) => await PlayAsync(value, ct),
+                ("sunrise.install", SunriseInstallInput value) => await InstallAsync(value, ct),
+                ("sunrise.prepare", SunrisePrepareInput value) => await PrepareAsync(value, ct),
+                ("sunrise.setup", SunriseSetupInput value) => await SetupAsync(value, ct),
+                ("sunrise.create", SunriseCreateInput value) => await CreateAsync(value, ct),
+                ("sunrise.import", SunriseImportInput value) => await ImportAsync(value, ct),
+                ("sunrise.server.command", SunriseServerCommandInput) => await ServerCommandAsync(ct),
+                ("sunrise.select", SunriseSelectInput value) => await SelectAsync(value, ct),
+                ("sunrise.remove", SunriseRemoveInput value) => await RemoveAsync(value, ct),
+                ("sunrise.versions", SunriseVersionsInput value) => await VersionsAsync(value, ct),
+                ("sunrise.accounts", SunriseAccountsInput) => await AccountsAsync(ct),
+                ("sunrise.mods", SunriseModsInput value) => await ModsAsync(value, ct),
+                ("sunrise.packs", SunrisePacksInput value) => await PacksAsync(value, ct),
+                _ => ProductCommandResult.Failure(
+                    $"Sunrise operation '{operation}' is not available in this build."),
+            };
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            return ProductCommandResult.Failure(exception.Message);
+        }
+    }
+
+    private async Task<ProductCommandResult> StatusAsync(CancellationToken ct)
+    {
+        var status = await launcher.StatusAsync(ct);
+        var platformSession = sessions is not null && await sessions.CanProvideAsync(ct);
+        var selected = status.SelectedInstance;
+        var tag = status.Versions.Selected;
+        var playSession = platformSession
+            ? "online account with a Mojang session selected"
+            : "offline only; no compatible online account selected";
+        var next = SunriseReadiness.NextCommand(status, platformSession);
+        var fields = new List<ResultField>
+        {
+            new("Installation", status.LauncherPath),
+            new("Build", tag ?? "none"),
+            new("Prepared", tag is null ? "no build" : status.Prepared ? "yes" : "no"),
+            new("Instances", status.Instances.Count.ToString()),
+            new("Selected instance", selected is null
+                ? "none"
+                : $"{selected.Name} ({selected.Id})"),
+            new("Play session", playSession),
+        };
+        fields.Add(new ResultField("Next", next));
+        var sections = new List<FetchSection>
+        {
+            new(
+                "Sunrise",
+                [
+                    ProductPresentation.Fact(FetchIcon.Launcher, "Launcher", status.LauncherVersion),
+                    ProductPresentation.Fact(
+                        FetchIcon.Build,
+                        "Build",
+                        tag ?? "none",
+                        tag is null ? Emphasis.Muted : Emphasis.Neutral),
+                    ProductPresentation.Fact(
+                        FetchIcon.Installed,
+                        "Prepared",
+                        tag is null ? "no build" : status.Prepared ? "yes" : "no",
+                        tag is null
+                            ? Emphasis.Muted
+                            : status.Prepared ? Emphasis.Positive : Emphasis.Warning),
+                    ProductPresentation.Fact(
+                        FetchIcon.Instances, "Instances", status.Instances.Count.ToString()),
+                    ProductPresentation.Fact(
+                        FetchIcon.Instance,
+                        "Selected instance",
+                        selected is null ? "none" : $"{selected.Name} ({selected.Id})",
+                        selected is null ? Emphasis.Muted : Emphasis.Neutral),
+                    ProductPresentation.Fact(
+                        FetchIcon.Session,
+                        "Play session",
+                        playSession,
+                        platformSession ? Emphasis.Positive : Emphasis.Warning),
+                    ProductPresentation.Fact(FetchIcon.Data, "Installation", status.LauncherPath),
+                ]),
+        };
+        return new FetchProductResult(
+            true,
+            fields,
+            ProductPresentation.Fetch(
+                selected?.Name ?? "Sunrise",
+                new FetchEmblem("Sunrise", "sunrise"),
+                sections,
+                next,
+                SunriseLogo.Art),
+            new LauncherSunriseStatusView(
+                status.LauncherPath,
+                status.LauncherVersion,
+                tag,
+                status.Prepared,
+                selected?.Id,
+                playSession,
+                next,
+                status.Instances.Select(View).ToArray()));
+    }
+
+    private async Task<ProductCommandResult> InstancesAsync(CancellationToken ct)
+    {
+        var instances = await launcher.InstancesAsync(ct);
+        if (instances.Count == 0)
+            return ProductCommandResult.Success("Instances", "none")
+                with { Payload = new LauncherSunriseInstanceList([]) };
+
+        var fields = instances
+            .Select(instance => new ResultField(
+                $"{instance.Name} ({instance.Id})",
+                $"{instance.Kind}; {instance.SunriseVersion}; {Played(instance)}"))
+            .ToArray();
+        var view = ProductPresentation.Table(
+            "Sunrise instances",
+            [" ", "Name", "Id", "Kind", "Version", "Played"],
+            instances.Select(instance => new[]
+            {
+                ProductPresentation.Cell(
+                    instance.Selected ? "\u25cf" : " ",
+                    instance.Selected ? Emphasis.Accent : Emphasis.Neutral),
+                ProductPresentation.Cell(
+                    instance.Name,
+                    instance.Selected ? Emphasis.Accent : Emphasis.Neutral),
+                ProductPresentation.Cell(instance.Id, Emphasis.Muted),
+                ProductPresentation.Cell(instance.Kind),
+                ProductPresentation.Cell(instance.SunriseVersion),
+                ProductPresentation.Cell(Played(instance), Emphasis.Muted),
+            }));
+        return new RichProductResult(
+            true, fields, view,
+            new LauncherSunriseInstanceList(instances.Select(View).ToArray()));
+    }
+
+    private async Task<ProductCommandResult> ShowAsync(
+        SunriseShowInput input,
+        CancellationToken ct)
+    {
+        var instance = await SunriseResolver.ResolveAsync(launcher, input.Instance, ct);
+        var fields = Fields(instance);
+        return new RichProductResult(
+            true, fields, ProductPresentation.Panel(instance.Name, fields), View(instance));
+    }
+
+    private async Task<ProductCommandResult> PlayAsync(
+        SunrisePlayInput input,
+        CancellationToken ct)
+    {
+        if (!input.Offline && !string.IsNullOrWhiteSpace(input.Username))
+        {
+            return ProductCommandResult.Failure(
+                "--username only applies to --offline Play; online Play uses the selected "
+                + "online account. Offline form: " + SunriseReadiness.OfflinePlayCommand);
+        }
+        var instance = await SunriseResolver.ResolveAsync(launcher, input.Instance, ct);
+        var result = await launch.LaunchAsync(
+            new ApplicationLaunchRequest(
+                new LaunchTarget(instance.Id, SunrisePlugin.Kind),
+                Identity: input.Offline ? input.Username ?? "Player" : null,
+                AllowLaunch: input.AllowLaunch,
+                Offline: input.Offline),
+            ct);
+
+        var fields = new List<ResultField>
+        {
+            new("Instance", $"{instance.Name} ({instance.Id})"),
+            new("Launch", result.Approved ? "approved" : "preview"),
+        };
+        if (result.Started)
+            fields.Add(new ResultField("Started", "yes"));
+        if (result.ExitCode is { } exit)
+            fields.Add(new ResultField("Exit code", exit.ToString()));
+        if (result.Refusal is { } refusal)
+            fields.Add(new ResultField("Refusal", refusal));
+        if (result.Error is { } error)
+            fields.Add(new ResultField("Error", error));
+        if (result.Diagnostics is { } diagnostics)
+            fields.Add(new ResultField("Diagnostics", diagnostics));
+        fields.Add(new ResultField(
+            "Caveat", result.Caveat ?? SunrisePlugin.LaunchCaveat));
+        if (!result.Approved)
+            fields.Add(new ResultField("Consent", result.Consent));
+        if (result.Recovered.Count > 0)
+            fields.Add(new ResultField("Recovered", string.Join("; ", result.Recovered)));
+        if (result.Refusal is not null || !result.Approved)
+            fields.Add(new ResultField("Next", await NextAfterPlayAsync(ct)));
+
+        if (result.Refusal is not null || (result.Approved && !result.Successful))
+            return new ProductCommandResult(false, fields);
+        return new RichProductResult(true, fields, ProductPresentation.Panel("Sunrise Play", fields));
+    }
+
+    private async Task<ProductCommandResult> InstallAsync(
+        SunriseInstallInput input,
+        CancellationToken ct)
+    {
+        if (installer is null)
+            return ProductCommandResult.Failure("This build has no Sunrise installer.");
+        var sink = new SunriseProgress<SunriseInstallProgress>(
+            operationProgress, "sunrise.install", value => (value.Message, value.Fraction));
+        SunriseInstallResult result;
+        try
+        {
+            result = await installer.InstallAsync(input.Version, sink, ct);
+            sink.Complete($"Installed Sunrise {result.Tag}");
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            sink.Fail(exception.Message);
+            throw;
+        }
+        var next = "rl sunrise prepare --build " + result.Tag;
+        var fields = new List<ResultField>
+        {
+            new("Tag", result.Tag),
+            new("Directory", result.Directory),
+            new("Minecraft", result.Minecraft),
+            new("Java", result.JavaMajor.ToString()),
+            new("Next", next),
+        };
+        return new RichProductResult(
+            true, fields, ProductPresentation.Panel("Sunrise installed", fields),
+            new LauncherSunriseResultView(
+                "install", result.Tag, result.Minecraft, result.Directory,
+                Resources: null, next));
+    }
+
+    private async Task<ProductCommandResult> PrepareAsync(
+        SunrisePrepareInput input,
+        CancellationToken ct)
+    {
+        if (preparation is null)
+            return ProductCommandResult.Failure("This build has no Sunrise preparation pipeline.");
+        var tag = input.Version;
+        if (string.IsNullOrWhiteSpace(tag))
+            tag = (await launcher.VersionsAsync(includeAvailable: false, ct)).Selected;
+        if (string.IsNullOrWhiteSpace(tag))
+            return ProductCommandResult.Failure(
+                "No Sunrise build is installed. Run: rl sunrise install");
+        var sink = new SunriseProgress<SunrisePrepareProgress>(
+            operationProgress, "sunrise.prepare", value => (value.Message, value.Fraction));
+        SunrisePrepareResult result;
+        try
+        {
+            result = await preparation.PrepareAsync(tag, input.JavaHome, sink, ct);
+            sink.Complete($"Prepared Sunrise {result.Version}");
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            sink.Fail(exception.Message);
+            throw;
+        }
+        var next = await PlayHintAsync(ct);
+        var fields = new List<ResultField>
+        {
+            new("Tag", result.Version),
+            new("Minecraft", result.Minecraft),
+            new("Resources", result.ResourcesDirectory),
+            new("Next", next),
+        };
+        return new RichProductResult(
+            true, fields, ProductPresentation.Panel("Sunrise prepared", fields),
+            new LauncherSunriseResultView(
+                "prepare", result.Version, result.Minecraft, Directory: null,
+                result.ResourcesDirectory, next));
+    }
+
+    private async Task<ProductCommandResult> SetupAsync(
+        SunriseSetupInput input,
+        CancellationToken ct)
+    {
+        if (installer is null || preparation is null)
+            return ProductCommandResult.Failure(
+                "This build has no Sunrise installer. Reinstall rl with the shipping Sunrise "
+                + "module, then run: " + SunriseReadiness.SetupCommand);
+
+        var installSink = new SunriseProgress<SunriseInstallProgress>(
+            operationProgress, "sunrise.install", value => (value.Message, value.Fraction));
+        SunriseInstallResult installed;
+        try
+        {
+            installed = await installer.InstallAsync(input.Version, installSink, ct);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            installSink.Fail(exception.Message);
+            return ProductCommandResult.Failure(
+                $"{exception.Message} Next: {SunriseReadiness.SetupCommand}");
+        }
+
+        var prepareSink = new SunriseProgress<SunrisePrepareProgress>(
+            operationProgress, "sunrise.prepare", value => (value.Message, value.Fraction));
+        SunrisePrepareResult prepared;
+        try
+        {
+            prepared = await preparation.PrepareAsync(installed.Tag, input.JavaHome, prepareSink, ct);
+            prepareSink.Complete($"Prepared Sunrise {prepared.Version}");
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            prepareSink.Fail(exception.Message);
+            return ProductCommandResult.Failure(
+                $"{exception.Message} Next: "
+                + $"rl sunrise prepare --build {installed.Tag}");
+        }
+
+        var next = await PlayHintAsync(ct);
+        var fields = new List<ResultField>
+        {
+            new("Tag", installed.Tag),
+            new("Minecraft", prepared.Minecraft),
+            new("Resources", prepared.ResourcesDirectory),
+            new("Next", next),
+        };
+        return new RichProductResult(
+            true, fields, ProductPresentation.Panel("Sunrise ready", fields),
+            new LauncherSunriseResultView(
+                "setup", installed.Tag, prepared.Minecraft, installed.Directory,
+                prepared.ResourcesDirectory, next));
+    }
+
+    private async Task<string> PlayHintAsync(CancellationToken ct) =>
+        sessions is not null && await sessions.CanProvideAsync(ct)
+            ? SunriseReadiness.PlayCommand
+            : SunriseReadiness.OfflinePlayCommand;
+
+    /// <summary>What to run next after a refused or unapproved Play: the first missing setup step,
+    /// or the same Play with the consent flag. A status read failure never hides the refusal.</summary>
+    private async Task<string> NextAfterPlayAsync(CancellationToken ct)
+    {
+        try
+        {
+            var status = await launcher.StatusAsync(ct);
+            var online = sessions is not null && await sessions.CanProvideAsync(ct);
+            return SunriseReadiness.NextCommand(status, online);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            return await PlayHintAsync(ct);
+        }
+    }
+
+    private async Task<ProductCommandResult> CreateAsync(
+        SunriseCreateInput input,
+        CancellationToken ct)
+    {
+        if (state is null)
+            return ProductCommandResult.Failure("This build has no local Sunrise instance state.");
+        var instance = await state.CreateAsync(input.Name, ct);
+        var fields = new List<ResultField>
+        {
+            new("Name", instance.Name),
+            new("Id", instance.Id),
+            new("Home", instance.Home),
+            new("Selected", "yes"),
+        };
+        return new RichProductResult(true, fields, ProductPresentation.Panel("Sunrise instance created", fields));
+    }
+
+    private async Task<ProductCommandResult> ImportAsync(
+        SunriseImportInput input,
+        CancellationToken ct)
+    {
+        if (state is null)
+            return ProductCommandResult.Failure("This build has no local Sunrise instance state.");
+        var kind = string.IsNullOrWhiteSpace(input.Kind) ? "pack" : input.Kind.Trim().ToLowerInvariant();
+        if (kind is not ("port" or "pack"))
+            return ProductCommandResult.Failure("--kind must be 'port' or 'pack'.");
+        var instance = await state.ImportAsync(input.Name, input.From, kind, ct);
+        return new ProductCommandResult(
+            true,
+            [
+                new ResultField("Name", instance.Name),
+                new ResultField("Id", instance.Id),
+                new ResultField("Kind", instance.Kind),
+                new ResultField("Home", instance.Home),
+            ],
+            instance);
+    }
+
+    private async Task<ProductCommandResult> ServerCommandAsync(CancellationToken ct)
+    {
+        var status = await launcher.StatusAsync(ct);
+        var tag = status.Versions.Selected;
+        if (string.IsNullOrWhiteSpace(tag))
+            return ProductCommandResult.Failure("No Sunrise build is installed; run `sunrise install`.");
+        var executable = Path.Combine(
+            launcher.Executable, "versions", tag, "sunrise-server");
+        if (!File.Exists(executable))
+            return ProductCommandResult.Failure(
+                $"Sunrise server entrypoint '{executable}' is not installed.");
+        return new ProductCommandResult(
+            true,
+            [
+                new ResultField("Command", executable),
+                new ResultField("Build", tag),
+                new ResultField("Started", "no (server start is a manual action)"),
+            ]);
+    }
+
+    private async Task<ProductCommandResult> SelectAsync(
+        SunriseSelectInput input,
+        CancellationToken ct)
+    {
+        if (state is null)
+            return ProductCommandResult.Failure("This build has no local Sunrise instance state.");
+        var instance = await state.SelectAsync(input.Instance, ct);
+        return ProductCommandResult.Success(
+            "Selected", $"{instance.Name} ({instance.Id})");
+    }
+
+    private async Task<ProductCommandResult> RemoveAsync(
+        SunriseRemoveInput input,
+        CancellationToken ct)
+    {
+        if (state is null)
+            return ProductCommandResult.Failure("This build has no local Sunrise instance state.");
+        var removed = await state.RemoveAsync(input.Instance, ct);
+        return removed
+            ? ProductCommandResult.Success("Removed", input.Instance)
+            : ProductCommandResult.Failure($"No Sunrise instance '{input.Instance}'.");
+    }
+
+    private async Task<ProductCommandResult> VersionsAsync(
+        SunriseVersionsInput input,
+        CancellationToken ct)
+    {
+        var versions = await launcher.VersionsAsync(input.Available, ct);
+        if (versions.Entries.Count == 0)
+            return ProductCommandResult.Success(
+                "Versions",
+                input.Available ? "Sunrise published none" : "none installed")
+                with { Payload = new LauncherSunriseVersionList([], versions.Selected) };
+
+        var fields = versions.Entries
+            .Select(version => new ResultField(
+                version.Tag,
+                version.Installed
+                    ? "installed"
+                    : version.AvailableHere ? "available" : "no build for this platform"))
+            .ToArray();
+        var view = ProductPresentation.Table(
+            input.Available ? "Sunrise releases" : "Installed Sunrise builds",
+            [" ", "Tag", "Date", "State"],
+            versions.Entries.Select(version => new[]
+            {
+                ProductPresentation.Cell(
+                    string.Equals(version.Tag, versions.Selected, StringComparison.Ordinal)
+                        ? "\u25cf"
+                        : " ",
+                    Emphasis.Accent),
+                ProductPresentation.Cell(version.Tag),
+                ProductPresentation.Cell(version.Date, Emphasis.Muted),
+                ProductPresentation.Cell(
+                    version.Installed
+                        ? "installed"
+                        : version.AvailableHere ? "available" : "no build",
+                    version.Installed ? Emphasis.Positive : Emphasis.Neutral),
+            }));
+        var payload = new LauncherSunriseVersionList(
+            versions.Entries.Select(version => new LauncherSunriseVersionView(
+                version.Tag,
+                version.Name,
+                version.Date,
+                version.Installed,
+                version.AvailableHere,
+                version.Prerelease,
+                string.Equals(version.Tag, versions.Selected, StringComparison.Ordinal)))
+                .ToArray(),
+            versions.Selected);
+        return new RichProductResult(true, fields, view, payload);
+    }
+
+    private async Task<ProductCommandResult> AccountsAsync(CancellationToken ct)
+    {
+        var platform = sessions is not null && await sessions.CanProvideAsync(ct);
+        var message = platform
+            ? "selected online account with a Mojang session; ready for Play"
+            : "no compatible online account is selected in rl; Play can use --offline or: "
+                + "rl account login microsoft";
+        // The adapter reads the platform session's availability, not the account record, so it has
+        // no account id to name here; resolving one would acquire a token this read-only command
+        // must not need. A surface reads the id from the account commands instead.
+        return ProductCommandResult.Success("Account", message)
+            with { Payload = new LauncherSunriseAccountView(platform, AccountId: null, message) };
+    }
+
+    private async Task<ProductCommandResult> PacksAsync(
+        SunrisePacksInput input,
+        CancellationToken ct)
+    {
+        var instance = await SunriseResolver.ResolveAsync(launcher, input.Instance, ct);
+        var packs = Directory.Exists(instance.Home)
+            ? Directory.EnumerateFiles(instance.Home, "*", SearchOption.AllDirectories)
+                .Where(file => Path.GetExtension(file) is ".smodpack" or ".pack" or ".zip")
+                .Select(file => new SunrisePackView(
+                    Path.GetFileNameWithoutExtension(file),
+                    file,
+                    new FileInfo(file).Length))
+                .OrderBy(pack => pack.Name, StringComparer.OrdinalIgnoreCase)
+                .ToArray()
+            : [];
+        var fields = packs
+            .Select(pack => new ResultField(pack.Name, $"{pack.Bytes} bytes; {pack.Path}"))
+            .ToArray();
+        if (fields.Length == 0)
+            fields = [new ResultField("Packs", "none")];
+        return new ProductCommandResult(true, fields, packs);
+    }
+
+    private async Task<ProductCommandResult> ModsAsync(
+        SunriseModsInput input,
+        CancellationToken ct)
+    {
+        var instance = await SunriseResolver.ResolveAsync(launcher, input.Instance, ct);
+        var mods = await launcher.ModsAsync(instance.Id, ct);
+        if (mods.Count == 0)
+        {
+            return ProductCommandResult.Success(
+                "Mods",
+                $"{instance.Name} has no .smod content in its sunrise-mods or "
+                + "sunrise-native-mods folder.")
+                with { Payload = new LauncherSunriseModList(instance.Id, []) };
+        }
+
+        var fields = mods
+            .Select(mod => new ResultField($"{mod.Title} ({mod.Slug})", $"{mod.Version}, {mod.Source}"))
+            .ToArray();
+        var view = ProductPresentation.Table(
+            $"Sunrise mods — {instance.Name}",
+            ["Title", "Version", "Source", "Slug", "File"],
+            mods.Select(mod => new[]
+            {
+                ProductPresentation.Cell(mod.Title),
+                ProductPresentation.Cell(mod.Version),
+                ProductPresentation.Cell(mod.Source, Emphasis.Muted),
+                ProductPresentation.Cell(mod.Slug, Emphasis.Muted),
+                ProductPresentation.Cell(mod.File, Emphasis.Muted),
+            }));
+        return new RichProductResult(
+            true, fields, view,
+            new LauncherSunriseModList(
+                instance.Id,
+                mods.Select(mod => new LauncherSunriseModView(
+                    mod.Title, mod.Slug, mod.Version, mod.Source, mod.File)).ToArray()));
+    }
+
+    /// <summary>Projects one local Sunrise instance onto the payload shape every Sunrise surface
+    /// reads. <c>Version</c> is the display version the flat fields already show; the pinned tag and
+    /// its human label keep their own source properties.</summary>
+    private static LauncherSunriseInstanceView View(SunriseInstance instance) => new(
+        instance.Id,
+        instance.Name,
+        instance.Kind,
+        instance.Home,
+        instance.Icon,
+        instance.Group,
+        instance.Selected,
+        instance.SunriseVersion,
+        instance.VersionLabel,
+        instance.Java?.Minecraft,
+        instance.Java?.Loader,
+        instance.Java?.Home,
+        instance.Java?.MemoryMiB is { } memory ? (int)memory : null,
+        instance.Java?.JvmArguments,
+        instance.Java?.Window,
+        instance.PlayedSeconds,
+        instance.LastPlayedMilliseconds);
+
+    private static IReadOnlyList<ResultField> Fields(SunriseInstance instance)
+    {
+        var fields = new List<ResultField>
+        {
+            new("Name", instance.Name),
+            new("Id", instance.Id),
+            new("Kind", instance.Kind),
+            new("Home", instance.Home),
+            new("Version", instance.SunriseVersion),
+            new("Group", instance.Group),
+            new("Icon", instance.Icon),
+            new("Selected", instance.Selected ? "yes" : "no"),
+            new("Played", Played(instance)),
+            new("Last played", instance.LastPlayedMilliseconds is { } milliseconds
+                ? DateTimeOffset.FromUnixTimeMilliseconds(milliseconds)
+                    .UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss 'UTC'")
+                : null),
+        };
+        if (instance.Java is { } java)
+        {
+            fields.Add(new ResultField("Minecraft", java.Minecraft));
+            fields.Add(new ResultField("Loader", java.Loader));
+            fields.Add(new ResultField("Java home", java.Home));
+            fields.Add(new ResultField("Memory MiB", java.MemoryMiB?.ToString()));
+            fields.Add(new ResultField("JVM arguments", java.JvmArguments));
+            fields.Add(new ResultField("Window", java.Window));
+        }
+        return fields;
+    }
+
+    private static string Played(SunriseInstance instance)
+    {
+        var played = TimeSpan.FromSeconds(instance.PlayedSeconds);
+        return played.TotalHours >= 1
+            ? $"{(int)played.TotalHours}h {played.Minutes}m"
+            : $"{played.Minutes}m";
+    }
+}
+
+/// <summary>Projects Sunrise install/prepare reports onto the shared live progress contract. A
+/// missing sink (for example under <c>--json</c>) is a no-op, so no human text contaminates the
+/// machine-readable envelope.</summary>
+internal sealed class SunriseProgress<T>(
+    IProgress<OperationProgress>? sink,
+    string operationId,
+    Func<T, (string Message, double Fraction)> project) : IProgress<T>
+{
+    private bool _finished;
+    private double _fraction;
+
+    public void Report(T value)
+    {
+        if (sink is null || _finished)
+            return;
+        var (message, fraction) = project(value);
+        // Keep the line open even at 100%: setup runs install and prepare through the same
+        // ConsoleOperationProgress, and that view terminates after its first terminal report.
+        _fraction = Math.Clamp(fraction, 0, 1);
+        Emit(message, _fraction, OperationStatus.Running);
+    }
+
+    public void Complete(string message)
+    {
+        if (sink is null || _finished)
+            return;
+        Emit(message, 1, OperationStatus.Succeeded);
+        _finished = true;
+    }
+
+    public void Fail(string message)
+    {
+        if (sink is null || _finished)
+            return;
+        Emit(message, _fraction, OperationStatus.Failed);
+        _finished = true;
+    }
+
+    private void Emit(string message, double fraction, OperationStatus status) =>
+        sink!.Report(new OperationProgress(
+            operationId,
+            status,
+            operationId,
+            message,
+            Math.Clamp(fraction, 0, 1),
+            0,
+            0,
+            0,
+            0));
+}
+
+/// <summary>Completion over Sunrise's local instance list; a missing state file is an empty menu,
+/// never a broken shell completion.</summary>
+internal sealed class SunriseInstanceListing(ISunriseLauncher launcher) : ISunriseInstanceListing
+{
+    public async Task<IReadOnlyList<CompletionCandidate>> ListAsync(CancellationToken ct)
+    {
+        try
+        {
+            var instances = await launcher.InstancesAsync(ct);
+            return instances.Select(instance => new CompletionCandidate(
+                instance.Id,
+                $"{instance.Name} — {instance.Kind}, {instance.SunriseVersion}"
+                + (instance.Selected ? ", selected" : string.Empty))).ToArray();
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            return [];
+        }
+    }
+}

@@ -1,0 +1,74 @@
+using Re.Abi;
+using Re.Vocab.Core;
+
+namespace Re.Eco.Sunrise;
+
+/// <summary>Sunrise as a second real ecosystem. It owns one kind of subject and contributes only
+/// the verbs it can honestly serve: describe local settings and start the installed game binary
+/// itself. Installation, preparation, local instances and the session projection are all rl's.</summary>
+public sealed class SunrisePlugin : IPlugin
+{
+    /// <summary>This ecosystem's identity.</summary>
+    public static readonly PluginId Id = new("eco.sunrise");
+
+    /// <summary>This ecosystem's opaque subject kind.</summary>
+    public const string Kind = "eco:sunrise/instance";
+
+    /// <summary>What the platform cannot promise about a Sunrise Play: the kernel starts the game
+    /// binary itself, and the session comes from the selected rl account.</summary>
+    public const string LaunchCaveat =
+        "rl starts the Sunrise game binary directly. The selected online account in rl supplies "
+        + "a read-once Mojang session; no separate launcher process is involved. Play needs an "
+        + "account that owns Minecraft: Java Edition, or --offline for a local profile.";
+
+    /// <summary>What offline Play means: a local profile, no Microsoft session and no online
+    /// services; the game itself still starts directly.</summary>
+    public const string OfflineLaunchCaveat =
+        "Offline Play starts the Sunrise game binary with a local player name, without a Microsoft "
+        + "session. Single-player works; online servers and account-bound features do not. Run "
+        + "Play again without --offline to use the selected online account.";
+
+    private readonly ISunriseLauncher _launcher;
+    private readonly SunriseSettings _settings;
+    private readonly SunriseStorage _storage;
+    private readonly SunriseLaunch _launch;
+
+    /// <summary>Creates the ecosystem over a local state, game layout and optional platform
+    /// session source; tests use this seam without a Sunrise install.</summary>
+    public SunrisePlugin(
+        ISunriseLauncher launcher,
+        ISunriseGames? games = null,
+        ISunriseSessionSource? sessions = null)
+    {
+        _launcher = launcher ?? throw new ArgumentNullException(nameof(launcher));
+        _settings = new SunriseSettings(_launcher);
+        _storage = new SunriseStorage(_launcher);
+        _launch = new SunriseLaunch(_launcher, games, sessions);
+    }
+
+    /// <summary>The launcher reader this ecosystem was built over.</summary>
+    public ISunriseLauncher Launcher => _launcher;
+
+    /// <inheritdoc />
+    public void Configure(IPluginBuilder builder)
+    {
+        builder.Contribute(
+            VocabularyPoints.SubjectKinds,
+            new SubjectKindDeclaration(
+                Kind,
+                [Aspects.Presentable, Aspects.Launchable, Aspects.Snapshotable],
+                DisplayName: "Sunrise instance"));
+
+        builder.Export<IStorageBoundaryProvider>(_ => _storage);
+        builder.Export<ISnapshotable>(_ => new SunriseSnapshots(_storage));
+        builder.Export<IPresentable>(_ => _settings);
+        builder.Export<ILaunchable>(_ => _launch);
+    }
+
+    /// <inheritdoc />
+    public Task ActivateAsync(IActivationContext context, CancellationToken ct) =>
+        Task.CompletedTask;
+
+    /// <inheritdoc />
+    public Task DeactivateAsync(CancellationToken ct) => Task.CompletedTask;
+}

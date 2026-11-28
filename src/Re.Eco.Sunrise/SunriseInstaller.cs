@@ -1,0 +1,367 @@
+using System.Formats.Tar;
+using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Xml.Linq;
+
+namespace Re.Eco.Sunrise;
+
+/// <summary>One published Sunrise build the installer can fetch.</summary>
+public sealed record SunriseRelease(
+    string Tag,
+    string Name,
+    bool Prerelease,
+    string? AssetName,
+    string? AssetUrl,
+    long AssetSize,
+    string? SumsUrl,
+    string? Published = null);
+
+/// <summary>A download or extraction step for the terminal/JSON surface.</summary>
+public sealed record SunriseInstallProgress(string Message, double Fraction);
+
+/// <summary>Downloads Sunrise's published game archive directly, verifies its published SHA-256 and
+/// installs the archive's version folder. Sunrise's launcher is not involved.</summary>
+public sealed class SunriseInstaller(SunriseLayout layout, HttpClient http)
+{
+    private const string ReleasesFeed =
+        "https://github.com/sunrise-org/sunrise/releases.atom";
+    private const string DownloadBase =
+        "https://github.com/sunrise-org/sunrise/releases/download";
+    private static readonly XNamespace Feed = "http://www.w3.org/2005/Atom";
+
+    /// <summary>Every published game build, newest first. The public Atom feed is used instead of
+    /// GitHub's rate-limited API, so a first install does not fail because an IP shared its quota.</summary>
+    public async Task<IReadOnlyList<SunriseRelease>> ReleasesAsync(CancellationToken ct)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, ReleasesFeed);
+        request.Headers.UserAgent.ParseAdd("rl/1.0 (Sunrise installer)");
+        using var response = await http.SendAsync(request, ct).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new SunriseGameException(
+                $"GitHub's Sunrise release feed failed with HTTP {(int)response.StatusCode}. "
+                + "Try again later, or pass an explicit build: rl sunrise install --build TAG");
+        }
+
+        var text = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        XDocument document;
+        try
+        {
+            document = XDocument.Parse(text);
+        }
+        catch (System.Xml.XmlException exception)
+        {
+            throw new SunriseGameException(
+                "GitHub's Sunrise release feed was not valid XML: " + exception.Message);
+        }
+
+        var asset = GameAsset();
+        var releases = new List<SunriseRelease>();
+        foreach (var entry in document.Root?.Elements(Feed + "entry") ?? [])
+        {
+            var id = entry.Element(Feed + "id")?.Value;
+            if (string.IsNullOrWhiteSpace(id))
+                continue;
+            var slash = id.LastIndexOf('/');
+            if (slash < 0 || slash == id.Length - 1)
+                continue;
+            var tag = id[(slash + 1)..];
+            if (!IsGameTag(tag))
+                continue;
+            var title = entry.Element(Feed + "title")?.Value ?? tag;
+            var updated = entry.Element(Feed + "updated")?.Value;
+            var published = DateTimeOffset.TryParse(updated, out var moment)
+                ? moment.UtcDateTime.ToString("yyyy-MM-dd")
+                : null;
+            var baseUrl = $"{DownloadBase}/{Uri.EscapeDataString(tag)}";
+            releases.Add(new SunriseRelease(
+                tag,
+                title,
+                !tag.StartsWith('v'),
+                asset,
+                $"{baseUrl}/{asset}",
+                0,
+                $"{baseUrl}/SHA256SUMS",
+                published));
+        }
+
+        if (releases.Count == 0)
+            throw new SunriseGameException(
+                "Sunrise's release feed names no game build. Try again later, or pass an "
+                + "explicit build: rl sunrise install --build TAG");
+        return releases;
+    }
+
+    private static bool IsGameTag(string tag) =>
+        tag.StartsWith("dev-", StringComparison.Ordinal)
+        || tag.StartsWith("nightly", StringComparison.Ordinal)
+        || tag.StartsWith("snapshot-", StringComparison.Ordinal)
+        || (tag.Length > 1 && tag[0] == 'v' && char.IsAsciiDigit(tag[1]));
+
+    /// <summary>Installs the newest published build (or the requested tag) and returns its local
+    /// layout facts. An existing folder is replaced only after the new archive is verified.</summary>
+    public async Task<SunriseInstallResult> InstallAsync(
+        string? requested,
+        IProgress<SunriseInstallProgress>? progress,
+        CancellationToken ct)
+    {
+        SunriseRelease release;
+        if (string.IsNullOrWhiteSpace(requested))
+        {
+            var releases = await ReleasesAsync(ct).ConfigureAwait(false);
+            release = releases.FirstOrDefault(item => item.AssetUrl is not null)
+                ?? throw new SunriseGameException(
+                    "Sunrise has no published game build for this platform right now.");
+        }
+        else
+        {
+            // A direct tag is public and avoids trusting the API's ordering. The repository moved
+            // from its old project path to sunrise-org/sunrise; the old path is a hard 404.
+            var tag = requested.Trim();
+            if (tag is "." or ".." || tag.IndexOf('/') >= 0 || tag.IndexOf('\\') >= 0)
+                throw new SunriseGameException($"'{tag}' is not a usable Sunrise release tag.");
+            var asset = GameAsset();
+            var baseUrl = "https://github.com/sunrise-org/sunrise/releases/download/"
+                + Uri.EscapeDataString(tag);
+            release = new SunriseRelease(
+                tag, tag, true, asset, $"{baseUrl}/{asset}", 0,
+                $"{baseUrl}/SHA256SUMS");
+        }
+
+        Directory.CreateDirectory(layout.Root);
+        var archive = Path.Combine(layout.Root, $".download-{Guid.NewGuid():n}");
+        var unpacked = Path.Combine(layout.Root, $".unpack-{Guid.NewGuid():n}");
+        try
+        {
+            progress?.Report(new("Fetching published checksums", 0.01));
+            var sums = await ReadSumsAsync(release, ct).ConfigureAwait(false);
+            var expected = ParseSums(sums, release.AssetName!);
+            progress?.Report(new($"Downloading {release.AssetName}", 0.03));
+            await DownloadAsync(
+                release.AssetUrl!, archive, release.AssetName ?? "Sunrise archive",
+                release.AssetSize, progress, ct).ConfigureAwait(false);
+            var actual = await Sha256Async(archive, ct).ConfigureAwait(false);
+            if (!string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new SunriseGameException(
+                    $"Sunrise {release.Tag}'s archive failed its published SHA-256 check; "
+                    + "nothing was installed.");
+            }
+
+            progress?.Report(new("Unpacking Sunrise", 0.94));
+            Directory.CreateDirectory(unpacked);
+            Extract(archive, release.AssetName!, unpacked);
+            var top = FindTop(unpacked);
+            var client = Path.Combine(top, OperatingSystem.IsWindows()
+                ? "sunrise-client.exe"
+                : "sunrise-client");
+            if (!File.Exists(client))
+                throw new SunriseGameException("Sunrise's archive has no sunrise-client binary.");
+            var prepareName = OperatingSystem.IsWindows()
+                ? "sunrise-prepare.exe"
+                : "sunrise-prepare";
+            if (!File.Exists(Path.Combine(top, prepareName)))
+                throw new SunriseGameException("Sunrise's archive has no sunrise-prepare tool.");
+            if (!File.Exists(Path.Combine(top, "research-lock.json")))
+                throw new SunriseGameException("Sunrise's archive has no research-lock.json.");
+
+            var target = Path.Combine(layout.Versions, release.Tag);
+            Directory.CreateDirectory(layout.Versions);
+            var previous = target + $".old-{Guid.NewGuid():n}";
+            if (Directory.Exists(target))
+                Directory.Move(target, previous);
+            try
+            {
+                Directory.Move(top, target);
+                File.WriteAllText(Path.Combine(target, ".installed"), string.Empty);
+                if (!OperatingSystem.IsWindows())
+                {
+                    foreach (var name in new[]
+                    {
+                        "sunrise-client", "sunrise-prepare", "sunrise-ctl", "sunrise-server",
+                        "sunrise-perf", "sunrise-port-pack",
+                    })
+                    {
+                        var path = Path.Combine(target, name);
+                        if (File.Exists(path))
+                        {
+                            File.SetUnixFileMode(
+                                path,
+                                UnixFileMode.UserRead | UnixFileMode.UserWrite
+                                | UnixFileMode.UserExecute | UnixFileMode.GroupRead
+                                | UnixFileMode.GroupExecute | UnixFileMode.OtherRead
+                                | UnixFileMode.OtherExecute);
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                if (Directory.Exists(target))
+                    Directory.Delete(target, recursive: true);
+                if (Directory.Exists(previous))
+                    Directory.Move(previous, target);
+                throw;
+            }
+            if (Directory.Exists(previous))
+                Directory.Delete(previous, recursive: true);
+
+            var lockFile = ReadLock(target);
+            File.WriteAllText(Path.Combine(layout.Versions, "selected"), release.Tag);
+            progress?.Report(new($"Installed Sunrise {release.Tag}", 1.0));
+            return new SunriseInstallResult(
+                release.Tag, target, lockFile.Minecraft, lockFile.JavaMajor);
+        }
+        finally
+        {
+            File.Delete(archive);
+            if (Directory.Exists(unpacked))
+                Directory.Delete(unpacked, recursive: true);
+        }
+    }
+
+    /// <summary>The game asset this platform's Sunrise builds are published as.</summary>
+    public static string GameAsset()
+    {
+        if (OperatingSystem.IsWindows())
+            return "sunrise-windows-x64.zip";
+        if (OperatingSystem.IsMacOS())
+        {
+            return System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture
+                == System.Runtime.InteropServices.Architecture.Arm64
+                ? "sunrise-macos-arm64.zip"
+                : throw new SunriseGameException(
+                    "Sunrise publishes no macOS x64 game build. Use an Apple-silicon Mac.");
+        }
+        return System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture
+            == System.Runtime.InteropServices.Architecture.X64
+            ? "sunrise-linux-x86_64.tar.gz"
+            : throw new SunriseGameException(
+                "Sunrise publishes no Linux build for this CPU architecture.");
+    }
+
+    internal static (string Minecraft, int JavaMajor) ReadLock(string versionDir)
+    {
+        var path = Path.Combine(versionDir, "research-lock.json");
+        using var document = JsonDocument.Parse(File.ReadAllText(path));
+        var minecraft = document.RootElement.GetProperty("minecraft");
+        return (
+            minecraft.GetProperty("version").GetString()
+                ?? throw new SunriseGameException("Sunrise's research-lock has no Minecraft version."),
+            minecraft.TryGetProperty("java_major", out var java) ? java.GetInt32() : 0);
+    }
+
+    private async Task<string> ReadSumsAsync(SunriseRelease release, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(release.SumsUrl))
+            throw new SunriseGameException(
+                $"Sunrise {release.Tag} publishes no SHA256SUMS, so its archive cannot be verified.");
+        using var response = await http.GetAsync(release.SumsUrl, ct).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new SunriseGameException(
+                $"Sunrise {release.Tag} has no published SHA256SUMS (HTTP "
+                + $"{(int)response.StatusCode}). Check the tag with: "
+                + "rl sunrise versions --available");
+        }
+        return await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+    }
+
+    private async Task DownloadAsync(
+        string url,
+        string path,
+        string label,
+        long size,
+        IProgress<SunriseInstallProgress>? progress,
+        CancellationToken ct)
+    {
+        using var response = await http.GetAsync(
+            url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new SunriseGameException(
+                $"Downloading {label} from {url} failed with HTTP "
+                + $"{(int)response.StatusCode}. Check the build tag with: "
+                + "rl sunrise versions --available");
+        }
+        await using var source = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        await using var target = File.Create(path);
+        var total = size > 0 ? size : response.Content.Headers.ContentLength ?? 0;
+        var buffer = new byte[1 << 16];
+        long done = 0;
+        while (true)
+        {
+            var read = await source.ReadAsync(buffer, ct).ConfigureAwait(false);
+            if (read == 0)
+                break;
+            await target.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+            done += read;
+            if (total > 0)
+            {
+                progress?.Report(new(
+                    $"Downloading {label}",
+                    0.03 + (0.9 * done / total)));
+            }
+        }
+    }
+
+    private static void Extract(string archive, string name, string directory)
+    {
+        if (name.EndsWith(".tar.gz", StringComparison.Ordinal))
+        {
+            using var file = File.OpenRead(archive);
+            using var gzip = new GZipStream(file, CompressionMode.Decompress);
+            TarFile.ExtractToDirectory(gzip, directory, overwriteFiles: true);
+        }
+        else if (name.EndsWith(".zip", StringComparison.Ordinal))
+        {
+            ZipFile.ExtractToDirectory(archive, directory, overwriteFiles: true);
+        }
+        else
+        {
+            throw new SunriseGameException($"Unsupported Sunrise archive '{name}'.");
+        }
+    }
+
+    private static string FindTop(string directory)
+    {
+        var entries = Directory.EnumerateFileSystemEntries(directory).ToArray();
+        return entries.Length == 1 && Directory.Exists(entries[0]) ? entries[0] : directory;
+    }
+
+    private static string ParseSums(string sums, string asset)
+    {
+        foreach (var line in sums.Split('\n'))
+        {
+            var trimmed = line.Trim();
+            var split = trimmed.IndexOfAny([' ', '\t']);
+            if (split <= 0)
+                continue;
+            var hash = trimmed[..split];
+            var name = trimmed[(split + 1)..].TrimStart('*', ' ');
+            if (string.Equals(name, asset, StringComparison.Ordinal))
+            {
+                if (hash.Length != 64 || !hash.All(Uri.IsHexDigit))
+                    throw new SunriseGameException("Sunrise published a malformed SHA-256 sum.");
+                return hash;
+            }
+        }
+        throw new SunriseGameException(
+            $"Sunrise's SHA256SUMS does not name {asset}; refusing to install an unverified archive.");
+    }
+
+    private static async Task<string> Sha256Async(string path, CancellationToken ct)
+    {
+        await using var stream = File.OpenRead(path);
+        var hash = await SHA256.HashDataAsync(stream, ct).ConfigureAwait(false);
+        return Convert.ToHexStringLower(hash);
+    }
+}
+
+/// <summary>The one build an install left on disk.</summary>
+public sealed record SunriseInstallResult(
+    string Tag,
+    string Directory,
+    string Minecraft,
+    int JavaMajor);

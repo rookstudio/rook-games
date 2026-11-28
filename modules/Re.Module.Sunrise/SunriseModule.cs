@@ -1,0 +1,64 @@
+using System.Net.Http;
+using Re.Accounts;
+using Re.Application.Launching;
+using Re.Cli.App;
+using Re.Eco.Sunrise;
+using Re.Module.Sdk;
+using Re.Platform.Local;
+
+[assembly: LauncherModuleContract(ModuleContract.Version)]
+
+namespace Re.Module.Sunrise;
+
+/// <summary>Sunrise's product module: direct download, resource preparation, local instances and
+/// consented Play. The launcher core never references the game; this module is discovered from the
+/// modules directory and can be installed without Minecraft.</summary>
+public sealed class SunriseModule : ILauncherModule
+{
+    /// <inheritdoc />
+    public string Id => "sunrise";
+
+    /// <inheritdoc />
+    public IReadOnlyList<ModuleCommandGroup> Groups =>
+    [
+        new("sunrise", "Install, prepare and play the Sunrise game", 25),
+    ];
+
+    /// <inheritdoc />
+    public void Register(IModuleBuilder builder)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        var services = builder.Services;
+        var paths = services.Require<ProductPaths>();
+        var http = services.Require<HttpClient>();
+        var launch = services.Require<LaunchWorkflow>();
+        var options = services.Require<ModuleOptions>();
+        var accounts = services.Require<IAccountDirectory>();
+        var accountSessions = services.Require<IAccountSessionBroker>();
+
+        var layout = new SunriseLayout(Path.Combine(paths.Data, "sunrise"));
+        var state = new SunriseState(layout);
+        var installer = new SunriseInstaller(layout, http);
+        var preparation = new SunrisePreparation(layout, http);
+        var launcher = new SunriseLocalLauncher(layout, state, installer);
+        var sessions = new SunrisePlatformSessions(accounts, accountSessions);
+
+        builder.AddReadiness(new SunriseReadiness(launcher, sessions));
+        builder.AddPlugin(
+            SunrisePlugin.Id,
+            new SunrisePlugin(
+                launcher,
+                new SunriseGameLocator(layout.Root, layout.GameHome),
+                sessions));
+        builder.AddPlugin(
+            SunriseProductPlugin.Id,
+            new SunriseProductPlugin(
+                launcher,
+                launch,
+                sessions,
+                installer,
+                preparation,
+                state,
+                options.Progress));
+    }
+}
