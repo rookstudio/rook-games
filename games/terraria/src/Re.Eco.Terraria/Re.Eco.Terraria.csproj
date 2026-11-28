@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <AssemblyName>Re.Eco.Terraria</AssemblyName>
+    <RootNamespace>Re.Eco.Terraria</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Re.Eco.Terraria.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Steam discovery, library layout and launch plumbing live in the base launcher's Re.Steam,
+         shared by every Steam-backed ecosystem. Keep the reference at the repository boundary. -->
+    <ProjectReference Include="$(RookRoot)\src\Re.Steam\Re.Steam.csproj" />
+  </ItemGroup>
+</Project>

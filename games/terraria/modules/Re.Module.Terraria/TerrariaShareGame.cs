@@ -1,0 +1,381 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Re.Eco.Terraria;
+using Re.Product.Sharing;
+
+namespace Re.Module.Terraria;
+
+/// <summary>Exports and materializes the tModLoader enabled set as a shared launcher document.
+/// The payload pins every installed mod name, Workshop id and enabled flag; installs go through
+/// the Steam client, so the declared source is Steam rather than an HTTP host.</summary>
+public sealed class TerrariaShareGame(TerrariaMods mods) : IShareGame
+{
+    /// <summary>The adapter's payload schema name.</summary>
+    public const string PayloadKind = "terraria.mods.v1";
+
+    /// <summary>The only local target this adapter exposes: tModLoader's enabled mods.</summary>
+    public const string TargetId = "enabled";
+
+    private const string TargetName = "tModLoader enabled mods";
+
+    private static readonly JsonSerializerOptions Json =
+        new(JsonSerializerDefaults.Web);
+
+    private static readonly ShareSource[] ModSources =
+    [
+        new(
+            "https",
+            "https://steamcommunity.com/",
+            "Steam Workshop metadata for the pinned mod ids."),
+        new(
+            "steam",
+            "steam://",
+            "Steam client Workshop downloads; content is fetched by Steam, not HTTP."),
+    ];
+
+    internal const string GameIdentifier = "eco:terraria";
+
+    /// <inheritdoc />
+    public string GameId => GameIdentifier;
+
+    /// <inheritdoc />
+    public string DisplayName => "Terraria";
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<ShareLocalTarget>> ListTargetsAsync(
+        CancellationToken ct = default)
+    {
+        var view = await mods.ListWithIssuesAsync(ct).ConfigureAwait(false);
+        var enabled = view.Mods.Count(mod => mod.Enabled);
+        return
+        [
+            new ShareLocalTarget(
+                GameId,
+                DisplayName,
+                TargetId,
+                TargetName,
+                null,
+                $"{enabled} of {view.Mods.Count} installed mods enabled",
+                view.Mods.Count),
+        ];
+    }
+
+    /// <inheritdoc />
+    public async Task<ShareCapture> CaptureAsync(
+        ShareCaptureRequest request,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var view = await mods.ListWithIssuesAsync(ct).ConfigureAwait(false);
+        var entries = view.Mods
+            .OrderBy(mod => mod.Name, StringComparer.Ordinal)
+            .Select(mod => new TerrariaShareMod(
+                mod.Name,
+                mod.WorkshopId,
+                mod.Version,
+                mod.Enabled))
+            .ToArray();
+        var payload = new TerrariaSharePayload(entries);
+        var warning = view.Issues.Count == 0
+            ? null
+            : $"{view.Issues.Count} local mod files were skipped as malformed or ambiguous.";
+        return new ShareCapture(
+            new ShareGamePayload(PayloadKind, JsonSerializer.Serialize(payload, Json)),
+            [],
+            ModSources,
+            0,
+            warning);
+    }
+
+    /// <inheritdoc />
+    public async Task<SharePreview> PreviewAsync(
+        SharePreviewRequest request,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var payload = ReadPayload(request.Profile);
+        var local = await mods.ListWithIssuesAsync(ct).ConfigureAwait(false);
+        var running = TerrariaProcess.IsRunning();
+        var installedIds = local.Mods
+            .Where(mod => mod.WorkshopId is not null)
+            .Select(mod => mod.WorkshopId!.Value)
+            .ToHashSet();
+        var missing = payload.Mods
+            .Where(mod => mod.WorkshopId is { } id && !installedIds.Contains(id))
+            .ToArray();
+        var enabled = payload.Mods.Where(mod => mod.Enabled).Select(mod => mod.Name).ToArray();
+        var disabled = payload.Mods.Where(mod => !mod.Enabled).Select(mod => mod.Name).ToArray();
+        var localNames = local.Mods
+            .Select(mod => mod.Name)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var uninstallable = payload.Mods
+            .Where(mod => mod.WorkshopId is null
+                && !localNames.Contains(mod.Name))
+            .ToArray();
+
+        var steps = new List<string>();
+        var conflicts = new List<string>();
+        var warnings = new List<string>();
+
+        if (missing.Length > 0)
+        {
+            steps.Add(
+                $"Install {missing.Length} Workshop mods through Steam: "
+                + string.Join(", ", missing.Select(mod =>
+                    mod.WorkshopId!.Value.ToString(CultureInfo.InvariantCulture))));
+        }
+        else
+        {
+            steps.Add("Every pinned Workshop mod is already installed; nothing to download.");
+        }
+        steps.Add(
+            $"Enable {enabled.Length} mods: "
+            + (enabled.Length == 0 ? "none" : string.Join(", ", enabled)));
+        steps.Add(
+            $"Disable {disabled.Length} mods: "
+            + (disabled.Length == 0 ? "none" : string.Join(", ", disabled)));
+
+        foreach (var mod in uninstallable)
+        {
+            warnings.Add(
+                $"'{mod.Name}' has no Workshop id and is not installed locally; install it "
+                + "by hand if the profile needs it.");
+        }
+        if (local.Issues.Count > 0)
+        {
+            warnings.Add(
+                $"{local.Issues.Count} local mod files are malformed or ambiguous and were skipped.");
+        }
+        if (running)
+        {
+            conflicts.Add("tModLoader is running. Close it before importing mods.");
+        }
+
+        return new SharePreview(
+            !running,
+            $"tModLoader profile '{request.Profile.Name}' with {payload.Mods.Count} mods "
+                + $"({enabled.Length} enabled).",
+            steps,
+            request.Profile.Sources,
+            0,
+            conflicts,
+            warnings);
+    }
+
+    /// <inheritdoc />
+    public async Task<ShareApplyResult> ApplyAsync(
+        ShareApplyRequest request,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (!request.AllowWrite)
+        {
+            return new ShareApplyResult(
+                false,
+                null,
+                "Writing the tModLoader enabled set was not allowed.",
+                [],
+                []);
+        }
+
+        var payload = ReadPayload(request.Profile);
+        var local = await mods.ListWithIssuesAsync(ct).ConfigureAwait(false);
+        var installedIds = local.Mods
+            .Where(mod => mod.WorkshopId is not null)
+            .Select(mod => mod.WorkshopId!.Value)
+            .ToHashSet();
+        var missing = payload.Mods
+            .Where(mod => mod.WorkshopId is { } id && !installedIds.Contains(id))
+            .Select(mod => mod.WorkshopId!.Value)
+            .ToArray();
+        if (missing.Length > 0 && !request.AllowNetwork)
+        {
+            return new ShareApplyResult(
+                false,
+                null,
+                "Downloading missing Workshop mods requires network consent.",
+                [],
+                []);
+        }
+
+        var applied = new List<string>();
+        var warnings = new List<string>();
+        try
+        {
+            if (missing.Length > 0)
+            {
+                var specs = missing
+                    .Select(id => id.ToString(CultureInfo.InvariantCulture))
+                    .ToArray();
+                var install = await mods.InstallAsync(
+                    specs, force: false, progress: null, ct).ConfigureAwait(false);
+                applied.AddRange(install.Enabled.Select(name => $"Installed {name}."));
+                warnings.AddRange(install.Warnings);
+            }
+
+            var current = await mods.ListWithIssuesAsync(ct).ConfigureAwait(false);
+            foreach (var desired in payload.Mods)
+            {
+                var match = Find(current.Mods, desired);
+                if (match is null)
+                {
+                    warnings.Add(
+                        desired.WorkshopId is null
+                            ? $"Skipped '{desired.Name}': it has no Workshop id and is not "
+                                + "installed locally."
+                            : $"Skipped '{desired.Name}': Steam did not provide Workshop item "
+                                + $"{desired.WorkshopId.Value.ToString(CultureInfo.InvariantCulture)}.");
+                    continue;
+                }
+                if (!string.Equals(match.Version, desired.Version, StringComparison.Ordinal)
+                    && !string.Equals(desired.Version, "local", StringComparison.Ordinal)
+                    && !string.Equals(match.Version, "local", StringComparison.Ordinal))
+                {
+                    warnings.Add(
+                        $"'{match.Name}' is version {match.Version}, but the profile pins "
+                        + $"{desired.Version}.");
+                }
+                if (match.Enabled == desired.Enabled)
+                {
+                    continue;
+                }
+                if (await mods.SetEnabledAsync(match.Name, desired.Enabled, ct)
+                        .ConfigureAwait(false))
+                {
+                    applied.Add(
+                        $"{(desired.Enabled ? "Enabled" : "Disabled")} {match.Name}.");
+                }
+                else
+                {
+                    warnings.Add($"Could not change the enabled state of '{match.Name}'.");
+                }
+            }
+
+            // The shared target is an exact enabled set, not only a list of additions. A local mod
+            // the owner does not enable is disabled here too, so two machines actually load the
+            // same content instead of one carrying extra mods.
+            var after = await mods.ListWithIssuesAsync(ct).ConfigureAwait(false);
+            foreach (var localMod in after.Mods.Where(mod => mod.Enabled))
+            {
+                if (payload.Mods.Any(desired => string.Equals(
+                        desired.Name, localMod.Name, StringComparison.OrdinalIgnoreCase)
+                    || desired.WorkshopId is { } id && localMod.WorkshopId == id))
+                {
+                    continue;
+                }
+                if (await mods.SetEnabledAsync(localMod.Name, false, ct).ConfigureAwait(false))
+                {
+                    applied.Add($"Disabled {localMod.Name} (not in the shared set).");
+                }
+            }
+
+            return new ShareApplyResult(
+                true,
+                TargetId,
+                $"Materialized the tModLoader enabled set for '{request.Profile.Name}'.",
+                applied,
+                warnings);
+        }
+        catch (Exception exception) when (exception is IOException
+            or UnauthorizedAccessException
+            or InvalidOperationException)
+        {
+            return new ShareApplyResult(
+                false,
+                null,
+                exception.Message,
+                applied,
+                warnings);
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task<string?> FingerprintAsync(
+        string localTargetId,
+        CancellationToken ct = default)
+    {
+        if (!string.Equals(localTargetId, TargetId, StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var view = await mods.ListWithIssuesAsync(ct).ConfigureAwait(false);
+        var lines = view.Mods
+            .Select(mod =>
+                $"{mod.Name}|"
+                + (mod.WorkshopId?.ToString(CultureInfo.InvariantCulture) ?? string.Empty)
+                + $"|{(mod.Enabled ? "enabled" : "disabled")}")
+            .OrderBy(line => line, StringComparer.Ordinal)
+            .ToArray();
+        var hash = Convert.ToHexStringLower(
+            SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', lines))));
+        return hash;
+    }
+
+    private static TerrariaSharePayload ReadPayload(ShareProfileDocument profile)
+    {
+        if (!string.Equals(profile.Payload.Kind, PayloadKind, StringComparison.Ordinal))
+        {
+            throw new ShareException(
+                ShareCodes.InvalidProfile,
+                $"Expected a '{PayloadKind}' payload but the profile declares "
+                + $"'{profile.Payload.Kind}'.");
+        }
+        TerrariaSharePayload? payload;
+        try
+        {
+            payload = JsonSerializer.Deserialize<TerrariaSharePayload>(
+                profile.Payload.Json, Json);
+        }
+        catch (JsonException exception)
+        {
+            throw new ShareException(
+                ShareCodes.InvalidProfile,
+                "The tModLoader payload is not readable JSON: " + exception.Message);
+        }
+        if (payload is null || payload.Mods is null)
+        {
+            throw new ShareException(
+                ShareCodes.InvalidProfile,
+                "The tModLoader payload is missing its mod list.");
+        }
+        foreach (var mod in payload.Mods)
+        {
+            if (string.IsNullOrWhiteSpace(mod.Name))
+            {
+                throw new ShareException(
+                    ShareCodes.InvalidProfile,
+                    "A mod in the tModLoader payload has an empty name.");
+            }
+        }
+        return payload;
+    }
+
+    private static TerrariaMod? Find(
+        IReadOnlyList<TerrariaMod> local,
+        TerrariaShareMod desired)
+    {
+        if (desired.WorkshopId is { } id)
+        {
+            var byId = local.FirstOrDefault(mod => mod.WorkshopId == id);
+            if (byId is not null)
+            {
+                return byId;
+            }
+        }
+        return local.FirstOrDefault(mod => string.Equals(
+            mod.Name, desired.Name, StringComparison.OrdinalIgnoreCase));
+    }
+}
+
+/// <summary>One pinned tModLoader mod inside a shared enabled set.</summary>
+internal sealed record TerrariaShareMod(
+    string Name,
+    ulong? WorkshopId,
+    string Version,
+    bool Enabled);
+
+/// <summary>The game-owned schema written into a shared profile's payload.</summary>
+internal sealed record TerrariaSharePayload(IReadOnlyList<TerrariaShareMod> Mods);

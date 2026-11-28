@@ -1,0 +1,9 @@
+<Project>
+  <PropertyGroup>
+    <Authors>Hoxiee</Authors>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <RepositoryType>git</RepositoryType>
+    <RepositoryUrl>https://github.com/rookstudio/rook-terraria</RepositoryUrl>
+    <NoWarn Condition="'$(IsPackable)' == 'false'">$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+</Project>
