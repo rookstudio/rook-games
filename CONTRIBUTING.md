@@ -20,7 +20,7 @@ dotnet test rook-games.slnx
 
 ## Adding or changing a game
 
-- Keep the module manifest schema 2, `minHostApi` matching `ModuleContract.Version`, and the
+- Keep the module manifest schema 1, `minHostApi` matching `ModuleContract.Version`, and the
   assembly contract stamp.
 - Package through `scripts/package-game-module.sh` so host assemblies are stripped and
   provenance is recorded. Sign with `RL_MODULE_SIGNING_KEY` for a pinned release.

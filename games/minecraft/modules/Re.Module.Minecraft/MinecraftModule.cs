@@ -105,11 +105,7 @@ public sealed class MinecraftModule : ILauncherModule
             StoreProductPlugin.Id,
             new StoreProductPlugin(minecraft, workspace));
 
-        if (services.Find<ShareGameRegistry>() is { } sharing
-            && sharing.Find(MinecraftShareGame.GameIdentifier) is null)
-        {
-            sharing.Add(new MinecraftShareGame(store, minecraft, workspace, reconciliation));
-        }
+        builder.AddShareGame(new MinecraftShareGame(store, minecraft, workspace, reconciliation));
 
         var inventory = new MinecraftInstanceInventoryInspection(store);
         builder.AddDoctorProbe(

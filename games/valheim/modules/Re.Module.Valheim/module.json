@@ -1,12 +1,12 @@
 {
-  "schemaVersion": 2,
+  "schemaVersion": 1,
   "kind": "game",
   "distribution": "registry",
   "version": "1.0.0",
   "id": "valheim",
   "assembly": "Re.Module.Valheim.dll",
   "entry": "Re.Module.Valheim.ValheimModule",
-  "minHostApi": 3,
+  "minHostApi": 1,
   "settings": [
     "RELIB_STEAM_ROOT",
     "RL_STEAM_ROOT"

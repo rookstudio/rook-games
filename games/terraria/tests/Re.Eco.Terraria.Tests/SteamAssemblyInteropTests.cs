@@ -68,7 +68,7 @@ public sealed class SteamAssemblyInteropTests
             Path.Combine(directory, "module.json"),
             JsonSerializer.Serialize(new
             {
-                schemaVersion = 2,
+                schemaVersion = 1,
                 id,
                 version = "1.0.0",
                 assembly = assemblyName,

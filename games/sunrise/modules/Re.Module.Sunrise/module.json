@@ -1,12 +1,12 @@
 {
-  "schemaVersion": 2,
+  "schemaVersion": 1,
   "kind": "game",
   "distribution": "registry",
   "version": "1.0.0",
   "id": "sunrise",
   "assembly": "Re.Module.Sunrise.dll",
   "entry": "Re.Module.Sunrise.SunriseModule",
-  "minHostApi": 3,
+  "minHostApi": 1,
   "after": [
     "accounts"
   ],

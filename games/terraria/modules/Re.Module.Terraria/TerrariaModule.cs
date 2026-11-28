@@ -51,11 +51,7 @@ public sealed class TerrariaModule : ILauncherModule
         var mods = new TerrariaMods(layout, environment, steam, catalog);
         var game = new TerrariaGame(layout, environment, steam, mods, discovery);
 
-        if (services.Find<ShareGameRegistry>() is { } sharing
-            && sharing.Find(TerrariaShareGame.GameIdentifier) is null)
-        {
-            sharing.Add(new TerrariaShareGame(mods));
-        }
+        builder.AddShareGame(new TerrariaShareGame(mods));
 
         builder.AddReadiness(new TerrariaReadiness(game));
         builder.AddDoctorProbe(new TerrariaDoctorProbe(game));
