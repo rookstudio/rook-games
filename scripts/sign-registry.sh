@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Sign the Valheim module registry. The private key never enters this repository.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+key=${1:-}
+[ -n "$key" ] && [ -f "$key" ] && grep -q 'PRIVATE KEY' "$key" || {
+  printf 'Usage: %s /secure/valheim-registry-private.pem\n' "$0" >&2
+  exit 1
+}
+./scripts/build-registry.py --dir registries/valheim --name 'Valheim module registry' --key "$key"
