@@ -1,11 +1,10 @@
 using Re.Abi;
-using Re.Cli;
-using Re.Cli.Commands.Product;
+using Re.Module.Minecraft;
 using Re.Eco.Minecraft;
 using Re.Eco.Minecraft.Catalog;
 using Re.Vocab.Core;
 
-namespace Re.Cli.App;
+namespace Re.Module.Minecraft;
 
 /// <summary>Shipping read-only version commands backed by one Minecraft plugin.</summary>
 internal sealed class VersionProductPlugin(MinecraftPlugin minecraft) : IPlugin

@@ -1,7 +1,7 @@
 using Re.Abi;
 using Re.Contracts.Commands;
 
-namespace Re.Cli.Commands.Product;
+namespace Re.Module.Minecraft;
 
 /// <summary>Reclaims content-store blobs no installed instance, pack, mod set, managed runtime, or
 /// snapshot still names.</summary>

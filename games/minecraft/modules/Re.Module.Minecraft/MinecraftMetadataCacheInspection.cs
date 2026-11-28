@@ -1,7 +1,7 @@
 using Re.Application.Doctor;
 using Re.Platform.Local.Metadata;
 
-namespace Re.Cli.App;
+namespace Re.Module.Minecraft;
 
 /// <summary>Reads the health of Minecraft's publisher-metadata cache for the platform doctor.</summary>
 internal sealed class MinecraftMetadataCacheInspection(string cacheRoot) : IMetadataCacheInspection

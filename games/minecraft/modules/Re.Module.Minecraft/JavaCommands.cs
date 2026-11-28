@@ -1,7 +1,7 @@
 using Re.Abi;
 using Re.Contracts.Commands;
 
-namespace Re.Cli.Commands.Product;
+namespace Re.Module.Minecraft;
 
 /// <summary>Lists the Java runtime each instance resolves to.</summary>
 [Command("re.product/minecraft.java.list", Summary = "List the Java each instance uses",

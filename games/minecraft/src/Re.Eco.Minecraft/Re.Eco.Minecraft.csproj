@@ -10,9 +10,6 @@
          platform is the plugin, and everything behind it is free to change. Its own tests are the
          one exception, because a refusal worded inside the mapping is exactly what they pin. -->
     <InternalsVisibleTo Include="Re.Eco.Minecraft.Tests" />
-    <InternalsVisibleTo Include="Re.Live.Tests" />
-    <InternalsVisibleTo Include="Re.Acceptance.Tests" />
-    <InternalsVisibleTo Include="rl" />
     <InternalsVisibleTo Include="Re.Module.Minecraft" />
   </ItemGroup>
   <ItemGroup>

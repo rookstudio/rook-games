@@ -2,7 +2,7 @@ using Re.Accounts;
 using Re.Eco.Minecraft.Instances;
 using Re.Product;
 
-namespace Re.Cli.App;
+namespace Re.Module.Minecraft;
 
 /// <summary>Local, durable first-run facts for one Minecraft installation: the account a launch
 /// would use, the selected instance, how many instances exist, and whether that instance carries a

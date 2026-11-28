@@ -1,7 +1,7 @@
 using Re.Abi;
 using Re.Contracts.Commands;
 
-namespace Re.Cli.Commands.Product;
+namespace Re.Module.Minecraft;
 
 /// <summary>Lists supported Minecraft and loader versions.</summary>
 [Command("re.product/minecraft.version.list", Summary = "List Minecraft and loader versions",

@@ -1,0 +1,181 @@
+# RimWorld
+
+RimWorld is a first-class game module without a store requirement. A GOG or manually unpacked
+install is enough; Steam is used only when a Steam library already contains app `294100`. The
+launcher never downloads RimWorld itself.
+
+The launcher core, CLI app and GUI contain no RimWorld words. Everything on this page comes from
+`src/Re.Eco.RimWorld` (paths, XML, sorting, profiles, imports, launch) and
+`modules/Re.Module.RimWorld` (commands, readiness, status art).
+
+## First run
+
+Point the launcher at the install that owns `Data/Core`:
+
+```bash
+rl rimworld setup --game-dir "$HOME/GOG Games/RimWorld"
+rl rimworld status
+```
+
+If RimWorld keeps its configuration somewhere non-standard, name that directory too:
+
+```bash
+rl rimworld setup \
+  --game-dir "$HOME/GOG Games/RimWorld" \
+  --config-dir "$HOME/.config/unity3d/Ludeon Studios/RimWorld by Ludeon Studios"
+```
+
+`--clear` removes the explicit overrides and falls back to deployment settings and known paths:
+
+```bash
+rl rimworld setup --clear
+```
+
+### Discovery order
+
+The game directory is resolved in this order, and the first candidate that looks like a RimWorld
+install wins:
+
+1. The explicit override saved by `rl rimworld setup`.
+2. `RL_RIMWORLD_DIR`.
+3. Known direct-install / GOG paths:
+   - Linux: `~/GOG Games/RimWorld`, `~/Games/RimWorld`, `~/rimworld`, `~/RimWorld`,
+     `~/.local/share/RimWorld`.
+   - Windows: GOG Galaxy games, `Program Files/RimWorld`, and a Steam `common/RimWorld` folder.
+   - macOS: `~/Applications/RimWorld.app`, `/Applications/RimWorld.app`, `~/GOG Games/RimWorld`.
+4. Steam app `294100`, only when a discovered library already has its manifest.
+
+The configuration root is:
+
+- Linux: `$XDG_CONFIG_HOME` (or `~/.config`)/`unity3d/Ludeon Studios/RimWorld by Ludeon Studios`.
+- Windows: `%USERPROFILE%/AppData/LocalLow/Ludeon Studios/RimWorld by Ludeon Studios`.
+- macOS: `~/Library/Application Support/RimWorld`.
+
+`RL_RIMWORLD_CONFIG` overrides it, and `rl rimworld setup --config-dir` overrides both.
+
+The game version is read from `Version.txt` or `Data/Version.txt`; for example
+`1.6.4633 rev1270` reports major/minor `1.6`. Mod compatibility uses that major/minor pair.
+
+## Commands
+
+```bash
+rl rimworld status
+```
+
+Shows the game directory, version, install source, configuration file, mod counts and whether the
+game is running. This is the shared fetch-style status page, not a wall of facts.
+
+```bash
+rl rimworld setup [--game-dir PATH] [--config-dir PATH] [--clear]
+```
+
+Persists explicit locations in `<launcher data>/rimworld/settings.json`. A game directory that does
+not contain `Data`, `Version.txt` or a recognized executable is refused.
+
+```bash
+rl rimworld play
+rl rimworld play --allow-launch
+rl rimworld play --allow-launch --args "-quicktest"
+```
+
+The first form previews the exact native program and arguments. `--allow-launch` starts
+`RimWorldLinux`, `RimWorldWin64.exe` (or `RimWorldWin.exe`) or the macOS app directly. Steam is a
+fallback only for an install that came from Steam and has no runnable executable. A running game is
+never launched twice.
+
+### Mods
+
+```bash
+rl rimworld mods list
+rl rimworld mods list --all
+rl rimworld mods search harmony
+rl rimworld mods search core --limit 5
+rl rimworld mods enable brrainz.harmony,author.mod
+rl rimworld mods disable author.mod
+```
+
+`mods list` shows the active set by default. `--all` includes inactive mods. Package ids are
+matched case-insensitively, but the mod's canonical spelling is what gets written into
+`ModsConfig.xml`. Enabling and disabling are reversible and write immediately; the game must be
+closed.
+
+```bash
+rl rimworld mods sort
+rl rimworld mods sort --apply
+rl rimworld mods sort --apply --force
+```
+
+Preview is the default and never writes. `--apply` writes only `activeMods`; `--force` permits a
+write when a cycle or missing dependency was found. Every write is atomic, is preceded by a
+timestamped backup in `<launcher data>/rimworld/backups`, and is refused while RimWorld runs.
+
+### Sorting rules
+
+- Official packages are pinned in canonical order: Core, Royalty, Ideology, Biotech, Anomaly,
+  Odyssey.
+- `brrainz.harmony` and `zetrith.prepatcher` are pinned before ordinary mods when present.
+- `modDependencies` and `loadAfter`/`forceLoadAfter` put the named mod before the dependent mod.
+- `loadBefore`/`forceLoadBefore` put the current mod before the named target.
+- Alphabetical package id is the deterministic tie-break.
+- The sorter reports cycles (including their members), missing active dependencies, incompatible
+  active pairs, unsupported game versions, duplicate package ids and active ids that are not
+  installed. Only cycles, missing dependencies and active ids that are not installed require
+  `--force`; the others are diagnostics. Status reports `Load order: needs sort` and points at
+  `rl rimworld mods sort --apply` until the active list matches the computed order.
+
+```bash
+rl rimworld mods validate
+```
+
+Read-only report of every diagnostic above, with counts for duplicates, missing dependencies,
+cycles, incompatibilities and unsupported versions.
+
+```bash
+rl rimworld mods import ./MyMod --yes
+rl rimworld mods import ./MyMod.zip --yes
+rl rimworld mods import ./MyMod.zip --name MyMod --yes
+```
+
+Copies a directory or extracts a `.zip` into `<game>/Mods`. One wrapper directory is allowed; the
+single folder containing `About/About.xml` becomes the mod. An existing target is never
+overwritten. Archive entries with absolute paths, `..`, or symbolic links are rejected, so a zip
+cannot escape the Mods folder. `--yes` is required.
+
+### Profiles
+
+```bash
+rl rimworld profiles list
+rl rimworld profiles save vanilla
+rl rimworld profiles save vanilla --overwrite
+rl rimworld profiles apply vanilla --yes
+rl rimworld profiles delete vanilla --yes
+rl rimworld profiles export vanilla ./vanilla.json --yes
+rl rimworld profiles import ./vanilla.json
+rl rimworld profiles import ./vanilla.json --name shared --overwrite
+```
+
+Profiles are JSON files under `<launcher data>/rimworld/profiles/<name>.json` with `schemaVersion`,
+`name`, `gameVersion`, `savedAt` and `activeMods`. Names are one safe path segment: separators and
+traversal are rejected. Writes are atomic, overwrite is explicit, and applying a profile goes
+through the same guarded `ModsConfig.xml` writer as sorting.
+
+## Mod sources
+
+- Official: `<game>/Data/<Core|Royalty|Ideology|Biotech|Anomaly|Odyssey>/About/About.xml`.
+- Local: `<game>/Mods/<dir>/About/About.xml`, including one nested author directory.
+- Workshop: every already-downloaded Steam Workshop item for app `294100` that has
+  `About/About.xml` and `PublishedFileId.txt`.
+
+Malformed mods are skipped with a typed issue instead of hiding the rest of the catalog. Duplicate
+package ids report both paths. A missing `ModsConfig.xml` is created from the installed official
+packages, preserved on later writes together with every unknown element and attribute.
+
+## Safety and limits
+
+- No community rules database and no dependency metadata beyond each mod's own `About.xml`.
+- No SteamCMD, no Workshop download and no game download. Workshop mods appear only when Steam has
+  already downloaded them.
+- No write to `ModsConfig.xml` or the Mods folder while `RimWorldLinux`/`RimWorldWin64`/`RimWorld`
+  is running; RimWorld rewrites the configuration on exit.
+- No sandbox: imported mods are ordinary files in the game's Mods folder.
+- Steam is optional. Status and every mod command work with a GOG/direct install and no store.

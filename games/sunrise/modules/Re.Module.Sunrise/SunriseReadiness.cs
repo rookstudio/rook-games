@@ -1,7 +1,7 @@
 using Re.Eco.Sunrise;
 using Re.Module.Sdk;
 
-namespace Re.Cli.App;
+namespace Re.Module.Sunrise;
 
 /// <summary>Sunrise's first-run readiness, read from the same local state the product commands
 /// use. The platform status renders this without knowing which game produced it.</summary>

@@ -11,12 +11,12 @@
 
     <!-- The launcher, SDK and ReLib are separate repositories. Override these in CI or on another
          machine; the defaults match the local Rook workspace. -->
-    <RookRoot Condition="'$(RookRoot)' == ''">$(MSBuildThisFileDirectory)..\launcher</RookRoot>
-    <CoreRoot Condition="'$(CoreRoot)' == ''">$(MSBuildThisFileDirectory)..\launcher-core</CoreRoot>
-    <ReLibRoot Condition="'$(ReLibRoot)' == ''">$(MSBuildThisFileDirectory)..\..\ReProject.Repos\ReLib</ReLibRoot>
-    <ReLibMetaSourcesRoot Condition="'$(ReLibMetaSourcesRoot)' == ''">$(MSBuildThisFileDirectory)..\..\ReProject.Repos\ReLib.Meta.Sources</ReLibMetaSourcesRoot>
-    <ReLibModsRoot Condition="'$(ReLibModsRoot)' == ''">$(MSBuildThisFileDirectory)..\..\ReProject.Repos\ReLib.Mods</ReLibModsRoot>
-    <ReLibModrinthRoot Condition="'$(ReLibModrinthRoot)' == ''">$(MSBuildThisFileDirectory)..\..\ReProject.Repos\ReLib.Mods.Providers.Modrinth</ReLibModrinthRoot>
-    <ReLibModsImportRoot Condition="'$(ReLibModsImportRoot)' == ''">$(MSBuildThisFileDirectory)..\..\ReProject.Repos\ReLib.Mods.Import</ReLibModsImportRoot>
+    <RookRoot Condition="'$(RookRoot)' == ''">$(MSBuildThisFileDirectory)..\rook</RookRoot>
+    <CoreRoot Condition="'$(CoreRoot)' == ''">$(MSBuildThisFileDirectory)..\rook-core</CoreRoot>
+    <ReLibRoot Condition="'$(ReLibRoot)' == ''">$(MSBuildThisFileDirectory)..\libs\ReLib</ReLibRoot>
+    <ReLibMetaSourcesRoot Condition="'$(ReLibMetaSourcesRoot)' == ''">$(MSBuildThisFileDirectory)..\libs\ReLib.Meta.Sources</ReLibMetaSourcesRoot>
+    <ReLibModsRoot Condition="'$(ReLibModsRoot)' == ''">$(MSBuildThisFileDirectory)..\libs\ReLib.Mods</ReLibModsRoot>
+    <ReLibModrinthRoot Condition="'$(ReLibModrinthRoot)' == ''">$(MSBuildThisFileDirectory)..\libs\ReLib.Mods.Providers.Modrinth</ReLibModrinthRoot>
+    <ReLibModsImportRoot Condition="'$(ReLibModsImportRoot)' == ''">$(MSBuildThisFileDirectory)..\libs\ReLib.Mods.Import</ReLibModsImportRoot>
   </PropertyGroup>
 </Project>

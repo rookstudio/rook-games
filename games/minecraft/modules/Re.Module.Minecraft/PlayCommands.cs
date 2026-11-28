@@ -2,7 +2,7 @@ using Re.Abi;
 using Re.Contracts.Commands;
 using Re.Product;
 
-namespace Re.Cli.Commands.Product;
+namespace Re.Module.Minecraft;
 
 /// <summary>One guided command from an empty launcher to a running game: it resolves or creates an
 /// offline account, resolves or creates the selected instance, installs it when needed and launches

@@ -8,12 +8,10 @@ using Re.Application.Execution;
 using Re.Application.Launching;
 using Re.Application.Operations;
 using Re.Application.Reconciliation;
-using Re.Cli;
-using Re.Cli.App;
+using Re.Module.Minecraft;
 using Re.Eco.Minecraft;
 using Re.Eco.Minecraft.Instances;
 using Re.Eco.Minecraft.Java;
-using Re.Host;
 using Re.Kernel;
 using Re.Module.Sdk;
 using Re.Platform.Local;
@@ -285,15 +283,21 @@ public sealed class MinecraftModule : ILauncherModule
                 : await workflow.LaunchAsync(
                     operationId,
                     launchRequest,
-                    new LaunchSecretMaterial(
-                        MinecraftProductPlugin.Id,
-                        AccountCredentialCodec.ProjectAccessToken(session.Vault, session.Credential),
-                        session.Credential,
-                        MinecraftLaunch.AccessToken,
-                        session.ExpiryUtc),
+                    SessionMaterial(session),
                     runToken).ConfigureAwait(false);
             return LaunchTerminal(result);
         }));
+    }
+
+    private static LaunchSecretMaterial SessionMaterial(AccountSession session)
+    {
+        var projection = session.ProjectCredential();
+        return new LaunchSecretMaterial(
+            MinecraftProductPlugin.Id,
+            projection,
+            projection.Reference,
+            MinecraftLaunch.AccessToken,
+            session.ExpiryUtc);
     }
 
     private static async Task<Account?> ResolveLaunchAccountAsync(

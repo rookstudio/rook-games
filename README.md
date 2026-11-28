@@ -2,7 +2,8 @@
 
 Official game modules for [Rook](https://github.com/rookstudio/rook). Each game owns its ecosystem,
 module, tests, package and child registry in one "corner" of this repository; the launcher itself
-stays game-free and discovers everything through signed registries.
+stays game-free and discovers installed game modules at startup. The official registry index is not
+published yet, so registry installation currently needs an explicit local or community index.
 
 This is deliberately **one repository with independent game directories**, not a hardcoded list in
 the launcher. Adding or removing a game changes this repository and its registry output, never the
@@ -27,7 +28,7 @@ checkouts and can be overridden in CI.
 
 ## Build
 
-Prerequisites: the sibling `launcher`, `launcher-core`, `Respect.CommandLine` and ReLib checkouts,
+Prerequisites: the sibling `rook`, `rook-core`, `Respect.CommandLine` and ReLib checkouts,
 matching the local workspace, plus .NET 10.
 
 ```bash
@@ -53,11 +54,12 @@ ignored by Git.
 
 ## Registries and signing
 
-Each `registries/<game>/source.json` is published as a child registry, and the release process
-pins its URL and SHA-256 in the central [rook-registry](https://github.com/rookstudio/rook-registry)
-index. Signing is intentionally not performed inside this repository's UI; run the game's
-`scripts/sign-registry.sh` with the release key and publish the resulting `registry.json` plus
-`packages/` to a static host or release asset.
+Each `registries/<game>/source.json` and generated child `registry.json` is a release artifact.
+The central [rook-registry](https://github.com/rookstudio/rook-registry) index pins the published
+child URL and SHA-256; it is not published yet. Signing is optional locally: set
+`RL_MODULE_SIGNING_KEY` while packaging, or run `scripts/sign-registry.sh <game-id> <key>` with the
+release key, then publish the resulting `registry.json` plus `packages/` to a static host or release
+asset. Unsigned packages are accepted only under permissive trust.
 
 Account providers such as Microsoft and Ely.by are separate official modules in
 [`rook-modules`](https://github.com/rookstudio/rook-modules), not games and not part of this

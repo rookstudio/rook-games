@@ -2,7 +2,7 @@ using Re.Abi;
 using Re.Application.Doctor;
 using Re.Eco.Minecraft.Instances;
 
-namespace Re.Cli.App;
+namespace Re.Module.Minecraft;
 
 /// <summary>Projects Minecraft's internal instance health into the doctor's neutral inventory port.
 /// Only this module sees both the ecosystem descriptor and the application seam.</summary>

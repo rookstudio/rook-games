@@ -1,7 +1,7 @@
 using Re.Abi;
 using Re.Contracts.Commands;
 
-namespace Re.Cli.Commands.Product;
+namespace Re.Module.Minecraft;
 
 /// <summary>Searches compatible mods.</summary>
 [Command("re.product/minecraft.mod.search", Summary = "Search compatible mods",

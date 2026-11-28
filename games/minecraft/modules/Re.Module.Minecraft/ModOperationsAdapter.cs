@@ -3,14 +3,14 @@ using Re.Application;
 using Re.Application.Execution;
 using Re.Application.Operations;
 using Re.Application.Reconciliation;
-using Re.Cli.Commands.Product;
+using Re.Module.Minecraft;
 using Re.Eco.Minecraft;
 using Re.Eco.Minecraft.Instances;
 using Re.Eco.Minecraft.Mods;
 using Re.Product;
 using Re.Vocab.Core;
 
-namespace Re.Cli.App;
+namespace Re.Module.Minecraft;
 
 /// <summary>Instance-aware mod desired-state operations backed by one Minecraft plugin. Search is
 /// always available; the write surface (add/remove/enable/disable/update) ships only when this build
@@ -40,9 +40,9 @@ internal sealed class ModProductPlugin(
                     new OperationOrchestrator(_jobs, progress: progress), reconciliation),
             daemon,
             machineReadable));
-        builder.Export<Re.Cli.Commands.Product.IInstanceListing>(_ =>
+        builder.Export<Re.Module.Minecraft.IInstanceListing>(_ =>
             new MinecraftInstanceListing(new MinecraftInstanceRegistry(Store())));
-        builder.Export<Re.Cli.Commands.Product.IInstalledModListing>(_ =>
+        builder.Export<Re.Module.Minecraft.IInstalledModListing>(_ =>
             new MinecraftInstalledModListing(minecraft.CreateModRegistry(Store())));
 
         // The write commands materialize a mods generation, which needs a reconciliation workflow;

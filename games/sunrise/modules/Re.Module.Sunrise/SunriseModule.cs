@@ -1,7 +1,7 @@
 using System.Net.Http;
 using Re.Accounts;
 using Re.Application.Launching;
-using Re.Cli.App;
+using Re.Module.Sunrise;
 using Re.Eco.Sunrise;
 using Re.Module.Sdk;
 using Re.Platform.Local;

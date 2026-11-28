@@ -1,8 +1,8 @@
 using Re.Abi;
-using Re.Cli.Commands.Product;
+using Re.Module.Minecraft;
 using Re.Eco.Minecraft.Catalog;
 
-namespace Re.Cli.App;
+namespace Re.Module.Minecraft;
 
 /// <summary>The interactive choices <c>rl minecraft play</c> asks for when it has to create an
 /// instance. The helpers read the governed/live catalog, keep the list bounded, put the recommended

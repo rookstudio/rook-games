@@ -565,7 +565,7 @@ public sealed class MinecraftPlugin : IPlugin
     /// journal, is recorded in docs/known-gaps.md.</summary>
     private static string DefaultMetadataCache() => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "ReLauncherEx", "eco.minecraft", "meta");
+        "Rook", "eco.minecraft", "meta");
 }
 
 /// <summary>A durable accelerator for the store sweep. The key is a digest of every input the

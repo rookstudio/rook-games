@@ -5,18 +5,16 @@ using Re.Application.Execution;
 using Re.Application.Launching;
 using Re.Application.Operations;
 using Re.Application.Reconciliation;
-using Re.Cli;
-using Re.Cli.Commands.Product;
+using Re.Module.Minecraft;
 using Re.Eco.Minecraft;
 using Re.Eco.Minecraft.Catalog;
 using Re.Eco.Minecraft.Instances;
 using Re.Eco.Minecraft.Java;
-using Re.Host;
 using ReLib.Meta.Abstractions;
 using Re.Vocab.Core;
-using static Re.Cli.App.MinecraftLauncherView;
+using static Re.Module.Minecraft.MinecraftLauncherView;
 
-namespace Re.Cli.App;
+namespace Re.Module.Minecraft;
 
 internal sealed class MinecraftProductPlugin(
     IAccountDirectory accounts,
@@ -63,7 +61,7 @@ internal sealed class MinecraftProductPlugin(
                 offlineAccounts,
                 versionCatalog,
                 _store));
-        builder.Export<Re.Cli.Commands.Product.IInstanceListing>(_ =>
+        builder.Export<Re.Module.Minecraft.IInstanceListing>(_ =>
             new MinecraftInstanceListing(new MinecraftInstanceRegistry(
                 _store ?? throw new InvalidOperationException(
                     "The product instance registry is not active."))));
@@ -509,17 +507,14 @@ internal sealed class InstanceOperationsAdapter(
         }
         else
         {
-            var credential = session!.Credential;
-            var projection = AccountCredentialCodec.ProjectAccessToken(
-                session.Vault,
-                credential);
+            var projection = session!.ProjectCredential();
             operationResult = await launchOperations!.LaunchAsync(
                 operationId,
                 request,
                 new LaunchSecretMaterial(
                     MinecraftProductPlugin.Id,
                     projection,
-                    credential,
+                    projection.Reference,
                     MinecraftLaunch.AccessToken,
                     session.ExpiryUtc),
                 ct);

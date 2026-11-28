@@ -1,6 +1,6 @@
 using Re.Contracts.Commands;
 
-namespace Re.Cli.Commands.Product;
+namespace Re.Module.Minecraft;
 
 /// <summary>A read-only listing of the instances a completer offers, each already described the way
 /// a person should read it in a menu. The surface layer implements it over live durable state; the

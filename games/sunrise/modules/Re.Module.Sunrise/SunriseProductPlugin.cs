@@ -1,12 +1,12 @@
 using Re.Abi;
 using Re.Application;
 using Re.Application.Launching;
-using Re.Cli.Commands.Product;
+using Re.Module.Sunrise;
 using Re.Contracts.Commands;
 using Re.Eco.Sunrise;
 using Re.Vocab.Core;
 
-namespace Re.Cli.App;
+namespace Re.Module.Sunrise;
 
 /// <summary>The separate Sunrise product surface. It owns local installation, preparation,
 /// instances and the selected session, and routes Play through the same consented launch workflow
@@ -148,7 +148,7 @@ internal sealed class SunriseOperationsAdapter(
                 sections,
                 next,
                 SunriseLogo.Art),
-            new LauncherSunriseStatusView(
+            new SunriseStatusView(
                 status.LauncherPath,
                 status.LauncherVersion,
                 tag,
@@ -164,7 +164,7 @@ internal sealed class SunriseOperationsAdapter(
         var instances = await launcher.InstancesAsync(ct);
         if (instances.Count == 0)
             return ProductCommandResult.Success("Instances", "none")
-                with { Payload = new LauncherSunriseInstanceList([]) };
+                with { Payload = new SunriseInstanceList([]) };
 
         var fields = instances
             .Select(instance => new ResultField(
@@ -189,7 +189,7 @@ internal sealed class SunriseOperationsAdapter(
             }));
         return new RichProductResult(
             true, fields, view,
-            new LauncherSunriseInstanceList(instances.Select(View).ToArray()));
+            new SunriseInstanceList(instances.Select(View).ToArray()));
     }
 
     private async Task<ProductCommandResult> ShowAsync(
@@ -280,7 +280,7 @@ internal sealed class SunriseOperationsAdapter(
         };
         return new RichProductResult(
             true, fields, ProductPresentation.Panel("Sunrise installed", fields),
-            new LauncherSunriseResultView(
+            new SunriseResultView(
                 "install", result.Tag, result.Minecraft, result.Directory,
                 Resources: null, next));
     }
@@ -320,7 +320,7 @@ internal sealed class SunriseOperationsAdapter(
         };
         return new RichProductResult(
             true, fields, ProductPresentation.Panel("Sunrise prepared", fields),
-            new LauncherSunriseResultView(
+            new SunriseResultView(
                 "prepare", result.Version, result.Minecraft, Directory: null,
                 result.ResourcesDirectory, next));
     }
@@ -374,7 +374,7 @@ internal sealed class SunriseOperationsAdapter(
         };
         return new RichProductResult(
             true, fields, ProductPresentation.Panel("Sunrise ready", fields),
-            new LauncherSunriseResultView(
+            new SunriseResultView(
                 "setup", installed.Tag, prepared.Minecraft, installed.Directory,
                 prepared.ResourcesDirectory, next));
     }
@@ -490,7 +490,7 @@ internal sealed class SunriseOperationsAdapter(
             return ProductCommandResult.Success(
                 "Versions",
                 input.Available ? "Sunrise published none" : "none installed")
-                with { Payload = new LauncherSunriseVersionList([], versions.Selected) };
+                with { Payload = new SunriseVersionList([], versions.Selected) };
 
         var fields = versions.Entries
             .Select(version => new ResultField(
@@ -517,8 +517,8 @@ internal sealed class SunriseOperationsAdapter(
                         : version.AvailableHere ? "available" : "no build",
                     version.Installed ? Emphasis.Positive : Emphasis.Neutral),
             }));
-        var payload = new LauncherSunriseVersionList(
-            versions.Entries.Select(version => new LauncherSunriseVersionView(
+        var payload = new SunriseVersionList(
+            versions.Entries.Select(version => new SunriseVersionView(
                 version.Tag,
                 version.Name,
                 version.Date,
@@ -542,7 +542,7 @@ internal sealed class SunriseOperationsAdapter(
         // no account id to name here; resolving one would acquire a token this read-only command
         // must not need. A surface reads the id from the account commands instead.
         return ProductCommandResult.Success("Account", message)
-            with { Payload = new LauncherSunriseAccountView(platform, AccountId: null, message) };
+            with { Payload = new SunriseAccountView(platform, AccountId: null, message) };
     }
 
     private async Task<ProductCommandResult> PacksAsync(
@@ -580,7 +580,7 @@ internal sealed class SunriseOperationsAdapter(
                 "Mods",
                 $"{instance.Name} has no .smod content in its sunrise-mods or "
                 + "sunrise-native-mods folder.")
-                with { Payload = new LauncherSunriseModList(instance.Id, []) };
+                with { Payload = new SunriseModList(instance.Id, []) };
         }
 
         var fields = mods
@@ -599,16 +599,16 @@ internal sealed class SunriseOperationsAdapter(
             }));
         return new RichProductResult(
             true, fields, view,
-            new LauncherSunriseModList(
+            new SunriseModList(
                 instance.Id,
-                mods.Select(mod => new LauncherSunriseModView(
+                mods.Select(mod => new SunriseModView(
                     mod.Title, mod.Slug, mod.Version, mod.Source, mod.File)).ToArray()));
     }
 
     /// <summary>Projects one local Sunrise instance onto the payload shape every Sunrise surface
     /// reads. <c>Version</c> is the display version the flat fields already show; the pinned tag and
     /// its human label keep their own source properties.</summary>
-    private static LauncherSunriseInstanceView View(SunriseInstance instance) => new(
+    private static SunriseInstanceView View(SunriseInstance instance) => new(
         instance.Id,
         instance.Name,
         instance.Kind,

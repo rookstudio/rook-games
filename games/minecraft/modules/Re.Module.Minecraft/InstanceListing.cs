@@ -1,9 +1,9 @@
-using Re.Cli.Commands.Product;
+using Re.Module.Minecraft;
 using Re.Contracts.Commands;
 using Re.Eco.Minecraft.Instances;
 using ReLib.Meta.Abstractions;
 
-namespace Re.Cli.App;
+namespace Re.Module.Minecraft;
 
 /// <summary>Supplies the instance completer its candidates from live durable state, described the
 /// way a person reads them: name, Minecraft version, loader, and a note on the selected one. Lives

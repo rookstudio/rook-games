@@ -1,8 +1,8 @@
-using Re.Cli.Commands.Product;
+using Re.Module.Minecraft;
 using Re.Contracts.Commands;
 using Re.Eco.Minecraft.Mods;
 
-namespace Re.Cli.App;
+namespace Re.Module.Minecraft;
 
 /// <summary>Supplies the installed-mod completer its candidates from one instance's durable mod
 /// desired-state, described by enabled state. Lives in the composition root because only it sees

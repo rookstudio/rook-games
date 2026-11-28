@@ -1,7 +1,7 @@
 using Re.Abi;
 using Re.Contracts.Commands;
 
-namespace Re.Cli.Commands.Product;
+namespace Re.Module.Minecraft;
 
 /// <summary>Captures an instance's user-owned storage into a restorable snapshot.</summary>
 [Command("re.product/minecraft.snapshot.create", Summary = "Snapshot an instance's saves and config",

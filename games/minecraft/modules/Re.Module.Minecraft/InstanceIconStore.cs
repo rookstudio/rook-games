@@ -3,7 +3,7 @@ using Re.Cli.UiKit;
 using Re.Eco.Minecraft.Instances;
 using ReLib.Meta.Abstractions;
 
-namespace Re.Cli.App;
+namespace Re.Module.Minecraft;
 
 /// <summary>Convention-based store for the per-instance icon a rich listing previews in the
 /// terminal. An icon lives at <c>&lt;directory&gt;/&lt;id&gt;.png</c> keyed by instance id, with no

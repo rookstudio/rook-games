@@ -1,6 +1,6 @@
 using Re.Product;
 
-namespace Re.Cli.App;
+namespace Re.Module.Sunrise;
 
 /// <summary>Sunrise brand mark (sunrise-org/sunrise, docs/media/brand/mark.svg), sampled on the shared fetch canvas.</summary>
 internal static class SunriseLogo

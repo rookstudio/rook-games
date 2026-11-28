@@ -1,7 +1,7 @@
 using Re.Abi;
 using Re.Contracts.Commands;
 
-namespace Re.Cli.Commands.Product;
+namespace Re.Module.Sunrise;
 
 /// <summary>Sunrise use cases exposed to the separate <c>rl sunrise</c> surface.</summary>
 public interface ISunriseOperations : IProductOperations;

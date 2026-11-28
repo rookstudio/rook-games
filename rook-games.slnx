@@ -52,4 +52,7 @@
     <Project Path="games/valheim/tests/Re.Eco.Valheim.Tests/Re.Eco.Valheim.Tests.csproj" />
     <Project Path="games/valheim/tests/Re.Module.Valheim.Tests/Re.Module.Valheim.Tests.csproj" />
   </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Re.Module.Packaging.Tests/Re.Module.Packaging.Tests.csproj" />
+  </Folder>
 </Solution>

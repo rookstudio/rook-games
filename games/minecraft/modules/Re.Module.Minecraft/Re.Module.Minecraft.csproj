@@ -7,15 +7,11 @@
   </PropertyGroup>
   <ItemGroup>
     <Using Include="Re.Product" />
-    <InternalsVisibleTo Include="Re.Acceptance.Tests" />
-    <InternalsVisibleTo Include="Re.Cli.Tests" />
-    <InternalsVisibleTo Include="Re.Eco.Minecraft.Tests" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="$(RookRoot)\src\Re.Accounts\Re.Accounts.csproj" />
     <ProjectReference Include="$(RookRoot)\src\Re.Module.Sdk\Re.Module.Sdk.csproj" />
     <ProjectReference Include="$(RookRoot)\src\Re.Product\Re.Product.csproj" />
-    <ProjectReference Include="$(RookRoot)\src\Re.Cli\Re.Cli.csproj" />
     <ProjectReference Include="$(RookRoot)\src\Re.Cli.UiKit\Re.Cli.UiKit.csproj" />
     <ProjectReference Include="$(RookRoot)\src\Re.Application\Re.Application.csproj" />
     <ProjectReference Include="$(RookRoot)\src\Re.Kernel\Re.Kernel.csproj" />

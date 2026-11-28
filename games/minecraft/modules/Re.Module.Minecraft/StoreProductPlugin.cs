@@ -1,10 +1,10 @@
 using Re.Abi;
-using Re.Cli.Commands.Product;
+using Re.Module.Minecraft;
 using Re.Eco.Minecraft;
 using Re.Kernel;
 using Re.Vocab.Core;
 
-namespace Re.Cli.App;
+namespace Re.Module.Minecraft;
 
 /// <summary>Content-store maintenance, backed by one Minecraft plugin and the kernel content store.
 /// Its one use case is collection: reclaim the blobs no installed instance, imported pack, resolved

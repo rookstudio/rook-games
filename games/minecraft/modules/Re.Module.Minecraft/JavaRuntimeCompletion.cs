@@ -1,6 +1,6 @@
 using Re.Contracts.Commands;
 
-namespace Re.Cli.Commands.Product;
+namespace Re.Module.Minecraft;
 
 /// <summary>Completes the <c>java select</c> runtime argument. It offers the two policy words a
 /// person would otherwise have to know — <c>automatic</c> and <c>managed</c> — each with a

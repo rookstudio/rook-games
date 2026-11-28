@@ -1,4 +1,4 @@
-namespace Re.Cli.Commands.Product;
+namespace Re.Module.Minecraft;
 
 /// <summary>The mod loader a surface accepts for <c>--loader</c>: a closed, rarely-changing set of
 /// loader families. Declaring it as an enum gives the option Tab-completion and a single validation

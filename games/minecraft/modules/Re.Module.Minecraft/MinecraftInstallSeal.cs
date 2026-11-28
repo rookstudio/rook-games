@@ -1,7 +1,7 @@
 using Re.Abi;
 using Re.Eco.Minecraft.Instances;
 
-namespace Re.Cli.App;
+namespace Re.Module.Minecraft;
 
 /// <summary>Records that an instance's install reached its desired state. The seal is the local
 /// durable fact <c>status</c> and the first-run readiness report read; it is written only after the

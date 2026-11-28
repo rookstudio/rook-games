@@ -1,7 +1,7 @@
 using Re.Abi;
 using Re.Contracts.Commands;
 
-namespace Re.Cli.Commands.Product;
+namespace Re.Module.Minecraft;
 
 /// <summary>Creates a named Minecraft instance.</summary>
 [Command("re.product/minecraft.instance.create", Summary = "Create a named Minecraft instance",

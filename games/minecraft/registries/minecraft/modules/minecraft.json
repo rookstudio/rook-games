@@ -7,7 +7,9 @@
   "package": {
     "url": "packages/minecraft-1.0.0.tar.gz"
   },
-  "dependencies": [],
+  "dependencies": [
+    {"id": "accounts", "range": ">=1.0.0"}
+  ],
   "optional": false,
   "default": true,
   "group": "games",

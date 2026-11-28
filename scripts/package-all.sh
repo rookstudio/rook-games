@@ -18,5 +18,5 @@ for game in "${games[@]}"; do
   test -d "games/$game" || { echo "unknown game: $game" >&2; exit 1; }
   echo "» packaging $game"
   bash "games/$game/scripts/package-module.sh"
-  python3 "games/$game/scripts/build-registry.py" --dir "games/$game/registries/$game"
+  python3 "scripts/build-registry.py" --dir "games/$game/registries/$game"
 done

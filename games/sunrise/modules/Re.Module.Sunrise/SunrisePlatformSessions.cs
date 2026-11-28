@@ -1,7 +1,7 @@
 using Re.Accounts;
 using Re.Eco.Sunrise;
 
-namespace Re.Cli.App;
+namespace Re.Module.Sunrise;
 
 /// <summary>Projects a selected online account into the session shape Sunrise accepts. The account
 /// module owns authentication and refresh; this adapter only requests the Minecraft Java capability

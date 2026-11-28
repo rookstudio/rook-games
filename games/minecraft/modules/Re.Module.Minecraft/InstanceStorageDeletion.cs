@@ -1,7 +1,7 @@
 using Re.Eco.Minecraft.Instances;
 using Re.Kernel;
 
-namespace Re.Cli.App;
+namespace Re.Module.Minecraft;
 
 /// <summary>Removes one named instance's realm subtree from the kernel world. The durable descriptor
 /// is deleted by the instance registry first; this is the file-side half of the same command, kept in

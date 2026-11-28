@@ -1,6 +1,6 @@
 using Re.Contracts.Commands;
 
-namespace Re.Cli.Commands.Product;
+namespace Re.Module.Minecraft;
 
 /// <summary>A read-only listing of the mods already requested on one instance, described by their
 /// enabled state. The surface layer implements it over the instance's durable mod desired-state; no

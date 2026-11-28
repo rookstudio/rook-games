@@ -6,6 +6,7 @@
   "id": "valheim",
   "assembly": "Re.Module.Valheim.dll",
   "entry": "Re.Module.Valheim.ValheimModule",
+  "minHostApi": 3,
   "settings": [
     "RELIB_STEAM_ROOT",
     "RL_STEAM_ROOT"

@@ -4,7 +4,7 @@ using Re.Eco.Minecraft.Instances;
 using Re.Product;
 using ReLib.Meta.Abstractions;
 
-namespace Re.Cli.App;
+namespace Re.Module.Minecraft;
 
 /// <summary>Projects a durable Minecraft instance into the shared GUI payload. Kept in one place so
 /// the instance commands and the home-screen snapshot cannot describe the same instance

@@ -19,13 +19,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: rookstudio/rook
-          path: launcher
+          path: rook
           ref: 57a6d88812fd1f3e48cc67cd0e5e87f5480833d7
 
       - uses: actions/checkout@v4
         with:
           repository: rookstudio/rook-core
-          path: launcher-core
+          path: rook-core
           ref: 3f56b2ed5463f2c5d628dea1c086b1b51678f292
 
       - uses: actions/checkout@v4
@@ -39,31 +39,31 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: rookstudio/ReLib
-          path: relib
+          path: libs/relib
           ref: 70ecacfb14712ab8c5639eeab62b5a84d85d7e4f
 
       - uses: actions/checkout@v4
         with:
           repository: rookstudio/ReLib.Meta.Sources
-          path: relib-meta-sources
+          path: libs/relib-meta-sources
           ref: 392fe96ff350b7ddec7498be331aa1ca8f0e3ba0
 
       - uses: actions/checkout@v4
         with:
           repository: rookstudio/ReLib.Mods
-          path: relib-mods
+          path: libs/relib-mods
           ref: 6a062f86eb491917cd86acab9cd1502ef75a03b0
 
       - uses: actions/checkout@v4
         with:
           repository: rookstudio/ReLib.Mods.Providers.Modrinth
-          path: relib-modrinth
+          path: libs/relib-modrinth
           ref: 19b18b130df95049c67a9fe92ecb10a4c02e020d
 
       - uses: actions/checkout@v4
         with:
           repository: rookstudio/ReLib.Mods.Import
-          path: relib-mods-import
+          path: libs/relib-mods-import
           ref: 871e06da00cbe04eb5595eb4b692b77aa0376f6d
 
       - uses: actions/setup-dotnet@v4
@@ -73,16 +73,16 @@ jobs:
       # ReLib's NuGet configuration points at this workspace-local feed. Its satellites consume
       # the abstractions as packages, so pack those two projects before restoring the games.
       - run: mkdir -p _release/local-feed
-      - run: dotnet pack relib/src/ReLib.Meta.Abstractions/ReLib.Meta.Abstractions.csproj -c Release -o _release/local-feed -p:PackageVersion=0.1.0-preview.1 -p:MinVerVersionOverride=0.1.0-preview.1 --nologo
-      - run: dotnet pack relib-mods/src/ReLib.Mods.Abstractions/ReLib.Mods.Abstractions.csproj -c Release -o _release/local-feed -p:PackageVersion=0.2.0 -p:MinVerVersionOverride=0.2.0 --nologo
+      - run: dotnet pack libs/relib/src/ReLib.Meta.Abstractions/ReLib.Meta.Abstractions.csproj -c Release -o _release/local-feed -p:PackageVersion=0.1.0-preview.1 -p:MinVerVersionOverride=0.1.0-preview.1 --nologo
+      - run: dotnet pack libs/relib-mods/src/ReLib.Mods.Abstractions/ReLib.Mods.Abstractions.csproj -c Release -o _release/local-feed -p:PackageVersion=0.2.0 -p:MinVerVersionOverride=0.2.0 --nologo
 
       - run: ./gate.sh
         env:
-          RookRoot: ${{ github.workspace }}/launcher
-          CoreRoot: ${{ github.workspace }}/launcher-core
+          RookRoot: ${{ github.workspace }}/rook
+          CoreRoot: ${{ github.workspace }}/rook-core
           RespectRoot: ${{ github.workspace }}/respect
-          ReLibRoot: ${{ github.workspace }}/relib
-          ReLibMetaSourcesRoot: ${{ github.workspace }}/relib-meta-sources
-          ReLibModsRoot: ${{ github.workspace }}/relib-mods
-          ReLibModrinthRoot: ${{ github.workspace }}/relib-modrinth
-          ReLibModsImportRoot: ${{ github.workspace }}/relib-mods-import
+          ReLibRoot: ${{ github.workspace }}/libs/relib
+          ReLibMetaSourcesRoot: ${{ github.workspace }}/libs/relib-meta-sources
+          ReLibModsRoot: ${{ github.workspace }}/libs/relib-mods
+          ReLibModrinthRoot: ${{ github.workspace }}/libs/relib-modrinth
+          ReLibModsImportRoot: ${{ github.workspace }}/libs/relib-mods-import

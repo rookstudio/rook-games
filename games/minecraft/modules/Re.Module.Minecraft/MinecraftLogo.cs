@@ -1,6 +1,6 @@
 using Re.Product;
 
-namespace Re.Cli.App;
+namespace Re.Module.Minecraft;
 
 /// <summary>Java Edition window icon (icons/icon_32x32.png), sampled on the shared fetch canvas.</summary>
 internal static class MinecraftLogo

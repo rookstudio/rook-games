@@ -55,7 +55,7 @@ public sealed class SunriseGameLocator : ISunriseGames
             : Path.GetFullPath(gameHome.Trim());
     }
 
-    /// <summary>The The product Sunrise data folder: <c>XDG_DATA_HOME/relauncher/sunrise</c>.</summary>
+    /// <summary>The product Sunrise data folder: <c>XDG_DATA_HOME/relauncher/sunrise</c>.</summary>
     public static string DefaultDataRoot()
     {
         var data = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);

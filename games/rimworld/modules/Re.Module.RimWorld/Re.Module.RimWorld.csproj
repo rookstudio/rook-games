@@ -13,7 +13,6 @@
   <ItemGroup>
     <ProjectReference Include="$(RookRoot)\src\Re.Module.Sdk\Re.Module.Sdk.csproj" />
     <ProjectReference Include="$(RookRoot)\src\Re.Product\Re.Product.csproj" />
-    <ProjectReference Include="$(RookRoot)\src\Re.Cli\Re.Cli.csproj" />
     <ProjectReference Include="$(RookRoot)\src\Re.Application\Re.Application.csproj" />
     <ProjectReference Include="$(RookRoot)\src\Re.Platform.Local\Re.Platform.Local.csproj" />
     <ProjectReference Include="..\..\src\Re.Eco.RimWorld\Re.Eco.RimWorld.csproj" />

@@ -1,7 +1,7 @@
 using Re.Abi;
 using Re.Contracts.Commands;
 
-namespace Re.Cli.Commands.Product;
+namespace Re.Module.Minecraft;
 
 /// <summary>Inspects a modpack without mutating an instance.</summary>
 [Command("re.product/minecraft.pack.inspect", Summary = "Inspect a modpack",
