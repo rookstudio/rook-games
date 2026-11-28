@@ -18,7 +18,5 @@
     <ReLibModsRoot Condition="'$(ReLibModsRoot)' == ''">$(MSBuildThisFileDirectory)..\..\ReProject.Repos\ReLib.Mods</ReLibModsRoot>
     <ReLibModrinthRoot Condition="'$(ReLibModrinthRoot)' == ''">$(MSBuildThisFileDirectory)..\..\ReProject.Repos\ReLib.Mods.Providers.Modrinth</ReLibModrinthRoot>
     <ReLibModsImportRoot Condition="'$(ReLibModsImportRoot)' == ''">$(MSBuildThisFileDirectory)..\..\ReProject.Repos\ReLib.Mods.Import</ReLibModsImportRoot>
-    <ReLibAuthMicrosoftRoot Condition="'$(ReLibAuthMicrosoftRoot)' == ''">$(MSBuildThisFileDirectory)..\..\ReProject.Repos\ReLib.Auth.Microsoft</ReLibAuthMicrosoftRoot>
-    <ReLibAuthElyByRoot Condition="'$(ReLibAuthElyByRoot)' == ''">$(MSBuildThisFileDirectory)..\..\ReProject.Repos\ReLib.Auth.ElyBy</ReLibAuthElyByRoot>
   </PropertyGroup>
 </Project>
