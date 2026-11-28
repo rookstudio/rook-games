@@ -1,0 +1,11 @@
+artifacts/
+registries/*/registry.json
+registries/*/packages/
+
+# Build output
+**/bin/
+**/obj/
+
+# Build output
+**/bin/
+**/obj/

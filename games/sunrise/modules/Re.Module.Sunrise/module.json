@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 2,
+  "kind": "game",
+  "distribution": "registry",
+  "version": "1.0.0",
+  "id": "sunrise",
+  "assembly": "Re.Module.Sunrise.dll",
+  "entry": "Re.Module.Sunrise.SunriseModule",
+  "after": [
+    "accounts"
+  ],
+  "capabilities": [
+    "sunrise:instances",
+    "sunrise:install",
+    "sunrise:mods",
+    "sunrise:launch"
+  ]
+}
