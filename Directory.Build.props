@@ -1,0 +1,24 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>13</LangVersion>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AnalysisLevel>latest</AnalysisLevel>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+
+    <!-- The launcher, SDK and ReLib are separate repositories. Override these in CI or on another
+         machine; the defaults match the local Rook workspace. -->
+    <RookRoot Condition="'$(RookRoot)' == ''">$(MSBuildThisFileDirectory)..\launcher</RookRoot>
+    <CoreRoot Condition="'$(CoreRoot)' == ''">$(MSBuildThisFileDirectory)..\launcher-core</CoreRoot>
+    <ReLibRoot Condition="'$(ReLibRoot)' == ''">$(MSBuildThisFileDirectory)..\..\ReProject.Repos\ReLib</ReLibRoot>
+    <ReLibMetaSourcesRoot Condition="'$(ReLibMetaSourcesRoot)' == ''">$(MSBuildThisFileDirectory)..\..\ReProject.Repos\ReLib.Meta.Sources</ReLibMetaSourcesRoot>
+    <ReLibModsRoot Condition="'$(ReLibModsRoot)' == ''">$(MSBuildThisFileDirectory)..\..\ReProject.Repos\ReLib.Mods</ReLibModsRoot>
+    <ReLibModrinthRoot Condition="'$(ReLibModrinthRoot)' == ''">$(MSBuildThisFileDirectory)..\..\ReProject.Repos\ReLib.Mods.Providers.Modrinth</ReLibModrinthRoot>
+    <ReLibModsImportRoot Condition="'$(ReLibModsImportRoot)' == ''">$(MSBuildThisFileDirectory)..\..\ReProject.Repos\ReLib.Mods.Import</ReLibModsImportRoot>
+    <ReLibAuthMicrosoftRoot Condition="'$(ReLibAuthMicrosoftRoot)' == ''">$(MSBuildThisFileDirectory)..\..\ReProject.Repos\ReLib.Auth.Microsoft</ReLibAuthMicrosoftRoot>
+    <ReLibAuthElyByRoot Condition="'$(ReLibAuthElyByRoot)' == ''">$(MSBuildThisFileDirectory)..\..\ReProject.Repos\ReLib.Auth.ElyBy</ReLibAuthElyByRoot>
+  </PropertyGroup>
+</Project>

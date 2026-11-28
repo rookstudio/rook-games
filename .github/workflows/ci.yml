@@ -1,0 +1,96 @@
+name: games
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/checkout@v4
+        with:
+          repository: rookstudio/rook
+          path: launcher
+          ref: e466b3e629
+
+      - uses: actions/checkout@v4
+        with:
+          repository: rookstudio/rook-core
+          path: launcher-core
+          ref: 3f56b2ed54
+
+      - uses: actions/checkout@v4
+        with:
+          repository: Hoxiee/Respect.CommandLine
+          path: respect
+          ref: aac190f41a7b2ab1db73d03dd0a26c685f79f6ee
+
+      # Minecraft is the only official game that consumes ReLib today. The other games build
+      # without these checkouts, but the workspace solution builds as one unit.
+      - uses: actions/checkout@v4
+        with:
+          repository: rookstudio/ReLib
+          path: relib
+          ref: 70ecacfb14712ab8c5639eeab62b5a84d85d7e4f
+
+      - uses: actions/checkout@v4
+        with:
+          repository: rookstudio/ReLib.Auth.Microsoft
+          path: relib-auth-microsoft
+          ref: 9e340d820c9882c6749a2c1f7fb7632fc8fd6cd6
+
+      - uses: actions/checkout@v4
+        with:
+          repository: rookstudio/ReLib.Auth.ElyBy
+          path: relib-auth-elyby
+          ref: 0086d0c2ab61b3c781dca54f4b37b1f8a0d4de98
+
+      - uses: actions/checkout@v4
+        with:
+          repository: rookstudio/ReLib.Meta.Sources
+          path: relib-meta-sources
+          ref: 392fe96ff350b7ddec7498be331aa1ca8f0e3ba0
+
+      - uses: actions/checkout@v4
+        with:
+          repository: rookstudio/ReLib.Mods
+          path: relib-mods
+          ref: 6a062f86eb491917cd86acab9cd1502ef75a03b0
+
+      - uses: actions/checkout@v4
+        with:
+          repository: rookstudio/ReLib.Mods.Providers.Modrinth
+          path: relib-modrinth
+          ref: 19b18b130df95049c67a9fe92ecb10a4c02e020d
+
+      - uses: actions/checkout@v4
+        with:
+          repository: rookstudio/ReLib.Mods.Import
+          path: relib-mods-import
+          ref: 871e06da00cbe04eb5595eb4b692b77aa0376f6d
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - run: ./gate.sh
+        env:
+          RookRoot: ${{ github.workspace }}/launcher
+          CoreRoot: ${{ github.workspace }}/launcher-core
+          RespectRoot: ${{ github.workspace }}/respect
+          ReLibRoot: ${{ github.workspace }}/relib
+          ReLibAuthMicrosoftRoot: ${{ github.workspace }}/relib-auth-microsoft
+          ReLibAuthElyByRoot: ${{ github.workspace }}/relib-auth-elyby
+          ReLibMetaSourcesRoot: ${{ github.workspace }}/relib-meta-sources
+          ReLibModsRoot: ${{ github.workspace }}/relib-mods
+          ReLibModrinthRoot: ${{ github.workspace }}/relib-modrinth
+          ReLibModsImportRoot: ${{ github.workspace }}/relib-mods-import
