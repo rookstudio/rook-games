@@ -6,7 +6,9 @@ stays game-free and discovers everything through signed registries.
 
 This is deliberately **one repository with independent game directories**, not a hardcoded list in
 the launcher. Adding or removing a game changes this repository and its registry output, never the
-launcher source.
+launcher source. The previous per-game repositories (`rook-minecraft`, `rook-sunrise`,
+`rook-terraria`, `rook-rimworld`, `rook-valheim`) are archived; their full history was imported
+here under `games/<id>`.
 
 ## Layout
 
