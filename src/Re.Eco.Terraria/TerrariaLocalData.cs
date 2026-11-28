@@ -1,0 +1,261 @@
+using System.Text.Json;
+
+namespace Re.Eco.Terraria;
+
+/// <summary>A world or player file found under the tModLoader save root. The launcher lists local
+/// files and never parses or rewrites Terraria's binary formats.</summary>
+public sealed record TerrariaLocalFile(
+    string Name,
+    string Path,
+    long Bytes,
+    DateTimeOffset ModifiedUtc);
+
+/// <summary>The typed payload for world/player listings.</summary>
+public sealed record TerrariaLocalListView(
+    string Kind,
+    IReadOnlyList<TerrariaLocalFile> Files);
+
+/// <summary>One mod pinned in an exported tModLoader modpack.</summary>
+public sealed record TerrariaModpackEntry(
+    string Name,
+    ulong? WorkshopId,
+    string Version);
+
+/// <summary>A small, human-readable modpack interchange shape. It is not tModLoader's own binary
+/// format; it records exactly what the launcher can re-enable locally.</summary>
+public sealed record TerrariaModpack(
+    string Format,
+    DateTimeOffset CreatedUtc,
+    IReadOnlyList<TerrariaModpackEntry> Mods)
+{
+    /// <summary>The stable format marker a reader must accept.</summary>
+    public const string CurrentFormat = "relauncher.tmodpack/1";
+}
+
+/// <summary>Result of importing a modpack: what was enabled and what was missing locally.</summary>
+public sealed record TerrariaModpackImport(
+    IReadOnlyList<string> Enabled,
+    IReadOnlyList<string> Missing);
+
+/// <summary>Reads worlds, players and logs, and exports/imports the launcher's modpack shape.</summary>
+public static class TerrariaLocalData
+{
+    /// <summary>Lists <c>.wld</c> worlds, newest first. A missing directory is an empty listing.</summary>
+    public static IReadOnlyList<TerrariaLocalFile> Worlds(TerrariaLayout layout) =>
+        Files(Path.Combine(layout.DataRoot, "Worlds"), "*.wld");
+
+    /// <summary>Lists <c>.plr</c> players, newest first.</summary>
+    public static IReadOnlyList<TerrariaLocalFile> Players(TerrariaLayout layout) =>
+        Files(Path.Combine(layout.DataRoot, "Players"), "*.plr");
+
+    /// <summary>Reads the tail of the most recent tModLoader log. Bounded so a huge log cannot
+    /// flood the terminal or a payload.</summary>
+    public static async Task<IReadOnlyList<string>> LogTailAsync(
+        TerrariaLayout layout,
+        string? installDirectory,
+        int lines,
+        CancellationToken ct)
+    {
+        var candidates = new[]
+        {
+            installDirectory is null ? null : Path.Combine(installDirectory, "tModLoader-Logs"),
+            Path.Combine(layout.DataRoot, "tModLoader-Logs"),
+            Path.Combine(layout.TModLoaderRoot, "..", "tModLoader-Logs"),
+        };
+        var logRoot = candidates
+            .Where(path => path is not null && Directory.Exists(path))
+            .Select(path => path!)
+            .FirstOrDefault();
+        if (logRoot is null)
+            return [];
+
+        var file = new DirectoryInfo(logRoot)
+            .EnumerateFiles("*.log", SearchOption.TopDirectoryOnly)
+            .OrderByDescending(item => item.LastWriteTimeUtc)
+            .FirstOrDefault();
+        if (file is null)
+            return [];
+
+        var maximum = Math.Clamp(lines, 1, 500);
+        var result = new Queue<string>(maximum);
+        await using var stream = new FileStream(
+            file.FullName,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.ReadWrite);
+        using var reader = new StreamReader(stream);
+        while (await reader.ReadLineAsync(ct).ConfigureAwait(false) is { } line)
+        {
+            if (result.Count == maximum)
+                result.Dequeue();
+            result.Enqueue(line);
+        }
+
+        return result.ToArray();
+    }
+
+    /// <summary>Writes the launcher's modpack JSON atomically. The target must be an existing
+    /// directory; the caller supplies the explicit file name.</summary>
+    public static async Task<TerrariaModpack> ExportAsync(
+        TerrariaLayout layout,
+        IReadOnlyList<TerrariaMod> installedMods,
+        string destination,
+        CancellationToken ct)
+    {
+        var path = Path.GetFullPath(destination);
+        var directory = Path.GetDirectoryName(path)!;
+        if (!Directory.Exists(directory))
+            throw new InvalidOperationException($"Modpack directory '{directory}' does not exist.");
+        if (!string.Equals(
+                Path.GetExtension(path),
+                ".tmodpack",
+                StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                "A modpack export must use the .tmodpack extension.");
+        }
+
+        var installed = installedMods
+            .Where(mod => mod.Enabled)
+            .Select(mod => new TerrariaModpackEntry(
+                mod.Name,
+                mod.WorkshopId,
+                mod.Version))
+            .ToArray();
+        var pack = new TerrariaModpack(
+            TerrariaModpack.CurrentFormat,
+            DateTimeOffset.UtcNow,
+            installed);
+        var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        await File.WriteAllTextAsync(
+            temporary,
+            JsonSerializer.Serialize(pack, new JsonSerializerOptions { WriteIndented = true }),
+            ct).ConfigureAwait(false);
+        File.Move(temporary, path, overwrite: true);
+        return pack;
+    }
+
+    /// <summary>Reads a modpack and enables only names already installed locally. Missing entries
+    /// are returned rather than downloaded silently.</summary>
+    public static async Task<TerrariaModpackImport> ImportAsync(
+        TerrariaLayout layout,
+        string source,
+        CancellationToken ct)
+    {
+        var path = Path.GetFullPath(source);
+        var pack = JsonSerializer.Deserialize<TerrariaModpack>(
+            await File.ReadAllTextAsync(path, ct).ConfigureAwait(false));
+        if (pack is null
+            || !string.Equals(pack.Format, TerrariaModpack.CurrentFormat, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                $"'{path}' is not a {TerrariaModpack.CurrentFormat} modpack.");
+        }
+
+        var installed = Files(layout.Mods, "*.tmod")
+            .Select(file => Path.GetFileNameWithoutExtension(file.Name))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var enabled = new List<string>();
+        var missing = new List<string>();
+        foreach (var entry in pack.Mods)
+        {
+            if (TerrariaModName.Validate(entry.Name) is not null)
+                continue;
+            if (installed.Contains(entry.Name))
+                enabled.Add(entry.Name);
+            else
+                missing.Add(entry.Name);
+        }
+
+        var mods = new TerrariaMods(layout, null, null, null);
+        var current = await mods.ReadEnabledAsync(ct).ConfigureAwait(false);
+        current.UnionWith(enabled);
+        await mods.WriteEnabledAsync(current, ct).ConfigureAwait(false);
+        return new TerrariaModpackImport(enabled, missing);
+    }
+
+    /// <summary>Renames one world/player file without leaving its save directory. The new name is
+    /// a stem, never a path; an existing target is never overwritten.</summary>
+    public static TerrariaLocalFile Rename(
+        TerrariaLayout layout,
+        string kind,
+        string name,
+        string newName)
+    {
+        var source = Existing(layout, kind, name);
+        var target = Path.Combine(
+            Path.GetDirectoryName(source.Path)!,
+            ValidateStem(newName) + Path.GetExtension(source.Path));
+        if (File.Exists(target))
+            throw new InvalidOperationException($"'{Path.GetFileName(target)}' already exists.");
+        File.Move(source.Path, target);
+        var info = new FileInfo(target);
+        return new TerrariaLocalFile(
+            Path.GetFileNameWithoutExtension(target),
+            target,
+            info.Length,
+            info.LastWriteTimeUtc);
+    }
+
+    /// <summary>Deletes one world/player file after the caller has obtained explicit consent.</summary>
+    public static void Delete(TerrariaLayout layout, string kind, string name)
+    {
+        var source = Existing(layout, kind, name);
+        var attributes = File.GetAttributes(source.Path);
+        if ((attributes & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidOperationException("Refusing to delete a symbolic link or junction.");
+        File.Delete(source.Path);
+    }
+
+    private static TerrariaLocalFile Existing(TerrariaLayout layout, string kind, string name)
+    {
+        var extension = kind switch
+        {
+            "world" => ".wld",
+            "player" => ".plr",
+            _ => throw new ArgumentException($"Unknown local kind '{kind}'.", nameof(kind)),
+        };
+        var stem = ValidateStem(name);
+        var directory = Path.Combine(layout.DataRoot, kind == "world" ? "Worlds" : "Players");
+        var path = Path.Combine(directory, stem + extension);
+        if (!File.Exists(path))
+            throw new InvalidOperationException($"No {kind} named '{stem}' exists.");
+        return new TerrariaLocalFile(stem, path, new FileInfo(path).Length,
+            File.GetLastWriteTimeUtc(path));
+    }
+
+    private static string ValidateStem(string name)
+    {
+        var stem = name.Trim();
+        if (stem.Length == 0 || stem.Length > 128
+            || stem is "." or ".."
+            || stem.Any(character => character is '/' or '\\' or '\0'
+                || char.IsControl(character)))
+        {
+            throw new InvalidOperationException($"'{name}' is not a safe file name.");
+        }
+        return stem;
+    }
+
+    private static IReadOnlyList<TerrariaLocalFile> Files(string directory, string pattern)
+    {
+        if (!Directory.Exists(directory))
+            return [];
+        try
+        {
+            return new DirectoryInfo(directory)
+                .EnumerateFiles(pattern, SearchOption.TopDirectoryOnly)
+                .OrderByDescending(file => file.LastWriteTimeUtc)
+                .Select(file => new TerrariaLocalFile(
+                    Path.GetFileNameWithoutExtension(file.Name),
+                    file.FullName,
+                    file.Length,
+                    file.LastWriteTimeUtc))
+                .ToArray();
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return [];
+        }
+    }
+}

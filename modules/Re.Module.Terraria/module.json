@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 2,
+  "kind": "game",
+  "distribution": "registry",
+  "version": "1.0.0",
+  "id": "terraria",
+  "assembly": "Re.Module.Terraria.dll",
+  "entry": "Re.Module.Terraria.TerrariaModule",
+  "after": [
+    "accounts"
+  ],
+  "settings": [
+    "RELIB_STEAM_ROOT",
+    "RL_STEAM_ROOT"
+  ],
+  "capabilities": [
+    "terraria:install",
+    "terraria:workshop",
+    "terraria:launch"
+  ]
+}
