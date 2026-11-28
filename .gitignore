@@ -3,3 +3,5 @@ artifacts/
 **/obj/
 games/*/registries/*/registry.json
 games/*/registries/*/packages/
+
+_release/
