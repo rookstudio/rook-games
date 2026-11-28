@@ -59,5 +59,6 @@ index. Signing is intentionally not performed inside this repository's UI; run t
 `scripts/sign-registry.sh` with the release key and publish the resulting `registry.json` plus
 `packages/` to a static host or release asset.
 
-The community repository ([rook-community](https://github.com/rookstudio/rook-community)) remains
-separate: community modules must be opt-in and never need to be present here.
+Account providers such as Microsoft and Ely.by are separate official modules in
+[`rook-modules`](https://github.com/rookstudio/rook-modules), not games and not part of this
+repository. Community publishers can still host their own opt-in registries.
