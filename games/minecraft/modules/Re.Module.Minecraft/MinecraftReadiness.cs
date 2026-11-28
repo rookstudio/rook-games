@@ -1,0 +1,159 @@
+using Re.Accounts;
+using Re.Eco.Minecraft.Instances;
+using Re.Product;
+
+namespace Re.Cli.App;
+
+/// <summary>Local, durable first-run facts for one Minecraft installation: the account a launch
+/// would use, the selected instance, how many instances exist, and whether that instance carries a
+/// completed install seal. Every command here is one a person can paste, and nothing is fetched.</summary>
+internal sealed record MinecraftSetup(
+    Account? Account,
+    MinecraftInstance? Selected,
+    IReadOnlyList<MinecraftInstance> Instances)
+{
+    /// <summary>The selected instance is installed when an install has activated a seal. A dry-run
+    /// or preview never writes one, so this is exactly "the game files are present".</summary>
+    public bool Installed => Selected?.Install.ActiveSeal is not null;
+
+    /// <summary>Ready means a launch has both an identity and an installed selected instance.</summary>
+    public bool Ready => Account is not null && Installed;
+
+    /// <summary>The exact command that completes the account step.</summary>
+    public const string AccountCommand = "rl account login offline --name Player";
+
+    /// <summary>The guided command that carries a newcomer from zero to a launched game.</summary>
+    public const string PlayCommand = "rl minecraft play";
+
+    /// <summary>The exact command for the instance step, which may be to create it or to select an
+    /// existing one.</summary>
+    public string InstanceCommand => Instances.Count == 0
+        ? PlayCommand
+        : $"rl minecraft instance use {Instances[0].Id}";
+
+    /// <summary>The exact command for the installed step. Without an instance the guided command
+    /// creates one; with one, install names it.</summary>
+    public string InstallCommand => Selected is null
+        ? PlayCommand
+        : $"rl minecraft instance install {Selected.Id} --allow-sources all";
+
+    /// <summary>The exact command for the ready-to-play step.</summary>
+    public string LaunchCommand => Selected is null
+        ? PlayCommand
+        : $"rl minecraft instance launch {Selected.Id} --allow-launch";
+
+    /// <summary>The one command a person should run next. Before the instance is installed the
+    /// guided command fills every gap; once it is installed the next step is the actual launch.</summary>
+    public string NextCommand => Ready ? LaunchCommand : PlayCommand;
+}
+
+/// <summary>Reads first-run facts from durable local state only.</summary>
+internal static class MinecraftSetupReader
+{
+    public static async Task<MinecraftSetup> ReadAsync(
+        IAccountDirectory accounts,
+        MinecraftInstanceRegistry instances,
+        CancellationToken ct)
+    {
+        var account = await accounts.GetSelectedAsync("minecraft", ct).ConfigureAwait(false);
+        var selected = await instances.SelectedAsync(ct).ConfigureAwait(false);
+        var all = await instances.ListAsync(ct).ConfigureAwait(false);
+        return new MinecraftSetup(account, selected, all);
+    }
+}
+
+/// <summary>Minecraft's contribution to the platform first-run report. The steps are the same four
+/// a newcomer follows by hand; a done step carries no command, an undone one carries the exact
+/// command that finishes it.</summary>
+internal sealed class MinecraftReadiness(
+    IAccountDirectory accounts,
+    MinecraftInstanceRegistry instances) : IEcosystemReadiness, ILauncherGame
+{
+    /// <summary>The ecosystem id the platform status and instance payloads share.</summary>
+    internal const string EcosystemId = "eco:minecraft";
+
+    /// <inheritdoc />
+    public string Id => EcosystemId;
+
+    /// <inheritdoc />
+    public string DisplayName => "Minecraft";
+
+    /// <summary>The sections Minecraft fills: launcher instances, the shared account broker, mods,
+    /// and a launcher-managed install and launch.</summary>
+    internal static readonly LauncherGameCapabilities Capabilities = new()
+    {
+        ContributesInstances = true,
+        UsesAccounts = true,
+        HasMods = true,
+        ManagesInstall = true,
+        ManagesLaunch = true,
+    };
+
+    /// <inheritdoc />
+    public async Task<EcosystemReadinessReport> InspectAsync(CancellationToken ct = default)
+    {
+        var setup = await MinecraftSetupReader.ReadAsync(accounts, instances, ct)
+            .ConfigureAwait(false);
+        return Report(setup);
+    }
+
+    /// <inheritdoc />
+    public async Task<LauncherGameState> InspectGameAsync(CancellationToken ct = default)
+    {
+        var setup = await MinecraftSetupReader.ReadAsync(accounts, instances, ct)
+            .ConfigureAwait(false);
+        var report = Report(setup);
+        return new LauncherGameState(
+            EcosystemId,
+            DisplayName,
+            report.Ready,
+            report.Summary,
+            report.Next,
+            report.Steps.Select(step => new LauncherStepView(
+                step.Label, step.Done, step.Command)).ToArray(),
+            setup.Account?.Id,
+            setup.Selected?.Id,
+            setup.Instances.Select(instance => MinecraftLauncherView.Instance(
+                instance, instance.Id == setup.Selected?.Id)).ToArray())
+        {
+            Capabilities = Capabilities,
+            InstallState = setup.Installed
+                ? LauncherGameInstallState.Installed
+                : LauncherGameInstallState.NotInstalled,
+            InstallDetail = setup.Selected?.DisplayName,
+        };
+    }
+
+    /// <summary>The same readiness facts as report and home-screen snapshot, so the two cannot
+    /// disagree about what is done or what to run next.</summary>
+    private EcosystemReadinessReport Report(MinecraftSetup setup)
+    {
+        var steps = new List<ReadinessStep>(4)
+        {
+            new("Account", setup.Account is not null,
+                setup.Account is null ? MinecraftSetup.AccountCommand : null),
+            new("Instance", setup.Selected is not null,
+                setup.Selected is null ? setup.InstanceCommand : null),
+            new("Installed", setup.Installed,
+                setup.Installed ? null : setup.InstallCommand),
+            new("Ready to play", setup.Ready,
+                setup.Ready ? null : MinecraftSetup.PlayCommand),
+        };
+        var summary = setup.Ready
+            ? $"Ready to play {setup.Selected!.DisplayName} as {setup.Account!.Username}"
+            : setup.Account is null
+                ? "No account"
+                : setup.Selected is null
+                    ? "No instance"
+                    : "Selected instance is not installed";
+        return new EcosystemReadinessReport(
+            Id, DisplayName, setup.Ready, summary, steps, setup.NextCommand)
+        {
+            Capabilities = Capabilities,
+            InstallState = setup.Installed
+                ? LauncherGameInstallState.Installed
+                : LauncherGameInstallState.NotInstalled,
+            InstallDetail = setup.Selected?.DisplayName,
+        };
+    }
+}

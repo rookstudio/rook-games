@@ -1,0 +1,206 @@
+using Re.Abi;
+
+namespace Re.Eco.Minecraft.Instances;
+
+/// <summary>CRUD and selection for durable Minecraft instance descriptors.</summary>
+internal sealed class MinecraftInstanceRegistry
+{
+    private const string SelectionKind = "eco:minecraft/selection";
+    private const string SelectionId = "current";
+    private readonly IStore _store;
+
+    public MinecraftInstanceRegistry(IStore store) =>
+        _store = store ?? throw new ArgumentNullException(nameof(store));
+
+    public async Task<MinecraftInstance> CreateAsync(
+        CreateMinecraftInstance request,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var id = MinecraftInstanceRules.Slug(request.Id, nameof(request.Id));
+        if (await _store.GetAsync<MinecraftInstance>(Entity(id), ct) is not null)
+            throw new MinecraftInstanceAlreadyExistsException(id);
+
+        var instance = Build(request, StorageRoot(id), adoptedLegacyLayout: false);
+        await _store.SetAsync(Entity(id), instance, ct);
+        return instance;
+    }
+
+    public Task<MinecraftInstance?> GetAsync(string id, CancellationToken ct = default) =>
+        ResolveAsync(id, ct);
+
+    public async Task<IReadOnlyList<MinecraftInstance>> ListAsync(CancellationToken ct = default)
+    {
+        var instances = new List<MinecraftInstance>();
+        await foreach (var (_, instance) in _store.QueryAsync<MinecraftInstance>(ct))
+            instances.Add(instance);
+        return instances.OrderBy(instance => instance.Id, StringComparer.Ordinal).ToArray();
+    }
+
+    public async Task<MinecraftInstance> RenameAsync(
+        string id,
+        string displayName,
+        CancellationToken ct = default)
+    {
+        var current = await RequiredAsync(id, ct);
+        var renamed = current with
+        {
+            DisplayName = MinecraftInstanceRules.DisplayName(displayName, nameof(displayName)),
+        };
+        await _store.SetAsync(Entity(current.Id), renamed, ct);
+        return renamed;
+    }
+
+    /// <summary>Atomically replaces the Java policy in one durable descriptor write.</summary>
+    public async Task<MinecraftInstance> SetJavaAsync(
+        string id,
+        MinecraftJavaPolicy policy,
+        CancellationToken ct = default)
+    {
+        MinecraftInstanceRules.Java(policy, nameof(policy));
+        var current = await RequiredAsync(id, ct);
+        var updated = current with { Java = policy };
+        await _store.SetAsync(Entity(current.Id), updated, ct);
+        return updated;
+    }
+
+    /// <summary>Atomically replaces the launch settings in one durable descriptor write. The caller
+    /// supplies the whole settled record — a partial change is a read-modify-write over the current
+    /// instance, so validation sees the full result rather than an isolated field.</summary>
+    public async Task<MinecraftInstance> SetLaunchAsync(
+        string id,
+        MinecraftLaunchSettings settings,
+        CancellationToken ct = default)
+    {
+        MinecraftInstanceRules.Launch(settings, nameof(settings));
+        var current = await RequiredAsync(id, ct);
+        var updated = current with { Launch = settings };
+        await _store.SetAsync(Entity(current.Id), updated, ct);
+        return updated;
+    }
+
+    public async Task<bool> DeleteAsync(string id, CancellationToken ct = default)
+    {
+        var instance = await ResolveAsync(id, ct);
+        if (instance is null)
+            return false;
+
+        await _store.DeleteAsync<MinecraftInstance>(Entity(instance.Id), ct);
+        var selection = await SelectionAsync(ct);
+        if (string.Equals(selection?.InstanceId, instance.Id, StringComparison.Ordinal))
+            await _store.DeleteAsync<MinecraftInstanceSelection>(SelectionEntity(), ct);
+        return true;
+    }
+
+    public async Task<MinecraftInstance> SelectAsync(string id, CancellationToken ct = default)
+    {
+        var instance = await RequiredAsync(id, ct);
+        await _store.SetAsync(SelectionEntity(), new MinecraftInstanceSelection(instance.Id), ct);
+        return instance;
+    }
+
+    public async Task<MinecraftInstance?> SelectedAsync(CancellationToken ct = default)
+    {
+        var selection = await SelectionAsync(ct);
+        return selection is null
+            ? null
+            : await _store.GetAsync<MinecraftInstance>(Entity(selection.InstanceId), ct);
+    }
+
+    /// <summary>Creates a descriptor over an existing version-as-subject layout without moving it.</summary>
+    public async Task<MinecraftInstance> AdoptLegacyAsync(
+        string version,
+        CancellationToken ct = default)
+    {
+        var id = MinecraftInstanceRules.Slug(version, nameof(version));
+        var existing = await _store.GetAsync<MinecraftInstance>(Entity(id), ct);
+        if (existing is not null)
+            return existing;
+
+        var request = new CreateMinecraftInstance(id, version, version);
+        var adopted = Build(request, version, adoptedLegacyLayout: true);
+        await _store.SetAsync(Entity(id), adopted, ct);
+        return adopted;
+    }
+
+    private async Task<MinecraftInstance> RequiredAsync(string id, CancellationToken ct) =>
+        await ResolveAsync(id, ct) ?? throw new MinecraftInstanceNotFoundException(id);
+
+    /// <summary>Resolves a user-supplied name-or-id to the stored instance, or null when none
+    /// matches. An exact, well-formed id that exists wins verbatim (so an adopted legacy id keeps
+    /// its dotted form); otherwise the value is canonicalized the same way creation derives an id,
+    /// so an instance is reachable by the name it was created with, not only its slug.</summary>
+    private async Task<MinecraftInstance?> ResolveAsync(string id, CancellationToken ct)
+    {
+        if (MinecraftInstanceRules.IsSlug(id)
+            && await _store.GetAsync<MinecraftInstance>(Entity(id), ct) is { } exact)
+            return exact;
+
+        var canonical = MinecraftInstanceRules.Canonicalize(id, nameof(id));
+        if (await _store.GetAsync<MinecraftInstance>(Entity(canonical), ct) is { } slugged)
+            return slugged;
+
+        // A rename changes only the display name; the durable id and storage root stay put. Without
+        // this fallback the new name would resolve nowhere and the instance would become reachable
+        // only by an id the listing shows in a muted column.
+        var named = (await ListAsync(ct))
+            .Where(instance => string.Equals(
+                instance.DisplayName, id, StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        if (named.Length > 1)
+        {
+            throw new MinecraftInstanceAmbiguousException(
+                id, named.Select(instance => instance.Id).ToArray());
+        }
+        return named.SingleOrDefault();
+    }
+
+    private Task<MinecraftInstanceSelection?> SelectionAsync(CancellationToken ct) =>
+        _store.GetAsync<MinecraftInstanceSelection>(SelectionEntity(), ct);
+
+    private static MinecraftInstance Build(
+        CreateMinecraftInstance request,
+        string storageRoot,
+        bool adoptedLegacyLayout)
+    {
+        var id = MinecraftInstanceRules.Slug(request.Id, nameof(request.Id));
+        var java = request.Java ?? new MinecraftJavaPolicy();
+        var launch = request.Launch ?? new MinecraftLaunchSettings();
+        MinecraftInstanceRules.Java(java, nameof(request.Java));
+        MinecraftInstanceRules.Launch(launch, nameof(request.Launch));
+        if (request.DesiredModRevision < 0)
+            throw new ArgumentOutOfRangeException(
+                nameof(request.DesiredModRevision), "A desired mod revision cannot be negative.");
+
+        return new MinecraftInstance
+        {
+            Id = id,
+            DisplayName = MinecraftInstanceRules.DisplayName(
+                request.DisplayName, nameof(request.DisplayName)),
+            GameVersion = MinecraftInstanceRules.MetadataId(
+                request.GameVersion, nameof(request.GameVersion)),
+            Loader = MinecraftInstanceRules.Loader(request.Loader, nameof(request.Loader)),
+            StorageRoot = storageRoot,
+            SelectedAccountId = request.SelectedAccountId,
+            Java = java,
+            Launch = launch,
+            DesiredModRevision = request.DesiredModRevision,
+            Pack = request.Pack,
+            AdoptedLegacyLayout = adoptedLegacyLayout,
+        };
+    }
+
+    private static EntityRef Entity(string id) => new(MinecraftInstance.ComponentId, id);
+
+    private static EntityRef SelectionEntity() => new(SelectionKind, SelectionId);
+
+    /// <summary>Where one instance's files live in the realm. Deliberately not the kind: the kind
+    /// carries a colon (<c>eco:minecraft/instance</c>), and a colon in a materialized path is the
+    /// classpath separator on Unix, so a world path built from it splits every <c>-cp</c> entry in
+    /// half and the game loads nothing. The storage root is the same namespace with a
+    /// filesystem-safe separator, kept stable so it is also what a launch and a boundary agree on.</summary>
+    private static string StorageRoot(string id) =>
+        $"eco.minecraft/instance/{id}";
+
+    private sealed record MinecraftInstanceSelection(string InstanceId);
+}

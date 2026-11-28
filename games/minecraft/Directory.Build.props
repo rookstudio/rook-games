@@ -1,0 +1,35 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>13</LangVersion>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AnalysisLevel>latest</AnalysisLevel>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+
+    <!-- The base launcher and SDK are separate repositories. Override in CI or on another
+         machine; the defaults match the local Rook workspace. -->
+    <RookRoot Condition="'$(RookRoot)' == ''">$(MSBuildThisFileDirectory)..\launcher</RookRoot>
+    <CoreRoot Condition="'$(CoreRoot)' == ''">$(MSBuildThisFileDirectory)..\launcher-core</CoreRoot>
+
+    <!-- ReLib is the metadata engine this ONE ecosystem reads Minecraft's own manifests with.
+         Developed alongside the launcher, referenced by path until a package it publishes matches
+         the surface this tree targets. Only Re.Eco.Minecraft may use it - it is one ecosystem's
+         dependency, never the platform's. Override with `dotnet build -p:ReLibRoot=/your/path`. -->
+    <ReLibRoot Condition="'$(ReLibRoot)' == ''">$(MSBuildThisFileDirectory)..\..\ReProject.Repos\ReLib</ReLibRoot>
+    <ReLibMetaSourcesRoot Condition="'$(ReLibMetaSourcesRoot)' == ''">$(MSBuildThisFileDirectory)..\..\ReProject.Repos\ReLib.Meta.Sources</ReLibMetaSourcesRoot>
+    <ReLibModsRoot Condition="'$(ReLibModsRoot)' == ''">$(MSBuildThisFileDirectory)..\..\ReProject.Repos\ReLib.Mods</ReLibModsRoot>
+    <ReLibModrinthRoot Condition="'$(ReLibModrinthRoot)' == ''">$(MSBuildThisFileDirectory)..\..\ReProject.Repos\ReLib.Mods.Providers.Modrinth</ReLibModrinthRoot>
+    <ReLibModsImportRoot Condition="'$(ReLibModsImportRoot)' == ''">$(MSBuildThisFileDirectory)..\..\ReProject.Repos\ReLib.Mods.Import</ReLibModsImportRoot>
+
+    <!-- The Ely.by and Microsoft account satellites are consumed from source, like the meta engine
+         above: their published packages baked a reference to an ReLib.Auth.Abstractions build that
+         this tree does not ship, so a single-file publish cannot bind them. Building the satellites
+         here re-references the same Abstractions the rest of the graph uses. Only the Minecraft
+         accounts ecosystem may use them. Override with `-p:ReLibAuthElyByRoot=/path`. -->
+    <ReLibAuthMicrosoftRoot Condition="'$(ReLibAuthMicrosoftRoot)' == ''">$(MSBuildThisFileDirectory)..\..\ReProject.Repos\ReLib.Auth.Microsoft</ReLibAuthMicrosoftRoot>
+    <ReLibAuthElyByRoot Condition="'$(ReLibAuthElyByRoot)' == ''">$(MSBuildThisFileDirectory)..\..\ReProject.Repos\ReLib.Auth.ElyBy</ReLibAuthElyByRoot>
+  </PropertyGroup>
+</Project>
