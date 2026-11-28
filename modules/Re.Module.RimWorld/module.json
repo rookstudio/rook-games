@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 2,
+  "kind": "game",
+  "distribution": "registry",
+  "version": "1.0.0",
+  "id": "rimworld",
+  "assembly": "Re.Module.RimWorld.dll",
+  "entry": "Re.Module.RimWorld.RimWorldModule",
+  "settings": [
+    "RL_RIMWORLD_DIR",
+    "RL_RIMWORLD_CONFIG",
+    "RELIB_STEAM_ROOT",
+    "RL_STEAM_ROOT"
+  ],
+  "capabilities": [
+    "rimworld:install",
+    "rimworld:mods",
+    "rimworld:launch"
+  ]
+}

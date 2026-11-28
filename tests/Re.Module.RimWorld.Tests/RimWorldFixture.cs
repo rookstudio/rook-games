@@ -1,0 +1,137 @@
+using Re.Module.Sdk;
+using Re.Module.Testing;
+using Re.Platform.Local;
+
+namespace Re.Module.RimWorld.Tests;
+
+/// <summary>A temp game install, launcher paths and a non-existent Steam root so module tests are
+/// deterministic and never read the machine's real game or Workshop content.</summary>
+internal sealed class RimWorldFixture : IDisposable
+{
+    private static readonly string[] SettingNames =
+        ["RL_RIMWORLD_DIR", "RL_RIMWORLD_CONFIG", "RELIB_STEAM_ROOT", "RL_STEAM_ROOT"];
+
+    public RimWorldFixture()
+    {
+        Root = Path.Combine(Path.GetTempPath(), "re-rimworld-module-tests", Guid.NewGuid().ToString("n"));
+        Paths = new ProductPaths(
+            Path.Combine(Root, "data"),
+            Path.Combine(Root, "config"),
+            Path.Combine(Root, "cache"));
+        Game = Path.Combine(Root, "game");
+        GameConfig = Path.Combine(Root, "game-config");
+        NoSteam = Path.Combine(Root, "no-steam");
+        Directory.CreateDirectory(Path.Combine(Game, "Data", "Core", "About"));
+        File.WriteAllText(
+            Path.Combine(Game, "Data", "Core", "About", "About.xml"),
+            AboutXml("ludeon.rimworld", "Core"));
+        File.WriteAllText(Path.Combine(Game, "Version.txt"), "1.6.4633 rev1270");
+        File.WriteAllText(Path.Combine(Game, "RimWorldLinux"), string.Empty);
+        WriteConfig([]);
+        Configuration = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["RL_RIMWORLD_DIR"] = Game,
+            ["RL_RIMWORLD_CONFIG"] = GameConfig,
+            ["RELIB_STEAM_ROOT"] = NoSteam,
+        };
+        Services = new ModuleServices();
+        Services.Provide(Paths);
+        Services.Provide(new ModuleOptions(false, null, Configuration)
+            .WithSettings(SettingNames));
+    }
+
+    public string Root { get; }
+
+    public ProductPaths Paths { get; }
+
+    public string Game { get; }
+
+    public string GameConfig { get; }
+
+    public string NoSteam { get; }
+
+    public IReadOnlyDictionary<string, string> Configuration { get; }
+
+    public ModuleServices Services { get; }
+
+    public RimWorldModule Module => new();
+
+    public string ModsConfigPath => Path.Combine(GameConfig, "Config", "ModsConfig.xml");
+
+    public string CreateMod(
+        string directoryName,
+        string packageId,
+        string? name = null,
+        IReadOnlyList<string>? dependencies = null,
+        IReadOnlyList<string>? loadBefore = null)
+    {
+        var root = Path.Combine(Game, "Mods", directoryName);
+        Directory.CreateDirectory(Path.Combine(root, "About"));
+        var dependencyXml = dependencies is { Count: > 0 }
+            ? "  <modDependencies>"
+                + string.Concat(dependencies.Select(id =>
+                    $"<li><packageId>{id}</packageId><displayName>{id}</displayName></li>"))
+                + "</modDependencies>"
+            : string.Empty;
+        var loadBeforeXml = loadBefore is { Count: > 0 }
+            ? "  <loadBefore>" + string.Concat(loadBefore.Select(id => $"<li>{id}</li>"))
+                + "</loadBefore>"
+            : string.Empty;
+        File.WriteAllText(
+            Path.Combine(root, "About", "About.xml"),
+            "<ModMetaData>"
+            + $"<name>{name ?? directoryName}</name>"
+            + "<author>Test Author</author>"
+            + $"<packageId>{packageId}</packageId>"
+            + "<modVersion>1.0</modVersion>"
+            + dependencyXml
+            + loadBeforeXml
+            + "</ModMetaData>");
+        return root;
+    }
+
+    public void WriteConfig(IReadOnlyList<string> active)
+    {
+        var path = ModsConfigPath;
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(
+            path,
+            "<ModsConfigData>"
+            + "<version>1.6.4633 rev1270</version>"
+            + "<activeMods>"
+            + string.Concat(active.Select(id => $"<li>{id}</li>"))
+            + "</activeMods>"
+            + "<knownExpansions />"
+            + "</ModsConfigData>");
+    }
+
+    public Task<ModuleTestHost> StartAsync() =>
+        ModuleTestHost.StartAsync(Module, new ModuleTestHostOptions
+        {
+            Services = Services,
+            Configuration = Configuration,
+            Settings = SettingNames,
+        });
+
+    public void Dispose()
+    {
+        try
+        {
+            if (Directory.Exists(Root))
+                Directory.Delete(Root, recursive: true);
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private static string AboutXml(string packageId, string name) =>
+        "<ModMetaData>"
+        + $"<name>{name}</name><author>Ludeon Studios</author>"
+        + $"<packageId>{packageId}</packageId><modVersion>1.6</modVersion>"
+        + "<supportedVersions><li>1.6</li></supportedVersions>"
+        + "</ModMetaData>";
+}

@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>Re.Eco.RimWorld</AssemblyName>
+    <RootNamespace>Re.Eco.RimWorld</RootNamespace>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Re.Eco.RimWorld.Tests" />
+    <InternalsVisibleTo Include="Re.Module.RimWorld" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(RookRoot)\src\Re.Steam\Re.Steam.csproj" />
+  </ItemGroup>
+</Project>
