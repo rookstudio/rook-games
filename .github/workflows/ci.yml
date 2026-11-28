@@ -82,9 +82,11 @@ jobs:
         with:
           global-json-file: global.json
 
-      # ReLib's NuGet configuration points at this workspace-local feed. An empty directory keeps
-      # restore deterministic without publishing local packages.
+      # ReLib's NuGet configuration points at this workspace-local feed. Its satellites consume
+      # the abstractions as packages, so pack those two projects before restoring the games.
       - run: mkdir -p _release/local-feed
+      - run: dotnet pack relib/src/ReLib.Meta.Abstractions/ReLib.Meta.Abstractions.csproj -c Release -o _release/local-feed -p:PackageVersion=0.1.0-preview.1 --nologo
+      - run: dotnet pack relib-mods/src/ReLib.Mods.Abstractions/ReLib.Mods.Abstractions.csproj -c Release -o _release/local-feed -p:PackageVersion=0.1.0-preview.1 --nologo
 
       - run: ./gate.sh
         env:
