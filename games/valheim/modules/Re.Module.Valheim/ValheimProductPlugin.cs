@@ -1,6 +1,7 @@
 using System.Globalization;
 using Re.Abi;
 using Re.Application;
+using Re.Application.Launching;
 using Re.Eco.Valheim;
 using Re.Product;
 using Re.Vocab.Core;
@@ -16,14 +17,17 @@ internal sealed class ValheimProductPlugin(
     ValheimProfiles profiles,
     ValheimLauncher launcher,
     IThunderstoreClient client,
-    IProgress<OperationProgress>? operationProgress) : IPlugin
+    IProgress<OperationProgress>? operationProgress,
+    ValheimPlugin? ecosystem = null,
+    LaunchWorkflow? launchWorkflow = null) : IPlugin
 {
     internal static readonly PluginId Id = new("re.product.valheim");
 
     public void Configure(IPluginBuilder builder)
     {
         builder.Export<IValheimOperations>(_ => new ValheimOperations(
-            game, loader, mods, profiles, launcher, client, operationProgress));
+            game, loader, mods, profiles, launcher, client, operationProgress,
+            ecosystem, launchWorkflow));
         builder.AddValheimCommands();
     }
 
@@ -42,7 +46,9 @@ internal sealed class ValheimOperations(
     ValheimProfiles profiles,
     ValheimLauncher launcher,
     IThunderstoreClient client,
-    IProgress<OperationProgress>? operationProgress) : IValheimOperations
+    IProgress<OperationProgress>? operationProgress,
+    ValheimPlugin? ecosystem = null,
+    LaunchWorkflow? launchWorkflow = null) : IValheimOperations
 {
     public async Task<ProductCommandResult> ExecuteAsync(
         string operation,
@@ -211,8 +217,11 @@ internal sealed class ValheimOperations(
             ? []
             : input.Args.Split(
                 ' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        var result = await launcher.LaunchAsync(
-            input.AllowLaunch, input.ViaSteam, arguments, ct).ConfigureAwait(false);
+        var result = input.ViaSteam || launchWorkflow is null || ecosystem is null
+            ? await launcher.LaunchAsync(
+                input.AllowLaunch, input.ViaSteam, arguments, ct).ConfigureAwait(false)
+            : await LaunchDirectThroughKernelAsync(input.AllowLaunch, arguments, ct)
+                .ConfigureAwait(false);
         var fields = new List<ResultField>
         {
             new("Mode", result.Mode),
@@ -261,6 +270,107 @@ internal sealed class ValheimOperations(
             ProductPresentation.Panel("Valheim Play", fields),
             view);
     }
+
+    /// <summary>Starts the local game through the ecosystem's <see cref="ILaunchable"/> and the
+    /// kernel supervisor, keeping the direct invocation's executable, argument order and Steam
+    /// environment. Steam launch handoff is never routed here.</summary>
+    private async Task<ValheimLaunchResult> LaunchDirectThroughKernelAsync(
+        bool allowLaunch,
+        IReadOnlyList<string> arguments,
+        CancellationToken ct)
+    {
+        var status = await game.StatusAsync(ct).ConfigureAwait(false);
+        ecosystem!.Launch.SetArguments(arguments);
+        try
+        {
+            ValheimLocalLaunch local;
+            try
+            {
+                local = await ecosystem.Launch.DescribeLocalAsync(ct).ConfigureAwait(false);
+            }
+            catch (InvalidOperationException exception)
+            {
+                return RefusedLaunch(exception.Message, status.Loader);
+            }
+            var command = Display(local.Executable, local.Arguments);
+            if (!allowLaunch)
+            {
+                return new ValheimLaunchResult(
+                    false,
+                    true,
+                    local.Mode,
+                    "preview",
+                    command,
+                    null,
+                    "rl valheim play --allow-launch",
+                    null,
+                    local.Environment,
+                    local.Warning,
+                    local.Loader);
+            }
+
+            var subject = status.ActiveProfile?.Name ?? ValheimProfileNames.DefaultName;
+            ApplicationLaunchResult launched;
+            try
+            {
+                launched = await launchWorkflow!.LaunchAsync(
+                    new ApplicationLaunchRequest(
+                        new LaunchTarget(subject, ValheimPlugin.Kind),
+                        AllowLaunch: true),
+                    ct).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                return RefusedLaunch(exception.Message, local.Loader);
+            }
+            if (launched.Refusal is { } refusal)
+                return RefusedLaunch(refusal, local.Loader);
+            if (!launched.Approved)
+                return RefusedLaunch("The launch was not approved.", local.Loader);
+            var error = launched.Error
+                ?? (launched.Started && !launched.Successful
+                    ? "Valheim exited unsuccessfully."
+                    : null);
+            return new ValheimLaunchResult(
+                launched.Started,
+                false,
+                local.Mode,
+                launched.Started ? "managed-start" : "refused",
+                command,
+                error,
+                "rl valheim status",
+                null,
+                local.Environment,
+                local.Warning,
+                local.Loader);
+        }
+        finally
+        {
+            ecosystem!.Launch.ClearArguments();
+        }
+    }
+
+    private static ValheimLaunchResult RefusedLaunch(
+        string error,
+        ValheimLoaderState loader) =>
+        new(
+            false,
+            false,
+            "none",
+            "refused",
+            null,
+            error,
+            "rl valheim status",
+            null,
+            new Dictionary<string, string>(StringComparer.Ordinal),
+            null,
+            loader);
+
+    private static string Display(string program, IReadOnlyList<string> arguments) =>
+        string.Join(' ', new[] { Quote(program) }.Concat(arguments.Select(Quote)));
+
+    private static string Quote(string value) =>
+        value.Contains(' ', StringComparison.Ordinal) ? $"\"{value}\"" : value;
 
     private async Task<ProductCommandResult> InstallLoaderAsync(
         ValheimLoaderInstallInput input,

@@ -114,6 +114,8 @@ public sealed class ValheimMods(
         }
 
         var root = layout.ProfileRoot(profileName);
+        var writes = new List<ValheimFileWrite>();
+        var deletes = new List<string>();
         foreach (var package in prepared)
         {
             if (existing.TryGetValue(package.Version.Key, out var previous))
@@ -130,15 +132,16 @@ public sealed class ValheimMods(
                         && string.Equals(
                             ValheimFiles.Sha256(path), file.Sha256, StringComparison.Ordinal))
                     {
-                        File.Delete(path);
+                        deletes.Add(ProfileTarget(profileName, file.Path));
                     }
                 }
             }
             var owned = new List<ValheimManagedFile>();
             foreach (var file in package.Files)
             {
-                var path = ValheimFiles.CombineChecked(root, file.Path);
-                await ValheimFiles.WriteAtomicAsync(path, file.Content, ct).ConfigureAwait(false);
+                writes.Add(new ValheimFileWrite(
+                    ProfileTarget(profileName, file.Path),
+                    file.Content));
                 owned.Add(new ValheimManagedFile(file.Path, ValheimFiles.Sha256(file.Content)));
             }
             var entry = new ValheimInstalledPackage(
@@ -152,7 +155,14 @@ public sealed class ValheimMods(
             installed.Add(entry.Key);
         }
 
-        profiles.Save(document with { Packages = existing.Values.ToArray() });
+        var updated = document with { Packages = existing.Values.ToArray() };
+        writes.Add(new ValheimFileWrite(
+            ProfileTarget(profileName, "profile.json"),
+            System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(
+                updated, ValheimFiles.JsonOptions)));
+        await profiles.ApplyAsync(
+            new ValheimProfileChange(profileName, writes, deletes),
+            ct).ConfigureAwait(false);
         DeleteEmptyDirectories(root);
         return new ValheimModInstallResult(
             resolved.Requested,
@@ -487,6 +497,9 @@ public sealed class ValheimMods(
         return DocumentationNames.Any(name => string.Equals(
             file, name, StringComparison.OrdinalIgnoreCase));
     }
+
+    private static string ProfileTarget(string profile, string relative) =>
+        $"profiles/{profile}/{relative}";
 
     private bool FilesIntact(ValheimInstalledPackage package)
     {

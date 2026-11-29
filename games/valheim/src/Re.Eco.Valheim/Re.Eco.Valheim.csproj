@@ -8,8 +8,12 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Re.Eco.Valheim.Tests" />
     <InternalsVisibleTo Include="Re.Module.Valheim.Tests" />
+    <InternalsVisibleTo Include="Re.Module.Valheim" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="$(RookRoot)\src\Re.Steam\Re.Steam.csproj" />
+    <ProjectReference Include="$(CoreRoot)\src\Re.Abi\Re.Abi.csproj" />
+    <ProjectReference Include="$(CoreRoot)\src\Re.Kernel.Contracts\Re.Kernel.Contracts.csproj" />
+    <ProjectReference Include="$(CoreRoot)\src\Re.Vocab.Core\Re.Vocab.Core.csproj" />
   </ItemGroup>
 </Project>

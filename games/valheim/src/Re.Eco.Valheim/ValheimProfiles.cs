@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace Re.Eco.Valheim;
 
 /// <summary>Owns named profiles under the launcher data root. A profile is a complete BepInEx data
@@ -10,23 +12,34 @@ public sealed class ValheimProfiles
 
     private readonly ValheimLayout _layout;
     private readonly BepInExLoader _loader;
+    private readonly IValheimProfileWriter _writer;
     private readonly IProfileLinker _linker;
     private readonly Func<bool> _isGameRunning;
 
-    /// <summary>Creates the profile store over one layout.</summary>
+    /// <summary>Creates the profile store over one layout and the writer that journals its files.</summary>
     public ValheimProfiles(
         ValheimLayout layout,
         BepInExLoader loader,
+        IValheimProfileWriter writer,
         IProfileLinker? linker = null,
         Func<bool>? isGameRunning = null)
     {
         ArgumentNullException.ThrowIfNull(layout);
         ArgumentNullException.ThrowIfNull(loader);
+        ArgumentNullException.ThrowIfNull(writer);
         _layout = layout;
         _loader = loader;
+        _writer = writer;
         _linker = linker ?? new ProfileLinker();
         _isGameRunning = isGameRunning ?? ValheimProcess.IsRunning;
     }
+
+    /// <summary>The writer that journals profile files, shared with the mod installer.</summary>
+    internal IValheimProfileWriter Writer => _writer;
+
+    /// <summary>Applies a resolved set of profile files through the journaled writer.</summary>
+    internal Task ApplyAsync(ValheimProfileChange change, CancellationToken ct) =>
+        _writer.ApplyAsync(change, ct);
 
     /// <summary>The profile currently recorded as active, or null when none is recorded.</summary>
     public string? ActiveName
@@ -117,15 +130,19 @@ public sealed class ValheimProfiles
         }
         foreach (var content in ContentDirectories)
             Directory.CreateDirectory(Path.Combine(root, "BepInEx", content));
+        var writes = new List<ValheimFileWrite>();
         var config = _loader.BepInExConfigPath();
         if (config is not null)
         {
             var destination = Path.Combine(root, "BepInEx", "config", "BepInEx.cfg");
             Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-            File.Copy(config, destination, overwrite: false);
+            writes.Add(new ValheimFileWrite(
+                ProfileTarget(name, "BepInEx/config/BepInEx.cfg"),
+                File.ReadAllBytes(config)));
         }
         var document = new ValheimProfileDocument([]) { Name = name };
-        ValheimFiles.WriteJsonAtomic(_layout.ProfileFile(name), document);
+        writes.Add(ProfileDocument(name, document));
+        Apply(new ValheimProfileChange(name, writes, []));
         return new ValheimProfileSummary(name, false, 0, 0, root);
     }
 
@@ -147,7 +164,10 @@ public sealed class ValheimProfiles
         ArgumentNullException.ThrowIfNull(document);
         ValidateName(document.Name);
         EnsureProfileDirectories(document.Name);
-        ValheimFiles.WriteJsonAtomic(_layout.ProfileFile(document.Name), document);
+        Apply(new ValheimProfileChange(
+            document.Name,
+            [ProfileDocument(document.Name, document)],
+            []));
     }
 
     /// <summary>Links the game's BepInEx content directories at one profile.</summary>
@@ -241,9 +261,10 @@ public sealed class ValheimProfiles
         if (Directory.Exists(root))
             Directory.Delete(root, recursive: true);
         EnsureProfileDirectories(targetName);
-        ValheimFiles.WriteJsonAtomic(
-            _layout.ProfileFile(targetName),
-            document with { Name = targetName });
+        Apply(new ValheimProfileChange(
+            targetName,
+            [ProfileDocument(targetName, document with { Name = targetName })],
+            []));
         return new ValheimProfileSummary(
             targetName,
             string.Equals(ActiveName, targetName, StringComparison.Ordinal),
@@ -343,6 +364,7 @@ public sealed class ValheimProfiles
         var removed = new List<string>();
         var kept = new List<string>();
         var warnings = new List<string>();
+        var deletes = new List<string>();
         var root = _layout.ProfileRoot(name);
         foreach (var package in document.Packages.Where(package => targets.Any(target =>
                      string.Equals(target.Key, package.Key, StringComparison.OrdinalIgnoreCase))))
@@ -354,7 +376,7 @@ public sealed class ValheimProfiles
                     continue;
                 if (string.Equals(ValheimFiles.Sha256(path), file.Sha256, StringComparison.Ordinal))
                 {
-                    File.Delete(path);
+                    deletes.Add(ProfileTarget(name, file.Path));
                 }
                 else
                 {
@@ -364,7 +386,7 @@ public sealed class ValheimProfiles
             }
             removed.Add(package.Key);
         }
-        Save(document with
+        var updated = document with
         {
             Packages = document.Packages
                 .Where(package => !targets.Any(target => string.Equals(
@@ -373,7 +395,11 @@ public sealed class ValheimProfiles
                     ? package with { Enabled = false }
                     : package)
                 .ToArray(),
-        });
+        };
+        Apply(new ValheimProfileChange(
+            name,
+            [ProfileDocument(name, updated)],
+            deletes));
         DeleteEmptyDirectories(root);
         return new ValheimRemoveResult(removed, forced, kept, warnings);
     }
@@ -532,9 +558,12 @@ public sealed class ValheimProfiles
         foreach (var content in ContentDirectories)
             Directory.CreateDirectory(Path.Combine(_layout.ProfileRoot(name), "BepInEx", content));
         if (!File.Exists(_layout.ProfileFile(name)))
-            ValheimFiles.WriteJsonAtomic(
-                _layout.ProfileFile(name),
-                new ValheimProfileDocument([]) { Name = name });
+        {
+            Apply(new ValheimProfileChange(
+                name,
+                [ProfileDocument(name, new ValheimProfileDocument([]) { Name = name })],
+                []));
+        }
     }
 
     private ValheimProfileDocument? TryRead(string name)
@@ -552,8 +581,26 @@ public sealed class ValheimProfiles
 
     private void WriteActive(string name)
     {
-        ValheimFiles.WriteAtomic(
-            _layout.ActiveProfileFile,
-            System.Text.Encoding.UTF8.GetBytes(name + Environment.NewLine));
+        Apply(new ValheimProfileChange(
+            name,
+            [new ValheimFileWrite(
+                ValheimProfileChange.ActiveProfileTarget,
+                System.Text.Encoding.UTF8.GetBytes(name + Environment.NewLine))],
+            []));
     }
+
+    private void Apply(ValheimProfileChange change) =>
+        Task.Run(() => _writer.ApplyAsync(change, CancellationToken.None))
+            .GetAwaiter()
+            .GetResult();
+
+    private static ValheimFileWrite ProfileDocument(
+        string name,
+        ValheimProfileDocument document) =>
+        new(
+            ProfileTarget(name, "profile.json"),
+            JsonSerializer.SerializeToUtf8Bytes(document, ValheimFiles.JsonOptions));
+
+    private static string ProfileTarget(string name, string relative) =>
+        $"profiles/{name}/{relative}";
 }

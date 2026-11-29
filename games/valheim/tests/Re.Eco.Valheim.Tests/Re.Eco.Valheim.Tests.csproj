@@ -10,6 +10,8 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Re.Eco.Valheim\Re.Eco.Valheim.csproj" />
+    <ProjectReference Include="..\..\modules\Re.Module.Valheim\Re.Module.Valheim.csproj" />
+    <ProjectReference Include="$(RookRoot)\src\Re.Kernel\Re.Kernel.csproj" />
     <ProjectReference Include="$(RookRoot)\src\Re.Steam\Re.Steam.csproj" />
   </ItemGroup>
   <ItemGroup>

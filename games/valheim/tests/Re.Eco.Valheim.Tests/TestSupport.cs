@@ -1,9 +1,18 @@
 using System.IO.Compression;
 using System.Net;
 using System.Text;
+using Re.Kernel;
+using Re.Module.Valheim;
 using Re.Steam;
 
 namespace Re.Eco.Valheim.Tests;
+
+internal static class TestWrites
+{
+    /// <summary>The production kernel writer over a workspace beside the temporary launcher root.</summary>
+    public static ValheimKernelProfileWriter Writer(ValheimLayout layout) =>
+        new(layout, new KernelWorkspace(Path.Combine(layout.LauncherRoot, "kernel")));
+}
 
 internal sealed class TempTree : IDisposable
 {

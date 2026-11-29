@@ -47,19 +47,30 @@ public sealed class ValheimModule : ILauncherModule
         var layout = ValheimLayout.Create(
             Path.Combine(paths.Data, "valheim"), app?.InstallDirectory);
         var loader = new BepInExLoader(layout);
-        var profiles = new ValheimProfiles(layout, loader);
+        var workspace = services.Find<Re.Kernel.KernelWorkspace>()
+            ?? new Re.Kernel.KernelWorkspace(Path.Combine(paths.Data, "valheim", "kernel"));
+        var reconciliation = services.Find<Re.Application.Reconciliation.ReconciliationWorkflow>();
+        var launchWorkflow = services.Find<Re.Application.Launching.LaunchWorkflow>();
+        var plan = new ValheimPlan(layout);
+        var profiles = new ValheimProfiles(
+            layout,
+            loader,
+            new ValheimKernelProfileWriter(layout, workspace, plan, reconciliation));
         var client = new ThunderstoreClient(http);
         var mods = new ValheimMods(layout, client, loader, profiles);
         var game = new ValheimGame(layout, environment, discovery, loader, profiles);
+        var ecosystem = new ValheimPlugin(layout, game, plan: plan);
         var launcher = new ValheimLauncher(
             game, environment is null ? null : new SteamClient(environment));
 
+        builder.AddPlugin(ValheimPlugin.Id, ecosystem);
         builder.AddShareGame(new ValheimShareGame(profiles, mods, layout, loader));
 
         builder.AddReadiness(new ValheimReadiness(game));
         builder.AddPlugin(
             ValheimProductPlugin.Id,
             new ValheimProductPlugin(
-                game, loader, mods, profiles, launcher, client, options.Progress));
+                game, loader, mods, profiles, launcher, client, options.Progress,
+                ecosystem, launchWorkflow));
     }
 }
