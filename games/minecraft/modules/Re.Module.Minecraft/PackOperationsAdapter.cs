@@ -46,7 +46,8 @@ internal sealed class PackProductPlugin(
                     new OperationOrchestrator(_jobs, progress: progress), reconciliation),
             icons,
             daemon,
-            machineReadable));
+            machineReadable,
+            progress));
         builder.Export<Re.Module.Minecraft.IInstanceListing>(_ =>
             new MinecraftInstanceListing(new MinecraftInstanceRegistry(Store())));
 
@@ -101,7 +102,8 @@ internal sealed class PackOperationsAdapter(
     ReconciliationOperationWorkflow? operations = null,
     InstanceIconStore? icons = null,
     DaemonGateway? daemon = null,
-    bool machineReadable = false) : IPackOperations
+    bool machineReadable = false,
+    IProgress<OperationProgress>? progress = null) : IPackOperations
 {
     public async Task<ProductCommandResult> ExecuteAsync(
         string operation,
@@ -243,7 +245,7 @@ internal sealed class PackOperationsAdapter(
                 AllowSources: "all",
                 Revision: pending.State.Revision,
                 Generation: pending.Recipe.Generation);
-            return await DaemonBackground.SubmitAsync(daemon!, machineReadable, submit, ct)
+            return await DaemonBackground.SubmitAsync(daemon!, machineReadable, submit, ct, progress)
                 .ConfigureAwait(false);
         }
         // An import materializes the pack's declared downloads — a full game plus every mod. Route it

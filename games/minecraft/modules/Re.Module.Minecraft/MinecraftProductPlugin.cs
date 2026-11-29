@@ -60,7 +60,8 @@ internal sealed class MinecraftProductPlugin(
                 deleteStorage,
                 offlineAccounts,
                 versionCatalog,
-                _store));
+                _store,
+                progress));
         builder.Export<Re.Module.Minecraft.IInstanceListing>(_ =>
             new MinecraftInstanceListing(new MinecraftInstanceRegistry(
                 _store ?? throw new InvalidOperationException(
@@ -78,7 +79,8 @@ internal sealed class MinecraftProductPlugin(
                 : new ReconciliationOperationWorkflow(
                     new OperationOrchestrator(_jobs, progress: progress), reconciliation),
             daemon,
-            machineReadable));
+            machineReadable,
+            progress));
         // Managed Java installation needs a reconciliation workflow to materialize the runtime tree;
         // list and install join select and doctor only when this build wired one.
         if (reconciliation is null)
@@ -105,7 +107,8 @@ internal sealed class JavaOperationsAdapter(
     ReconciliationWorkflow? reconciliation = null,
     ReconciliationOperationWorkflow? operations = null,
     DaemonGateway? daemon = null,
-    bool machineReadable = false) : IJavaOperations
+    bool machineReadable = false,
+    IProgress<OperationProgress>? progress = null) : IJavaOperations
 {
     public async Task<ProductCommandResult> ExecuteAsync(
         string operation,
@@ -196,7 +199,7 @@ internal sealed class JavaOperationsAdapter(
                 AllowSources: input.AllowSources,
                 Revision: pending.State.Revision,
                 Generation: pending.Generation.Generation);
-            return await DaemonBackground.SubmitAsync(daemon!, machineReadable, submit, ct)
+            return await DaemonBackground.SubmitAsync(daemon!, machineReadable, submit, ct, progress)
                 .ConfigureAwait(false);
         }
 
@@ -374,7 +377,8 @@ internal sealed class InstanceOperationsAdapter(
     Func<MinecraftInstance, CancellationToken, Task>? deleteStorage = null,
     IOfflineAccounts? offlineAccounts = null,
     Func<IMinecraftVersionCatalog>? versionCatalog = null,
-    IStore? store = null)
+    IStore? store = null,
+    IProgress<OperationProgress>? progress = null)
     : IInstanceOperations
 {
     public async Task<ProductCommandResult> ExecuteAsync(
@@ -1545,7 +1549,7 @@ internal sealed class InstanceOperationsAdapter(
             Kind: repair ? "repair" : "install",
             Target: subject.Id,
             AllowSources: allowedSources);
-        return await DaemonBackground.SubmitAsync(daemon!, machineReadable, request, ct)
+        return await DaemonBackground.SubmitAsync(daemon!, machineReadable, request, ct, progress)
             .ConfigureAwait(false);
     }
 

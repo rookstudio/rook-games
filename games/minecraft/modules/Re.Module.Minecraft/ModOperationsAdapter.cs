@@ -39,7 +39,8 @@ internal sealed class ModProductPlugin(
                 : new ReconciliationOperationWorkflow(
                     new OperationOrchestrator(_jobs, progress: progress), reconciliation),
             daemon,
-            machineReadable));
+            machineReadable,
+            progress));
         builder.Export<Re.Module.Minecraft.IInstanceListing>(_ =>
             new MinecraftInstanceListing(new MinecraftInstanceRegistry(Store())));
         builder.Export<Re.Module.Minecraft.IInstalledModListing>(_ =>
@@ -78,7 +79,8 @@ internal sealed class ModOperationsAdapter(
     ReconciliationWorkflow? reconciliation = null,
     ReconciliationOperationWorkflow? operations = null,
     DaemonGateway? daemon = null,
-    bool machineReadable = false) : IModOperations
+    bool machineReadable = false,
+    IProgress<OperationProgress>? progress = null) : IModOperations
 {
     public async Task<ProductCommandResult> ExecuteAsync(
         string operation,
@@ -306,7 +308,7 @@ internal sealed class ModOperationsAdapter(
                 AllowSources: "all",
                 Revision: pending.Lock.Revision,
                 Generation: pending.Recipe.Generation);
-            return await DaemonBackground.SubmitAsync(daemon!, machineReadable, submit, ct)
+            return await DaemonBackground.SubmitAsync(daemon!, machineReadable, submit, ct, progress)
                 .ConfigureAwait(false);
         }
 
