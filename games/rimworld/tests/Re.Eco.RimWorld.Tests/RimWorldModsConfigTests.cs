@@ -20,7 +20,7 @@ public sealed class RimWorldModsConfigTests : IDisposable
             ["old.mod"],
             "  <custom flag=\"yes\">keep me</custom>");
         var backups = _tree.Combine("backups");
-        var file = new RimWorldModsConfigFile(path, backups, () => false);
+        var file = new RimWorldModsConfigFile(path, backups, () => false, new TestJournal());
 
         file.WriteActive(["a.one", "b.two"]);
 
@@ -42,7 +42,8 @@ public sealed class RimWorldModsConfigTests : IDisposable
         var config = _tree.Combine("config");
         var path = _tree.WriteModsConfig(config, ["old.mod"]);
         var before = File.ReadAllText(path);
-        var file = new RimWorldModsConfigFile(path, _tree.Combine("backups"), () => true);
+        var file = new RimWorldModsConfigFile(
+            path, _tree.Combine("backups"), () => true, new TestJournal());
 
         var write = () => file.WriteActive(["new.mod"]);
 
@@ -60,7 +61,8 @@ public sealed class RimWorldModsConfigTests : IDisposable
             TestTree.Mod("ludeon.rimworld", RimWorldModSource.Official),
             TestTree.Mod("ludeon.rimworld.royalty", RimWorldModSource.Official),
         };
-        var file = new RimWorldModsConfigFile(path, _tree.Combine("backups"), () => false);
+        var file = new RimWorldModsConfigFile(
+            path, _tree.Combine("backups"), () => false, new TestJournal());
 
         var snapshot = file.EnsureExists(official, "1.6");
 
@@ -76,7 +78,8 @@ public sealed class RimWorldModsConfigTests : IDisposable
         var file = new RimWorldModsConfigFile(
             Path.Combine(_tree.Combine("config"), "Config", "ModsConfig.xml"),
             _tree.Combine("backups"),
-            () => true);
+            () => true,
+            new TestJournal());
 
         var create = () => file.EnsureExists([], "1.6");
 

@@ -1,9 +1,10 @@
+using System.Text;
 using System.Text.Json;
 
 namespace Re.Eco.RimWorld;
 
-/// <summary>Filesystem helpers shared by settings, profiles and mod imports. Writes go to a sibling
-/// temporary file and are moved into place so a crash never leaves a half-written JSON file.</summary>
+/// <summary>The exact bytes of the launcher's JSON files. A command plans those bytes and the kernel
+/// journal places them atomically; nothing here writes or deletes.</summary>
 internal static class RimWorldAtomicFile
 {
     internal static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
@@ -11,27 +12,12 @@ internal static class RimWorldAtomicFile
         WriteIndented = true,
     };
 
-    internal static void WriteText(string path, string content)
-    {
-        var directory = Path.GetDirectoryName(path);
-        if (!string.IsNullOrWhiteSpace(directory))
-            Directory.CreateDirectory(directory);
-        var temp = path + ".tmp-" + Guid.NewGuid().ToString("n");
-        try
-        {
-            File.WriteAllText(temp, content);
-            File.Move(temp, path, overwrite: true);
-        }
-        finally
-        {
-            TryDelete(temp);
-        }
-    }
-
-    internal static void WriteJson<T>(string path, T value)
+    /// <summary>The bytes a JSON file holds, without a byte-order mark, so a planned write and the
+    /// file a person edits by hand are the same text.</summary>
+    internal static byte[] SerializeJson<T>(T value)
     {
         ArgumentNullException.ThrowIfNull(value);
-        WriteText(path, JsonSerializer.Serialize(value, JsonOptions));
+        return Encoding.UTF8.GetBytes(JsonSerializer.Serialize(value, JsonOptions));
     }
 
     internal static T? ReadJson<T>(string path)
@@ -47,19 +33,6 @@ internal static class RimWorldAtomicFile
             or JsonException)
         {
             return default;
-        }
-    }
-
-    private static void TryDelete(string path)
-    {
-        try
-        {
-            if (File.Exists(path))
-                File.Delete(path);
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            // A leftover temporary file is harmless and can be removed on the next run.
         }
     }
 }
@@ -119,6 +92,8 @@ public static class RimWorldNames
 /// here; they remain read-only fallbacks.</summary>
 public sealed class RimWorldSettingsStore(string dataRoot)
 {
+    private IRimWorldJournal? _journal;
+
     /// <summary>The launcher-owned RimWorld state root.</summary>
     public string Root { get; } = Path.Combine(Path.GetFullPath(dataRoot), "rimworld");
 
@@ -131,23 +106,34 @@ public sealed class RimWorldSettingsStore(string dataRoot)
     /// <summary>Saved load-order profiles.</summary>
     public string Profiles => Path.Combine(Root, "profiles");
 
+    /// <summary>Binds the platform journal every write and removal goes through. Reading stays
+    /// available without one, so a status page never needs the kernel.</summary>
+    public void Bind(IRimWorldJournal journal)
+    {
+        ArgumentNullException.ThrowIfNull(journal);
+        _journal = journal;
+    }
+
     /// <summary>Reads stored overrides; a missing or malformed file means no overrides.</summary>
     public RimWorldSettings Load() =>
         RimWorldAtomicFile.ReadJson<RimWorldSettings>(SettingsFile) ?? new RimWorldSettings(null, null);
 
-    /// <summary>Writes overrides atomically.</summary>
+    /// <summary>Plans the override file's exact bytes under the launcher's data root and applies
+    /// them through the journal.</summary>
     public void Save(RimWorldSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
-        RimWorldAtomicFile.WriteJson(SettingsFile, settings);
+        Journal.Apply(
+            [RimWorldSteps.Write(Root, "settings.json", RimWorldAtomicFile.SerializeJson(settings))]);
     }
 
-    /// <summary>Removes the override file, falling back to deployment settings and known paths.</summary>
-    public void Clear()
-    {
-        if (File.Exists(SettingsFile))
-            File.Delete(SettingsFile);
-    }
+    /// <summary>Removes the override file, falling back to deployment settings and known paths. A
+    /// delete of an absent file is a successful no-op, so clearing twice is the same as once.</summary>
+    public void Clear() => Journal.Apply([RimWorldSteps.Delete(Root, "settings.json")]);
+
+    private IRimWorldJournal Journal => _journal
+        ?? throw new InvalidOperationException(
+            "The RimWorld settings store is not bound to a journal; it cannot change settings.");
 }
 
 /// <summary>A parsed RimWorld version string such as <c>1.6.4633 rev1270</c>. Only the major and

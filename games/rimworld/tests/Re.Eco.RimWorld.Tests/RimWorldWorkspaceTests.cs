@@ -289,12 +289,16 @@ public sealed class RimWorldWorkspaceTests : IDisposable
         RimWorldVersion.Parse(null).Should().BeNull();
     }
 
-    private RimWorldWorkspace Workspace(string? game, string? config) =>
-        new(
+    private RimWorldWorkspace Workspace(string? game, string? config)
+    {
+        var workspace = new RimWorldWorkspace(
             _tree.Combine("data"),
             environmentGameDir: game,
             environmentConfigDir: config,
             isGameRunning: () => false,
             platform: RimWorldPlatform.Linux,
             home: _tree.Combine("home"));
+        workspace.Bind(new TestJournal());
+        return workspace;
+    }
 }

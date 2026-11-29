@@ -8,8 +8,15 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Re.Eco.RimWorld.Tests" />
     <InternalsVisibleTo Include="Re.Module.RimWorld" />
+    <InternalsVisibleTo Include="Re.Module.RimWorld.Tests" />
   </ItemGroup>
   <ItemGroup>
+    <!-- Contracts and the vocabulary only: the plan, the boundary declaration and the launch
+         description are authored as data an ecosystem may produce, while the journal, the session
+         and process supervision stay behind the module that binds them. -->
+    <ProjectReference Include="$(CoreRoot)\src\Re.Abi\Re.Abi.csproj" />
+    <ProjectReference Include="$(CoreRoot)\src\Re.Kernel.Contracts\Re.Kernel.Contracts.csproj" />
+    <ProjectReference Include="$(CoreRoot)\src\Re.Vocab.Core\Re.Vocab.Core.csproj" />
     <ProjectReference Include="$(RookRoot)\src\Re.Steam\Re.Steam.csproj" />
   </ItemGroup>
 </Project>

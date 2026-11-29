@@ -13,7 +13,7 @@ public sealed class RimWorldProfileTests : IDisposable
     [Fact]
     public void SavesListsLoadsAndDeletesAProfile()
     {
-        var store = new RimWorldProfileStore(_tree.Combine("profiles"));
+        var store = new RimWorldProfileStore(_tree.Combine("profiles"), new TestJournal());
         var profile = Profile("main", ["a.one", "b.two"]);
 
         var saved = store.Save(profile, overwrite: false);
@@ -28,7 +28,7 @@ public sealed class RimWorldProfileTests : IDisposable
     [Fact]
     public void RefusesToOverwriteUnlessExplicitlyAllowed()
     {
-        var store = new RimWorldProfileStore(_tree.Combine("profiles"));
+        var store = new RimWorldProfileStore(_tree.Combine("profiles"), new TestJournal());
         store.Save(Profile("main", ["a.one"]), overwrite: false);
 
         var save = () => store.Save(Profile("main", ["b.two"]), overwrite: false);
@@ -47,7 +47,7 @@ public sealed class RimWorldProfileTests : IDisposable
     [InlineData("")]
     public void RejectsTraversalAndSeparatorNames(string name)
     {
-        var store = new RimWorldProfileStore(_tree.Combine("profiles"));
+        var store = new RimWorldProfileStore(_tree.Combine("profiles"), new TestJournal());
         store.List().Should().BeEmpty();
         var save = () => store.Save(Profile(name, ["a.one"]), overwrite: true);
 
@@ -61,7 +61,7 @@ public sealed class RimWorldProfileTests : IDisposable
     [Fact]
     public void ExportsAndImportsProfilesWithoutLosingTheName()
     {
-        var store = new RimWorldProfileStore(_tree.Combine("profiles"));
+        var store = new RimWorldProfileStore(_tree.Combine("profiles"), new TestJournal());
         store.Save(Profile("source", ["a.one", "b.two"]), overwrite: false);
         var destination = _tree.Combine("exported.json");
 

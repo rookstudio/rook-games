@@ -5,15 +5,37 @@ using Re.Vocab.Core;
 
 namespace Re.Module.RimWorld;
 
-/// <summary>Registers the RimWorld operations and command declarations the GUI reads. The plugin has
-/// no terminal code: every use case returns flat fields plus the typed payload contract.</summary>
-internal sealed class RimWorldProductPlugin(RimWorldWorkspace workspace) : IPlugin
+/// <summary>Registers the RimWorld operations and command declarations the GUI reads, plus the
+/// kernel surfaces its ecosystem exposes: the storage boundary every write is checked against, the
+/// reconcilable that converges <c>ModsConfig.xml</c> on a stored profile, and the native launch
+/// description. The plugin has no terminal code: every use case returns flat fields plus the typed
+/// payload contract.</summary>
+internal sealed class RimWorldProductPlugin(
+    RimWorldWorkspace workspace,
+    RimWorldStorage storage,
+    RimWorldPlan plan,
+    RimWorldLaunch launch) : IPlugin
 {
     internal static readonly PluginId Id = new("re.product.rimworld");
 
     public void Configure(IPluginBuilder builder)
     {
+        // One local install is one subject. Its reconcile verb is the profile named by the subject
+        // id, which is the same plan `rl rimworld profiles apply` runs. The launch is described by
+        // RimWorldLaunch and started by the command itself: the game's install directory is not a
+        // writable root the provider may declare, so the platform's generic launch gate could not
+        // grant its working area, and advertising that route would promise a launch it refuses.
+        builder.Contribute(
+            VocabularyPoints.SubjectKinds,
+            new SubjectKindDeclaration(
+                RimWorldSubject.Kind,
+                [Aspects.Reconcilable],
+                DisplayName: "RimWorld install"));
+
         builder.Export<IRimWorldOperations>(_ => new RimWorldOperations(workspace));
+        builder.Export<IStorageBoundaryProvider>(_ => storage);
+        builder.Export<IReconcilable>(_ => plan);
+        builder.Export<ILaunchable>(_ => launch);
         builder.AddRimWorldCommands();
     }
 

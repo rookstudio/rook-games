@@ -14,6 +14,7 @@
     <ProjectReference Include="$(RookRoot)\src\Re.Module.Sdk\Re.Module.Sdk.csproj" />
     <ProjectReference Include="$(RookRoot)\src\Re.Product\Re.Product.csproj" />
     <ProjectReference Include="$(RookRoot)\src\Re.Application\Re.Application.csproj" />
+    <ProjectReference Include="$(RookRoot)\src\Re.Kernel\Re.Kernel.csproj" />
     <ProjectReference Include="$(RookRoot)\src\Re.Platform.Local\Re.Platform.Local.csproj" />
     <ProjectReference Include="..\..\src\Re.Eco.RimWorld\Re.Eco.RimWorld.csproj" />
     <ProjectReference Include="$(RookRoot)\src\Re.Steam\Re.Steam.csproj" />

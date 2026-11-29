@@ -1,4 +1,5 @@
 using Re.Eco.RimWorld;
+using Re.Kernel;
 using Re.Module.Sdk;
 using Re.Platform.Local;
 using Re.Product.Sharing;
@@ -11,7 +12,8 @@ namespace Re.Module.RimWorld;
 /// <summary>RimWorld's module. It owns a GOG/direct install just as well as a Steam one: discovery
 /// first honours an explicit override, then deployment settings, then known local paths, and only
 /// last a Steam library that already contains app 294100. No install command downloads the game;
-/// the module manages mods, load order, profiles and a direct native launch.</summary>
+/// the module manages mods, load order, profiles and a direct native launch, and every write it
+/// makes is planned as kernel steps under the config and launcher-data roots the ecosystem declares.</summary>
 public sealed class RimWorldModule : ILauncherModule
 {
     /// <inheritdoc />
@@ -30,6 +32,7 @@ public sealed class RimWorldModule : ILauncherModule
         var services = builder.Services;
         var paths = services.Require<ProductPaths>();
         var options = services.Require<ModuleOptions>();
+        var kernel = services.Require<KernelWorkspace>();
 
         var steamRoot = options.Setting("RELIB_STEAM_ROOT")
             ?? options.Setting("RL_STEAM_ROOT");
@@ -42,10 +45,19 @@ public sealed class RimWorldModule : ILauncherModule
             options.Setting("RL_RIMWORLD_CONFIG"),
             steam);
 
+        // One storage declaration serves the workspace's plans and the platform's own surfaces; the
+        // journal is the only thing that may act on it, and it is bound before any command runs.
+        var storage = new RimWorldStorage(workspace);
+        workspace.Bind(new RimWorldKernelJournal(storage, kernel));
+
         builder.AddReadiness(new RimWorldReadiness(workspace));
         builder.AddPlugin(
             RimWorldProductPlugin.Id,
-            new RimWorldProductPlugin(workspace));
+            new RimWorldProductPlugin(
+                workspace,
+                storage,
+                new RimWorldPlan(workspace),
+                new RimWorldLaunch(workspace)));
         builder.AddShareGame(new RimWorldShareGame(workspace));
     }
 }

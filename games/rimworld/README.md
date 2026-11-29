@@ -159,6 +159,20 @@ Profiles are JSON files under `<launcher data>/rimworld/profiles/<name>.json` wi
 traversal are rejected. Writes are atomic, overwrite is explicit, and applying a profile goes
 through the same guarded `ModsConfig.xml` writer as sorting.
 
+### Storage and kernel
+
+The ecosystem declares exactly two writable roots: the game's configuration folder
+(`<config>/Config`) and the launcher's RimWorld data folder (profiles, settings and ModsConfig
+backups). The game's `Saves` folder is declared sealed user content and is never written.
+
+Every profile save, import, export and delete, every settings save or clear, and every
+`ModsConfig.xml` write is planned as kernel steps relative to one of those roots and applied through
+the platform journal. A plan that is refused writes nothing, and a write replaces the exact bytes
+the old atomic path produced. Applying a profile is also the ecosystem's reconcilable plan
+(`rl plan apply <profile> --kind eco:rimworld/install`), so the same steps serve both surfaces. The
+native launch is described by the ecosystem's launchable and started as a journaled process step;
+the executable, its fixed arguments and the environment are exactly those of a direct launch.
+
 ## Mod sources
 
 - Official: `<game>/Data/<Core|Royalty|Ideology|Biotech|Anomaly|Odyssey>/About/About.xml`.

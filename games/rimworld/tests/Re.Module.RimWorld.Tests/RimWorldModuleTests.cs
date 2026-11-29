@@ -84,6 +84,7 @@ public sealed class RimWorldModuleTests
         using var fixture = new RimWorldFixture();
         var services = new ModuleServices();
         services.Provide(fixture.Paths);
+        services.Provide(new Re.Kernel.KernelWorkspace(Path.Combine(fixture.Root, "kernel")));
         services.Provide(new ModuleOptions(
             false,
             null,

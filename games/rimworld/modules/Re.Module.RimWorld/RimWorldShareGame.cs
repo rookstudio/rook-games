@@ -83,7 +83,7 @@ internal sealed class RimWorldShareGame(RimWorldWorkspace workspace) : IShareGam
         ArgumentNullException.ThrowIfNull(request);
         ct.ThrowIfCancellationRequested();
 
-        var store = new RimWorldProfileStore(workspace.SettingsStore.Profiles);
+        var store = workspace.Profiles;
         var stored = store.Load(request.Target.Id);
         string profileName;
         string? gameVersion;
@@ -223,7 +223,7 @@ internal sealed class RimWorldShareGame(RimWorldWorkspace workspace) : IShareGam
                 "RimWorld is not installed; the load order cannot be written to ModsConfig.xml."));
         }
 
-        var store = new RimWorldProfileStore(workspace.SettingsStore.Profiles);
+        var store = workspace.Profiles;
         var localName = ResolveLocalName(request.LocalTargetId, request.Profile);
         var existing = store.Load(localName);
         var profile = new RimWorldProfile(
@@ -289,7 +289,7 @@ internal sealed class RimWorldShareGame(RimWorldWorkspace workspace) : IShareGam
         RimWorldProfileFile? stored;
         try
         {
-            stored = new RimWorldProfileStore(workspace.SettingsStore.Profiles).Load(localTargetId);
+            stored = workspace.Profiles.Load(localTargetId);
         }
         catch (InvalidOperationException)
         {
@@ -365,7 +365,7 @@ internal sealed class RimWorldShareGame(RimWorldWorkspace workspace) : IShareGam
         if (!string.IsNullOrWhiteSpace(localTargetId))
             return RimWorldNames.RequireProfileName(localTargetId.Trim());
 
-        var store = new RimWorldProfileStore(workspace.SettingsStore.Profiles);
+        var store = workspace.Profiles;
         var baseName = $"share-{Slug(document.Name)}-r"
             + document.Revision.ToString(CultureInfo.InvariantCulture);
         var candidate = RimWorldNames.RequireProfileName(baseName);

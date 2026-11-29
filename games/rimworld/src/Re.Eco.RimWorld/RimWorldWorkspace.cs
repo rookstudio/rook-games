@@ -1,4 +1,7 @@
+using Re.Abi;
+using Re.Kernel.Contracts;
 using Re.Steam;
+using Re.Vocab.Core;
 
 namespace Re.Eco.RimWorld;
 
@@ -14,6 +17,7 @@ public sealed class RimWorldWorkspace
     private readonly RimWorldPlatform? _platform;
     private readonly string? _home;
     private readonly string? _xdgConfigHome;
+    private IRimWorldJournal? _journal;
 
     /// <summary>Creates a workspace over the launcher's durable data root.</summary>
     public RimWorldWorkspace(
@@ -43,8 +47,25 @@ public sealed class RimWorldWorkspace
     /// <summary>The launcher-owned RimWorld data root.</summary>
     public string DataRoot => SettingsStore.Root;
 
+    /// <summary>Binds the platform journal every write goes through. The module binds the workspace
+    /// it creates; a workspace that only reads status never needs one.</summary>
+    /// <param name="journal">The journal that plans and applies the declared roots.</param>
+    public void Bind(IRimWorldJournal journal)
+    {
+        ArgumentNullException.ThrowIfNull(journal);
+        _journal = journal;
+        SettingsStore.Bind(journal);
+    }
+
+    /// <summary>The profile files under this workspace's data root, written through its journal when
+    /// one is bound; listing and loading work either way.</summary>
+    public RimWorldProfileStore Profiles => new(SettingsStore.Profiles, _journal);
+
     /// <summary>Whether a RimWorld process is currently running.</summary>
     public bool IsGameRunning => _isRunning();
+
+    /// <summary>The launch platform this workspace resolves executables for.</summary>
+    internal RimWorldPlatform Platform => _platform ?? RimWorldDiscovery.CurrentPlatform();
 
     /// <summary>Resolves game and configuration roots from stored settings and the environment.</summary>
     public RimWorldInstall ResolveInstall() =>
@@ -164,10 +185,10 @@ public sealed class RimWorldWorkspace
                 $"Refusing to write a load order with {detail}. Re-run with --force to write it "
                 + "anyway and fix the mods later.");
         }
-        var file = ConfigFile(install);
-        file.EnsureExists(OfficialMods(catalog), install.GameVersion);
-        file.WriteActive(sort.Order);
-        return new RimWorldSortOutcome(sort, Applied: true, file.Path);
+        var write = ConfigFile(install)
+            .PlanActive(sort.Order, OfficialMods(catalog), install.GameVersion);
+        Journal.Apply(write.Steps);
+        return new RimWorldSortOutcome(sort, Applied: true, write.Path);
     }
 
     /// <summary>Enables or disables comma-separated package ids and writes immediately.</summary>
@@ -212,9 +233,9 @@ public sealed class RimWorldWorkspace
             }
         }
 
-        var file = ConfigFile(install);
-        file.EnsureExists(OfficialMods(catalog), install.GameVersion);
-        file.WriteActive(active);
+        var write = ConfigFile(install)
+            .PlanActive(active, OfficialMods(catalog), install.GameVersion);
+        Journal.Apply(write.Steps);
         return ListMods(includeInactive: true);
     }
 
@@ -290,7 +311,7 @@ public sealed class RimWorldWorkspace
     /// <summary>Lists saved profiles.</summary>
     public RimWorldProfilesView ListProfiles()
     {
-        var store = new RimWorldProfileStore(SettingsStore.Profiles);
+        var store = Profiles;
         return new RimWorldProfilesView(
             store.List().Select(file => new RimWorldProfileSummary(
                 file.Profile.Name,
@@ -316,17 +337,31 @@ public sealed class RimWorldWorkspace
             install.GameVersion,
             DateTimeOffset.UtcNow,
             CanonicalIds(active, catalog.Mods));
-        var saved = new RimWorldProfileStore(SettingsStore.Profiles).Save(profile, overwrite);
+        var saved = Profiles.Save(profile, overwrite);
         return new RimWorldProfileView("save", saved.Profile, saved.Path);
     }
 
-    /// <summary>Writes a profile's active list through the same guarded ModsConfig writer.</summary>
+    /// <summary>Writes a profile's active list through the same guarded ModsConfig step plan.</summary>
     public RimWorldProfileView ApplyProfile(string name)
+    {
+        var plan = PlanApplyProfile(name);
+        Journal.Apply(plan.Steps);
+        return new RimWorldProfileView("apply", plan.Profile, plan.Path)
+        {
+            MissingMods = plan.MissingMods,
+        };
+    }
+
+    /// <summary>The steps that make <c>ModsConfig.xml</c> hold one stored profile's active list, or
+    /// a refusal when the profile or the install cannot be read. Shared by the command and by the
+    /// exported reconcilable so both name the same roots and targets.</summary>
+    /// <param name="name">Stored profile name.</param>
+    internal RimWorldProfileApplication PlanApplyProfile(string name)
     {
         var install = RequireInstall();
         if (_isRunning())
             throw RunningMessage();
-        var store = new RimWorldProfileStore(SettingsStore.Profiles);
+        var store = Profiles;
         var stored = store.Load(name)
             ?? throw new InvalidOperationException(
                 $"Profile '{name}' does not exist under {store.Directory}. Run: "
@@ -342,19 +377,15 @@ public sealed class RimWorldWorkspace
             .Where(id => !installed.Contains(id))
             .Order(StringComparer.OrdinalIgnoreCase)
             .ToArray();
-        var file = ConfigFile(install);
-        file.EnsureExists(OfficialMods(catalog), install.GameVersion);
-        file.WriteActive(active);
-        return new RimWorldProfileView("apply", stored.Profile, file.Path)
-        {
-            MissingMods = missing,
-        };
+        var write = ConfigFile(install)
+            .PlanActive(active, OfficialMods(catalog), install.GameVersion);
+        return new RimWorldProfileApplication(stored.Profile, write.Path, missing, write.Steps);
     }
 
     /// <summary>Deletes a stored profile.</summary>
     public RimWorldProfileView DeleteProfile(string name)
     {
-        var store = new RimWorldProfileStore(SettingsStore.Profiles);
+        var store = Profiles;
         var stored = store.Load(name)
             ?? throw new InvalidOperationException(
                 $"Profile '{name}' does not exist under {store.Directory}.");
@@ -365,16 +396,14 @@ public sealed class RimWorldWorkspace
     /// <summary>Writes a copy of a stored profile to an explicit path.</summary>
     public RimWorldProfileView ExportProfile(string name, string destination)
     {
-        var exported = new RimWorldProfileStore(SettingsStore.Profiles)
-            .Export(name, destination);
+        var exported = Profiles.Export(name, destination);
         return new RimWorldProfileView("export", exported.Profile, exported.Path);
     }
 
     /// <summary>Imports a profile JSON file into the launcher's profile directory.</summary>
     public RimWorldProfileView ImportProfile(string path, string? name, bool overwrite)
     {
-        var imported = new RimWorldProfileStore(SettingsStore.Profiles)
-            .Import(path, name, overwrite);
+        var imported = Profiles.Import(path, name, overwrite);
         return new RimWorldProfileView("import", imported.Profile, imported.Path);
     }
 
@@ -394,21 +423,40 @@ public sealed class RimWorldWorkspace
         return new RimWorldModImporter(modsDirectory).Import(path, name);
     }
 
-    /// <summary>Previews or starts the game.</summary>
+    /// <summary>Previews or starts the game. A native launch is described by
+    /// <see cref="RimWorldLaunch"/> and started through the bound journal, so the process is a
+    /// declared, capability-granted step exactly like every file this workspace writes; the Steam
+    /// fallback stays in the launcher, untouched.</summary>
     public Task<RimWorldPlayResult> PlayAsync(
         bool allowLaunch,
         string? arguments,
         CancellationToken ct)
     {
         var install = RequireInstall();
+        var subject = new EntityRef(RimWorldSubject.Kind, install.GameDir ?? "local");
         var launcher = new RimWorldLauncher(
             install.GameDir,
             install.FromSteam,
             _steam is null ? null : new SteamClient(_steam),
             _isRunning,
-            platform: _platform);
-        var play = launcher.PlayAsync(allowLaunch, arguments, ct);
-        return play;
+            (_, args) => StartNativeAsync(subject, args, ct),
+            _platform);
+        return launcher.PlayAsync(allowLaunch, arguments, ct);
+    }
+
+    private bool StartNativeAsync(
+        EntityRef subject,
+        IReadOnlyList<string> arguments,
+        CancellationToken ct)
+    {
+        var launch = new RimWorldLaunch(this, arguments);
+        var request = new LaunchRequest(Identity: null);
+        var description = launch.DescribeAsync(subject, request, ct)
+            .GetAwaiter().GetResult();
+        var outcome = launch.StartAsync(
+                subject, request, description, new JournalProcessStarter(Journal), ct)
+            .GetAwaiter().GetResult();
+        return outcome.Started;
     }
 
     /// <summary>The exact command a status page recommends.</summary>
@@ -500,9 +548,13 @@ public sealed class RimWorldWorkspace
     }
 
     private RimWorldModsConfigFile ConfigFile(RimWorldInstall install) =>
-        new(install.ModsConfigPath, SettingsStore.Backups, _isRunning);
+        new(install.ModsConfigPath, SettingsStore.Backups, _isRunning, _journal);
 
-    private RimWorldInstall RequireInstall()
+    private IRimWorldJournal Journal => _journal
+        ?? throw new InvalidOperationException(
+            "The RimWorld workspace is not bound to a journal; it cannot change anything.");
+
+    internal RimWorldInstall RequireInstall()
     {
         var install = ResolveInstall();
         if (!install.Found)
@@ -535,4 +587,23 @@ public sealed class RimWorldWorkspace
     private static InvalidOperationException RunningMessage() =>
         new("RimWorld is running. Close the game before changing mods or configuration; RimWorld "
             + "rewrites ModsConfig.xml on exit and an edit made now can be lost.");
+
+    /// <summary>Adapts the workspace journal to the process seam a launchable receives.</summary>
+    private sealed class JournalProcessStarter(IRimWorldJournal journal) : IProcessStarter
+    {
+        public Task<ProcessOutcome> StartAsync(ProcessSpec spec, CancellationToken ct) =>
+            journal.StartAsync(spec, ct);
+    }
 }
+
+/// <summary>One profile application: the stored profile, the file it lands on, the active ids that
+/// are not installed, and the exact steps that write the backup and the new order.</summary>
+/// <param name="Profile">The profile being applied.</param>
+/// <param name="Path">The absolute <c>ModsConfig.xml</c> path the plan targets.</param>
+/// <param name="MissingMods">Active ids in the profile that are not installed.</param>
+/// <param name="Steps">The planned backup and rewrite.</param>
+internal sealed record RimWorldProfileApplication(
+    RimWorldProfile Profile,
+    string Path,
+    IReadOnlyList<string> MissingMods,
+    IReadOnlyList<PlannedStep> Steps);

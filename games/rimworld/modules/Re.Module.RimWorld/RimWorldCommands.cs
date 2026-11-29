@@ -26,8 +26,8 @@ public sealed record RimWorldStatusInput();
         + "settings RL_RIMWORLD_DIR and RL_RIMWORLD_CONFIG remain read-only fallbacks.",
     Examples = new[]
     {
-        "rl rimworld setup --game-dir ~/GOG Games/RimWorld",
-        "rl rimworld setup --config-dir ~/.config/unity3d/Ludeon Studios/RimWorld by Ludeon Studios",
+        "rl rimworld setup --game-dir \"$HOME/GOG Games/RimWorld\"",
+        "rl rimworld setup --config-dir \"$HOME/.config/unity3d/Ludeon Studios/RimWorld by Ludeon Studios\"",
         "rl rimworld setup --clear",
     })]
 public sealed class RimWorldSetupCommand(IRimWorldOperations service)

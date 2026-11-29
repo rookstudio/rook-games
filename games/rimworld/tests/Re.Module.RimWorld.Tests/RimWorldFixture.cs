@@ -1,3 +1,4 @@
+using Re.Kernel;
 using Re.Module.Sdk;
 using Re.Module.Testing;
 using Re.Platform.Local;
@@ -36,6 +37,7 @@ internal sealed class RimWorldFixture : IDisposable
         };
         Services = new ModuleServices();
         Services.Provide(Paths);
+        Services.Provide(new KernelWorkspace(Path.Combine(Root, "kernel")));
         Services.Provide(new ModuleOptions(false, null, Configuration)
             .WithSettings(SettingNames));
     }
