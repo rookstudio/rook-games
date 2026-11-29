@@ -66,5 +66,6 @@ signs when `RL_MODULE_SIGNING_KEY` is set, and writes the archive under `artifac
 - Live client and modpack behavior is verified only by the opt-in checks in
   [`docs/live.md`](docs/live.md); the hermetic gate uses fake metadata and Java.
 - CurseForge search needs `RELIB_CURSEFORGE_API_KEY`; without it, use Modrinth or a direct pack.
-- The official registry index is not published yet, so install this archive with
-  `rl module install <archive>` or a local registry.
+- The official registry index is published and signed, so this game installs with
+  `rl module registry install minecraft` as well as from a local archive with
+  `rl module install <archive>`.

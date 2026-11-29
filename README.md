@@ -2,8 +2,16 @@
 
 Official game modules for [Rook](https://github.com/rookstudio/rook). Each game owns its ecosystem,
 module, tests, package and child registry in one "corner" of this repository; the launcher itself
-stays game-free and discovers installed game modules at startup. The official registry index is not
-published yet, so registry installation currently needs an explicit local or community index.
+stays game-free and discovers installed game modules at startup. The official registry index is published from the
+`registry` branch of [rook-registry](https://github.com/rookstudio/rook-registry), and its root
+index, child registries and official module manifests are signed with the embedded ECDSA P-256 key.
+Install a game with the default source:
+
+```bash
+rl module registry install minecraft
+```
+
+A local or community index still works with `--registry <index.json|URL>` or `RL_REGISTRY`.
 
 This is deliberately **one repository with independent game directories**, not a hardcoded list in
 the launcher. Adding or removing a game changes this repository and its registry output, never the
@@ -56,10 +64,11 @@ ignored by Git.
 
 Each `registries/<game>/source.json` and generated child `registry.json` is a release artifact.
 The central [rook-registry](https://github.com/rookstudio/rook-registry) index pins the published
-child URL and SHA-256; it is not published yet. Signing is optional locally: set
-`RL_MODULE_SIGNING_KEY` while packaging, or run `scripts/sign-registry.sh <game-id> <key>` with the
-release key, then publish the resulting `registry.json` plus `packages/` to a static host or release
-asset. Unsigned packages are accepted only under permissive trust.
+child URL and whole-document SHA-256; it is published to the `registry` branch and signed with the
+official key. Signing is optional for a local build: set `RL_MODULE_SIGNING_KEY` while packaging, or
+run `scripts/sign-registry.sh <game-id> <key>` with the release key, then publish the resulting
+`registry.json` plus `packages/` to a static host or release asset. Unsigned packages are accepted
+only under permissive trust; the official release is not unsigned.
 
 Account providers such as Microsoft and Ely.by are separate official modules in
 [`rook-modules`](https://github.com/rookstudio/rook-modules), not games and not part of this
