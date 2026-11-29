@@ -87,7 +87,7 @@ public sealed class ValheimLauncherTests : IDisposable
     {
         var layout = ValheimLayout.Create(_tree.PathOf("data"), null);
         var loader = new BepInExLoader(layout);
-        var profiles = new ValheimProfiles(layout, loader);
+        var profiles = new ValheimProfiles(layout, loader, TestWrites.Writer(layout));
         var game = new ValheimGame(layout, null, null, loader, profiles);
         var launcher = new ValheimLauncher(game, null, new RecordingStarter());
 
@@ -111,7 +111,7 @@ public sealed class ValheimLauncherTests : IDisposable
             loader.InstallAsync(TestZips.LoaderPack(), "5.4.2360", false, default)
                 .GetAwaiter().GetResult();
         }
-        var profiles = new ValheimProfiles(layout, loader, isGameRunning: running);
+        var profiles = new ValheimProfiles(layout, loader, TestWrites.Writer(layout), isGameRunning: running);
         profiles.EnsureDefaultActive();
         var game = new ValheimGame(layout, environment, null, loader, profiles, running);
         var starter = new RecordingStarter();

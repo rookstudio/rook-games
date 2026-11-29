@@ -256,7 +256,7 @@ public sealed class ValheimModsTests : IDisposable
         File.WriteAllText(Path.Combine(game, ValheimSteam.LinuxExecutable), "game");
         var layout = ValheimLayout.Create(_tree.PathOf("data"), game);
         var loader = new BepInExLoader(layout, running);
-        var profiles = new ValheimProfiles(layout, loader, isGameRunning: running);
+        var profiles = new ValheimProfiles(layout, loader, TestWrites.Writer(layout), isGameRunning: running);
         profiles.EnsureDefaultActive();
         var client = new FakeThunderstore();
         client.Add(

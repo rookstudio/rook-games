@@ -94,7 +94,7 @@ public sealed class ValheimProfilesTests : IDisposable
         var layout = ValheimLayout.Create(_tree.PathOf("data"), game);
         var loader = new BepInExLoader(layout);
         Directory.CreateDirectory(Path.Combine(game, "BepInEx", "plugins"));
-        var profiles = new ValheimProfiles(layout, loader);
+        var profiles = new ValheimProfiles(layout, loader, TestWrites.Writer(layout));
         profiles.Create("default");
 
         var result = profiles.Activate("default", adopt: false);
@@ -132,7 +132,7 @@ public sealed class ValheimProfilesTests : IDisposable
     {
         var (layout, loader, _) = Setup();
         await loader.InstallAsync(TestZips.LoaderPack(), "5.4.2360", false, default);
-        var profiles = new ValheimProfiles(layout, loader, isGameRunning: () => true);
+        var profiles = new ValheimProfiles(layout, loader, TestWrites.Writer(layout), isGameRunning: () => true);
         profiles.Create("default");
 
         var act = () => profiles.Activate("default", adopt: false);
@@ -176,7 +176,7 @@ public sealed class ValheimProfilesTests : IDisposable
         File.WriteAllText(Path.Combine(game, ValheimSteam.LinuxExecutable), "game");
         var layout = ValheimLayout.Create(_tree.PathOf("data"), game);
         var loader = new BepInExLoader(layout, running);
-        var profiles = new ValheimProfiles(layout, loader, isGameRunning: running);
+        var profiles = new ValheimProfiles(layout, loader, TestWrites.Writer(layout), isGameRunning: running);
         return (layout, loader, profiles);
     }
 }

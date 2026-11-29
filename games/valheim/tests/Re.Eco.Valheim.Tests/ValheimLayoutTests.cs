@@ -50,7 +50,7 @@ public sealed class ValheimLayoutTests : IDisposable
     {
         var layout = ValheimLayout.Create(_tree.PathOf("data"), null);
         var loader = new BepInExLoader(layout);
-        var profiles = new ValheimProfiles(layout, loader);
+        var profiles = new ValheimProfiles(layout, loader, TestWrites.Writer(layout));
         var game = new ValheimGame(layout, null, null, loader, profiles);
 
         var status = await game.StatusAsync(default);
@@ -71,7 +71,7 @@ public sealed class ValheimLayoutTests : IDisposable
             _tree.PathOf("steam"), install, ValheimSteam.LinuxExecutable);
         var layout = ValheimLayout.Create(_tree.PathOf("data"), install);
         var loader = new BepInExLoader(layout);
-        var profiles = new ValheimProfiles(layout, loader);
+        var profiles = new ValheimProfiles(layout, loader, TestWrites.Writer(layout));
         var game = new ValheimGame(layout, environment, null, loader, profiles);
 
         var status = await game.StatusAsync(default);

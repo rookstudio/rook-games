@@ -45,6 +45,10 @@ public sealed class ValheimWorkflowTests : IDisposable
             new InMemoryJobs(),
             new InMemorySecretVault());
         host.AddPlugin(
+            Re.Cli.PlatformVocabularyPlugin.PluginId,
+            new Re.Cli.PlatformVocabularyPlugin(),
+            Re.Abi.TrustLevel.Trusted);
+        host.AddPlugin(
             ValheimPlugin.Id,
             new ValheimPlugin(layout, game, plan: plan),
             Re.Abi.TrustLevel.Signed);
@@ -91,6 +95,10 @@ public sealed class ValheimWorkflowTests : IDisposable
             new InMemoryEvents(),
             new InMemoryJobs(),
             new InMemorySecretVault());
+        host.AddPlugin(
+            Re.Cli.PlatformVocabularyPlugin.PluginId,
+            new Re.Cli.PlatformVocabularyPlugin(),
+            Re.Abi.TrustLevel.Trusted);
         host.AddPlugin(
             ValheimPlugin.Id,
             new ValheimPlugin(layout, game, plan: plan),
