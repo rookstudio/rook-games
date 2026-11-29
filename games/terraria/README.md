@@ -66,6 +66,13 @@ Installing:
    temporary download files;
 4. writes the requested internal names and dependencies to `enabled.json`.
 
+`enabled.json` is written through the kernel, not directly: the ecosystem declares the
+tModLoader data root as the profile's writable root and seals the `Worlds` and `Players` subtrees
+inside it. A mod command records the desired enabled set, then a reconciliation plan writes
+`tModLoader/Mods/enabled.json` (replacing the file in place) and removes a stale
+`enabled.json.tmp`. A failed or partial apply leaves the pending set recorded so a retry converges
+to the same bytes. Steam's install, update and process are never part of that plan.
+
 The download is Steam's client pipeline: no Web API key, no credentials, no third-party file
 host. Items fetched this way are not Workshop subscriptions, so Steam does not auto-update them.
 Pass `--force` to ask Steam to download the item again, or run `mods update` to refresh every

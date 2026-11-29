@@ -417,8 +417,8 @@ internal sealed class TerrariaOperations(
         if (!input.AllowWrite)
             return ProductCommandResult.Failure(
                 "Importing a modpack rewrites enabled.json. Re-run with --allow-write.");
-        var result = await TerrariaLocalData.ImportAsync(game.Layout, input.File, ct)
-            .ConfigureAwait(false);
+        var result = await TerrariaLocalData.ImportAsync(
+            game.Layout, input.File, ct, mods).ConfigureAwait(false);
         var fields = new List<ResultField>
         {
             new("Enabled", result.Enabled.Count == 0

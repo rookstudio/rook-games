@@ -1,4 +1,6 @@
 using System.Net.Http;
+using Re.Abi;
+using Re.Application.Reconciliation;
 using Re.Eco.Terraria;
 using Re.Module.Sdk;
 using Re.Platform.Local;
@@ -31,6 +33,8 @@ public sealed class TerrariaModule : ILauncherModule
         var http = services.Require<HttpClient>();
         var paths = services.Require<ProductPaths>();
         var options = services.Require<ModuleOptions>();
+        var store = services.Require<IStore>();
+        var reconciliation = services.Require<ReconciliationWorkflow>();
 
         var steamRoot = options.Setting("RELIB_STEAM_ROOT")
             ?? options.Setting("RL_STEAM_ROOT");
@@ -48,9 +52,16 @@ public sealed class TerrariaModule : ILauncherModule
         var steam = environment is null ? null : new SteamClient(environment);
         var catalog = new TerrariaModCatalog(
             http, Path.Combine(paths.Cache, "terraria"));
-        var mods = new TerrariaMods(layout, environment, steam, catalog);
+        var plugin = new TerrariaPlugin(layout, store);
+        var mods = new TerrariaMods(
+            layout,
+            environment,
+            steam,
+            catalog,
+            apply: new KernelModFileApply(reconciliation, plugin.ModSet));
         var game = new TerrariaGame(layout, environment, steam, mods, discovery);
 
+        builder.AddPlugin(TerrariaPlugin.Id, plugin);
         builder.AddShareGame(new TerrariaShareGame(mods));
 
         builder.AddReadiness(new TerrariaReadiness(game));

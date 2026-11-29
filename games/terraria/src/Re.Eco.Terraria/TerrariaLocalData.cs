@@ -136,11 +136,14 @@ public static class TerrariaLocalData
     }
 
     /// <summary>Reads a modpack and enables only names already installed locally. Missing entries
-    /// are returned rather than downloaded silently.</summary>
+    /// are returned rather than downloaded silently. When the caller supplies its mods instance, the
+    /// write goes through the same (kernel-journalled) apply that enabling a mod uses; otherwise the
+    /// file is written directly for the ecosystem's own tests.</summary>
     public static async Task<TerrariaModpackImport> ImportAsync(
         TerrariaLayout layout,
         string source,
-        CancellationToken ct)
+        CancellationToken ct,
+        TerrariaMods? mods = null)
     {
         var path = Path.GetFullPath(source);
         var pack = JsonSerializer.Deserialize<TerrariaModpack>(
@@ -167,10 +170,10 @@ public static class TerrariaLocalData
                 missing.Add(entry.Name);
         }
 
-        var mods = new TerrariaMods(layout, null, null, null);
-        var current = await mods.ReadEnabledAsync(ct).ConfigureAwait(false);
+        var writer = mods ?? new TerrariaMods(layout, null, null, null);
+        var current = await writer.ReadEnabledAsync(ct).ConfigureAwait(false);
         current.UnionWith(enabled);
-        await mods.WriteEnabledAsync(current, ct).ConfigureAwait(false);
+        await writer.WriteEnabledAsync(current, ct).ConfigureAwait(false);
         return new TerrariaModpackImport(enabled, missing);
     }
 

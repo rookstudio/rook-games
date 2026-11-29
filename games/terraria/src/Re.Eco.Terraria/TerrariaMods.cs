@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Text.Json;
 using Re.Steam;
 
 namespace Re.Eco.Terraria;
@@ -14,7 +13,8 @@ public sealed class TerrariaMods(
     SteamClient? steam,
     TerrariaModCatalog? catalog,
     Func<bool>? isGameRunning = null,
-    TimeSpan? downloadTimeout = null)
+    TimeSpan? downloadTimeout = null,
+    ITerrariaModFileApply? apply = null)
 {
     private readonly TimeSpan _downloadTimeout = downloadTimeout ?? TimeSpan.FromMinutes(3);
     private readonly Func<bool> _isGameRunning = isGameRunning ?? TerrariaProcess.IsRunning;
@@ -303,43 +303,26 @@ public sealed class TerrariaMods(
 
     /// <summary>Reads <c>enabled.json</c>. A missing file is an empty set: tModLoader uses the same
     /// meaning on first launch.</summary>
-    public async Task<HashSet<string>> ReadEnabledAsync(CancellationToken ct)
-    {
-        if (!File.Exists(layout.EnabledFile))
-            return new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        try
-        {
-            await using var stream = File.OpenRead(layout.EnabledFile);
-            var names = await JsonSerializer.DeserializeAsync<string[]>(stream, cancellationToken: ct)
-                .ConfigureAwait(false);
-            return new HashSet<string>(
-                names?.Where(name => TerrariaModName.Validate(name) is null) ?? [],
-                StringComparer.OrdinalIgnoreCase);
-        }
-        catch (JsonException)
-        {
-            return new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        }
-    }
+    public Task<HashSet<string>> ReadEnabledAsync(CancellationToken ct) =>
+        TerrariaEnabledFile.ReadAsync(layout.EnabledFile, ct);
 
     /// <summary>Writes a stable, sorted <c>enabled.json</c>; tModLoader rewrites it itself on exit,
-    /// so the format only has to stay readable by both sides.</summary>
+    /// so the format only has to stay readable by both sides. When the build wired a kernel apply,
+    /// the write is routed through the plan/apply that journals it under the declared data root;
+    /// otherwise the file is written directly, which is what the ecosystem's own tests exercise.</summary>
     public async Task WriteEnabledAsync(IEnumerable<string> names, CancellationToken ct)
     {
         RefuseWhileRunning();
-        Directory.CreateDirectory(layout.Mods);
-        var ordered = names
-            .Where(name => TerrariaModName.Validate(name) is null)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .Order(StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-        var temporary = layout.EnabledFile + ".tmp";
-        await using (var stream = File.Create(temporary))
+        var ordered = TerrariaEnabledFile.Normalize(names);
+        if (apply is not null)
         {
-            await JsonSerializer.SerializeAsync(
-                stream, ordered, new JsonSerializerOptions { WriteIndented = true }, ct)
-                .ConfigureAwait(false);
+            await apply.WriteEnabledAsync(ordered, ct).ConfigureAwait(false);
+            return;
         }
+        Directory.CreateDirectory(layout.Mods);
+        var temporary = layout.EnabledFile + ".tmp";
+        await File.WriteAllBytesAsync(temporary, TerrariaEnabledFile.Render(ordered), ct)
+            .ConfigureAwait(false);
         File.Move(temporary, layout.EnabledFile, overwrite: true);
     }
 

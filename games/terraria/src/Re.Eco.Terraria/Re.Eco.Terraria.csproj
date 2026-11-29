@@ -7,8 +7,15 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Re.Eco.Terraria.Tests" />
+    <InternalsVisibleTo Include="Re.Module.Terraria" />
   </ItemGroup>
   <ItemGroup>
+    <!-- Contracts and the vocabulary only, exactly like the other Steam-backed ecosystems: the
+         ecosystem states its storage boundary and its plan as data, and never reaches the kernel
+         or a surface. -->
+    <ProjectReference Include="$(CoreRoot)\src\Re.Abi\Re.Abi.csproj" />
+    <ProjectReference Include="$(CoreRoot)\src\Re.Kernel.Contracts\Re.Kernel.Contracts.csproj" />
+    <ProjectReference Include="$(CoreRoot)\src\Re.Vocab.Core\Re.Vocab.Core.csproj" />
     <!-- Steam discovery, library layout and launch plumbing live in the base launcher's Re.Steam,
          shared by every Steam-backed ecosystem. Keep the reference at the repository boundary. -->
     <ProjectReference Include="$(RookRoot)\src\Re.Steam\Re.Steam.csproj" />
