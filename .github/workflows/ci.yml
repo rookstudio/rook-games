@@ -72,9 +72,9 @@ jobs:
 
       # ReLib's NuGet configuration points at this workspace-local feed. Its satellites consume
       # the abstractions as packages, so pack those two projects before restoring the games.
-      - run: mkdir -p _release/local-feed
-      - run: dotnet pack libs/relib/src/ReLib.Meta.Abstractions/ReLib.Meta.Abstractions.csproj -c Release -o _release/local-feed -p:PackageVersion=0.1.0-preview.1 -p:MinVerVersionOverride=0.1.0-preview.1 --nologo
-      - run: dotnet pack libs/relib-mods/src/ReLib.Mods.Abstractions/ReLib.Mods.Abstractions.csproj -c Release -o _release/local-feed -p:PackageVersion=0.2.0 -p:MinVerVersionOverride=0.2.0 --nologo
+      - run: mkdir -p libs/_release/local-feed
+      - run: dotnet pack libs/relib/src/ReLib.Meta.Abstractions/ReLib.Meta.Abstractions.csproj -c Release -o libs/_release/local-feed -p:PackageVersion=0.1.0-preview.1 -p:MinVerVersionOverride=0.1.0-preview.1 --nologo
+      - run: dotnet pack libs/relib-mods/src/ReLib.Mods.Abstractions/ReLib.Mods.Abstractions.csproj -c Release -o libs/_release/local-feed -p:PackageVersion=0.2.0 -p:MinVerVersionOverride=0.2.0 --nologo
 
       - run: ./gate.sh
         env:
