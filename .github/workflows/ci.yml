@@ -20,19 +20,19 @@ jobs:
         with:
           repository: rookstudio/rook
           path: rook
-          ref: a64572d7bfb2d39d24331923fd171494955cea7d
+          ref: e7c8b4fddb471c4a62a97d5e5e34c9ac2b72db64
 
       - uses: actions/checkout@v4
         with:
           repository: rookstudio/rook-core
           path: rook-core
-          ref: 9acdeeb88d8a9294f680658a2fa083ed67ef9d72
+          ref: 9f1e559045a5584091ac0649d31aaf519dad64f2
 
       - uses: actions/checkout@v4
         with:
           repository: Hoxiee/Respect.CommandLine
           path: respect
-          ref: aac190f41a7b2ab1db73d03dd0a26c685f79f6ee
+          ref: 80bf762ad5779bee6ad58103f90b7a7b398f5988
 
       # Minecraft is the only official game that consumes ReLib today. The other games build
       # without these checkouts, but the workspace solution builds as one unit.
