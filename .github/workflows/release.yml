@@ -1,0 +1,139 @@
+name: Games Release
+
+# Builds and publishes every official game module from one tag. The module registry remains a
+# separate release so publishing archives cannot silently move the public index.
+on:
+  push:
+    tags: ['games-v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing games-v* tag to publish
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: games-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build and publish games
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      RookRoot: ${{ github.workspace }}/rook
+      CoreRoot: ${{ github.workspace }}/rook-core
+      RespectRoot: ${{ github.workspace }}/respect
+      ReLibRoot: ${{ github.workspace }}/libs/relib
+      ReLibMetaSourcesRoot: ${{ github.workspace }}/libs/relib-meta-sources
+      ReLibModsRoot: ${{ github.workspace }}/libs/relib-mods
+      ReLibModrinthRoot: ${{ github.workspace }}/libs/relib-modrinth
+      ReLibModsImportRoot: ${{ github.workspace }}/libs/relib-mods-import
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - uses: actions/checkout@v4
+        with:
+          repository: rookstudio/rook
+          path: rook
+          ref: 7adb0c6d4179a1bd02beb3c5326c8cc905228abc
+
+      - uses: actions/checkout@v4
+        with:
+          repository: rookstudio/rook-core
+          path: rook-core
+          ref: 9f1e559045a5584091ac0649d31aaf519dad64f2
+
+      - uses: actions/checkout@v4
+        with:
+          repository: Hoxiee/Respect.CommandLine
+          path: respect
+          ref: 80bf762ad5779bee6ad58103f90b7a7b398f5988
+
+      - uses: actions/checkout@v4
+        with:
+          repository: rookstudio/ReLib
+          path: libs/relib
+          ref: 70ecacfb14712ab8c5639eeab62b5a84d85d7e4f
+
+      - uses: actions/checkout@v4
+        with:
+          repository: rookstudio/ReLib.Meta.Sources
+          path: libs/relib-meta-sources
+          ref: 392fe96ff350b7ddec7498be331aa1ca8f0e3ba0
+
+      - uses: actions/checkout@v4
+        with:
+          repository: rookstudio/ReLib.Mods
+          path: libs/relib-mods
+          ref: 6a062f86eb491917cd86acab9cd1502ef75a03b0
+
+      - uses: actions/checkout@v4
+        with:
+          repository: rookstudio/ReLib.Mods.Providers.Modrinth
+          path: libs/relib-modrinth
+          ref: 19b18b130df95049c67a9fe92ecb10a4c02e020d
+
+      - uses: actions/checkout@v4
+        with:
+          repository: rookstudio/ReLib.Mods.Import
+          path: libs/relib-mods-import
+          ref: 871e06da00cbe04eb5595eb4b692b77aa0376f6d
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Stage ReLib abstraction packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p libs/_release/local-feed
+          dotnet pack libs/relib/src/ReLib.Meta.Abstractions/ReLib.Meta.Abstractions.csproj \
+            -c Release -o libs/_release/local-feed \
+            -p:PackageVersion=0.1.0-preview.1 \
+            -p:MinVerVersionOverride=0.1.0-preview.1 --nologo
+          dotnet pack libs/relib-mods/src/ReLib.Mods.Abstractions/ReLib.Mods.Abstractions.csproj \
+            -c Release -o libs/_release/local-feed \
+            -p:PackageVersion=0.2.0 \
+            -p:MinVerVersionOverride=0.2.0 --nologo
+
+      - name: Gate and package games
+        shell: bash
+        env:
+          MODULE_SIGNING_KEY: ${{ secrets.MODULE_SIGNING_KEY }}
+          RL_MODULE_SIGNING_KEY: ${{ runner.temp }}/module-key.pem
+        run: |
+          set -euo pipefail
+          [ -n "${MODULE_SIGNING_KEY:-}" ] || {
+            printf 'games release: MODULE_SIGNING_KEY is not configured\n' >&2
+            exit 1
+          }
+          umask 077
+          printf '%s\n' "$MODULE_SIGNING_KEY" >"$RL_MODULE_SIGNING_KEY"
+          ./gate.sh
+
+      - name: Publish the games release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          assets=(games/*/artifacts/modules/*.tar.gz)
+          [ "${#assets[@]}" -gt 0 ] || {
+            printf 'games release: no game packages were produced\n' >&2
+            exit 1
+          }
+          gh release create "$TAG" "${assets[@]}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --title "Rook games $TAG" \
+            --notes "Signed official game module packages."
