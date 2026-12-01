@@ -244,6 +244,7 @@ public sealed class TerrariaGameTests : IDisposable
     {
         var root = Path.Combine(_root, "steam");
         Directory.CreateDirectory(Path.Combine(root, "steamapps"));
+        SteamTestRoot.WriteWrapper(root);
         if (terraria)
             WriteApp(root, 105600, "Terraria");
         if (tmodLoader)

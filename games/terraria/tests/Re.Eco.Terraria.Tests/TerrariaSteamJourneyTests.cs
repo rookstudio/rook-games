@@ -27,6 +27,7 @@ public sealed class TerrariaSteamJourneyTests : IDisposable
     public async Task InstallLaunchAndWorkshopDownloadUseTheSteamBoundary()
     {
         var root = Path.Combine(_root, "steam");
+        SteamTestRoot.WriteWrapper(root);
         WriteApp(root, 105600, "Terraria");
         WriteApp(root, 1281930, "tModLoader");
         Directory.CreateDirectory(Path.Combine(

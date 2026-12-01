@@ -231,6 +231,7 @@ public sealed class TerrariaModsTests : IDisposable
         var root = Path.Combine(_root, "steam");
         var steamApps = Path.Combine(root, "steamapps");
         Directory.CreateDirectory(Path.Combine(steamApps, "common", "tModLoader"));
+        SteamTestRoot.WriteWrapper(root);
         Directory.CreateDirectory(Path.Combine(
             steamApps, "workshop", "content", "1281930", "2562953970", "2026.6"));
         File.WriteAllText(
