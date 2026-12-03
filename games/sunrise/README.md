@@ -52,7 +52,7 @@ consent that starts it.
 ## Data layout
 
 ```text
-$XDG_DATA_HOME/relauncher/sunrise/
+$XDG_DATA_HOME/rook/sunrise/
   versions/<tag>/             installed game archive
   versions/selected           selected build tag
   game/                       default instance's game folder
@@ -91,4 +91,4 @@ makes the next `prepare` download the missing files again.
 
 Sunrise's own launcher remains a different product. `rl` does not read its account store, its
 instances or its JSON contract. A person who already has a Sunrise launcher installation can keep
-using it; `rl` uses its own `relauncher/sunrise` tree.
+using it; `rl` uses its own `rook/sunrise` tree.

@@ -31,7 +31,7 @@ internal sealed class ModuleFixture : IAsyncDisposable
 
     public string GameDirectory { get; }
 
-    public string Data => Path.Combine(_root, "data", "relauncher");
+    public string Data => Path.Combine(_root, "data", "rook");
 
     public static async Task<ModuleFixture> StartAsync(
         bool withSteam = true,

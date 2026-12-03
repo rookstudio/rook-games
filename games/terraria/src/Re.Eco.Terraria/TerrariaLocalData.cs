@@ -29,7 +29,7 @@ public sealed record TerrariaModpack(
     IReadOnlyList<TerrariaModpackEntry> Mods)
 {
     /// <summary>The stable format marker a reader must accept.</summary>
-    public const string CurrentFormat = "relauncher.tmodpack/1";
+    public const string CurrentFormat = "rook.tmodpack/1";
 }
 
 /// <summary>Result of importing a modpack: what was enabled and what was missing locally.</summary>

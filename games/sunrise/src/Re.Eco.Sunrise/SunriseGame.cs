@@ -55,23 +55,23 @@ public sealed class SunriseGameLocator : ISunriseGames
             : Path.GetFullPath(gameHome.Trim());
     }
 
-    /// <summary>The product Sunrise data folder: <c>XDG_DATA_HOME/relauncher/sunrise</c>.</summary>
+    /// <summary>The product Sunrise data folder: <c>XDG_DATA_HOME/rook/sunrise</c>.</summary>
     public static string DefaultDataRoot()
     {
         var data = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
         if (OperatingSystem.IsWindows() || OperatingSystem.IsMacOS())
-            return Path.Combine(data, "relauncher",
+            return Path.Combine(data, "rook",
             "sunrise");
 
         var xdg = Environment.GetEnvironmentVariable("XDG_DATA_HOME");
         return Path.Combine(
             string.IsNullOrWhiteSpace(xdg) ? Path.Combine(Home(), ".local", "share") : xdg,
-            "relauncher",
+            "rook",
             "sunrise");
     }
 
     /// <summary>The game's default home: <c>SUNRISE_HOME</c>, else the product's
-    /// <c>relauncher/sunrise/game</c> folder.</summary>
+    /// <c>rook/sunrise/game</c> folder.</summary>
     public static string DefaultGameHome()
     {
         var configured = Environment.GetEnvironmentVariable("SUNRISE_HOME");
@@ -80,13 +80,13 @@ public sealed class SunriseGameLocator : ISunriseGames
 
         var data = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
         if (OperatingSystem.IsWindows() || OperatingSystem.IsMacOS())
-            return Path.Combine(data, "relauncher",
+            return Path.Combine(data, "rook",
             "sunrise", "game");
 
         var xdg = Environment.GetEnvironmentVariable("XDG_DATA_HOME");
         return Path.Combine(
             string.IsNullOrWhiteSpace(xdg) ? Path.Combine(Home(), ".local", "share") : xdg,
-            "relauncher",
+            "rook",
             "sunrise",
             "game");
     }

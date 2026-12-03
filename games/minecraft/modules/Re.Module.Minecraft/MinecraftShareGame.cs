@@ -514,7 +514,7 @@ internal sealed class MinecraftShareGame(
         }
 
         var path = Path.Combine(
-            Path.GetTempPath(), $"relauncher-share-{Guid.NewGuid():N}.{PackFormat}");
+            Path.GetTempPath(), $"rook-share-{Guid.NewGuid():N}.{PackFormat}");
         await File.WriteAllBytesAsync(path, bytes, ct).ConfigureAwait(false);
         return path;
     }
