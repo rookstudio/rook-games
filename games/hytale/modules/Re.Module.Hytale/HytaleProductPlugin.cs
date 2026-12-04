@@ -12,6 +12,7 @@ internal sealed class HytaleProductPlugin(
     HytaleGame game,
     HytaleLaunch launch,
     HytaleInstaller installer,
+    HytaleMirrors mirrors,
     LaunchWorkflow? launchWorkflow,
     bool machineReadable = false,
     IProgress<Re.Application.OperationProgress>? progress = null) : IPlugin
@@ -21,7 +22,7 @@ internal sealed class HytaleProductPlugin(
     public void Configure(IPluginBuilder builder)
     {
         builder.Export<IHytaleOperations>(_ => new HytaleOperations(
-            game, launch, installer, launchWorkflow, machineReadable, progress));
+            game, launch, installer, mirrors, launchWorkflow, machineReadable, progress));
         builder.Export<IHytaleInstanceListing>(_ => new HytaleInstanceListing(game));
         builder.Export<IHytaleProfileListing>(_ => new HytaleProfileListing(game));
         builder.AddHytaleCommands();

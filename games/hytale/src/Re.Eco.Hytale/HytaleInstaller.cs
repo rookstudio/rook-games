@@ -54,6 +54,8 @@ public sealed class HytaleInstaller
 
     private readonly HttpClient _http;
     private readonly HttpClient _downloadHttp;
+    private readonly HytaleMirrorResolver _mirrors;
+    private readonly HytaleButler _butler;
     private readonly string _officialRoot;
     private readonly string _oauthBase;
     private readonly string _assetBase;
@@ -92,6 +94,8 @@ public sealed class HytaleInstaller
         };
         ArgumentException.ThrowIfNullOrWhiteSpace(officialRoot);
         _officialRoot = Path.GetFullPath(officialRoot);
+        _mirrors = new HytaleMirrorResolver(_downloadHttp);
+        _butler = new HytaleButler(_downloadHttp, _officialRoot);
         _oauthBase = oauthBase.TrimEnd('/');
         _assetBase = assetBase.TrimEnd('/');
         _delay = delay ?? throw new ArgumentNullException(nameof(delay));
@@ -162,6 +166,209 @@ public sealed class HytaleInstaller
             client,
             hasAssets,
             new FileInfo(archive).Length);
+    }
+
+    /// <summary>Loads a descriptor for the mirror-add flow, with the same validation install uses.</summary>
+    public Task<string> LoadMirrorDescriptorAsync(
+        string source,
+        bool allowNetwork,
+        CancellationToken ct = default) =>
+        _mirrors.LoadDescriptorAsync(source, allowNetwork, ct);
+
+    /// <summary>Resolves and installs one full build from a stored user mirror. A PWR package is
+    /// applied by Butler into a staging tree; a ZIP package uses the same extraction path as the
+    /// official archive.</summary>
+    public async Task<HytaleInstallResult> InstallFromMirrorAsync(
+        HytaleMirror mirror,
+        string patchline,
+        string? version,
+        bool force,
+        IProgress<HytaleInstallProgress>? progress,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(mirror);
+        var build = await _mirrors.ResolveAsync(
+            mirror.DescriptorJson,
+            patchline,
+            version,
+            ct).ConfigureAwait(false);
+        var target = Target(build.Branch);
+        if (Directory.Exists(target) && !force)
+        {
+            throw new HytaleInstallException(
+                $"Hytale is already installed at '{target}'. Pass --force to replace it.");
+        }
+
+        var archive = await DownloadMirrorArchiveAsync(build, progress, ct).ConfigureAwait(false);
+        if (LooksLikeZip(archive))
+        {
+            var (gameDirectory, client, hasAssets) = Extract(
+                archive,
+                build.Branch,
+                force,
+                progress,
+                ct);
+            return new HytaleInstallResult(
+                build.Version,
+                build.Branch,
+                archive,
+                gameDirectory,
+                client,
+                hasAssets,
+                new FileInfo(archive).Length);
+        }
+
+        var (pwrGame, pwrClient, pwrAssets) = await ApplyPwrAsync(
+            archive,
+            build.Branch,
+            force,
+            progress,
+            ct).ConfigureAwait(false);
+        return new HytaleInstallResult(
+            build.Version,
+            build.Branch,
+            archive,
+            pwrGame,
+            pwrClient,
+            pwrAssets,
+            new FileInfo(archive).Length);
+    }
+
+    private async Task<string> DownloadMirrorArchiveAsync(
+        HytaleMirrorBuild build,
+        IProgress<HytaleInstallProgress>? progress,
+        CancellationToken ct)
+    {
+        var cache = Path.Combine(_officialRoot, "downloads");
+        Directory.CreateDirectory(cache);
+        var extension = build.DownloadUri.AbsolutePath.EndsWith(
+            ".zip", StringComparison.OrdinalIgnoreCase) ? ".zip" : ".pwr";
+        var name = $"mirror-{SafeName(build.Branch)}-{SafeName(build.Version)}{extension}";
+        var archive = Path.Combine(cache, name);
+        if (File.Exists(archive) && new FileInfo(archive).Length > 0)
+            return archive;
+
+        var temporary = archive + ".part-" + Guid.NewGuid().ToString("n");
+        try
+        {
+            using var response = await _downloadHttp.GetAsync(
+                build.DownloadUri,
+                HttpCompletionOption.ResponseHeadersRead,
+                ct).ConfigureAwait(false);
+            EnsureSuccess(response, "download the Hytale mirror package");
+            var total = response.Content.Headers.ContentLength ?? 0;
+            await using var input = await response.Content.ReadAsStreamAsync(ct)
+                .ConfigureAwait(false);
+            await using var output = new FileStream(
+                temporary,
+                FileMode.CreateNew,
+                FileAccess.Write,
+                FileShare.None,
+                128 * 1024,
+                useAsync: true);
+            var buffer = ArrayPool<byte>.Shared.Rent(128 * 1024);
+            long completed = 0;
+            try
+            {
+                int read;
+                while ((read = await input.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+                {
+                    await output.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+                    completed += read;
+                    progress?.Report(new HytaleInstallProgress("download", completed, total));
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
+            await output.FlushAsync(ct).ConfigureAwait(false);
+            File.Move(temporary, archive, overwrite: true);
+            return archive;
+        }
+        catch
+        {
+            TryDelete(temporary);
+            throw;
+        }
+    }
+
+    private async Task<(string GameDirectory, string Client, bool HasAssets)> ApplyPwrAsync(
+        string pwr,
+        string patchline,
+        bool force,
+        IProgress<HytaleInstallProgress>? progress,
+        CancellationToken ct)
+    {
+        var gameRoot = Path.Combine(
+            _officialRoot,
+            "install",
+            patchline,
+            "package",
+            "game");
+        Directory.CreateDirectory(gameRoot);
+        var staging = Path.Combine(gameRoot, ".pwr-" + Guid.NewGuid().ToString("n"));
+        Directory.CreateDirectory(staging);
+        try
+        {
+            progress?.Report(new HytaleInstallProgress("extract", 0, 0));
+            await _butler.ApplyAsync(pwr, staging, ct).ConfigureAwait(false);
+            var root = FindGameRoot(staging)
+                ?? throw new HytaleInstallException(
+                    "The Hytale PWR package did not contain Client/HytaleClient.");
+            var client = HytaleLayout.ClientExecutable(root);
+            EnsureExecutable(client);
+            var assets = Directory.Exists(HytaleLayout.AssetsDirectory(root))
+                || File.Exists(HytaleLayout.AssetsArchive(root));
+            if (!assets)
+            {
+                throw new HytaleInstallException(
+                    "The Hytale PWR package contained a client but no Assets.zip or Client/Assets.");
+            }
+            Promote(root, Path.Combine(gameRoot, "latest"), force);
+            progress?.Report(new HytaleInstallProgress("done", 0, 0));
+            return (
+                Path.Combine(gameRoot, "latest"),
+                HytaleLayout.ClientExecutable(Path.Combine(gameRoot, "latest")),
+                assets);
+        }
+        finally
+        {
+            TryDeleteDirectory(staging);
+        }
+    }
+
+    private static void Promote(string root, string target, bool force)
+    {
+        string? backup = null;
+        if (Directory.Exists(target))
+        {
+            if (!force)
+                throw new HytaleInstallException(
+                    $"Hytale is already installed at '{target}'. Pass --force to replace it.");
+            backup = target + ".old-" + Guid.NewGuid().ToString("n");
+            Directory.Move(target, backup);
+        }
+        try
+        {
+            Directory.Move(root, target);
+        }
+        catch
+        {
+            if (backup is not null && !Directory.Exists(target))
+                Directory.Move(backup, target);
+            throw;
+        }
+        if (backup is not null)
+            TryDeleteDirectory(backup);
+    }
+
+    private static bool LooksLikeZip(string archive)
+    {
+        using var stream = File.OpenRead(archive);
+        var first = stream.ReadByte();
+        var second = stream.ReadByte();
+        return first == 'P' && second == 'K';
     }
 
     private static string Patchline(string? value)

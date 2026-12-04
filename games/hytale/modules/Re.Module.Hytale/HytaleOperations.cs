@@ -15,6 +15,7 @@ internal sealed class HytaleOperations(
     HytaleGame game,
     HytaleLaunch launch,
     HytaleInstaller installer,
+    HytaleMirrors mirrors,
     LaunchWorkflow? launchWorkflow,
     bool machineReadable = false,
     IProgress<OperationProgress>? progress = null) : IHytaleOperations
@@ -36,6 +37,11 @@ internal sealed class HytaleOperations(
                 ("hytale.setup", HytaleSetupInput value) => await SetupAsync(value, ct),
                 ("hytale.install", HytaleInstallInput value) =>
                     await InstallAsync(value, context, ct),
+                ("hytale.mirror.add", HytaleMirrorAddInput value) =>
+                    await AddMirrorAsync(value, ct),
+                ("hytale.mirror.list", HytaleMirrorListInput) => await MirrorsAsync(ct),
+                ("hytale.mirror.remove", HytaleMirrorRemoveInput value) =>
+                    await RemoveMirrorAsync(value, ct),
                 ("hytale.play", HytalePlayInput value) => await PlayAsync(value, ct),
                 ("hytale.instance.discover", HytaleInstanceDiscoverInput) =>
                     await DiscoverAsync(ct),
@@ -234,6 +240,14 @@ internal sealed class HytaleOperations(
         IExecutionContext context,
         CancellationToken ct)
     {
+        if (!string.IsNullOrWhiteSpace(input.Mirror))
+            return await InstallMirrorAsync(input, ct);
+
+        if (!string.IsNullOrWhiteSpace(input.Version))
+            return ProductCommandResult.Refusal(
+                "hytale.version-without-mirror",
+                "--version selects a mirror build; add --mirror NAME.");
+
         var archive = string.IsNullOrWhiteSpace(input.Archive)
             ? null
             : Path.GetFullPath(input.Archive.Trim());
@@ -299,6 +313,140 @@ internal sealed class HytaleOperations(
                     result.ArchiveBytes));
         }
         catch (HytaleInstallException exception)
+        {
+            return ProductCommandResult.Failure(exception.Message);
+        }
+    }
+
+    private async Task<ProductCommandResult> InstallMirrorAsync(
+        HytaleInstallInput input,
+        CancellationToken ct)
+    {
+        if (!input.AllowDownload)
+        {
+            return ProductCommandResult.Refusal(
+                "hytale.download-consent",
+                "Installing from a mirror needs --allow-download.");
+        }
+
+        try
+        {
+            var mirror = await mirrors.ResolveAsync(input.Mirror!, ct).ConfigureAwait(false);
+            var result = await installer.InstallFromMirrorAsync(
+                mirror,
+                input.Patchline,
+                input.Version,
+                input.Force,
+                InstallProgress(),
+                ct).ConfigureAwait(false);
+            var fields = new List<ResultField>
+            {
+                new("Mirror", $"{mirror.Name} ({mirror.Id})"),
+                new("Version", result.Version),
+                new("Patchline", result.Patchline),
+                new("Game", result.GameDirectory),
+                new("Client", result.ClientExecutable),
+                new("Assets", result.HasAssets ? "present" : "missing"),
+                new("Archive", HomePath(result.ArchivePath)),
+                new("Next", "rl hytale setup --name <name>"),
+            };
+            return new RichProductResult(
+                true,
+                fields,
+                ProductPresentation.Panel("Hytale client installed from mirror", fields),
+                new HytaleInstallResultView(
+                    result.Version,
+                    result.Patchline,
+                    result.GameDirectory,
+                    result.ClientExecutable,
+                    result.HasAssets,
+                    result.ArchivePath,
+                    result.ArchiveBytes));
+        }
+        catch (HytaleInstallException exception)
+        {
+            return ProductCommandResult.Failure(exception.Message);
+        }
+    }
+
+    private async Task<ProductCommandResult> AddMirrorAsync(
+        HytaleMirrorAddInput input,
+        CancellationToken ct)
+    {
+        var remote = Uri.TryCreate(input.Source.Trim(), UriKind.Absolute, out var uri)
+            && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
+        if (remote && !input.AllowDownload)
+        {
+            return ProductCommandResult.Refusal(
+                "hytale.mirror-download-consent",
+                "Loading a mirror descriptor from a URL needs --allow-download.");
+        }
+
+        try
+        {
+            var descriptor = await installer.LoadMirrorDescriptorAsync(
+                input.Source,
+                input.AllowDownload,
+                ct).ConfigureAwait(false);
+            var saved = await mirrors.AddAsync(input.Name, input.Source, descriptor, ct)
+                .ConfigureAwait(false);
+            var view = HytaleMirrorView.From(saved);
+            return new RichProductResult(
+                true,
+                [
+                    new ResultField("Mirror", $"{saved.Name} ({saved.Id})"),
+                    new ResultField("Source", saved.Source),
+                    new ResultField("Next", $"rl hytale install --mirror {saved.Id} --allow-download"),
+                ],
+                ProductPresentation.Panel("Hytale mirror added", [
+                    new ResultField("Mirror", $"{saved.Name} ({saved.Id})"),
+                    new ResultField("Source", saved.Source),
+                ]),
+                view);
+        }
+        catch (HytaleInstallException exception)
+        {
+            return ProductCommandResult.Failure(exception.Message);
+        }
+    }
+
+    private async Task<ProductCommandResult> MirrorsAsync(CancellationToken ct)
+    {
+        var source = await mirrors.ListAsync(ct).ConfigureAwait(false);
+        var views = source.Select(HytaleMirrorView.From).ToArray();
+        var fields = new List<ResultField>
+        {
+            new("Mirrors", views.Length.ToString(CultureInfo.InvariantCulture)),
+        };
+        fields.AddRange(views.Select(view =>
+            new ResultField(view.Name, $"{view.Id}; {view.Source}")));
+        return new RichProductResult(
+            true,
+            fields,
+            ProductPresentation.Panel("Hytale mirrors", fields),
+            new HytaleMirrorList(views));
+    }
+
+    private async Task<ProductCommandResult> RemoveMirrorAsync(
+        HytaleMirrorRemoveInput input,
+        CancellationToken ct)
+    {
+        if (!input.Yes)
+            return ProductCommandResult.Refusal(
+                "hytale.mirror-remove-consent",
+                "Removing a mirror needs --yes.");
+        try
+        {
+            var removed = await mirrors.RemoveAsync(input.Mirror, ct).ConfigureAwait(false);
+            return new RichProductResult(
+                true,
+                [new ResultField("Mirror", $"{removed.Name} ({removed.Id})")],
+                ProductPresentation.Panel("Hytale mirror removed", [
+                    new ResultField("Mirror", $"{removed.Name} ({removed.Id})"),
+                ]),
+                new HytaleMirrorRemoveView(removed.Id, true));
+        }
+        catch (HytaleException exception)
         {
             return ProductCommandResult.Failure(exception.Message);
         }

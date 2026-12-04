@@ -1,0 +1,493 @@
+using System.Globalization;
+using System.Net;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace Re.Eco.Hytale;
+
+/// <summary>One full build a user mirror advertises for this machine.</summary>
+public sealed record HytaleMirrorBuild(
+    string Version,
+    string Branch,
+    Uri DownloadUri);
+
+/// <summary>Reads HyPrism-compatible <c>.mirror.json</c> descriptors and resolves one full build.
+/// This is deliberately a full-build reader: it does not invent a differential chain or trust a
+/// mirror's signature. A PWR file is still applied by Butler before any client is registered.</summary>
+public sealed partial class HytaleMirrorResolver
+{
+    private readonly HttpClient _http;
+    private readonly string _os;
+    private readonly string _arch;
+
+    /// <summary>Creates a resolver for the current platform.</summary>
+    public HytaleMirrorResolver(HttpClient http)
+        : this(
+            http,
+            OperatingSystem.IsWindows() ? "windows" : OperatingSystem.IsMacOS() ? "darwin" : "linux",
+            System.Runtime.InteropServices.RuntimeInformation.OSArchitecture
+                == System.Runtime.InteropServices.Architecture.Arm64
+                ? "arm64"
+                : "amd64")
+    {
+    }
+
+    internal HytaleMirrorResolver(HttpClient http, string os, string arch)
+    {
+        _http = http ?? throw new ArgumentNullException(nameof(http));
+        _os = os;
+        _arch = arch;
+    }
+
+    /// <summary>Loads a descriptor from a local file, an HTTPS URL, or inline JSON. URL loading
+    /// requires an explicit network grant.</summary>
+    public async Task<string> LoadDescriptorAsync(
+        string source,
+        bool allowNetwork,
+        CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(source);
+        var value = source.Trim();
+        if (File.Exists(value))
+            return await File.ReadAllTextAsync(Path.GetFullPath(value), ct).ConfigureAwait(false);
+        if (value.StartsWith('{'))
+        {
+            Validate(value);
+            return value;
+        }
+
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var uri)
+            || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
+        {
+            throw new HytaleInstallException(
+                $"Mirror source '{value}' is not a file, an HTTPS URL or inline JSON.");
+        }
+        if (uri.Scheme == Uri.UriSchemeHttp && !uri.IsLoopback)
+        {
+            throw new HytaleInstallException(
+                "A remote Hytale mirror descriptor must use HTTPS.");
+        }
+        if (!allowNetwork)
+        {
+            throw new HytaleInstallException(
+                "Loading a remote mirror descriptor needs --allow-download.");
+        }
+
+        using var response = await _http.GetAsync(uri, ct).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new HytaleInstallException(
+                $"Could not load the Hytale mirror descriptor: HTTP "
+                + $"{(int)response.StatusCode} {response.ReasonPhrase}.");
+        }
+        var text = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        Validate(text);
+        return text;
+    }
+
+    /// <summary>Validates that a descriptor is a supported pattern source.</summary>
+    public static void Validate(string descriptorJson)
+    {
+        using var document = Parse(descriptorJson);
+        var root = document.RootElement;
+        var sourceType = Text(root, "SourceType") ?? "pattern";
+        if (!string.Equals(sourceType, "pattern", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new HytaleInstallException(
+                $"Mirror source type '{sourceType}' is not supported; use a pattern .mirror.json "
+                + "with a FullBuildUrl.");
+        }
+
+        if (!TryObject(root, "Pattern", out var pattern))
+            throw new HytaleInstallException("The mirror descriptor has no Pattern section.");
+        if (string.IsNullOrWhiteSpace(Text(pattern, "FullBuildUrl")))
+            throw new HytaleInstallException("The mirror descriptor has no Pattern.FullBuildUrl.");
+        if (string.IsNullOrWhiteSpace(Text(pattern, "BaseUrl"))
+            && !Uri.TryCreate(Text(pattern, "FullBuildUrl"), UriKind.Absolute, out _))
+        {
+            throw new HytaleInstallException(
+                "The mirror descriptor has no Pattern.BaseUrl and its FullBuildUrl is not absolute.");
+        }
+    }
+
+    /// <summary>Resolves the newest full build, or the requested version, for one branch.</summary>
+    public async Task<HytaleMirrorBuild> ResolveAsync(
+        string descriptorJson,
+        string branch,
+        string? version = null,
+        CancellationToken ct = default)
+    {
+        Validate(descriptorJson);
+        using var document = Parse(descriptorJson);
+        var root = document.RootElement;
+        var pattern = Object(root, "Pattern")
+            ?? throw new HytaleInstallException("The mirror descriptor has no Pattern section.");
+        var baseUrl = Text(pattern, "BaseUrl") ?? string.Empty;
+        var mappedBranch = Map(pattern, "BranchMapping", branch);
+        var mappedOs = Map(pattern, "OsMapping", _os);
+        var mappedArch = Map(pattern, "ArchMapping", _arch);
+        var selected = string.IsNullOrWhiteSpace(version)
+            ? await DiscoverVersionAsync(
+                pattern,
+                baseUrl,
+                mappedOs,
+                mappedArch,
+                mappedBranch,
+                branch,
+                ct).ConfigureAwait(false)
+            : version.Trim();
+        var template = Text(pattern, "FullBuildUrl")
+            ?? throw new HytaleInstallException("The mirror descriptor has no Pattern.FullBuildUrl.");
+        var url = Expand(
+            template,
+            baseUrl,
+            mappedOs,
+            mappedArch,
+            mappedBranch,
+            selected);
+        var download = Absolute(baseUrl, url)
+            ?? throw new HytaleInstallException(
+                $"The mirror produced an invalid full-build URL '{url}'.");
+        return new HytaleMirrorBuild(selected, branch, download);
+    }
+
+    private async Task<string> DiscoverVersionAsync(
+        JsonElement pattern,
+        string baseUrl,
+        string os,
+        string arch,
+        string branch,
+        string displayBranch,
+        CancellationToken ct)
+    {
+        var discovery = Object(pattern, "VersionDiscovery");
+        var method = Text(discovery, "Method") ?? "json-api";
+        if (string.Equals(method, "static-list", StringComparison.OrdinalIgnoreCase))
+        {
+            return NewestFromElements(
+                discovery is { } value && TryProperty(value, "StaticVersions", out var list)
+                    ? Flatten(list)
+                    : []);
+        }
+
+        if (string.Equals(method, "json-api", StringComparison.OrdinalIgnoreCase))
+        {
+            var url = Text(discovery, "Url")
+                ?? throw new HytaleInstallException(
+                    "The mirror's json-api discovery has no Url.");
+            var requestUrl = Absolute(
+                baseUrl,
+                Expand(url, baseUrl, os, arch, branch, "0"))
+                ?? throw new HytaleInstallException("The mirror's version URL is invalid.");
+            using var response = await _http.GetAsync(requestUrl, ct).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new HytaleInstallException(
+                    $"Could not list Hytale mirror versions: HTTP "
+                    + $"{(int)response.StatusCode} {response.ReasonPhrase}.");
+            }
+            using var document = await JsonDocument.ParseAsync(
+                await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false),
+                cancellationToken: ct).ConfigureAwait(false);
+            var path = Text(discovery, "BuildJsonPath") ?? Text(discovery, "JsonPath");
+            var values = Select(document.RootElement, path);
+            return NewestFromElements(values);
+        }
+
+        if (string.Equals(method, "manifest", StringComparison.OrdinalIgnoreCase))
+        {
+            var url = Text(discovery, "Url")
+                ?? throw new HytaleInstallException(
+                    "The mirror's manifest discovery has no Url.");
+            var requestUrl = Absolute(
+                baseUrl,
+                Expand(url, baseUrl, os, arch, branch, "0"))
+                ?? throw new HytaleInstallException("The mirror's manifest URL is invalid.");
+            using var response = await _http.GetAsync(requestUrl, ct).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new HytaleInstallException(
+                    $"Could not read the Hytale mirror manifest: HTTP "
+                    + $"{(int)response.StatusCode} {response.ReasonPhrase}.");
+            }
+            using var document = await JsonDocument.ParseAsync(
+                await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false),
+                cancellationToken: ct).ConfigureAwait(false);
+            if (!TryProperty(document.RootElement, "files", out var files)
+                || files.ValueKind != JsonValueKind.Object)
+            {
+                throw new HytaleInstallException(
+                    "The Hytale mirror manifest has no files index.");
+            }
+
+            var prefix = $"{os}/{arch}/{branch}/";
+            var versions = new List<string>();
+            foreach (var file in files.EnumerateObject())
+            {
+                if (!file.Name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                var full = FullBuildRegex().Match(file.Name);
+                if (full.Success)
+                    versions.Add(full.Groups[1].Value);
+            }
+            return NewestFromElements(versions);
+        }
+
+        if (string.Equals(method, "head-probe", StringComparison.OrdinalIgnoreCase))
+        {
+            var maximum = OptionalInt(discovery, "MaxProbeVersion") ?? 256;
+            var minimum = OptionalInt(discovery, "MinFileSizeBytes") ?? 0;
+            for (var candidate = maximum; candidate >= 1; candidate--)
+            {
+                var url = Expand(
+                    Text(pattern, "FullBuildUrl")!,
+                    baseUrl,
+                    os,
+                    arch,
+                    branch,
+                    candidate.ToString(CultureInfo.InvariantCulture));
+                if (Absolute(baseUrl, url) is not { } probe)
+                    continue;
+                using var request = new HttpRequestMessage(HttpMethod.Head, probe);
+                try
+                {
+                    using var response = await _http.SendAsync(request, ct).ConfigureAwait(false);
+                    if (!response.IsSuccessStatusCode)
+                        continue;
+                    if (minimum > 0 && response.Content.Headers.ContentLength is { } length
+                        && length < minimum)
+                    {
+                        continue;
+                    }
+                    return candidate.ToString(CultureInfo.InvariantCulture);
+                }
+                catch (HttpRequestException)
+                {
+                    // A probe miss is not a failure of the whole mirror.
+                }
+            }
+            throw new HytaleInstallException(
+                $"The Hytale mirror has no full build for {displayBranch}.");
+        }
+
+        if (string.Equals(method, "html-autoindex", StringComparison.OrdinalIgnoreCase))
+        {
+            var url = Text(discovery, "Url")
+                ?? throw new HytaleInstallException(
+                    "The mirror's html-autoindex discovery has no Url.");
+            var requestUrl = Absolute(
+                baseUrl,
+                Expand(url, baseUrl, os, arch, branch, "0"))
+                ?? throw new HytaleInstallException("The mirror's index URL is invalid.");
+            using var response = await _http.GetAsync(requestUrl, ct).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new HytaleInstallException(
+                    $"Could not read the Hytale mirror index: HTTP "
+                    + $"{(int)response.StatusCode} {response.ReasonPhrase}.");
+            }
+            var html = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            var htmlPattern = Text(discovery, "HtmlPattern") ?? @"(?<version>\d+)\.pwr";
+            var regex = new Regex(htmlPattern, RegexOptions.IgnoreCase, TimeSpan.FromSeconds(2));
+            var values = regex.Matches(html).Select(match =>
+                match.Groups["version"].Success
+                    ? match.Groups["version"].Value
+                    : match.Groups[1].Value).ToArray();
+            return NewestFromElements(values);
+        }
+
+        throw new HytaleInstallException(
+            $"Mirror version discovery '{method}' is not supported; use static-list, json-api, "
+            + "manifest, head-probe or html-autoindex.");
+    }
+
+    private static string NewestFromElements(IEnumerable<JsonElement> values) =>
+        NewestFromStrings(values.Select(ValueText));
+
+    private static string NewestFromElements(IEnumerable<string> values) =>
+        NewestFromStrings(values);
+
+    private static string NewestFromStrings(IEnumerable<string?> values)
+    {
+        var numeric = values
+            .Select(value => int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture,
+                out var parsed) ? parsed : (int?)null)
+            .Where(value => value is not null)
+            .Select(value => value!.Value)
+            .ToArray();
+        return numeric.Length == 0
+            ? throw new HytaleInstallException(
+                "The Hytale mirror did not publish a numeric build version.")
+            : numeric.Max().ToString(CultureInfo.InvariantCulture);
+    }
+
+    private static IReadOnlyList<JsonElement> Select(JsonElement root, string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || path == "$root")
+            return Flatten(root);
+        var current = new List<JsonElement> { root };
+        foreach (var raw in path.Split('.', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var array = raw.EndsWith("[]", StringComparison.Ordinal);
+            var name = array ? raw[..^2] : raw;
+            var next = new List<JsonElement>();
+            foreach (var element in current)
+            {
+                if (element.ValueKind == JsonValueKind.Array)
+                {
+                    next.AddRange(Flatten(element));
+                    continue;
+                }
+                if (TryProperty(element, name, out var value))
+                {
+                    if (value.ValueKind == JsonValueKind.Array)
+                        next.AddRange(value.EnumerateArray());
+                    else
+                        next.Add(value);
+                }
+            }
+            current = next;
+        }
+
+        return Flatten(current.ToArray());
+    }
+
+    private static IReadOnlyList<JsonElement> Flatten(JsonElement element) =>
+        Flatten([element]);
+
+    private static IReadOnlyList<JsonElement> Flatten(IEnumerable<JsonElement> elements)
+    {
+        var result = new List<JsonElement>();
+        foreach (var element in elements)
+        {
+            switch (element.ValueKind)
+            {
+                case JsonValueKind.Array:
+                    result.AddRange(Flatten(element.EnumerateArray()));
+                    break;
+                case JsonValueKind.Object:
+                    result.AddRange(Flatten(element.EnumerateObject().Select(property => property.Value)));
+                    break;
+                case JsonValueKind.String:
+                case JsonValueKind.Number:
+                    result.Add(element);
+                    break;
+            }
+        }
+
+        return result;
+    }
+
+    private static string? ValueText(JsonElement value) => value.ValueKind switch
+    {
+        JsonValueKind.String => value.GetString(),
+        JsonValueKind.Number => value.GetRawText(),
+        _ => null,
+    };
+
+    private static string Map(JsonElement pattern, string property, string value)
+    {
+        if (!TryObject(pattern, property, out var mappings))
+            return value;
+        foreach (var mapping in mappings.EnumerateObject())
+        {
+            if (string.Equals(mapping.Name, value, StringComparison.OrdinalIgnoreCase)
+                && mapping.Value.ValueKind == JsonValueKind.String)
+            {
+                return mapping.Value.GetString() ?? value;
+            }
+        }
+        return value;
+    }
+
+    private static string Expand(
+        string template,
+        string baseUrl,
+        string os,
+        string arch,
+        string branch,
+        string version) => template
+        .Replace("{base}", baseUrl.TrimEnd('/'), StringComparison.OrdinalIgnoreCase)
+        .Replace("{os}", os, StringComparison.OrdinalIgnoreCase)
+        .Replace("{arch}", arch, StringComparison.OrdinalIgnoreCase)
+        .Replace("{branch}", branch, StringComparison.OrdinalIgnoreCase)
+        .Replace("{version}", version, StringComparison.OrdinalIgnoreCase)
+        .Replace("{from}", "0", StringComparison.OrdinalIgnoreCase)
+        .Replace("{to}", version, StringComparison.OrdinalIgnoreCase);
+
+    private static Uri? Absolute(string baseUrl, string value)
+    {
+        if (Uri.TryCreate(value, UriKind.Absolute, out var absolute))
+            return absolute;
+        if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var root))
+            return null;
+        return Uri.TryCreate(root, value, out var combined) ? combined : null;
+    }
+
+    private static JsonDocument Parse(string json)
+    {
+        try
+        {
+            return JsonDocument.Parse(json);
+        }
+        catch (JsonException)
+        {
+            throw new HytaleInstallException("The Hytale mirror descriptor is not valid JSON.");
+        }
+    }
+
+    private static JsonElement? Object(JsonElement root, string name)
+    {
+        return TryProperty(root, name, out var value) && value.ValueKind == JsonValueKind.Object
+            ? value
+            : null;
+    }
+
+    private static bool TryObject(JsonElement root, string name, out JsonElement value)
+    {
+        value = default;
+        return TryProperty(root, name, out value) && value.ValueKind == JsonValueKind.Object;
+    }
+
+    private static bool TryProperty(JsonElement root, string name, out JsonElement value)
+    {
+        if (root.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var property in root.EnumerateObject())
+            {
+                if (!string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                value = property.Value;
+                return true;
+            }
+        }
+        value = default;
+        return false;
+    }
+
+    private static string? Text(JsonElement? root, string name) =>
+        root is { } value ? Text(value, name) : null;
+
+    private static string? Text(JsonElement root, string name) =>
+        TryProperty(root, name, out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString()
+            : null;
+
+    private static int? OptionalInt(JsonElement? root, string name)
+    {
+        if (root is not { } value || !TryProperty(value, name, out var property))
+            return null;
+        if (property.ValueKind == JsonValueKind.Number && property.TryGetInt32(out var number))
+            return number;
+        if (property.ValueKind == JsonValueKind.String
+            && int.TryParse(property.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture,
+                out number))
+        {
+            return number;
+        }
+        return null;
+    }
+
+    [GeneratedRegex(@"(?:^|/)0_to_(\d+)\.pwr$", RegexOptions.IgnoreCase)]
+    private static partial Regex FullBuildRegex();
+}

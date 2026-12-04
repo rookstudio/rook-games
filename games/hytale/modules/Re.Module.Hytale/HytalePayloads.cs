@@ -114,6 +114,26 @@ public sealed record HytaleInstallResultView(
     string ArchivePath,
     long ArchiveBytes);
 
+/// <summary>One user-managed mirror as a machine surface reads it.</summary>
+public sealed record HytaleMirrorView(
+    string Id,
+    string Name,
+    string Source,
+    DateTimeOffset AddedAt)
+{
+    internal static HytaleMirrorView From(HytaleMirror mirror) => new(
+        mirror.Id,
+        mirror.Name,
+        mirror.Source,
+        mirror.AddedAt);
+}
+
+/// <summary>The user-managed mirror listing.</summary>
+public sealed record HytaleMirrorList(IReadOnlyList<HytaleMirrorView> Mirrors);
+
+/// <summary>One removed mirror.</summary>
+public sealed record HytaleMirrorRemoveView(string MirrorId, bool Removed);
+
 /// <summary>The complete local Hytale snapshot: discovery, instances, offline profiles, runtime,
 /// process state and the next command.</summary>
 public sealed record HytaleStatusView(

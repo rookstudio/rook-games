@@ -114,9 +114,9 @@ public sealed record HytaleSetupInput(
     Description =
         "Uses the official Hytale downloader device-code flow to download and verify the stock "
         + "client, then extracts it under Hytale/install/<patchline>/package/game/latest. It does "
-        + "not require the official launcher. A Hytale account with game access is still required; "
-        + "there is no public mirror bundled. Use --archive to import an official ZIP you already "
-        + "have instead.",
+        + "not require the official launcher. A Hytale account with game access or a user-added "
+        + "mirror is still required; no public mirror is bundled. Use --mirror for a stored "
+        + "descriptor or --archive for a package you already have.",
     Examples = new[]
     {
         "rl hytale install --allow-download",
@@ -135,14 +135,74 @@ public sealed record HytaleInstallInput(
         "Import an official Hytale package ZIP instead of downloading.",
         Control = ParamControl.File)]
     string? Archive = null,
+    [property: Option("--mirror", help:
+        "Install a full build from a mirror added with 'rl hytale mirror add'.")]
+    string? Mirror = null,
+    [property: Option("--build", help:
+        "A specific mirror build number; absent selects the newest full build.")]
+    string? Version = null,
     [property: Flag("--allow-download", help:
-        "Allow the official Hytale download after device-code sign-in.",
+        "Allow the official Hytale download or a mirror transfer.",
         Effect = ParamEffect.Network)]
     bool AllowDownload = false,
     [property: Flag("--force", help:
         "Replace an existing install at the same patchline.",
         Effect = ParamEffect.Write)]
     bool Force = false);
+
+/// <summary>Adds one user-managed mirror descriptor.</summary>
+[Command("re.product/hytale.mirror.add", Summary = "Add a Hytale mirror",
+    PayloadType = "HytaleMirrorView",
+    Description =
+        "Stores a HyPrism-compatible .mirror.json from a local file or HTTPS URL. The descriptor "
+        + "must be a pattern source with a FullBuildUrl; the user chooses which mirror to trust. "
+        + "A remote descriptor needs --allow-download.",
+    Examples = new[]
+    {
+        "rl hytale mirror add community ~/Downloads/community.mirror.json",
+        "rl hytale mirror add community https://mirror.example/hytale.json --allow-download",
+    })]
+public sealed class HytaleMirrorAddCommand(IHytaleOperations service)
+    : ProductCommand<IHytaleOperations, HytaleMirrorAddInput>(
+        service, "hytale.mirror.add");
+
+/// <summary>Input for adding one mirror.</summary>
+public sealed record HytaleMirrorAddInput(
+    [property: Argument("name", help: "A display name for this mirror.")]
+    string Name,
+    [property: Argument("source", help: "A local .mirror.json path, an HTTPS URL, or inline JSON.")]
+    string Source,
+    [property: Flag("--allow-download", help:
+        "Allow loading a descriptor from an HTTPS URL.",
+        Effect = ParamEffect.Network)]
+    bool AllowDownload = false);
+
+/// <summary>Lists user-managed mirrors.</summary>
+[Command("re.product/hytale.mirror.list", Summary = "List Hytale mirrors",
+    PayloadType = "HytaleMirrorList",
+    Examples = new[] { "rl hytale mirror list" })]
+public sealed class HytaleMirrorListCommand(IHytaleOperations service)
+    : ProductCommand<IHytaleOperations, HytaleMirrorListInput>(
+        service, "hytale.mirror.list");
+
+/// <summary>Input for the mirror listing.</summary>
+public sealed record HytaleMirrorListInput();
+
+/// <summary>Removes one user-managed mirror.</summary>
+[Command("re.product/hytale.mirror.remove", Summary = "Remove a Hytale mirror",
+    PayloadType = "HytaleMirrorRemoveView",
+    Examples = new[] { "rl hytale mirror remove community --yes" })]
+public sealed class HytaleMirrorRemoveCommand(IHytaleOperations service)
+    : ProductCommand<IHytaleOperations, HytaleMirrorRemoveInput>(
+        service, "hytale.mirror.remove");
+
+/// <summary>Input for removing one mirror.</summary>
+public sealed record HytaleMirrorRemoveInput(
+    [property: Argument("mirror", help: "The mirror id or display name.")]
+    string Mirror,
+    [property: Flag("--yes", help: "Confirm removing the mirror definition.",
+        Effect = ParamEffect.Delete)]
+    bool Yes = false);
 
 /// <summary>Previews or starts the stock client in offline mode.</summary>
 [Command("re.product/hytale.play", Summary = "Play Hytale offline",
@@ -506,6 +566,12 @@ public static class HytaleCommandRegistration
         builder.AddCommand<HytaleStatusCommand, HytaleStatusInput, ProductCommandResult>();
         builder.AddCommand<HytaleSetupCommand, HytaleSetupInput, ProductCommandResult>();
         builder.AddCommand<HytaleInstallCommand, HytaleInstallInput, ProductCommandResult>();
+        builder.AddCommand<HytaleMirrorAddCommand, HytaleMirrorAddInput,
+            ProductCommandResult>();
+        builder.AddCommand<HytaleMirrorListCommand, HytaleMirrorListInput,
+            ProductCommandResult>();
+        builder.AddCommand<HytaleMirrorRemoveCommand, HytaleMirrorRemoveInput,
+            ProductCommandResult>();
         builder.AddCommand<HytalePlayCommand, HytalePlayInput, ProductCommandResult>();
         builder.AddCommand<HytaleInstanceDiscoverCommand, HytaleInstanceDiscoverInput,
             ProductCommandResult>();

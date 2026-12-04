@@ -36,6 +36,9 @@ public sealed class HytaleModuleTests
                 "re.product/hytale.status",
                 "re.product/hytale.setup",
                 "re.product/hytale.install",
+                "re.product/hytale.mirror.add",
+                "re.product/hytale.mirror.list",
+                "re.product/hytale.mirror.remove",
                 "re.product/hytale.play",
                 "re.product/hytale.instance.discover",
                 "re.product/hytale.instance.list",
@@ -57,7 +60,7 @@ public sealed class HytaleModuleTests
             ]);
             new HytaleModule().Groups.Should().ContainSingle()
                 .Which.Name.Should().Be("hytale");
-            new HytaleModule().Groups[0].Rank.Should().Be(28);
+            new HytaleModule().Groups[0].Rank.Should().Be(31);
         }
         finally
         {
@@ -222,6 +225,47 @@ public sealed class HytaleModuleTests
             var list = await host.RunAsync("--json", "hytale", "instance", "list");
             list.Succeeded.Should().BeTrue(list.StandardOutput + list.StandardError);
             Payload(list.StandardOutput).GetProperty("instances").GetArrayLength().Should().Be(1);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task AddsListsAndRemovesAUserMirror()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var descriptor = Path.Combine(root, "community.mirror.json");
+            File.WriteAllText(descriptor, """
+                {
+                  "SourceType": "pattern",
+                  "Pattern": {
+                    "BaseUrl": "https://mirror.test",
+                    "FullBuildUrl": "{base}/builds/{version}.pwr",
+                    "VersionDiscovery": { "Method": "static-list", "StaticVersions": [4] }
+                  }
+                }
+                """);
+            await using var host = await StartAsync(root, gameDirectory: null);
+            var add = await host.RunAsync(
+                "--json", "hytale", "mirror", "add", "Community", descriptor);
+            add.Succeeded.Should().BeTrue(add.StandardOutput + add.StandardError);
+            var added = Payload(add.StandardOutput);
+            added.GetProperty("id").GetString().Should().Be("community");
+
+            var list = await host.RunAsync("--json", "hytale", "mirror", "list");
+            list.Succeeded.Should().BeTrue(list.StandardOutput + list.StandardError);
+            Payload(list.StandardOutput).GetProperty("mirrors").GetArrayLength().Should().Be(1);
+
+            var remove = await host.RunAsync(
+                "--json", "hytale", "mirror", "remove", "community", "--yes");
+            remove.Succeeded.Should().BeTrue(remove.StandardOutput + remove.StandardError);
+
+            var empty = await host.RunAsync("--json", "hytale", "mirror", "list");
+            Payload(empty.StandardOutput).GetProperty("mirrors").GetArrayLength().Should().Be(0);
         }
         finally
         {

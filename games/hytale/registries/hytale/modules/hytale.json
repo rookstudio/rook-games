@@ -1,11 +1,11 @@
 {
   "id": "hytale",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "kind": "game",
   "displayName": "Hytale",
-  "summary": "Standalone Hytale install, offline instances, profiles, mods and supervised launch.",
+  "summary": "Standalone Hytale install, user mirrors, offline instances, profiles, mods and supervised launch.",
   "package": {
-    "url": "packages/hytale-2.1.0.tar.gz"
+    "url": "packages/hytale-2.2.0.tar.gz"
   },
   "dependencies": [],
   "optional": false,

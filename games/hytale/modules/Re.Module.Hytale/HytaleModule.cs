@@ -20,7 +20,7 @@ public sealed class HytaleModule : ILauncherModule
     /// <inheritdoc />
     public IReadOnlyList<ModuleCommandGroup> Groups =>
     [
-        new("hytale", "Install, play offline and manage instances, profiles, mods and worlds", 28),
+        new("hytale", "Install, play offline and manage mirrors, instances, profiles and worlds", 31),
     ];
 
     /// <inheritdoc />
@@ -45,6 +45,7 @@ public sealed class HytaleModule : ILauncherModule
         var installer = new HytaleInstaller(
             http,
             Path.Combine(Path.GetDirectoryName(paths.Data) ?? paths.Data, "Hytale"));
+        var mirrors = new HytaleMirrors(store);
         var ecosystem = new HytalePlugin(game);
 
         builder.AddGame(new HytaleGameStatus(game));
@@ -55,6 +56,7 @@ public sealed class HytaleModule : ILauncherModule
                 game,
                 ecosystem.Launch,
                 installer,
+                mirrors,
                 launch,
                 options.MachineReadable,
                 options.Progress));

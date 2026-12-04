@@ -146,6 +146,54 @@ public sealed class HytaleInstallerTests
         }
     }
 
+    [Fact]
+    public async Task InstallsAZipFullBuildFromAUserMirror()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var archive = ArchiveBytes("Client/HytaleClient", "client", "Assets.zip", "assets");
+            var http = new HttpClient(new ZipHandler(archive));
+            var installer = new HytaleInstaller(
+                http,
+                Path.Combine(root, "Hytale"),
+                "https://auth.test",
+                "https://data.test",
+                static (_, _) => Task.CompletedTask,
+                http);
+            var descriptor = """
+                {
+                  "SourceType": "pattern",
+                  "Pattern": {
+                    "BaseUrl": "https://mirror.test",
+                    "FullBuildUrl": "https://mirror.test/builds/{version}.zip",
+                    "VersionDiscovery": {
+                      "Method": "static-list",
+                      "StaticVersions": [4, 9]
+                    }
+                  }
+                }
+                """;
+            var mirror = new HytaleMirror(
+                "community", "Community", "fixture", descriptor, DateTimeOffset.UtcNow);
+
+            var result = await installer.InstallFromMirrorAsync(
+                mirror,
+                patchline: "release",
+                version: null,
+                force: false,
+                progress: null);
+
+            result.Version.Should().Be("9");
+            result.ArchivePath.Should().EndWith("mirror-release-9.zip");
+            File.Exists(result.ClientExecutable).Should().BeTrue();
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private static byte[] ArchiveBytes(params string[] pairs)
     {
         using var stream = new MemoryStream();
@@ -164,6 +212,17 @@ public sealed class HytaleInstallerTests
 
     private static void WriteArchive(string path, params string[] pairs) =>
         File.WriteAllBytes(path, ArchiveBytes(pairs));
+
+    private sealed class ZipHandler(byte[] archive) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(archive),
+            });
+    }
 
     private sealed class EmptyHandler : HttpMessageHandler
     {

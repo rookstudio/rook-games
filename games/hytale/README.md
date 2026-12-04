@@ -4,7 +4,8 @@ This module can install the stock Hytale client without the official launcher, u
 official downloader device-code flow, then adds a separate `rl hytale` surface around it: named
 instances, stable offline identities, local mods, world listing and a supervised offline launch.
 It never patches `HytaleClient`, runs a local authentication server or reads Hytale's account store.
-An install still needs a Hytale account with game access; no public build mirror is bundled.
+An install still needs a Hytale account with game access, or a user-added mirror. Rook bundles no
+mirror; you choose and trust the source yourself.
 
 The offline mode is the stock client's own launch mode:
 
@@ -43,6 +44,10 @@ before a launch starts.
 rl hytale status
 rl hytale install [--patchline release|pre-release] [--allow-download] [--force]
 rl hytale install --archive PATH
+rl hytale install --mirror NAME [--build N] [--allow-download] [--force]
+rl hytale mirror add NAME FILE|URL [--allow-download]
+rl hytale mirror list
+rl hytale mirror remove NAME --yes
 rl hytale setup --name NAME [--source ID|--game-dir PATH] [--user-data PATH]
                             [--isolated] [--java PATH] [--force]
 rl hytale play [INSTANCE] [--profile NAME] [--args "..."] [--java PATH] [--allow-launch]
@@ -74,6 +79,13 @@ code, waits for approval, verifies the package SHA-256, and extracts atomically 
 `$XDG_DATA_HOME/Hytale/install/<patchline>/package/game/latest` (the official layout). It does not
 need the official launcher. `--archive` imports an official ZIP already on disk and never touches
 the network. Without `--allow-download` the command refuses before any request.
+
+`mirror add` stores a HyPrism-compatible `.mirror.json` from a local file or HTTPS URL. The
+descriptor must use a `pattern` source with a `FullBuildUrl`; the supported discovery methods are
+`static-list`, `json-api`, `manifest`, `head-probe` and `html-autoindex`. `install --mirror NAME`
+resolves the newest full build (or `--build N`) and installs it. A `.zip` full build uses the normal
+extraction path; a `.pwr` full build is applied by Butler into a staging tree first. Rook never
+bundles a mirror, and it does not follow a patch chain: use a mirror that publishes a full build.
 
 `play` is a preview unless `--allow-launch` is given. A real launch goes through the platform's
 consented, journalled process supervisor and waits for the client to exit; elapsed time is recorded
@@ -177,7 +189,10 @@ RL_MODULE_TRUST_KEY=/tmp/hytale-pub.pem rl module install \
   background updates; rerun the install with `--force` to replace a build, or use the official
   launcher. A Hytale account with game access is required for the download.
 - No public mirror is bundled. HyPrism also ships none: its official source needs an account and
-  third-party mirrors are user-added. `--archive` accepts a package you obtained yourself.
+  third-party mirrors are user-added. `mirror add` is the user-controlled equivalent; Rook does
+  not vouch for a descriptor or its operator.
+- Mirror installation supports a full build only. Differential patch chains and `json-index`
+  descriptors are rejected rather than guessed.
 - No mod catalog or dependency resolver. Download a mod with the normal tooling, then
   `rl hytale mods add`.
 - Mods are enabled per world by Hytale itself; this surface only manages the files.
