@@ -156,7 +156,7 @@ openssl ecparam -name prime256v1 -genkey -noout -out /tmp/hytale-key.pem
 openssl ec -in /tmp/hytale-key.pem -pubout -out /tmp/hytale-pub.pem
 RL_MODULE_SIGNING_KEY=/tmp/hytale-key.pem ./scripts/package-module.sh
 RL_MODULE_TRUST_KEY=/tmp/hytale-pub.pem rl module install \
-  artifacts/modules/hytale-1.0.0.tar.gz
+  artifacts/modules/hytale-2.0.0.tar.gz
 ```
 
 ## Known limits
