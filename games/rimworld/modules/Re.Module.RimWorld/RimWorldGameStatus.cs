@@ -5,7 +5,7 @@ namespace Re.Module.RimWorld;
 
 /// <summary>First-run facts read only from local install, configuration and mod files. The report
 /// never fetches metadata, never launches the game and never writes.</summary>
-internal sealed class RimWorldReadiness(RimWorldWorkspace workspace) : IEcosystemReadiness
+internal sealed class RimWorldGameStatus(RimWorldWorkspace workspace) : IGameStatus
 {
     internal const string EcosystemId = "eco:rimworld";
 
@@ -15,9 +15,10 @@ internal sealed class RimWorldReadiness(RimWorldWorkspace workspace) : IEcosyste
     /// <inheritdoc />
     public string DisplayName => "RimWorld";
 
-    /// <summary>RimWorld has a mod surface, the launcher points at the install, and the launcher
-    /// starts the native process. It contributes no platform instances and consumes no accounts.</summary>
-    internal static readonly LauncherGameCapabilities Capabilities = new()
+    /// <summary>RimWorld has a mod surface, the launcher points at the install, and the shared
+    /// launch workflow starts the native process. It contributes no platform instances and consumes
+    /// no accounts.</summary>
+    internal static readonly GameCapabilities Capabilities = new()
     {
         HasMods = true,
         ManagesInstall = true,
@@ -27,7 +28,7 @@ internal sealed class RimWorldReadiness(RimWorldWorkspace workspace) : IEcosyste
     };
 
     /// <inheritdoc />
-    public Task<EcosystemReadinessReport> InspectAsync(CancellationToken ct = default)
+    public Task<GameStatus> InspectAsync(CancellationToken ct = default)
     {
         var status = workspace.Status();
         var steps = new List<ReadinessStep>
@@ -51,7 +52,7 @@ internal sealed class RimWorldReadiness(RimWorldWorkspace workspace) : IEcosyste
                 ? $"{status.ModCount} mods installed, {status.ActiveCount} active; RimWorld is running"
                 : $"{status.ModCount} mods installed, {status.ActiveCount} active; "
                     + $"game {status.GameVersion ?? "version unknown"}";
-        return Task.FromResult(new EcosystemReadinessReport(
+        return Task.FromResult(new GameStatus(
             Id,
             DisplayName,
             status.Found,

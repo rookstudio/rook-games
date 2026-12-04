@@ -31,7 +31,39 @@ internal sealed class SunriseLaunch(
             Ownership: ProcessOwnership.Platform,
             Caveat: request.Offline
                 ? SunrisePlugin.OfflineLaunchCaveat
-                : SunrisePlugin.LaunchCaveat);
+                : SunrisePlugin.LaunchCaveat)
+        {
+            Environment = EnvironmentFor(resolved, request),
+        };
+    }
+
+    /// <summary>The non-secret environment the game reads. The session file path is fixed here so
+    /// the approved process is exactly what the preview showed; the read-once file itself is
+    /// created only when the launch starts.</summary>
+    private static Dictionary<string, string> EnvironmentFor(
+        ResolvedSunrise resolved,
+        LaunchRequest request)
+    {
+        var environment = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["SUNRISE_HOME"] = resolved.Game.Home,
+        };
+        if (request.Offline)
+        {
+            environment["SUNRISE_PLAYER_NAME"] = string.IsNullOrWhiteSpace(request.Identity)
+                ? "Player"
+                : request.Identity.Trim();
+        }
+        else
+        {
+            environment["SUNRISE_SESSION_FILE"] = NewSessionPath();
+        }
+        if (Environment.GetEnvironmentVariable("PIPEWIRE_PROPS") is null)
+        {
+            environment["PIPEWIRE_PROPS"] =
+                "{ application.name = \"Sunrise\" media.role = \"Game\" }";
+        }
+        return environment;
     }
 
     public async Task<ProcessOutcome> StartAsync(
@@ -62,36 +94,36 @@ internal sealed class SunriseLaunch(
                 + $"'{resolved.Game.Home}'. Create it with: rl sunrise create Sunrise");
         }
 
+        if (!approved.Environment.TryGetValue("SUNRISE_HOME", out var approvedHome)
+            || !string.Equals(approvedHome, resolved.Game.Home, StringComparison.Ordinal))
+        {
+            throw new SunriseLauncherException(
+                "Sunrise's home changed after the preview. Run the Play again so the new process "
+                + "is described and approved.");
+        }
+
         var platformSession = request.Offline || sessions is null
             ? null
             : await sessions.GetAsync(ct).ConfigureAwait(false);
-        var session = request.Offline
-            ? null
-            : platformSession is not null
-                ? WriteSession(platformSession)
-                : throw new SunriseLauncherException(
-                    "No Mojang session is available for this Sunrise Play. Select an online "
-                    + "account with a Minecraft Java session in rl, or pass --offline.");
+        if (!request.Offline && platformSession is null)
+        {
+            throw new SunriseLauncherException(
+                "No Mojang session is available for this Sunrise Play. Select an online "
+                + "account with a Minecraft Java session in rl, or pass --offline.");
+        }
+
+        string? session = null;
         try
         {
-            var environment = new Dictionary<string, string>(StringComparer.Ordinal)
+            if (platformSession is not null)
             {
-                ["SUNRISE_HOME"] = resolved.Game.Home,
-            };
-            if (request.Offline)
-            {
-                environment["SUNRISE_PLAYER_NAME"] = string.IsNullOrWhiteSpace(request.Identity)
-                    ? "Player"
-                    : request.Identity.Trim();
-            }
-            else
-            {
-                environment["SUNRISE_SESSION_FILE"] = session!;
-            }
-            if (Environment.GetEnvironmentVariable("PIPEWIRE_PROPS") is null)
-            {
-                environment["PIPEWIRE_PROPS"] =
-                    "{ application.name = \"Sunrise\" media.role = \"Game\" }";
+                if (!approved.Environment.TryGetValue("SUNRISE_SESSION_FILE", out session)
+                    || string.IsNullOrWhiteSpace(session))
+                {
+                    throw new SunriseLauncherException(
+                        "The approved Sunrise launch carried no session file; describe it again.");
+                }
+                WriteSession(platformSession, session);
             }
 
             var spec = new ProcessSpec(
@@ -99,7 +131,7 @@ internal sealed class SunriseLaunch(
                 approved.Arguments,
                 approved.WorkingArea,
                 approved.Areas,
-                environment,
+                approved.Environment,
                 approved.Secrets,
                 WaitForExit: true,
                 new Dictionary<string, string>(StringComparer.Ordinal),
@@ -168,15 +200,18 @@ internal sealed class SunriseLaunch(
         return new ResolvedSunrise(instance, _games.Locate(instance, tag));
     }
 
-    private static string WriteSession(SunriseSession session)
+    private static string NewSessionPath() =>
+        Path.Combine(Path.GetTempPath(), "rl-sunrise-sessions", $"{Guid.NewGuid():n}.json");
+
+    private static void WriteSession(SunriseSession session, string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(session.Name);
         ArgumentException.ThrowIfNullOrWhiteSpace(session.Uuid);
         ArgumentException.ThrowIfNullOrWhiteSpace(session.AccessToken);
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
-        var directory = Path.Combine(Path.GetTempPath(), "rl-sunrise-sessions");
+        var directory = Path.GetDirectoryName(path)!;
         Directory.CreateDirectory(directory);
-        var path = Path.Combine(directory, $"{Guid.NewGuid():n}.json");
         var options = new FileStreamOptions
         {
             Mode = FileMode.CreateNew,
@@ -207,7 +242,6 @@ internal sealed class SunriseLaunch(
                 path,
                 UnixFileMode.UserRead | UnixFileMode.UserWrite);
         }
-        return path;
     }
 
     private static void TryDelete(string path)

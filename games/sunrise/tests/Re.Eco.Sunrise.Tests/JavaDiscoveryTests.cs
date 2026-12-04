@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using FluentAssertions;
+using Re.Platform;
 
 namespace Re.Eco.Sunrise.Tests;
 
@@ -20,28 +21,28 @@ public sealed class JavaDiscoveryTests : IDisposable
     [Fact]
     public async Task PicksTheHighestMajorJdkUnderAnInstallRoot()
     {
-        if (OperatingSystem.IsWindows())
-            return; // Linux is the supported target; the fake JDKs are shell scripts.
         var root = InstallRoot("usr-lib-jvm");
-        var older = FakeJdk(root, "java-17-openjdk", 17);
-        var newer = FakeJdk(root, "java-25-openjdk", 25);
-        var discovery = Discover(installRoots: [root]);
+        var older = FakeJdk(root, "java-17-openjdk");
+        var newer = FakeJdk(root, "java-25-openjdk");
+        var probe = new FakeJavaProbe().Adds(older, 17).Adds(newer, 25);
+        var discovery = Discover(probe, installRoots: [root]);
 
         var selection = await discovery.FindAsync(21, CancellationToken.None);
 
         selection.Should().Be(new JavaSelection(newer, 25));
         selection!.Home.Should().NotBe(older);
+        probe.Calls.Should().Contain(JavaRuntime.Executable(older));
+        probe.Calls.Should().Contain(JavaRuntime.Executable(newer));
     }
 
     [Fact]
     public async Task SkipsAnOlderJdkAndAcceptsADistroMajorWithoutADownload()
     {
-        if (OperatingSystem.IsWindows())
-            return;
         var root = InstallRoot("usr-lib64-jvm");
-        FakeJdk(root, "java-17-openjdk", 17);
-        var newer = FakeJdk(root, "java-25-openjdk", 25);
-        var discovery = Discover(installRoots: [root]);
+        var older = FakeJdk(root, "java-17-openjdk");
+        var newer = FakeJdk(root, "java-25-openjdk");
+        var probe = new FakeJavaProbe().Adds(older, 17).Adds(newer, 25);
+        var discovery = Discover(probe, installRoots: [root]);
 
         (await discovery.FindAsync(25, CancellationToken.None))!.Home.Should().Be(newer);
     }
@@ -49,103 +50,84 @@ public sealed class JavaDiscoveryTests : IDisposable
     [Fact]
     public async Task JavaHomeAndInstallRootsCompeteByMajor()
     {
-        if (OperatingSystem.IsWindows())
-            return;
-        var home = FakeJdk(Path.Combine(_root, "home"), "jdk", 17);
+        var home = FakeJdk(Path.Combine(_root, "home"), "jdk");
         var root = InstallRoot("usr-lib-jvm");
-        var newer = FakeJdk(root, "java-25-openjdk", 25);
-        var discovery = Discover(installRoots: [root], javaHome: home);
+        var newer = FakeJdk(root, "java-25-openjdk");
+        var probe = new FakeJavaProbe().Adds(home, 17).Adds(newer, 25);
+        var discovery = Discover(probe, installRoots: [root], javaHome: home);
 
         (await discovery.FindAsync(21, CancellationToken.None))!.Home.Should().Be(newer);
     }
 
     [Fact]
-    public async Task ReadsTheReleaseFileWithoutSpawningJava()
+    public async Task ReadsTheReleaseFileWithoutCallingTheProbe()
     {
-        if (OperatingSystem.IsWindows())
-            return;
         var root = InstallRoot("opt-jdk");
-        var home = FakeJdk(root, "jdk-25", 25, release: "25.0.2");
-        WriteScript(Path.Combine(home, "bin", "java"), "#!/bin/sh\nexec sleep 30\n");
-        var discovery = Discover(installRoots: [root], timeout: TimeSpan.FromSeconds(10));
+        var home = FakeJdk(root, "jdk-25", release: "25.0.2");
+        var probe = new FakeJavaProbe { OnInspect = (_, _) => throw new InvalidOperationException(
+            "a release file must answer without a process start") };
+        var discovery = Discover(probe, installRoots: [root]);
 
         var stopwatch = Stopwatch.StartNew();
-        var probe = await discovery.ProbeAsync(home, CancellationToken.None);
+        var answer = await discovery.ProbeAsync(home, CancellationToken.None);
         stopwatch.Stop();
 
-        probe.Should().Be(new JavaProbe(25, JavaProbeFailure.None));
-        stopwatch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(2),
-            "a release file answers without starting a process");
+        answer.Should().Be(new JavaProbe(25, JavaProbeFailure.None));
+        probe.Calls.Should().BeEmpty();
+        stopwatch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(2));
     }
 
     [Fact]
-    public async Task HangingVersionProbeTimesOutAndFallbackJdkWins()
+    public async Task AnUnreadableCandidateFallsBackToAQualifyingJdk()
     {
-        if (OperatingSystem.IsWindows())
-            return;
         var root = InstallRoot("opt-jdk");
-        var hanging = FakeJdk(root, "jdk-hangs", 0, hang: true);
-        var usable = FakeJdk(root, "jdk-21", 21);
-        var discovery = Discover(
-            installRoots: [root], timeout: TimeSpan.FromMilliseconds(300));
+        var unreadable = FakeJdk(root, "jdk-unknown");
+        var usable = FakeJdk(root, "jdk-21");
+        var probe = new FakeJavaProbe().Adds(usable, 21);
+        var discovery = Discover(probe, installRoots: [root]);
 
-        var stopwatch = Stopwatch.StartNew();
-        var probe = await discovery.ProbeAsync(hanging, CancellationToken.None);
-        stopwatch.Stop();
+        var answer = await discovery.ProbeAsync(unreadable, CancellationToken.None);
 
-        probe.Major.Should().BeNull();
-        probe.Failure.Should().Be(JavaProbeFailure.TimedOut);
-        stopwatch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(5),
-            "the probe deadline, not the fake JVM, must end the wait");
-
+        answer.Should().Be(new JavaProbe(null, JavaProbeFailure.Unreadable));
         (await discovery.FindAsync(17, CancellationToken.None))!.Home.Should().Be(usable);
+    }
+
+    [Fact]
+    public async Task SkipsAnUnreadableCandidateAndFindsNoneWithoutAQualifyingJdk()
+    {
+        var root = InstallRoot("opt-jdk");
+        FakeJdk(root, "jdk-unknown");
+        var discovery = Discover(new FakeJavaProbe(), installRoots: [root]);
+
+        var selection = await discovery.FindAsync(25, CancellationToken.None);
+
+        selection.Should().BeNull("an unreadable probe is skipped, not an exception");
+    }
+
+    [Fact]
+    public async Task MissingCandidateIsReportedWithoutCallingTheProbe()
+    {
+        var home = Path.Combine(InstallRoot("opt-jdk"), "not-a-jdk");
+        Directory.CreateDirectory(Path.Combine(home, "bin"));
+        var probe = new FakeJavaProbe();
+        var discovery = Discover(probe);
+
+        var answer = await discovery.ProbeAsync(home, CancellationToken.None);
+
+        answer.Should().Be(new JavaProbe(null, JavaProbeFailure.Missing));
+        probe.Calls.Should().BeEmpty();
     }
 
     [Fact]
     public async Task IgnoresDirectoriesWithoutAJavaBinary()
     {
-        if (OperatingSystem.IsWindows())
-            return;
         var root = InstallRoot("usr-lib-jvm");
         Directory.CreateDirectory(Path.Combine(root, "not-a-jdk", "bin"));
-        var usable = FakeJdk(root, "java-21", 21);
-        var discovery = Discover(installRoots: [root]);
+        var usable = FakeJdk(root, "java-21");
+        var probe = new FakeJavaProbe().Adds(usable, 21);
+        var discovery = Discover(probe, installRoots: [root]);
 
         (await discovery.FindAsync(17, CancellationToken.None))!.Home.Should().Be(usable);
-    }
-
-    [Fact]
-    public async Task SkipsAHangingCandidateAndFindsNoneWithoutAQualifyingJdk()
-    {
-        if (OperatingSystem.IsWindows())
-            return;
-        var root = InstallRoot("opt-jdk");
-        FakeJdk(root, "jdk-hangs", 0, hang: true);
-        var discovery = Discover(
-            installRoots: [root], timeout: TimeSpan.FromMilliseconds(300));
-
-        var selection = await discovery.FindAsync(25, CancellationToken.None);
-
-        selection.Should().BeNull("a timed-out probe is skipped, not an exception");
-    }
-
-    [Fact]
-    public async Task LargeVersionOutputDrainsBothPipesWithoutDeadlock()
-    {
-        if (OperatingSystem.IsWindows())
-            return;
-        var home = FakeJdk(Path.Combine(_root, "chatter"), "jdk", 25);
-        WriteScript(
-            Path.Combine(home, "bin", "java"),
-            "#!/bin/sh\n"
-            + "i=0\n"
-            + "while [ $i -lt 4096 ]; do echo 'noise-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'; i=$((i+1)); done\n"
-            + "echo 'openjdk version \"25.0.1\" 2025-10-21' 1>&2\n");
-        var discovery = Discover(timeout: TimeSpan.FromSeconds(10));
-
-        var probe = await discovery.ProbeAsync(home, CancellationToken.None);
-
-        probe.Should().Be(new JavaProbe(25, JavaProbeFailure.None));
     }
 
     [Fact]
@@ -160,45 +142,65 @@ public sealed class JavaDiscoveryTests : IDisposable
     private string InstallRoot(string name) => Path.Combine(_root, name);
 
     private static JavaDiscovery Discover(
+        FakeJavaProbe probe,
         IReadOnlyList<string>? installRoots = null,
         IReadOnlyList<string>? runtimeDirectories = null,
-        string? javaHome = null,
-        TimeSpan? timeout = null) => new(
-            runtimeDirectories ?? [],
-            javaHome,
-            path: null,
-            installRoots ?? [],
-            timeout ?? TimeSpan.FromSeconds(5));
+        string? javaHome = null) => new(
+        probe,
+        runtimeDirectories ?? [],
+        javaHome,
+        path: null,
+        installRoots ?? []);
 
-    private static string FakeJdk(
-        string parent,
-        string name,
-        int major,
-        string? release = null,
-        bool hang = false)
+    private static string FakeJdk(string parent, string name, string? release = null)
     {
         var home = Path.Combine(parent, name);
         var bin = Path.Combine(home, "bin");
         Directory.CreateDirectory(bin);
-        var java = Path.Combine(bin, "java");
-        WriteScript(
-            java,
-            hang
-                ? "#!/bin/sh\nexec sleep 30\n"
-                : $"#!/bin/sh\necho 'openjdk version \"{major}.0.1\" 2025-10-21' 1>&2\n");
+        File.WriteAllText(Path.Combine(bin, "java"), string.Empty);
         if (release is not null)
             File.WriteAllText(Path.Combine(home, "release"), $"JAVA_VERSION=\"{release}\"\n");
         return home;
     }
 
-    private static void WriteScript(string path, string content)
+    /// <summary>A probe that never starts a process: majors are declared per executable, and an
+    /// undeclared executable answers as unreadable.</summary>
+    private sealed class FakeJavaProbe : IJavaRuntimeProbe
     {
-        File.WriteAllText(path, content);
-        if (!OperatingSystem.IsWindows())
+        private readonly Dictionary<string, int> _majors = new(StringComparer.Ordinal);
+
+        public List<string> Calls { get; } = [];
+
+        public Func<string, int, JavaRuntimeInfo>? OnInspect { get; init; }
+
+        public FakeJavaProbe Adds(string home, int major)
         {
-            File.SetUnixFileMode(
-                path,
-                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            _majors[JavaRuntime.Executable(Path.GetFullPath(home))] = major;
+            return this;
+        }
+
+        public Task<JavaRuntimeInfo> InspectAsync(
+            string executable,
+            int minimumMajor,
+            CancellationToken ct = default)
+        {
+            ct.ThrowIfCancellationRequested();
+            Calls.Add(executable);
+            if (OnInspect is { } inspect)
+                return Task.FromResult(inspect(executable, minimumMajor));
+            return Task.FromResult(_majors.TryGetValue(executable, out var major)
+                ? new JavaRuntimeInfo(
+                    executable,
+                    true,
+                    major >= minimumMajor,
+                    major,
+                    $"Java {major}")
+                : new JavaRuntimeInfo(
+                    executable,
+                    File.Exists(executable),
+                    false,
+                    null,
+                    "Java returned output this probe does not understand."));
         }
     }
 }

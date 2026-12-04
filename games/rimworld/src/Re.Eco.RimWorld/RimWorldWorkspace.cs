@@ -1,5 +1,3 @@
-using Re.Abi;
-using Re.Kernel.Contracts;
 using Re.Steam;
 using Re.Vocab.Core;
 
@@ -423,40 +421,68 @@ public sealed class RimWorldWorkspace
         return new RimWorldModImporter(modsDirectory).Import(path, name);
     }
 
-    /// <summary>Previews or starts the game. A native launch is described by
-    /// <see cref="RimWorldLaunch"/> and started through the bound journal, so the process is a
-    /// declared, capability-granted step exactly like every file this workspace writes; the Steam
-    /// fallback stays in the launcher, untouched.</summary>
-    public Task<RimWorldPlayResult> PlayAsync(
+    /// <summary>Hands a Steam-owned install to the client when no native executable is present. This
+    /// is the one external handoff: the client owns the process and the platform cannot observe it.
+    /// Every native launch goes through the shared workflow and the ecosystem's
+    /// <see cref="RimWorldLaunch"/> instead.</summary>
+    public async Task<RimWorldPlayResult> LaunchViaSteamAsync(
         bool allowLaunch,
-        string? arguments,
-        CancellationToken ct)
-    {
-        var install = RequireInstall();
-        var subject = new EntityRef(RimWorldSubject.Kind, install.GameDir ?? "local");
-        var launcher = new RimWorldLauncher(
-            install.GameDir,
-            install.FromSteam,
-            _steam is null ? null : new SteamClient(_steam),
-            _isRunning,
-            (_, args) => StartNativeAsync(subject, args, ct),
-            _platform);
-        return launcher.PlayAsync(allowLaunch, arguments, ct);
-    }
-
-    private bool StartNativeAsync(
-        EntityRef subject,
         IReadOnlyList<string> arguments,
         CancellationToken ct)
     {
-        var launch = new RimWorldLaunch(this, arguments);
-        var request = new LaunchRequest(Identity: null);
-        var description = launch.DescribeAsync(subject, request, ct)
-            .GetAwaiter().GetResult();
-        var outcome = launch.StartAsync(
-                subject, request, description, new JournalProcessStarter(Journal), ct)
-            .GetAwaiter().GetResult();
-        return outcome.Started;
+        ArgumentNullException.ThrowIfNull(arguments);
+        var install = RequireInstall();
+        var environment = _steam;
+        if (!install.FromSteam || environment is null)
+        {
+            return new RimWorldPlayResult(
+                "play",
+                Preview: !allowLaunch,
+                Launched: false,
+                Program: null,
+                arguments,
+                SteamFallback: null,
+                Error: "This install did not come from Steam, so the Steam client cannot launch it.");
+        }
+        if (!allowLaunch)
+        {
+            return new RimWorldPlayResult(
+                "play",
+                Preview: true,
+                Launched: false,
+                Program: null,
+                arguments,
+                SteamFallback: $"Steam app {RimWorldDiscovery.SteamAppId}",
+                Error: null);
+        }
+        if (_isRunning())
+        {
+            return new RimWorldPlayResult(
+                "play",
+                Preview: false,
+                Launched: false,
+                Program: null,
+                arguments,
+                SteamFallback: $"Steam app {RimWorldDiscovery.SteamAppId}",
+                Error: "RimWorld is already running. Close it before launching another session.");
+        }
+
+        var result = await new SteamClient(environment)
+            .LaunchAsync(RimWorldDiscovery.SteamAppId, arguments, ct).ConfigureAwait(false);
+        var accepted = result.Started && result.ExitCode is 0;
+        return new RimWorldPlayResult(
+            "play",
+            Preview: false,
+            Launched: accepted,
+            Program: "steam",
+            arguments,
+            SteamFallback: $"Steam app {RimWorldDiscovery.SteamAppId}",
+            Error: accepted
+                ? null
+                : string.IsNullOrWhiteSpace(result.Error) ? result.Output : result.Error)
+        {
+            Next = "rl rimworld status",
+        };
     }
 
     /// <summary>The exact command a status page recommends.</summary>
@@ -587,13 +613,6 @@ public sealed class RimWorldWorkspace
     private static InvalidOperationException RunningMessage() =>
         new("RimWorld is running. Close the game before changing mods or configuration; RimWorld "
             + "rewrites ModsConfig.xml on exit and an edit made now can be lost.");
-
-    /// <summary>Adapts the workspace journal to the process seam a launchable receives.</summary>
-    private sealed class JournalProcessStarter(IRimWorldJournal journal) : IProcessStarter
-    {
-        public Task<ProcessOutcome> StartAsync(ProcessSpec spec, CancellationToken ct) =>
-            journal.StartAsync(spec, ct);
-    }
 }
 
 /// <summary>One profile application: the stored profile, the file it lands on, the active ids that

@@ -13,9 +13,6 @@ internal sealed class TestJournal : IRimWorldJournal
     /// <summary>Every application, so a test can assert a refused plan applied nothing.</summary>
     public List<IReadOnlyList<PlannedStep>> Applications { get; } = [];
 
-    /// <summary>Every process spec a launch asked to start.</summary>
-    public List<ProcessSpec> Processes { get; } = [];
-
     public void Apply(IReadOnlyList<PlannedStep> steps)
     {
         ArgumentNullException.ThrowIfNull(steps);
@@ -41,18 +38,5 @@ internal sealed class TestJournal : IRimWorldJournal
             }
         }
         Applications.Add(steps);
-    }
-
-    public Task<ProcessOutcome> StartAsync(ProcessSpec spec, CancellationToken ct)
-    {
-        Processes.Add(spec);
-        return Task.FromResult(new ProcessOutcome(
-            Started: true,
-            Successful: true,
-            ExitCode: 0,
-            StandardOutput: null,
-            StandardError: null,
-            Error: null,
-            TimeSpan.Zero));
     }
 }

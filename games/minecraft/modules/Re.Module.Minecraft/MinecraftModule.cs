@@ -54,7 +54,7 @@ public sealed class MinecraftModule : ILauncherModule
 
         var accounts = services.Require<IAccountDirectory>();
         var accountSessions = services.Require<IAccountSessionBroker>();
-        var offlineAccounts = services.Find<IOfflineAccounts>();
+        var offlineIdentities = services.Find<IOfflineIdentities>();
         var metadataCache = Path.Combine(paths.Cache, "eco.minecraft", "meta");
         var minecraft = new MinecraftPlugin(
             http,
@@ -70,8 +70,7 @@ public sealed class MinecraftModule : ILauncherModule
         builder.AddPlugin(StatusProductPlugin.Id, new StatusProductPlugin(accounts, paths.Data));
         var instanceRegistry = new MinecraftInstanceRegistry(store);
         var readiness = new MinecraftReadiness(accounts, instanceRegistry);
-        builder.AddReadiness(readiness);
-        builder.AddLauncherGame(readiness);
+        builder.AddGame(readiness);
         builder.AddPlugin(
             MinecraftProductPlugin.Id,
             new MinecraftProductPlugin(
@@ -87,7 +86,7 @@ public sealed class MinecraftModule : ILauncherModule
                 promptBridge: options.PromptBridge,
                 deleteStorage: (instance, ct) =>
                     InstanceStorageDeletion.DeleteAsync(workspace, instance, ct),
-                offlineAccounts: offlineAccounts,
+                offlineIdentities: offlineIdentities,
                 versionCatalog: minecraft.CreateVersionCatalog));
         builder.AddPlugin(
             ModProductPlugin.Id,
@@ -310,11 +309,12 @@ public sealed class MinecraftModule : ILauncherModule
             ?? await accounts.GetSelectedAsync("default", token).ConfigureAwait(false);
     }
 
-    // Offline launches carry the bare username; each online provider encodes a launch identity the
+    // An offline launch carries the UUID stored for this consumer, or the bare username that makes
+    // the game derive the legacy name-based UUID; each online provider encodes a launch identity the
     // game decodes back into its access-token context.
     private static string LaunchIdentity(Account account) => account.Provider switch
     {
-        _ when account.IsOffline => account.Username,
+        _ when account.IsOffline => MinecraftOfflineIdentity.LaunchIdentity(account),
         AccountProviders.ElyBy => MinecraftLaunch.ElyByIdentity(
             account.Username, account.ProfileId ?? account.Username),
         _ => MinecraftLaunch.MicrosoftIdentity(
@@ -340,8 +340,8 @@ public sealed class MinecraftModule : ILauncherModule
                 ? OperationStatus.RecoveryRequired
                 : OperationStatus.Failed;
         var summary = new List<string>();
-        if (result.Refusal is not null)
-            summary.Add(result.Refusal);
+        if (result.Refusal is { } refusal)
+            summary.Add(refusal.Message);
         else
         {
             if (!result.Started)

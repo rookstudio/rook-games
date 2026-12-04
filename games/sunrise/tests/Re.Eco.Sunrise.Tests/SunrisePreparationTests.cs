@@ -31,7 +31,8 @@ public sealed class SunrisePreparationTests
         try
         {
             using var http = new HttpClient(new AdoptiumHandler(api, archive));
-            var preparation = new SunrisePreparation(new SunriseLayout(root), http);
+            var preparation = new SunrisePreparation(
+                new SunriseLayout(root), http, new TestPlatformEnvironment(), new TestJavaProbe());
             var progress = new List<SunrisePrepareProgress>();
 
             var home = await preparation.DownloadJavaAsync(

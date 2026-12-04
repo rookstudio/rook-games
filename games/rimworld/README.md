@@ -6,7 +6,7 @@ launcher never downloads RimWorld itself.
 
 The launcher core, CLI app and GUI contain no RimWorld words. Everything on this page comes from
 `src/Re.Eco.RimWorld` (paths, XML, sorting, profiles, imports, launch) and
-`modules/Re.Module.RimWorld` (commands, readiness, status art).
+`modules/Re.Module.RimWorld` (commands, game status, status art).
 
 ## First run
 
@@ -161,17 +161,21 @@ through the same guarded `ModsConfig.xml` writer as sorting.
 
 ### Storage and kernel
 
-The ecosystem declares exactly two writable roots: the game's configuration folder
-(`<config>/Config`) and the launcher's RimWorld data folder (profiles, settings and ModsConfig
-backups). The game's `Saves` folder is declared sealed user content and is never written.
+The ecosystem declares the game tree as a borrowed root and two owned roots: the game's
+configuration folder (`<config>/Config`) and the launcher's RimWorld data folder (profiles,
+settings and ModsConfig backups). The borrowed game root is what lets the shared launch workflow
+grant the working area the process starts in. The game's `Saves` folder is declared sealed user
+content and is never written.
 
 Every profile save, import, export and delete, every settings save or clear, and every
 `ModsConfig.xml` write is planned as kernel steps relative to one of those roots and applied through
 the platform journal. A plan that is refused writes nothing, and a write replaces the exact bytes
 the old atomic path produced. Applying a profile is also the ecosystem's reconcilable plan
-(`rl plan apply <profile> --kind eco:rimworld/install`), so the same steps serve both surfaces. The
-native launch is described by the ecosystem's launchable and started as a journaled process step;
-the executable, its fixed arguments and the environment are exactly those of a direct launch.
+(`rl plan apply <profile> --kind eco:rimworld/install`), so the same steps serve both surfaces. A
+launch names the install itself (`install:local`) and goes through the shared launch workflow as a
+detached process the platform starts and journals; the executable, its fixed arguments and the
+environment are exactly those of a direct launch. A Steam-owned install without a native executable
+is handed to the Steam client, which owns that process and its exit.
 
 ## Mod sources
 

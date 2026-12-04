@@ -1,5 +1,6 @@
 using Re.Abi;
 using Re.Kernel.Contracts;
+using Re.Platform;
 using Re.Testing;
 using Re.Vocab.Core;
 
@@ -112,6 +113,40 @@ internal sealed class FakeSessions(SunriseSession? session) : ISunriseSessionSou
 
     public Task<SunriseSession?> GetAsync(CancellationToken ct) =>
         Task.FromResult(session);
+}
+
+internal sealed class TestPlatformEnvironment : IPlatformEnvironment
+{
+    private readonly Dictionary<string, string> _variables = new(StringComparer.Ordinal);
+
+    public string? GetEnvironmentVariable(string name) =>
+        _variables.GetValueOrDefault(name);
+
+    public string GetFolderPath(Environment.SpecialFolder folder) => string.Empty;
+
+    public string ExpandEnvironmentVariables(string value) => value;
+
+    public string UserName => "test";
+
+    public bool IsWindows => OperatingSystem.IsWindows();
+
+    public bool IsLinux => OperatingSystem.IsLinux();
+}
+
+internal sealed class TestJavaProbe : IJavaRuntimeProbe
+{
+    public Func<string, int, JavaRuntimeInfo> OnInspect { get; set; } =
+        (executable, _) => new JavaRuntimeInfo(
+            executable, false, false, null, "Java executable was not found.");
+
+    public Task<JavaRuntimeInfo> InspectAsync(
+        string executable,
+        int minimumMajor,
+        CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        return Task.FromResult(OnInspect(executable, minimumMajor));
+    }
 }
 
 internal sealed class SessionCapturingStarter : IProcessStarter

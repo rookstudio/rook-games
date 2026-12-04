@@ -1,9 +1,11 @@
 using System.Net.Http;
+using Re.Abi;
 using Re.Accounts;
 using Re.Application.Launching;
 using Re.Module.Sunrise;
 using Re.Eco.Sunrise;
 using Re.Module.Sdk;
+using Re.Platform;
 using Re.Platform.Local;
 
 [assembly: LauncherModuleContract(ModuleContract.Version)]
@@ -31,19 +33,22 @@ public sealed class SunriseModule : ILauncherModule
         var services = builder.Services;
         var paths = services.Require<ProductPaths>();
         var http = services.Require<HttpClient>();
+        var store = services.Require<IStore>();
+        var environment = services.Require<IPlatformEnvironment>();
+        var javaProbe = services.Require<IJavaRuntimeProbe>();
         var launch = services.Require<LaunchWorkflow>();
         var options = services.Require<ModuleOptions>();
         var accounts = services.Require<IAccountDirectory>();
         var accountSessions = services.Require<IAccountSessionBroker>();
 
         var layout = new SunriseLayout(Path.Combine(paths.Data, "sunrise"));
-        var state = new SunriseState(layout);
+        var state = new SunriseState(store, layout);
         var installer = new SunriseInstaller(layout, http);
-        var preparation = new SunrisePreparation(layout, http);
+        var preparation = new SunrisePreparation(layout, http, environment, javaProbe);
         var launcher = new SunriseLocalLauncher(layout, state, installer);
         var sessions = new SunrisePlatformSessions(accounts, accountSessions);
 
-        builder.AddReadiness(new SunriseReadiness(launcher, sessions));
+        builder.AddGame(new SunriseGameStatus(launcher, sessions));
         builder.AddPlugin(
             SunrisePlugin.Id,
             new SunrisePlugin(

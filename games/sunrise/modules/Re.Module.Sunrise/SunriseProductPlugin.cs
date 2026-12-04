@@ -93,7 +93,7 @@ internal sealed class SunriseOperationsAdapter(
         var playSession = platformSession
             ? "online account with a Mojang session selected"
             : "offline only; no compatible online account selected";
-        var next = SunriseReadiness.NextCommand(status, platformSession);
+        var next = SunriseGameStatus.NextCommand(status, platformSession);
         var fields = new List<ResultField>
         {
             new("Installation", status.LauncherPath),
@@ -210,7 +210,7 @@ internal sealed class SunriseOperationsAdapter(
         {
             return ProductCommandResult.Failure(
                 "--username only applies to --offline Play; online Play uses the selected "
-                + "online account. Offline form: " + SunriseReadiness.OfflinePlayCommand);
+                + "online account. Offline form: " + SunriseGameStatus.OfflinePlayCommand);
         }
         var instance = await SunriseResolver.ResolveAsync(launcher, input.Instance, ct);
         var result = await launch.LaunchAsync(
@@ -231,7 +231,10 @@ internal sealed class SunriseOperationsAdapter(
         if (result.ExitCode is { } exit)
             fields.Add(new ResultField("Exit code", exit.ToString()));
         if (result.Refusal is { } refusal)
-            fields.Add(new ResultField("Refusal", refusal));
+        {
+            fields.Add(new ResultField("Refusal code", refusal.Code));
+            fields.Add(new ResultField("Refusal", refusal.Message));
+        }
         if (result.Error is { } error)
             fields.Add(new ResultField("Error", error));
         if (result.Diagnostics is { } diagnostics)
@@ -332,7 +335,7 @@ internal sealed class SunriseOperationsAdapter(
         if (installer is null || preparation is null)
             return ProductCommandResult.Failure(
                 "This build has no Sunrise installer. Reinstall rl with the shipping Sunrise "
-                + "module, then run: " + SunriseReadiness.SetupCommand);
+                + "module, then run: " + SunriseGameStatus.SetupCommand);
 
         var installSink = new SunriseProgress<SunriseInstallProgress>(
             operationProgress, "sunrise.install", value => (value.Message, value.Fraction));
@@ -345,7 +348,7 @@ internal sealed class SunriseOperationsAdapter(
         {
             installSink.Fail(exception.Message);
             return ProductCommandResult.Failure(
-                $"{exception.Message} Next: {SunriseReadiness.SetupCommand}");
+                $"{exception.Message} Next: {SunriseGameStatus.SetupCommand}");
         }
 
         var prepareSink = new SunriseProgress<SunrisePrepareProgress>(
@@ -381,8 +384,8 @@ internal sealed class SunriseOperationsAdapter(
 
     private async Task<string> PlayHintAsync(CancellationToken ct) =>
         sessions is not null && await sessions.CanProvideAsync(ct)
-            ? SunriseReadiness.PlayCommand
-            : SunriseReadiness.OfflinePlayCommand;
+            ? SunriseGameStatus.PlayCommand
+            : SunriseGameStatus.OfflinePlayCommand;
 
     /// <summary>What to run next after a refused or unapproved Play: the first missing setup step,
     /// or the same Play with the consent flag. A status read failure never hides the refusal.</summary>
@@ -392,7 +395,7 @@ internal sealed class SunriseOperationsAdapter(
         {
             var status = await launcher.StatusAsync(ct);
             var online = sessions is not null && await sessions.CanProvideAsync(ct);
-            return SunriseReadiness.NextCommand(status, online);
+            return SunriseGameStatus.NextCommand(status, online);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {

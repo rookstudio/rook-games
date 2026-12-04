@@ -50,10 +50,21 @@ Packages land in `games/<game>/artifacts/modules/` and are copied into the game'
 `registries/<game>/packages/`. Registry JSON and package archives are release artifacts and are
 ignored by Git.
 
+Packaging is RID-specific for `linux-x64` by default. Set `RID=<rid>` (or pass `--rid <rid>`) to
+target another runtime, and pass `--portable` (or `RL_MODULE_PORTABLE=1`) to omit `--runtime` for a
+portable package. The archive name and the module assembly version come from the game's `module.json`;
+packaging fails if the registry source entry declares a different version or package filename.
+
+Every game module builds against module contract 2 (`Re.Module.Contracts` / `Re.Module.Sdk`
+`2.0.0`) and declares `"minHostApi": 2`. The loader reads the assembly's `Re.Module.Contracts` PE
+reference before load and checks the stamp after load; a contract-1 binary is refused at admission,
+so rebuilding a game is part of a host contract bump, not an optional cleanup.
+
 ## Current official games
 
 | Directory | Module id | Ecosystem |
 |---|---|---|
+| `games/hytale` | `hytale` | Hytale (offline) |
 | `games/minecraft` | `minecraft` | Minecraft Java |
 | `games/sunrise` | `sunrise` | Sunrise |
 | `games/terraria` | `terraria` | Terraria |

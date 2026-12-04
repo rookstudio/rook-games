@@ -5,7 +5,7 @@ namespace Re.Module.Valheim;
 
 /// <summary>First-run facts read from Steam manifests, the loader manifest and profile documents.
 /// The report never fetches metadata and never launches the game.</summary>
-internal sealed class ValheimReadiness(ValheimGame game) : IEcosystemReadiness
+internal sealed class ValheimGameStatus(ValheimGame game) : IGameStatus
 {
     internal const string EcosystemId = "eco:valheim";
 
@@ -17,7 +17,7 @@ internal sealed class ValheimReadiness(ValheimGame game) : IEcosystemReadiness
 
     /// <summary>Valheim has mods through BepInEx, manages its own launch, and contributes neither
     /// platform instances nor account bindings.</summary>
-    internal static readonly LauncherGameCapabilities Capabilities = new()
+    internal static readonly GameCapabilities Capabilities = new()
     {
         HasMods = true,
         ManagesInstall = false,
@@ -27,7 +27,7 @@ internal sealed class ValheimReadiness(ValheimGame game) : IEcosystemReadiness
     };
 
     /// <inheritdoc />
-    public async Task<EcosystemReadinessReport> InspectAsync(CancellationToken ct = default)
+    public async Task<GameStatus> InspectAsync(CancellationToken ct = default)
     {
         var status = await game.StatusAsync(ct).ConfigureAwait(false);
         var app = status.App;
@@ -59,7 +59,7 @@ internal sealed class ValheimReadiness(ValheimGame game) : IEcosystemReadiness
                             + $"'{profile.Name}'"
                             + (status.Running ? " (game running)" : string.Empty);
         var install = InstallState(status);
-        return new EcosystemReadinessReport(
+        return new GameStatus(
             Id, DisplayName, ready, summary, steps, status.Next)
         {
             Capabilities = Capabilities,

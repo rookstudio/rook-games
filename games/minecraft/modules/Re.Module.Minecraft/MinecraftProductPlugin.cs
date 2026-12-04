@@ -28,7 +28,7 @@ internal sealed class MinecraftProductPlugin(
     bool machineReadable = false,
     bool promptBridge = false,
     Func<MinecraftInstance, CancellationToken, Task>? deleteStorage = null,
-    IOfflineAccounts? offlineAccounts = null,
+    IOfflineIdentities? offlineIdentities = null,
     Func<IMinecraftVersionCatalog>? versionCatalog = null) : IPlugin
 {
     private IStore? _store;
@@ -58,7 +58,7 @@ internal sealed class MinecraftProductPlugin(
                 machineReadable,
                 promptBridge,
                 deleteStorage,
-                offlineAccounts,
+                offlineIdentities,
                 versionCatalog,
                 _store,
                 progress));
@@ -375,7 +375,7 @@ internal sealed class InstanceOperationsAdapter(
     bool machineReadable = false,
     bool promptBridge = false,
     Func<MinecraftInstance, CancellationToken, Task>? deleteStorage = null,
-    IOfflineAccounts? offlineAccounts = null,
+    IOfflineIdentities? offlineIdentities = null,
     Func<IMinecraftVersionCatalog>? versionCatalog = null,
     IStore? store = null,
     IProgress<OperationProgress>? progress = null)
@@ -446,11 +446,12 @@ internal sealed class InstanceOperationsAdapter(
     private bool CanPrompt(IExecutionContext context) =>
         (!machineReadable || promptBridge) && context.CanPrompt;
 
-    // Offline launches carry the bare username; each online provider encodes a launch identity the
-    // Minecraft launcher decodes back into its access-token context.
-    private static string OnlineLaunchIdentity(Account account) => account.Provider switch
+    // An offline launch carries the UUID stored for this consumer, or the bare username that makes
+    // Minecraft derive the legacy name-based UUID; each online provider encodes a launch identity the
+    // launcher decodes back into its access-token context.
+    private static string LaunchIdentity(Account account) => account.Provider switch
     {
-        _ when account.IsOffline => account.Username,
+        _ when account.IsOffline => MinecraftOfflineIdentity.LaunchIdentity(account),
         AccountProviders.ElyBy =>
             MinecraftLaunch.ElyByIdentity(account.Username, ProfileId(account)),
         _ => MinecraftLaunch.MicrosoftIdentity(account.Username, ProfileId(account)),
@@ -498,7 +499,7 @@ internal sealed class InstanceOperationsAdapter(
 
         var request = new ApplicationLaunchRequest(
             new LaunchTarget(instance.Id, MinecraftPlugin.Kind),
-            OnlineLaunchIdentity(account),
+            LaunchIdentity(account),
             Executable: instance.Java.Mode == MinecraftJavaMode.Explicit
                 ? instance.Java.Target
                 : null,
@@ -540,8 +541,13 @@ internal sealed class InstanceOperationsAdapter(
                 : "not started"),
             new("Consent", result.Consent),
         };
-        if (result.Refusal is not null)
-            fields.Add(new ResultField("Refused", result.Refusal));
+        if (result.Refusal is { } refusal)
+        {
+            fields.Add(new ResultField("Error code", refusal.Code));
+            fields.Add(new ResultField("Refusal", refusal.Message));
+            if (refusal.Next is { } next)
+                fields.Add(new ResultField("Next", next));
+        }
         else if (!result.Approved)
             fields.Add(new ResultField(
                 "Next",
@@ -559,7 +565,7 @@ internal sealed class InstanceOperationsAdapter(
             fields.Add(new ResultField("Recovered", string.Join("; ", result.Recovered)));
         // Exit success needs both the domain outcome and the operation status: a declined dry run
         // succeeds domain-side with a successful operation, while a refused launch fails either way.
-        return new ProductCommandResult(
+        var commandResult = new ProductCommandResult(
             result.Succeeded && operationResult.IsSuccess,
             fields,
             new LauncherLaunchResult(
@@ -571,12 +577,18 @@ internal sealed class InstanceOperationsAdapter(
                 result.Started,
                 result.Successful,
                 result.Consent,
-                result.Refusal,
+                result.Refusal?.Message,
                 result.ExitCode,
                 result.Error,
                 result.Diagnostics,
                 result.Caveat,
                 result.Recovered));
+        return result.Refusal is { } launchRefusal
+            ? commandResult with
+            {
+                Error = new ProductError(launchRefusal.Code, launchRefusal.Message, launchRefusal.Next),
+            }
+            : commandResult;
     }
 
     private async Task<Account> LaunchAccountAsync(
@@ -781,7 +793,7 @@ internal sealed class InstanceOperationsAdapter(
             return selected;
         }
 
-        if (offlineAccounts is null)
+        if (offlineIdentities is null)
         {
             fields.Add(new ResultField(
                 "Error", "Local account creation is not available in this build."));
@@ -792,12 +804,12 @@ internal sealed class InstanceOperationsAdapter(
         var requested = input.OfflineName;
         if (requested is null)
         {
-            var fallback = DefaultOfflineName(offlineAccounts);
+            var fallback = DefaultOfflineName();
             var answer = await TryAskAsync(
                 context, "Offline player name", fallback, ct).ConfigureAwait(false);
             requested = string.IsNullOrWhiteSpace(answer) ? fallback : answer.Trim();
         }
-        if (!offlineAccounts.IsValidName(requested))
+        if (!IsValidOfflineName(requested))
         {
             fields.Add(new ResultField(
                 "Error",
@@ -810,8 +822,28 @@ internal sealed class InstanceOperationsAdapter(
 
         try
         {
-            var created = await offlineAccounts.EnsureAsync(requested, "minecraft", ct)
+            // The identity keeps the Minecraft UUID under this consumer's profile, so the same
+            // player keeps the same UUID across renames instead of a game re-deriving it. The
+            // UUID is the name-derived one the launch still falls back to for a legacy account.
+            var identity = await offlineIdentities.EnsureAsync(
+                requested,
+                MinecraftLaunch.OfflineUuid(requested),
+                MinecraftOfflineIdentity.ConsumerId,
+                ct)
                 .ConfigureAwait(false);
+            var created = await accounts.GetAsync(identity.AccountId, ct).ConfigureAwait(false)
+                ?? new Account
+                {
+                    Id = identity.AccountId,
+                    Provider = AccountProviders.Offline,
+                    Username = identity.Name,
+                    Profiles = string.IsNullOrWhiteSpace(identity.Uuid)
+                        ? null
+                        : new Dictionary<string, string>(StringComparer.Ordinal)
+                        {
+                            [identity.ConsumerId] = identity.Uuid,
+                        },
+                };
             AddAccountFields(fields, created);
             return created;
         }
@@ -831,8 +863,16 @@ internal sealed class InstanceOperationsAdapter(
         fields.Add(new ResultField("Provider", account.Provider));
     }
 
-    private static string DefaultOfflineName(IOfflineAccounts offline) =>
-        offline.IsValidName(Environment.UserName) ? Environment.UserName : "Player";
+    private static string DefaultOfflineName() =>
+        IsValidOfflineName(Environment.UserName) ? Environment.UserName : "Player";
+
+    /// <summary>An offline display name is 3-16 ASCII letters, digits or underscores.</summary>
+    private static bool IsValidOfflineName(string name) =>
+        name is { Length: >= 3 and <= 16 }
+        && name.All(character => character is >= 'A' and <= 'Z'
+            or >= 'a' and <= 'z'
+            or >= '0' and <= '9'
+            or '_');
 
     /// <summary>Resolves the instance the guided run installs and launches: a named instance, the
     /// selected one, the first existing one without a selection, or a newly created Main. A new
@@ -1614,38 +1654,6 @@ internal sealed class InstanceOperationsAdapter(
         return new RichProductResult(
             true, fields, view, Instance(instance, selected));
     }
-
-    private static string JavaSummary(MinecraftJavaPolicy java) => java.Mode switch
-    {
-        MinecraftJavaMode.Explicit => $"explicit ({java.Target})",
-        MinecraftJavaMode.Managed => java.RequiredMajor is { } major
-            ? $"managed (Java {major})"
-            : "managed",
-        MinecraftJavaMode.Discovered => "discovered",
-        _ => "automatic",
-    };
-
-    private static string WindowSummary(MinecraftLaunchSettings launch) =>
-        launch.Fullscreen
-            ? $"{launch.Width}x{launch.Height} (fullscreen)"
-            : $"{launch.Width}x{launch.Height}";
-
-    private static string ServerSummary(MinecraftLaunchSettings launch) =>
-        launch.ServerAddress is null
-            ? "none"
-            : launch.ServerPort is { } port
-                ? $"{launch.ServerAddress}:{port}"
-                : launch.ServerAddress;
-
-    private static string JvmArgsSummary(MinecraftLaunchSettings launch) =>
-        launch.ExtraJvmArguments.Count == 0
-            ? "none"
-            : string.Join(' ', launch.ExtraJvmArguments);
-
-    private static string EnvironmentSummary(MinecraftLaunchSettings launch) =>
-        launch.EnvironmentVariables.Count == 0
-            ? "none"
-            : string.Join(", ", launch.EnvironmentVariables.Select(pair => $"{pair.Key}={pair.Value}"));
 
     private static bool TryLoader(
         string? loaderKind,

@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
+    <ModuleProject>true</ModuleProject>
     <AssemblyName>Re.Module.Valheim</AssemblyName>
     <RootNamespace>Re.Module.Valheim</RootNamespace>
     <IsPackable>false</IsPackable>

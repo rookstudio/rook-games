@@ -1,5 +1,6 @@
 using System.Globalization;
 using Re.Abi;
+using Re.Application.Launching;
 using Re.Eco.RimWorld;
 using Re.Vocab.Core;
 
@@ -8,31 +9,31 @@ namespace Re.Module.RimWorld;
 /// <summary>Registers the RimWorld operations and command declarations the GUI reads, plus the
 /// kernel surfaces its ecosystem exposes: the storage boundary every write is checked against, the
 /// reconcilable that converges <c>ModsConfig.xml</c> on a stored profile, and the native launch
-/// description. The plugin has no terminal code: every use case returns flat fields plus the typed
-/// payload contract.</summary>
+/// description the shared launch workflow supervises. The plugin has no terminal code: every use
+/// case returns flat fields plus the typed payload contract.</summary>
 internal sealed class RimWorldProductPlugin(
     RimWorldWorkspace workspace,
     RimWorldStorage storage,
     RimWorldPlan plan,
-    RimWorldLaunch launch) : IPlugin
+    RimWorldLaunch launch,
+    LaunchWorkflow? launchWorkflow = null) : IPlugin
 {
     internal static readonly PluginId Id = new("re.product.rimworld");
 
     public void Configure(IPluginBuilder builder)
     {
         // One local install is one subject. Its reconcile verb is the profile named by the subject
-        // id, which is the same plan `rl rimworld profiles apply` runs. The launch is described by
-        // RimWorldLaunch and started by the command itself: the game's install directory is not a
-        // writable root the provider may declare, so the platform's generic launch gate could not
-        // grant its working area, and advertising that route would promise a launch it refuses.
+        // id, which is the same plan `rl rimworld profiles apply` runs. A launch names the install
+        // itself and goes through the shared workflow, whose kernel session grants exactly the
+        // storage boundary this provider declares.
         builder.Contribute(
             VocabularyPoints.SubjectKinds,
             new SubjectKindDeclaration(
                 RimWorldSubject.Kind,
-                [Aspects.Reconcilable],
+                [Aspects.Reconcilable, Aspects.Launchable],
                 DisplayName: "RimWorld install"));
 
-        builder.Export<IRimWorldOperations>(_ => new RimWorldOperations(workspace));
+        builder.Export<IRimWorldOperations>(_ => new RimWorldOperations(workspace, launch, launchWorkflow));
         builder.Export<IStorageBoundaryProvider>(_ => storage);
         builder.Export<IReconcilable>(_ => plan);
         builder.Export<ILaunchable>(_ => launch);
@@ -46,7 +47,10 @@ internal sealed class RimWorldProductPlugin(
 }
 
 /// <summary>Turns RimWorld workspace facts and actions into the shared product result shape.</summary>
-internal sealed class RimWorldOperations(RimWorldWorkspace workspace) : IRimWorldOperations
+internal sealed class RimWorldOperations(
+    RimWorldWorkspace workspace,
+    RimWorldLaunch launch,
+    LaunchWorkflow? launchWorkflow = null) : IRimWorldOperations
 {
     public async Task<ProductCommandResult> ExecuteAsync(
         string operation,
@@ -193,8 +197,122 @@ internal sealed class RimWorldOperations(RimWorldWorkspace workspace) : IRimWorl
         RimWorldPlayInput input,
         CancellationToken ct)
     {
-        var result = await workspace.PlayAsync(input.AllowLaunch, input.Args, ct)
-            .ConfigureAwait(false);
+        var install = workspace.ResolveInstall();
+        var arguments = RimWorldLaunch.ParseArguments(input.Args);
+        var gameDir = install.GameDir;
+        var executable = gameDir is null
+            ? null
+            : RimWorldLaunch.FindExecutable(
+                gameDir, RuntimePlatformExtensions.From(workspace.Platform));
+
+        // Steam owns only the case where the install came from it and no native executable exists.
+        // That handoff is external; every native start goes through the shared workflow below.
+        if (executable is null && install.FromSteam)
+        {
+            var steam = await workspace
+                .LaunchViaSteamAsync(input.AllowLaunch, arguments, ct)
+                .ConfigureAwait(false);
+            return PlayResult(steam);
+        }
+
+        launch.SetArguments(arguments);
+        try
+        {
+            if (launchWorkflow is null)
+                return await UnsupervisedPlayAsync(input.AllowLaunch, ct).ConfigureAwait(false);
+
+            ApplicationLaunchResult launched;
+            try
+            {
+                launched = await launchWorkflow.LaunchAsync(
+                    new ApplicationLaunchRequest(
+                        new LaunchTarget(RimWorldSubject.InstallId, RimWorldSubject.Kind),
+                        AllowLaunch: input.AllowLaunch),
+                    ct).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                return PlayFailure("rimworld.launch-failed", exception.Message);
+            }
+
+            return PlayResult(launched);
+        }
+        finally
+        {
+            launch.ClearArguments();
+        }
+    }
+
+    /// <summary>Previews the exact native invocation when no shared launch workflow is composed,
+    /// but never starts a process: the old direct start is gone, so an approved launch is refused
+    /// rather than bypassing the kernel.</summary>
+    private async Task<ProductCommandResult> UnsupervisedPlayAsync(
+        bool allowLaunch,
+        CancellationToken ct)
+    {
+        LaunchDescription description;
+        try
+        {
+            description = await launch.DescribeAsync(
+                new EntityRef(RimWorldSubject.Kind, RimWorldSubject.InstallId),
+                new LaunchRequest(Identity: null),
+                ct).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            return PlayFailure("rimworld.launch-refused", exception.Message);
+        }
+
+        if (allowLaunch)
+        {
+            return PlayFailure(
+                "rimworld.launch-unavailable",
+                "The supervised launch workflow is not available in this composition, so nothing "
+                + "was started.");
+        }
+
+        return PlayResult(new RimWorldPlayResult(
+            "play",
+            Preview: true,
+            Launched: false,
+            description.Executable,
+            description.Arguments,
+            SteamFallback: null,
+            Error: null));
+    }
+
+    private static ProductCommandResult PlayResult(ApplicationLaunchResult launched)
+    {
+        ArgumentNullException.ThrowIfNull(launched);
+        var description = launched.Preview?.Description;
+        var program = description?.Executable;
+        var arguments = description?.Arguments ?? [];
+        var error = launched.Refusal?.Message ?? launched.Error;
+        if (error is null && launched.Started && !launched.Successful)
+            error = "RimWorld exited unsuccessfully.";
+        var preview = !launched.Approved && launched.Refusal is null && !launched.Started;
+        var result = new RimWorldPlayResult(
+            "play",
+            preview,
+            launched.Started,
+            program,
+            arguments,
+            SteamFallback: null,
+            error);
+        var rendered = PlayResult(result);
+        if (error is null)
+            return rendered;
+        return rendered with
+        {
+            Error = launched.Refusal is { } refusal
+                ? new ProductError(refusal.Code, refusal.Message, refusal.Next)
+                : new ProductError("rimworld.launch-failed", error),
+        };
+    }
+
+    private static ProductCommandResult PlayResult(RimWorldPlayResult result)
+    {
+        ArgumentNullException.ThrowIfNull(result);
         var view = new RimWorldPlayView(
             result.Action,
             result.Preview,
@@ -219,6 +337,12 @@ internal sealed class RimWorldOperations(RimWorldWorkspace workspace) : IRimWorl
         var succeeded = result.Preview ? result.Error is null : result.Launched;
         return new ProductCommandResult(succeeded, fields, view);
     }
+
+    private static ProductCommandResult PlayFailure(string code, string diagnostic) =>
+        new(false, [new ResultField("Error code", code), new ResultField("Error", diagnostic)])
+        {
+            Error = new ProductError(code, diagnostic),
+        };
 
     private ProductCommandResult Mods(RimWorldModsListInput input)
     {

@@ -5,10 +5,40 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-if [ $# -gt 0 ]; then
-  games=("$@")
-else
-  games=()
+rid=${RID:-}
+portable=${RL_MODULE_PORTABLE:-0}
+games=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --portable)
+      portable=1
+      shift
+      ;;
+    --rid)
+      [ $# -ge 2 ] || { printf 'package-all: --rid needs a value\n' >&2; exit 2; }
+      rid=$2
+      shift 2
+      ;;
+    --rid=*)
+      rid=${1#*=}
+      shift
+      ;;
+    --*)
+      printf 'package-all: unknown option %s\n' "$1" >&2
+      exit 2
+      ;;
+    *)
+      games+=("$1")
+      shift
+      ;;
+  esac
+done
+if [ -n "$rid" ]; then
+  export RID=$rid
+fi
+export RL_MODULE_PORTABLE=$portable
+
+if [ ${#games[@]} -eq 0 ]; then
   for dir in games/*/; do
     games+=("$(basename "$dir")")
   done

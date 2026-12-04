@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "kind": "game",
+  "distribution": "registry",
+  "version": "1.0.0",
+  "id": "hytale",
+  "assembly": "Re.Module.Hytale.dll",
+  "entry": "Re.Module.Hytale.HytaleModule",
+  "minHostApi": 2,
+  "settings": [
+    "RL_HYTALE_ROOT",
+    "RL_HYTALE_GAME_DIR",
+    "RL_HYTALE_USER_DATA",
+    "RL_HYTALE_JAVA"
+  ],
+  "capabilities": [
+    "hytale:instances",
+    "hytale:profiles",
+    "hytale:launch",
+    "hytale:mods",
+    "hytale:worlds"
+  ]
+}

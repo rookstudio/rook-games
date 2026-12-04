@@ -76,6 +76,13 @@ internal sealed class MinecraftLaunch : ILaunchable
             instance.Launch.PostExitCommand, "Post-exit hook",
             instance.StorageRoot, instance.Launch.EnvironmentVariables);
 
+        // The exact command line cannot be fixed by a preview: ReLib assembles it at start from the
+        // approved executable, areas and environment. The caveat says so, and StartAsync refuses to
+        // run when the instance no longer resolves to those same values.
+        var caveat = pre is null && post is null
+            ? AssemblyCaveat
+            : AssemblyCaveat + "; " + HookCaveat;
+
         return new LaunchDescription(
             Executable: selected.JavaPath,
             Arguments: ["<assembled by ReLib>"],
@@ -88,10 +95,26 @@ internal sealed class MinecraftLaunch : ILaunchable
                 await ActiveModsAsync(instance, ct)),
             Secrets: new Dictionary<string, SecretRef>(),
             Ownership: ProcessOwnership.Platform,
-            Caveat: pre is null && post is null ? null : HookCaveat,
+            Caveat: caveat,
             PreLaunch: pre,
-            PostExit: post);
+            PostExit: post)
+        {
+            // The approved description is the one source of the game's environment. StartAsync
+            // recomputes the instance's environment only to prove it still matches; the process is
+            // never handed a variable this map did not carry.
+            Environment = new Dictionary<string, string>(
+                instance.Launch.EnvironmentVariables, StringComparer.Ordinal),
+        };
     }
+
+    /// <summary>What a preview cannot pin: ReLib assembles the JVM invocation at start, so the
+    /// arguments shown here are a placeholder and the approved executable, areas and environment
+    /// are verified again before the process is allowed to start.</summary>
+    private const string AssemblyCaveat =
+        "the exact JVM command line is assembled by ReLib at start from the approved executable, "
+        + "areas and environment; the placeholder arguments shown here are replaced then, and a "
+        + "launch is refused if the instance, its active mods or its environment no longer match "
+        + "what was approved - preview the launch again";
 
     // A launch hook is the person's own command. It is declared up front as a fully tokenized shell
     // invocation the platform grants, supervises and journals exactly like the game, and it is
@@ -145,12 +168,28 @@ internal sealed class MinecraftLaunch : ILaunchable
         var managed = await ManagedRuntimeAsync(
             instance, ct, hasExplicitOverride: request.ExecutableTarget is not null);
         var mods = await ActiveModsAsync(instance, ct);
+
+        // Recompute exactly what DescribeAsync saw. Approval is a promise about these values, not
+        // about a moment: an instance edit, a newly active mod generation or a changed environment
+        // between preview and start must refuse the launch rather than reach the process.
+        RequireApproved(
+            approved,
+            instance.StorageRoot,
+            Areas(
+                instance.StorageRoot,
+                instance.GameVersion,
+                AssetsRoot(instance.StorageRoot, profile),
+                NativeTarget(instance.StorageRoot, profile),
+                mods),
+            instance.Launch.EnvironmentVariables);
+
         var adapter = new ReLibProcessStarter(
             starter,
-            instance.StorageRoot,
+            approved.WorkingArea,
             approved.Executable,
             approved.Areas,
-            approved.Secrets);
+            approved.Secrets,
+            approved.Environment);
 
         // The launch executor inspects context.Runtime.JavaPath again through this client's locator;
         // for a managed runtime that is the same override that keeps the confined target intact.
@@ -160,25 +199,22 @@ internal sealed class MinecraftLaunch : ILaunchable
         // options.txt. The context below names only existing, kernel-materialized targets, and it
         // carries the instance's launch settings as extra JVM and game arguments through the shared
         // LaunchOptions translation, exactly as ReLib's own context builder would. Memory, window and
-        // auto-join are therefore already folded into the context. The per-call options handed to
-        // LaunchAsync carry only what the context cannot express and the supervisor must apply at the
-        // process boundary: the instance's extra environment variables. They reach
-        // ProcessLaunchConfig.EnvironmentVariables → ProcessSpec.Environment, fully supervised.
+        // auto-join are therefore already folded into the context. The environment was verified
+        // above against the instance and is handed to the process boundary from the approved map
+        // alone: ReLib's own per-process environment is never merged in, so a variable outside the
+        // approval cannot reach ProcessSpec.Environment.
         // Pre/post shell hooks are NOT passed to ReLib: ReLib's own hook runner would shell out
         // below the kernel. They are surfaced instead through LaunchDescription.PreLaunch/PostExit,
         // which the platform runs as declared, journalled, capability-granted kernel steps around
         // this one — see DescribeAsync and docs/known-gaps.md.
         var launchOptions = LaunchOptionsFor(instance.Launch);
-        var pipelineOptions = instance.Launch.EnvironmentVariables.Count > 0
-            ? new LaunchOptions { Environment = instance.Launch.EnvironmentVariables }
-            : null;
         var result = await client.LaunchAsync(
             profile,
             Context(
                 instance.GameVersion, profile, identity, approved.Executable,
                 instance.Loader?.Uid, mods, launchOptions, instance.Launch.ExtraJvmArguments),
             Paths(instance.StorageRoot),
-            options: pipelineOptions,
+            options: null,
             waitForExit: true,
             ct);
 
@@ -459,6 +495,75 @@ internal sealed class MinecraftLaunch : ILaunchable
         return areas;
     }
 
+    /// <summary>Refuses a launch whose approved description no longer describes the instance as it
+    /// is now. Comparison is by content, never by dictionary reference: a rebuilt but equal map is
+    /// the same approval, while a changed instance, active mod generation or environment is a
+    /// different launch and needs a new preview.</summary>
+    private static void RequireApproved(
+        LaunchDescription approved,
+        string workingArea,
+        IReadOnlyDictionary<string, string> areas,
+        IReadOnlyDictionary<string, string> environment)
+    {
+        if (!string.Equals(approved.WorkingArea, workingArea, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                "the approved launch's working area no longer matches the instance: approved "
+                + $"'{approved.WorkingArea}', current '{workingArea}'; preview the launch again");
+        }
+
+        if (!SameContent(approved.Areas, areas))
+        {
+            throw new InvalidOperationException(
+                "the approved launch's areas no longer match the instance; differing keys: "
+                + $"{string.Join(", ", DifferingKeys(approved.Areas, areas))}; "
+                + "preview the launch again");
+        }
+
+        if (!SameContent(approved.Environment, environment))
+        {
+            throw new InvalidOperationException(
+                "the approved launch's environment no longer matches the instance; differing keys: "
+                + $"{string.Join(", ", DifferingKeys(approved.Environment, environment))}; "
+                + "preview the launch again");
+        }
+    }
+
+    private static bool SameContent(
+        IReadOnlyDictionary<string, string> approved,
+        IReadOnlyDictionary<string, string> current)
+    {
+        if (approved.Count != current.Count)
+            return false;
+
+        foreach (var pair in approved)
+        {
+            if (!current.TryGetValue(pair.Key, out var value)
+                || !string.Equals(pair.Value, value, StringComparison.Ordinal))
+                return false;
+        }
+
+        return true;
+    }
+
+    private static IEnumerable<string> DifferingKeys(
+        IReadOnlyDictionary<string, string> approved,
+        IReadOnlyDictionary<string, string> current)
+    {
+        foreach (var pair in approved)
+        {
+            if (!current.TryGetValue(pair.Key, out var value)
+                || !string.Equals(pair.Value, value, StringComparison.Ordinal))
+                yield return pair.Key;
+        }
+
+        foreach (var key in current.Keys)
+        {
+            if (!approved.ContainsKey(key))
+                yield return key;
+        }
+    }
+
     /// <summary>The directory the game reads its assets from — <c>{root}/assets</c> for the modern
     /// hash-based layout, but the layout's own root for the two pre-1.8 layouts, where the game
     /// reads objects under their published names: <c>assets/virtual/{id}</c> for a legacy index and
@@ -476,6 +581,27 @@ internal sealed class MinecraftLaunch : ILaunchable
 
     private static string NativeTarget(string subject, LaunchProfile profile) =>
         NativeProjection.Build(subject, profile).Target;
+
+    /// <summary>The launch identity for an offline player. A supplied UUID is the one stored for
+    /// this consumer, so a rename does not change the player's profile; a null UUID keeps the bare
+    /// name that makes the launcher derive the legacy name-based UUID.</summary>
+    internal static string OfflineIdentity(string username, string? uuid) =>
+        Guid.TryParse(uuid, out _)
+            ? $"offline|{username}|{uuid}"
+            : username;
+
+    /// <summary>The UUID Minecraft derives for an offline name: an MD5 of
+    /// <c>OfflinePlayer:&lt;name&gt;</c> with the RFC 4122 version/variant bits set. The same value is
+    /// stored per consumer when an offline identity is created, so a legacy account with no stored
+    /// UUID still launches under the value the game has always used for its name.</summary>
+    internal static string OfflineUuid(string name)
+    {
+        var bytes = System.Security.Cryptography.MD5.HashData(
+            Encoding.UTF8.GetBytes("OfflinePlayer:" + name));
+        bytes[6] = (byte)((bytes[6] & 0x0F) | 0x30);
+        bytes[8] = (byte)((bytes[8] & 0x3F) | 0x80);
+        return new Guid(bytes, bigEndian: true).ToString();
+    }
 
     internal static string MicrosoftIdentity(string username, string profileId) =>
         $"msa|{username}|{profileId}";
@@ -510,6 +636,16 @@ internal sealed class MinecraftLaunch : ILaunchable
                     elyName, elyUuid.ToString(), MinecraftLaunch.AccessToken, "elyby");
             }
 
+            if (value?.Split('|') is ["offline", var offlineName, var offlineUuid])
+            {
+                ValidateName(offlineName);
+                if (!Guid.TryParse(offlineUuid, out var storedUuid))
+                    throw new InvalidOperationException(
+                        "A stored Minecraft offline profile id must be a UUID.");
+                return new LaunchIdentity(
+                    offlineName, storedUuid.ToString(), "0", "legacy");
+            }
+
             return Offline(value);
         }
 
@@ -520,12 +656,7 @@ internal sealed class MinecraftLaunch : ILaunchable
                     "Minecraft offline launch requires an identity; provide --identity NAME");
             ValidateName(name);
 
-            var bytes = System.Security.Cryptography.MD5.HashData(
-                Encoding.UTF8.GetBytes("OfflinePlayer:" + name));
-            bytes[6] = (byte)((bytes[6] & 0x0F) | 0x30);
-            bytes[8] = (byte)((bytes[8] & 0x3F) | 0x80);
-            return new LaunchIdentity(
-                name, new Guid(bytes, bigEndian: true).ToString(), "0", "legacy");
+            return new LaunchIdentity(name, OfflineUuid(name), "0", "legacy");
         }
 
         private static void ValidateName(string name)
@@ -545,15 +676,16 @@ internal sealed class MinecraftLaunch : ILaunchable
     }
 
     /// <summary>Bridges ReLib's process launcher to the platform boundary, keeping the approved
-    /// description authoritative: the areas the process receives are the ones the kernel already
-    /// declared as reads and validated against the session's grants, not a set rebuilt here that
-    /// could drift from what was approved.</summary>
+    /// description authoritative: the areas and environment the process receives are the ones the
+    /// kernel already declared as reads and validated against the session's grants, not a set
+    /// rebuilt here that could drift from what was approved.</summary>
     private sealed class ReLibProcessStarter(
         IProcessStarter starter,
-        string root,
+        string workingArea,
         string javaTarget,
         IReadOnlyDictionary<string, string> areas,
-        IReadOnlyDictionary<string, SecretRef> secrets) : IProcessLauncher
+        IReadOnlyDictionary<string, SecretRef> secrets,
+        IReadOnlyDictionary<string, string> approvedEnvironment) : IProcessLauncher
     {
         public ProcessOutcome? Outcome { get; private set; }
 
@@ -573,12 +705,18 @@ internal sealed class MinecraftLaunch : ILaunchable
                 .Append(config.MainClass)
                 .Concat(config.GameArguments)
                 .ToList();
+            // The approved description is the only source of environment additions. ReLib's
+            // per-process config can name variables nobody approved; merging them would put
+            // unapproved data in ProcessSpec.Environment, so they are deliberately ignored and the
+            // approved map is copied exactly as consented.
+            var environment = new Dictionary<string, string>(
+                approvedEnvironment, StringComparer.Ordinal);
             var spec = new ProcessSpec(
                 executable,
                 arguments,
-                root,
+                workingArea,
                 areas,
-                config.EnvironmentVariables ?? new Dictionary<string, string>(),
+                environment,
                 secrets,
                 waitForExit,
                 config.CensorFilter ?? new Dictionary<string, string>(),

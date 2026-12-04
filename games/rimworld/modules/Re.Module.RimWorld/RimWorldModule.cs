@@ -1,3 +1,4 @@
+using Re.Application.Launching;
 using Re.Eco.RimWorld;
 using Re.Kernel;
 using Re.Module.Sdk;
@@ -50,14 +51,15 @@ public sealed class RimWorldModule : ILauncherModule
         var storage = new RimWorldStorage(workspace);
         workspace.Bind(new RimWorldKernelJournal(storage, kernel));
 
-        builder.AddReadiness(new RimWorldReadiness(workspace));
+        builder.AddGame(new RimWorldGameStatus(workspace));
         builder.AddPlugin(
             RimWorldProductPlugin.Id,
             new RimWorldProductPlugin(
                 workspace,
                 storage,
                 new RimWorldPlan(workspace),
-                new RimWorldLaunch(workspace)));
+                new RimWorldLaunch(workspace),
+                services.Find<LaunchWorkflow>()));
         builder.AddShareGame(new RimWorldShareGame(workspace));
     }
 }

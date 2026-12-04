@@ -17,8 +17,13 @@ public sealed class RimWorldPlan(RimWorldWorkspace workspace) : IReconcilable
             throw new ArgumentException("The subject is not a RimWorld install.", nameof(subject));
         ct.ThrowIfCancellationRequested();
 
-        // The subject id names the profile to converge on. Planning reads that profile and the
-        // installed catalog, and refuses exactly as the command does when either is unusable.
+        // A launch names the installed game, not a stored profile: launching has no load order of
+        // its own to converge, so the shared workflow's install check sees nothing to apply. Every
+        // other id names the profile to converge on; planning reads that profile and the installed
+        // catalog, and refuses exactly as the command does when either is unusable.
+        if (string.Equals(subject.Id, RimWorldSubject.InstallId, StringComparison.Ordinal))
+            return Task.FromResult<IReadOnlyList<PlannedStep>>([]);
+
         return Task.FromResult(workspace.PlanApplyProfile(subject.Id).Steps);
     }
 }

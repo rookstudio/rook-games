@@ -14,7 +14,7 @@ public sealed class RimWorldKernelTests : IDisposable
     public void Dispose() => _tree.Dispose();
 
     [Fact]
-    public void StorageDeclaresTheConfigAndLauncherRootsAndSealsUserSaves()
+    public void StorageDeclaresTheGameConfigAndLauncherRootsAndSealsUserSaves()
     {
         var game = _tree.CreateGame();
         var config = _tree.Combine("config");
@@ -24,10 +24,14 @@ public sealed class RimWorldKernelTests : IDisposable
         var declaration = new RimWorldStorage(workspace).Describe();
 
         declaration.WritableRoots.Select(root => root.Target).Should().Equal(
+            Path.GetFullPath(game),
             Path.Combine(Path.GetFullPath(config), "Config"),
             Path.GetFullPath(workspace.DataRoot));
         declaration.WritableRoots.Should().OnlyContain(root => root.Kind == "fs");
-        declaration.WritableRoots.Should().OnlyContain(root => root.Custody == Custody.Owned);
+        declaration.WritableRoots.Single(root => root.Target == Path.GetFullPath(game))
+            .Custody.Should().Be(Custody.Borrowed);
+        declaration.WritableRoots.Where(root => root.Target != Path.GetFullPath(game))
+            .Should().OnlyContain(root => root.Custody == Custody.Owned);
         declaration.SealedSubtrees.Should().ContainSingle()
             .Which.Prefix.Should().Be(Path.Combine(Path.GetFullPath(config), "Saves"));
         declaration.SealedSubtrees.Single().Reason.Should().Be("rimworld-user-saves");
@@ -91,7 +95,19 @@ public sealed class RimWorldKernelTests : IDisposable
     }
 
     [Fact]
-    public async Task LaunchBuildsTheDirectProcessSpec()
+    public async Task TheLaunchSubjectPlansNothingToReconcile()
+    {
+        var game = _tree.CreateGame();
+        var workspace = Workspace(game, _tree.Combine("config"));
+
+        var steps = await new RimWorldPlan(workspace).PlanAsync(
+            new EntityRef(RimWorldSubject.Kind, RimWorldSubject.InstallId), default);
+
+        steps.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task LaunchBuildsTheDetachedProcessSpecFromTheApprovedDescription()
     {
         var game = _tree.CreateGame();
         var workspace = Workspace(game, _tree.Combine("config"));
@@ -105,9 +121,18 @@ public sealed class RimWorldKernelTests : IDisposable
         description.Arguments.Should().Equal("--quicktest");
         description.WorkingArea.Should().Be(Path.GetFullPath(game));
         description.Areas.Should().BeEmpty();
+        description.Environment.Should().BeEmpty();
+        description.Ownership.Should().Be(ProcessOwnership.Detached);
 
+        var approved = description with
+        {
+            Environment = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["STEAM_APP_ID"] = "294100",
+            },
+        };
         var starter = new CapturingStarter();
-        var outcome = await launch.StartAsync(subject, request, description, starter, default);
+        var outcome = await launch.StartAsync(subject, request, approved, starter, default);
 
         outcome.Started.Should().BeTrue();
         starter.Spec.Should().NotBeNull();
@@ -116,9 +141,33 @@ public sealed class RimWorldKernelTests : IDisposable
         spec.Arguments.Should().Equal("--quicktest");
         spec.WorkingArea.Should().Be(Path.GetFullPath(game));
         spec.Areas.Should().BeEmpty();
-        spec.Environment.Should().BeEmpty();
+        spec.Environment.Should().ContainSingle()
+            .Which.Should().Be(new KeyValuePair<string, string>("STEAM_APP_ID", "294100"));
         spec.Ownership.Should().Be(ProcessOwnership.Detached);
         spec.WaitForExit.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task AnApprovedLaunchRefusesWhileTheGameRuns()
+    {
+        var game = _tree.CreateGame();
+        var workspace = new RimWorldWorkspace(
+            _tree.Combine("data"),
+            environmentGameDir: game,
+            environmentConfigDir: _tree.Combine("config"),
+            isGameRunning: () => true,
+            platform: RimWorldPlatform.Linux,
+            home: _tree.Combine("home"));
+        workspace.Bind(new TestJournal());
+        var launch = new RimWorldLaunch(workspace);
+        var subject = new EntityRef(RimWorldSubject.Kind, RimWorldSubject.InstallId);
+        var description = await launch.DescribeAsync(subject, new LaunchRequest(null), default);
+
+        var outcome = await launch.StartAsync(
+            subject, new LaunchRequest(null), description, new CapturingStarter(), default);
+
+        outcome.Started.Should().BeFalse();
+        outcome.Error.Should().Contain("already running");
     }
 
     [Fact]

@@ -1,0 +1,286 @@
+using System.Reflection;
+using System.Text.Json;
+using FluentAssertions;
+using Re.Abi;
+using Re.Eco.Hytale;
+using Re.Module.Hytale;
+using Re.Module.Sdk;
+using Re.Module.Testing;
+using Re.Platform;
+using Re.Platform.Local;
+using Re.Product;
+using Re.Testing;
+
+namespace Re.Eco.Hytale.Tests;
+
+public sealed class HytaleModuleTests
+{
+    [Fact]
+    public void ConformancePassesAndEveryCommandIsDeclared()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var services = Services(root);
+            var report = ModuleConformance.Inspect(new HytaleModule(), services, ModuleKind.Game);
+            report.IsValid.Should().BeTrue(
+                string.Join("; ", report.Issues.Select(issue => issue.Message)));
+            var routes = report.Commands
+                .Select(type => type.GetCustomAttributes(typeof(Re.Abi.CommandAttribute), false)
+                    .Cast<Re.Abi.CommandAttribute>()
+                    .Single().Id)
+                .ToArray();
+            routes.Should().BeEquivalentTo(
+            [
+                "re.product/hytale.status",
+                "re.product/hytale.setup",
+                "re.product/hytale.play",
+                "re.product/hytale.instance.discover",
+                "re.product/hytale.instance.list",
+                "re.product/hytale.instance.add",
+                "re.product/hytale.instance.show",
+                "re.product/hytale.instance.use",
+                "re.product/hytale.instance.remove",
+                "re.product/hytale.instance.java",
+                "re.product/hytale.profile.list",
+                "re.product/hytale.profile.create",
+                "re.product/hytale.profile.use",
+                "re.product/hytale.profile.delete",
+                "re.product/hytale.mods.list",
+                "re.product/hytale.mods.add",
+                "re.product/hytale.mods.remove",
+                "re.product/hytale.worlds.list",
+                "re.product/hytale.import-hyprism",
+                "re.product/hytale.doctor",
+            ]);
+            new HytaleModule().Groups.Should().ContainSingle()
+                .Which.Name.Should().Be("hytale");
+            new HytaleModule().Groups[0].Rank.Should().Be(27);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task StatusAndSetupLeadToAnOfflinePlayPreview()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var game = Path.Combine(root, "game");
+            TestTree.Client(game);
+            var javaHome = Path.Combine(root, "jre");
+            TestTree.Java(javaHome);
+            await using var host = await StartAsync(root, game);
+
+            var before = await host.RunAsync("--json", "hytale", "status");
+            before.Succeeded.Should().BeTrue(before.StandardOutput + before.StandardError);
+            var payload = Payload(before.StandardOutput);
+            payload.GetProperty("clientInstalled").GetBoolean().Should().BeTrue();
+            payload.GetProperty("instances").GetArrayLength().Should().Be(0);
+            payload.GetProperty("next").GetString().Should().Be("rl hytale setup --name NAME");
+
+            var setup = await host.RunAsync(
+                "--json", "hytale", "setup", "--name", "Player",
+                "--java", HytaleLayout.JavaIn(javaHome));
+            setup.Succeeded.Should().BeTrue(setup.StandardOutput + setup.StandardError);
+            var setupPayload = Payload(setup.StandardOutput);
+            setupPayload.GetProperty("instanceId").GetString().Should().Be("default");
+            setupPayload.GetProperty("profileId").GetString().Should().Be("player");
+            setupPayload.GetProperty("userDataDirectory").GetString().Should().StartWith(
+                Path.Combine(root, "rook-data", "rook", "hytale", "instances", "default", "UserData"));
+
+            var after = await host.RunAsync("--json", "hytale", "status");
+            after.Succeeded.Should().BeTrue(after.StandardOutput + after.StandardError);
+            var afterPayload = Payload(after.StandardOutput);
+            afterPayload.GetProperty("instances").GetArrayLength().Should().Be(1);
+            afterPayload.GetProperty("profiles").GetArrayLength().Should().Be(1);
+            afterPayload.GetProperty("next").GetString().Should().Be(
+                "rl hytale play --allow-launch");
+
+            var preview = await host.RunAsync("hytale", "play");
+            preview.Succeeded.Should().BeTrue(preview.StandardOutput + preview.StandardError);
+            preview.StandardOutput.Should().Contain("--auth-mode");
+            preview.StandardOutput.Should().Contain("offline");
+            preview.StandardOutput.Should().Contain("Player");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task PlayRunsThroughTheSupervisedLaunchWorkflow()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+        var root = TestTree.NewRoot();
+        try
+        {
+            var game = Path.Combine(root, "game");
+            TestTree.Client(game);
+            var client = HytaleLayout.ClientExecutable(game);
+            File.WriteAllText(client, "#!/bin/sh\nexit 0\n");
+            File.SetUnixFileMode(
+                client,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            var javaHome = Path.Combine(root, "jre");
+            TestTree.Java(javaHome);
+            await using var host = await StartAsync(root, game);
+            await host.RunAsync(
+                "hytale", "setup", "--name", "Player", "--java", HytaleLayout.JavaIn(javaHome));
+
+            var run = await host.RunAsync("--json", "hytale", "play", "--allow-launch");
+            run.Succeeded.Should().BeTrue(run.StandardOutput + run.StandardError);
+            var payload = Payload(run.StandardOutput);
+            payload.GetProperty("started").GetBoolean().Should().BeTrue();
+            payload.GetProperty("exitCode").GetInt32().Should().Be(0);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task GameStatusAndDoctorReadTheSameLocalState()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var game = Path.Combine(root, "game");
+            TestTree.Client(game);
+            var javaHome = Path.Combine(root, "jre");
+            TestTree.Java(javaHome);
+            await using var host = await StartAsync(root, game);
+            await host.RunAsync(
+                "hytale", "setup", "--name", "Player", "--java", HytaleLayout.JavaIn(javaHome));
+
+            var gameStatus = host.Games.Should().ContainSingle().Subject;
+            gameStatus.Id.Should().Be("eco:hytale");
+            gameStatus.DisplayName.Should().Be("Hytale");
+            var status = await gameStatus.InspectAsync();
+            status.Id.Should().Be("eco:hytale");
+            status.Ready.Should().BeTrue(
+                string.Join("; ", status.Steps.Select(step => step.Label)));
+            status.Capabilities.HasMods.Should().BeTrue();
+            status.Capabilities.ManagesInstall.Should().BeFalse();
+            status.Capabilities.ManagesLaunch.Should().BeTrue();
+            status.Capabilities.ContributesInstances.Should().BeTrue();
+            status.Capabilities.ExternalStore.Should().Be("hytale-launcher");
+            status.InstallState.Should().Be(LauncherGameInstallState.Installed);
+            status.InstallEvidence.Should().NotBeNull();
+            status.InstallEvidence!.Source.Should().Be("hytale-client");
+            status.SelectedInstanceId.Should().Be("default");
+            status.SelectedAccountId.Should().Be("player");
+
+            var instance = status.Instances.Should().ContainSingle().Subject;
+            instance.Id.Should().Be("default");
+            instance.GameId.Should().Be("eco:hytale");
+            instance.GameVersion.Should().Be("release");
+            instance.Selected.Should().BeTrue();
+            instance.Installed.Should().BeTrue();
+            instance.PendingInstall.Should().BeFalse();
+            instance.AccountId.Should().Be("player");
+            instance.Facts.Should().ContainKeys(
+                "branch", "build", "source", "kind", "mods", "worlds", "playtime", "java");
+            instance.Facts["branch"].Should().Be("release");
+            instance.Facts["build"].Should().Be("latest");
+
+            var probe = host.DoctorProbes.Should().ContainSingle().Subject;
+            var findings = await probe.InspectAsync();
+            findings.Should().NotContain(finding =>
+                finding.Severity == Re.Application.Doctor.DoctorSeverity.Error);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ImportsHyPrismInstancesAndOfflineProfiles()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var data = Path.Combine(root, "data");
+            var hyprism = TestTree.Hyprism(data, "2f3a9c11", "Hy World");
+            await using var host = await StartAsync(root, gameDirectory: null, rootSetting: hyprism);
+
+            var run = await host.RunAsync("--json", "hytale", "import-hyprism");
+            run.Succeeded.Should().BeTrue(run.StandardOutput + run.StandardError);
+            var payload = Payload(run.StandardOutput);
+            payload.GetProperty("instancesAdded").GetInt32().Should().Be(1);
+            payload.GetProperty("profilesAdded").GetInt32().Should().Be(1);
+
+            var list = await host.RunAsync("--json", "hytale", "instance", "list");
+            list.Succeeded.Should().BeTrue(list.StandardOutput + list.StandardError);
+            Payload(list.StandardOutput).GetProperty("instances").GetArrayLength().Should().Be(1);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static ModuleServices Services(string root, bool provideOptions = true)
+    {
+        var services = new ModuleServices();
+        services.Provide<IStore>(new InMemoryStore());
+        services.Provide<IJavaRuntimeProbe>(TestTree.Probe());
+        services.Provide(new ProductPaths(
+            Path.Combine(root, "rook-data"),
+            Path.Combine(root, "rook-config"),
+            Path.Combine(root, "rook-cache")));
+        if (provideOptions)
+        {
+            services.Provide(new ModuleOptions(
+                false,
+                null,
+                new Dictionary<string, string>(StringComparer.Ordinal))
+                .WithSettings(Settings));
+        }
+        return services;
+    }
+
+    private static async Task<ModuleTestHost> StartAsync(
+        string root,
+        string? gameDirectory,
+        string? rootSetting = null)
+    {
+        var configuration = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (gameDirectory is not null)
+            configuration["RL_HYTALE_GAME_DIR"] = gameDirectory;
+        if (rootSetting is not null)
+            configuration["RL_HYTALE_ROOT"] = rootSetting;
+        return await ModuleTestHost.StartAsync(
+            new HytaleModule(),
+            new ModuleTestHostOptions
+            {
+                Services = Services(root, provideOptions: false),
+                Configuration = configuration,
+                Settings = Settings,
+                TrustLevel = TrustLevel.Unsigned,
+            });
+    }
+
+    private static readonly string[] Settings =
+    [
+        "RL_HYTALE_ROOT",
+        "RL_HYTALE_GAME_DIR",
+        "RL_HYTALE_USER_DATA",
+        "RL_HYTALE_JAVA",
+    ];
+
+    private static JsonElement Payload(string output)
+    {
+        using var document = JsonDocument.Parse(output.Trim());
+        return document.RootElement.GetProperty("data")
+            .GetProperty("payload")
+            .Clone();
+    }
+}

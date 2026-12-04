@@ -15,5 +15,5 @@
   "group": "games",
   "tags": ["java", "mods", "packs"],
   "license": "MIT",
-  "minHostApi": 1
+  "minHostApi": 2
 }

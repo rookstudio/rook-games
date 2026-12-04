@@ -4,8 +4,8 @@ using Re.Product;
 namespace Re.Module.Terraria;
 
 /// <summary>First-run facts read from Steam manifests and tModLoader's save directory only. The
-/// report never fetches metadata and never launches Steam.</summary>
-internal sealed class TerrariaReadiness(TerrariaGame game) : IEcosystemReadiness
+/// status never fetches metadata and never launches Steam.</summary>
+internal sealed class TerrariaGameStatus(TerrariaGame game) : IGameStatus
 {
     internal const string EcosystemId = "eco:terraria";
 
@@ -17,14 +17,14 @@ internal sealed class TerrariaReadiness(TerrariaGame game) : IEcosystemReadiness
 
     /// <summary>Terraria has no platform-managed instances or accounts, has Workshop mods, and
     /// delegates install and launch to Steam.</summary>
-    internal static readonly LauncherGameCapabilities Capabilities = new()
+    internal static readonly GameCapabilities Capabilities = new()
     {
         HasMods = true,
         ExternalStore = "steam",
     };
 
     /// <inheritdoc />
-    public async Task<EcosystemReadinessReport> InspectAsync(CancellationToken ct = default)
+    public async Task<GameStatus> InspectAsync(CancellationToken ct = default)
     {
         var status = await game.StatusAsync(ct).ConfigureAwait(false);
         var tmodReady = status.TModLoaderPlayable;
@@ -58,7 +58,7 @@ internal sealed class TerrariaReadiness(TerrariaGame game) : IEcosystemReadiness
             ? "Install Steam, then run: rl terraria status"
             : status.Next;
         var install = InstallState(status);
-        return new EcosystemReadinessReport(
+        return new GameStatus(
             Id, DisplayName, status.SteamFound && tmodReady, summary, steps, next)
         {
             Capabilities = Capabilities,

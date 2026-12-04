@@ -1,4 +1,7 @@
+using System.Text.Json;
 using FluentAssertions;
+using Re.Abi;
+using Re.Testing;
 
 namespace Re.Eco.Sunrise.Tests;
 
@@ -13,13 +16,15 @@ public sealed class SunriseLocalTests
         try
         {
             var layout = new SunriseLayout(root);
-            var state = new SunriseState(layout);
+            var state = new SunriseState(new InMemoryStore(), layout);
 
             var initial = await state.ListAsync(CancellationToken.None);
             initial.Should().ContainSingle();
             initial[0].Id.Should().Be("sunrise");
             initial[0].Selected.Should().BeTrue();
             Directory.Exists(initial[0].Home).Should().BeTrue();
+            File.Exists(state.StatePath).Should().BeFalse(
+                "the state lives in the launcher store, not an instances.json file");
 
             var created = await state.CreateAsync("Survival", CancellationToken.None);
             created.Selected.Should().BeTrue();
@@ -53,7 +58,7 @@ public sealed class SunriseLocalTests
             var layout = new SunriseLayout(Path.Combine(root, "data"));
             Directory.CreateDirectory(source);
             File.WriteAllText(Path.Combine(source, "options.txt"), "pack-owned");
-            var state = new SunriseState(layout);
+            var state = new SunriseState(new InMemoryStore(), layout);
             await state.ListAsync(CancellationToken.None);
 
             var imported = await state.ImportAsync(
@@ -79,7 +84,8 @@ public sealed class SunriseLocalTests
         var root = Path.Combine(Path.GetTempPath(), $"re-sunrise-local-{Guid.NewGuid():n}");
         try
         {
-            var state = new SunriseState(new SunriseLayout(root));
+            var state = new SunriseState(
+                new InMemoryStore(), new SunriseLayout(root));
             await state.ListAsync(CancellationToken.None);
 
             var remove = async () =>
@@ -87,6 +93,83 @@ public sealed class SunriseLocalTests
 
             await remove.Should().ThrowAsync<InvalidOperationException>()
                 .WithMessage("No Sunrise instance 'does-not-exist'*");
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+                Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task MigratesALegacyInstanceFileOnceAndKeepsABackup()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"re-sunrise-local-{Guid.NewGuid():n}");
+        try
+        {
+            var layout = new SunriseLayout(Path.Combine(root, "data"));
+            var home = Path.Combine(layout.Instances, "legacy");
+            Directory.CreateDirectory(home);
+            var legacy = new
+            {
+                schema = 1,
+                instances = new[]
+                {
+                    new
+                    {
+                        id = "legacy",
+                        name = "Legacy",
+                        home,
+                        selected = true,
+                        kind = "own",
+                    },
+                },
+            };
+            var path = Path.Combine(layout.Root, "instances.json");
+            await File.WriteAllTextAsync(
+                path,
+                JsonSerializer.Serialize(
+                    legacy, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+
+            var store = new InMemoryStore();
+            var state = new SunriseState(store, layout);
+            var read = await state.ListAsync(CancellationToken.None);
+
+            read.Should().ContainSingle().Which.Id.Should().Be("legacy");
+            read[0].Selected.Should().BeTrue();
+            File.Exists(state.StatePath).Should().BeFalse();
+            File.Exists(state.BackupPath).Should().BeTrue();
+            (await File.ReadAllTextAsync(state.BackupPath)).Should().Contain("legacy");
+
+            var recreated = new SunriseState(store, layout);
+            (await recreated.ListAsync(CancellationToken.None))
+                .Should().ContainSingle().Which.Id.Should().Be("legacy");
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+                Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ConcurrentWritersKeepBothInstances()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"re-sunrise-local-{Guid.NewGuid():n}");
+        try
+        {
+            var layout = new SunriseLayout(root);
+            var store = new YieldingStore(new InMemoryStore());
+            var first = new SunriseState(store, layout);
+            var second = new SunriseState(store, layout);
+            await first.ListAsync(CancellationToken.None);
+
+            await Task.WhenAll(
+                first.CreateAsync("One", CancellationToken.None),
+                second.CreateAsync("Two", CancellationToken.None));
+
+            var read = await first.ListAsync(CancellationToken.None);
+            read.Select(item => item.Name).Should().BeEquivalentTo(["Sunrise", "One", "Two"]);
         }
         finally
         {
@@ -117,7 +200,7 @@ public sealed class SunriseLocalTests
             using var http = new HttpClient();
             var launcher = new SunriseLocalLauncher(
                 layout,
-                new SunriseState(layout),
+                new SunriseState(new InMemoryStore(), layout),
                 new SunriseInstaller(layout, http));
 
             var versions = await launcher.VersionsAsync(includeAvailable: false, CancellationToken.None);
@@ -134,5 +217,196 @@ public sealed class SunriseLocalTests
             if (Directory.Exists(root))
                 Directory.Delete(root, recursive: true);
         }
+    }
+
+    [Fact]
+    public async Task ImportRefusesATypeMismatchAndKeepsTheLegacyFile()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"re-sunrise-local-{Guid.NewGuid():n}");
+        try
+        {
+            var layout = new SunriseLayout(Path.Combine(root, "data"));
+            Directory.CreateDirectory(layout.Root);
+            var state = new SunriseState(new TypeMismatchStore(new InMemoryStore()), layout);
+            await File.WriteAllTextAsync(
+                state.StatePath, "{\"schema\":1,\"instances\":[]}");
+
+            var read = () => state.ListAsync(CancellationToken.None);
+
+            await read.Should().ThrowAsync<InvalidOperationException>()
+                .WithMessage("*occupied by another type*");
+            File.Exists(state.StatePath).Should().BeTrue();
+            File.Exists(state.BackupPath).Should().BeFalse();
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+                Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ImportRefusesAlreadyExistsWithAnotherTypeAndKeepsTheLegacyFile()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"re-sunrise-local-{Guid.NewGuid():n}");
+        try
+        {
+            var layout = new SunriseLayout(Path.Combine(root, "data"));
+            Directory.CreateDirectory(layout.Root);
+            var store = new InMemoryStore();
+            await store.SetAsync(
+                new EntityRef(SunriseState.StoreKind, "root"),
+                new ForeignState("other"));
+            var state = new SunriseState(store, layout);
+            await File.WriteAllTextAsync(
+                state.StatePath, "{\"schema\":1,\"instances\":[]}");
+
+            var read = () => state.ListAsync(CancellationToken.None);
+
+            await read.Should().ThrowAsync<InvalidOperationException>()
+                .WithMessage("*holds no Sunrise state document*");
+            File.Exists(state.StatePath).Should().BeTrue();
+            File.Exists(state.BackupPath).Should().BeFalse();
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+                Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("{\"schema\":1}")]
+    [InlineData("{\"schema\":1,\"instances\":null}")]
+    public async Task RejectsPartialLegacyDocumentsAndKeepsTheLegacyFile(string json)
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"re-sunrise-local-{Guid.NewGuid():n}");
+        try
+        {
+            var layout = new SunriseLayout(Path.Combine(root, "data"));
+            Directory.CreateDirectory(layout.Root);
+            var state = new SunriseState(new InMemoryStore(), layout);
+            await File.WriteAllTextAsync(state.StatePath, json);
+
+            var read = () => state.ListAsync(CancellationToken.None);
+
+            await read.Should().ThrowAsync<InvalidOperationException>()
+                .WithMessage("*incomplete*");
+            File.Exists(state.StatePath).Should().BeTrue();
+            File.Exists(state.BackupPath).Should().BeFalse();
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+                Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task AcceptsAnExplicitlyEmptyLegacyDocumentAndKeepsABackup()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"re-sunrise-local-{Guid.NewGuid():n}");
+        try
+        {
+            var layout = new SunriseLayout(Path.Combine(root, "data"));
+            Directory.CreateDirectory(layout.Root);
+            var state = new SunriseState(new InMemoryStore(), layout);
+            await File.WriteAllTextAsync(
+                state.StatePath, "{\"schema\":1,\"instances\":[]}");
+
+            var read = await state.ListAsync(CancellationToken.None);
+
+            read.Should().ContainSingle().Which.Id.Should().Be("sunrise");
+            File.Exists(state.StatePath).Should().BeFalse();
+            File.Exists(state.BackupPath).Should().BeTrue();
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+                Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>A store that yields before every call, so two writers genuinely interleave and a
+    /// lost read-modify-write shows up as a failed assertion instead of a lucky ordering.</summary>
+    private sealed class YieldingStore(IStore store) : IStore, IStoreAtomic
+    {
+        private readonly IStoreAtomic _atomic = (IStoreAtomic)store;
+
+        public async Task<T?> GetAsync<T>(EntityRef entity, CancellationToken ct = default)
+            where T : class
+        {
+            await Task.Yield();
+            return await store.GetAsync<T>(entity, ct).ConfigureAwait(false);
+        }
+
+        public async Task SetAsync<T>(EntityRef entity, T value, CancellationToken ct = default)
+            where T : class
+        {
+            await Task.Yield();
+            await store.SetAsync(entity, value, ct).ConfigureAwait(false);
+        }
+
+        public async Task<bool> DeleteAsync<T>(EntityRef entity, CancellationToken ct = default)
+            where T : class
+        {
+            await Task.Yield();
+            return await store.DeleteAsync<T>(entity, ct).ConfigureAwait(false);
+        }
+
+        public IAsyncEnumerable<(EntityRef Entity, T Value)> QueryAsync<T>(
+            CancellationToken ct = default) where T : class =>
+            store.QueryAsync<T>(ct);
+
+        public async Task<StoreWriteResult<T>> TryAddAsync<T>(
+            EntityRef entity,
+            T value,
+            CancellationToken ct = default) where T : class
+        {
+            await Task.Yield();
+            return await _atomic.TryAddAsync(entity, value, ct).ConfigureAwait(false);
+        }
+
+        public async Task<StoreWriteResult<T>> UpdateAsync<T>(
+            EntityRef entity,
+            Func<T, T> update,
+            CancellationToken ct = default) where T : class
+        {
+            await Task.Yield();
+            return await _atomic.UpdateAsync(entity, update, ct).ConfigureAwait(false);
+        }
+    }
+
+    private sealed record ForeignState(string Value);
+
+    /// <summary>A store whose insert always reports the address as a different stored type.</summary>
+    private sealed class TypeMismatchStore(IStore store) : IStore, IStoreAtomic
+    {
+        private readonly IStoreAtomic _atomic = (IStoreAtomic)store;
+
+        public Task<T?> GetAsync<T>(EntityRef entity, CancellationToken ct = default)
+            where T : class => store.GetAsync<T>(entity, ct);
+
+        public Task SetAsync<T>(EntityRef entity, T value, CancellationToken ct = default)
+            where T : class => store.SetAsync(entity, value, ct);
+
+        public Task<bool> DeleteAsync<T>(EntityRef entity, CancellationToken ct = default)
+            where T : class => store.DeleteAsync<T>(entity, ct);
+
+        public IAsyncEnumerable<(EntityRef Entity, T Value)> QueryAsync<T>(
+            CancellationToken ct = default) where T : class =>
+            store.QueryAsync<T>(ct);
+
+        public Task<StoreWriteResult<T>> TryAddAsync<T>(
+            EntityRef entity,
+            T value,
+            CancellationToken ct = default) where T : class =>
+            Task.FromResult(new StoreWriteResult<T>(StoreWriteStatus.TypeMismatch, 0, null));
+
+        public Task<StoreWriteResult<T>> UpdateAsync<T>(
+            EntityRef entity,
+            Func<T, T> update,
+            CancellationToken ct = default) where T : class =>
+            _atomic.UpdateAsync(entity, update, ct);
     }
 }

@@ -121,7 +121,12 @@ public sealed class ValheimLaunch : ILaunchable
             new Dictionary<string, string>(StringComparer.Ordinal),
             new Dictionary<string, SecretRef>(StringComparer.Ordinal),
             ProcessOwnership.Platform,
-            local.Warning);
+            local.Warning)
+        {
+            // The description carries the Steam identity the direct start needs, so a preview and
+            // an approved launch show and use the same environment.
+            Environment = local.Environment,
+        };
     }
 
     /// <inheritdoc />
@@ -137,21 +142,15 @@ public sealed class ValheimLaunch : ILaunchable
         ArgumentNullException.ThrowIfNull(approved);
         ArgumentNullException.ThrowIfNull(starter);
 
-        // The environment is the one thing the description cannot carry without turning it into a
-        // secret-shaped surface, so it is rebuilt from the same identity constants here. The
-        // approved executable and arguments remain the single source of truth for the invocation.
-        var environment = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            ["SteamAppId"] = ValheimSteam.AppId.ToString(CultureInfo.InvariantCulture),
-            ["SteamGameId"] = ValheimSteam.AppId.ToString(CultureInfo.InvariantCulture),
-        };
+        // The approved description is the single source of truth: its executable, arguments and
+        // environment are exactly what was previewed, so nothing is rebuilt here.
         var spec = new ProcessSpec(
             approved.Executable,
             approved.Arguments,
             approved.WorkingArea,
             approved.Areas,
-            environment,
-            new Dictionary<string, SecretRef>(StringComparer.Ordinal),
+            approved.Environment,
+            approved.Secrets,
             WaitForExit: true,
             new Dictionary<string, string>(StringComparer.Ordinal),
             ProcessOwnership.Platform);

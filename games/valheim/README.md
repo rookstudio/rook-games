@@ -228,7 +228,7 @@ game or executable is absent. A launch preview names the exact command and envir
 actionable next command. Machine output (`--json`) carries the flat fields and a typed `ValheimStatus`
 payload; the presentation view is never serialized.
 
-The readiness contribution (`eco:valheim`) reports:
+The game status (`eco:valheim`, registered with `AddGame`) reports:
 
 - `HasMods = true`, `ManagesInstall = false`, `ManagesLaunch = true`
 - `ContributesInstances = false`, `UsesAccounts = false`

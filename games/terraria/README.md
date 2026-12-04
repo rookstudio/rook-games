@@ -25,7 +25,7 @@ the launcher surface and tModLoader's enabled-mod list.
 | tModLoader mods | - | `.../tModLoader/Mods` |
 | Enabled list | - | `.../Mods/enabled.json` |
 
-tModLoader is a separate app but needs the vanilla app files. Play and readiness require both.
+tModLoader is a separate app but needs the vanilla app files. Play and game status require both.
 
 ## Commands
 
@@ -43,7 +43,7 @@ rl terraria mods disable CalamityMod
 `install` opens Steam's own install flow. Steam owns update, verify and uninstall; the launcher
 does not expose fake versions of those actions. Steam downloads in the background, so the command
 returns when Steam accepts the request, not when the download finishes. `status` reads the
-manifest again and reports the truth. The readiness report maps Steam `StateFlags` to
+manifest again and reports the truth. The game status maps Steam `StateFlags` to
 `not-installed`, `queued`, `installing`, `update-pending`, `installed`, `files-corrupt`, or
 `unavailable`; a request that Steam accepted is never reported as installed. The overview also
 carries local `installEvidence`: the safe source token (`steam-appmanifest`), the manifest build id,
@@ -121,7 +121,7 @@ and account sections because the module declares that it contributes neither. A 
 `Home -> Terraria -> Open game -> Commands -> terraria mods install -> CalamityMod,
 --allow-sources, --allow-launch -> Run with live log`.
 
-The home card is readiness-only: there are no launcher-managed instances or launcher accounts
+The home card is status-only: there are no launcher-managed instances or launcher accounts
 because Steam owns installation, launch, and identity. A reconnect can list retained transport
 operations and attach to their replay through Tools -> Transport operations.
 

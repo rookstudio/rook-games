@@ -1,15 +1,16 @@
 using Re.Eco.RimWorld;
-using Re.Kernel;
 using Re.Kernel.Contracts;
+using Re.Kernel;
 using Re.Vocab.Core;
 
 namespace Re.Module.RimWorld;
 
-/// <summary>Applies RimWorld's planned steps through the kernel journal. One session carries the
-/// declared config and launcher-data roots, recovers anything a previous run left unfinished,
-/// refuses the whole plan before the first byte when any step is outside its declaration, and only
-/// then lets the reconciler write. The platform, not the ecosystem, owns the journal, the staging
-/// area and the capabilities.</summary>
+/// <summary>Applies RimWorld's planned file steps through the kernel journal. One session carries
+/// the declared roots, recovers anything a previous run left unfinished, refuses the whole plan
+/// before the first byte when any step is outside its declaration, and only then lets the
+/// reconciler write. A native launch is not applied here: the shared launch workflow owns that
+/// process boundary. The platform, not the ecosystem, owns the journal, the staging area and the
+/// capabilities.</summary>
 internal sealed class RimWorldKernelJournal(
     RimWorldStorage storage,
     KernelWorkspace workspace) : IRimWorldJournal
@@ -17,10 +18,6 @@ internal sealed class RimWorldKernelJournal(
     /// <inheritdoc />
     public void Apply(IReadOnlyList<PlannedStep> steps) =>
         RunVoid(() => ApplyCoreAsync(steps));
-
-    /// <inheritdoc />
-    public Task<ProcessOutcome> StartAsync(ProcessSpec spec, CancellationToken ct) =>
-        Task.Run(() => StartCoreAsync(spec, ct));
 
     private async Task ApplyCoreAsync(IReadOnlyList<PlannedStep> steps)
     {
@@ -33,7 +30,7 @@ internal sealed class RimWorldKernelJournal(
             .OfType<string>()
             .Distinct(StringComparer.Ordinal)
             .ToArray();
-        await using var session = Open(declaration, roots, grantedProcesses: null);
+        await using var session = Open(declaration, roots);
         await RecoverAsync(session);
 
         // A refusal must leave the world untouched, and the reconciler checks each step as it
@@ -67,42 +64,16 @@ internal sealed class RimWorldKernelJournal(
         }
     }
 
-    private async Task<ProcessOutcome> StartCoreAsync(ProcessSpec spec, CancellationToken ct)
-    {
-        var declaration = storage.Describe();
-        await using var session = new KernelSession(
-            workspace,
-            [spec.WorkingArea, .. spec.Areas.Values.Distinct(StringComparer.Ordinal)],
-            Seals(declaration),
-            grantedSources: null,
-            fetcher: null,
-            grantedProcesses: [spec.Executable]);
-        await RecoverAsync(session);
-
-        var step = RimWorldSteps.Process(spec).Step;
-        if (session.Validate(step) is { } refusal)
-            throw Refused(step, refusal);
-
-        var operation = Operation("launch");
-        return await session.Supervisor
-            .Bind(operation, step)
-            .StartAsync(spec, ct).ConfigureAwait(false);
-    }
-
-    /// <summary>Opens a session over the workspace world plus exactly the absolute roots the plan's
-    /// steps name. A root id is the declared absolute target itself, so the kernel routes a step
-    /// without parsing a path.</summary>
     private KernelSession Open(
         StorageBoundaryDeclaration declaration,
-        IReadOnlyList<string> roots,
-        IReadOnlyList<string>? grantedProcesses) =>
+        IReadOnlyList<string> roots) =>
         new(
             workspace,
             grantedAreas: [],
             Seals(declaration),
             grantedSources: null,
             fetcher: null,
-            grantedProcesses,
+            grantedProcesses: null,
             secrets: null,
             grantedStore: null,
             realmRoots: roots

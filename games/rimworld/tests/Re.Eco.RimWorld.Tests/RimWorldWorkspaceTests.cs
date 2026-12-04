@@ -205,60 +205,6 @@ public sealed class RimWorldWorkspaceTests : IDisposable
     }
 
     [Fact]
-    public async Task PlayPreviewsTheNativeExecutableWithoutStartingIt()
-    {
-        var game = _tree.CreateGame();
-        var workspace = Workspace(game, _tree.Combine("config"));
-
-        var result = await workspace.PlayAsync(allowLaunch: false, arguments: null, default);
-
-        result.Preview.Should().BeTrue();
-        result.Launched.Should().BeFalse();
-        result.Program.Should().Be(Path.Combine(game, "RimWorldLinux"));
-    }
-
-    [Fact]
-    public async Task PlayRefusesWhenTheGameIsAlreadyRunning()
-    {
-        var game = _tree.CreateGame();
-        var workspace = new RimWorldWorkspace(
-            _tree.Combine("data"),
-            environmentGameDir: game,
-            environmentConfigDir: _tree.Combine("config"),
-            isGameRunning: () => true,
-            platform: RimWorldPlatform.Linux,
-            home: _tree.Combine("home"));
-
-        var result = await workspace.PlayAsync(allowLaunch: true, arguments: null, default);
-
-        result.Launched.Should().BeFalse();
-        result.Error.Should().Contain("already running");
-    }
-
-    [Fact]
-    public async Task PlayLaunchesThroughAnInjectedStarter()
-    {
-        var game = _tree.CreateGame();
-        var started = false;
-        var launcher = new RimWorldLauncher(
-            game,
-            fromSteam: false,
-            isGameRunning: () => false,
-            startProcess: (_, _) =>
-            {
-                started = true;
-                return true;
-            },
-            platform: RimWorldPlatform.Linux);
-
-        var result = await launcher.PlayAsync(true, "--quicktest", default);
-
-        started.Should().BeTrue();
-        result.Launched.Should().BeTrue();
-        result.Arguments.Should().Equal("--quicktest");
-    }
-
-    [Fact]
     public void EnablingOnAMissingConfigKeepsOfficialContentActive()
     {
         var game = _tree.CreateGame();

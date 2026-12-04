@@ -62,12 +62,13 @@ internal static class MinecraftSetupReader
     }
 }
 
-/// <summary>Minecraft's contribution to the platform first-run report. The steps are the same four
+/// <summary>Minecraft's one game contribution: first-run steps and the instance list, read in one
+/// inspect so the platform status and the home screen cannot disagree. The steps are the same four
 /// a newcomer follows by hand; a done step carries no command, an undone one carries the exact
 /// command that finishes it.</summary>
 internal sealed class MinecraftReadiness(
     IAccountDirectory accounts,
-    MinecraftInstanceRegistry instances) : IEcosystemReadiness, ILauncherGame
+    MinecraftInstanceRegistry instances) : IGameStatus
 {
     /// <summary>The ecosystem id the platform status and instance payloads share.</summary>
     internal const string EcosystemId = "eco:minecraft";
@@ -80,7 +81,7 @@ internal sealed class MinecraftReadiness(
 
     /// <summary>The sections Minecraft fills: launcher instances, the shared account broker, mods,
     /// and a launcher-managed install and launch.</summary>
-    internal static readonly LauncherGameCapabilities Capabilities = new()
+    internal static readonly GameCapabilities Capabilities = new()
     {
         ContributesInstances = true,
         UsesAccounts = true,
@@ -90,44 +91,10 @@ internal sealed class MinecraftReadiness(
     };
 
     /// <inheritdoc />
-    public async Task<EcosystemReadinessReport> InspectAsync(CancellationToken ct = default)
+    public async Task<GameStatus> InspectAsync(CancellationToken ct = default)
     {
         var setup = await MinecraftSetupReader.ReadAsync(accounts, instances, ct)
             .ConfigureAwait(false);
-        return Report(setup);
-    }
-
-    /// <inheritdoc />
-    public async Task<LauncherGameState> InspectGameAsync(CancellationToken ct = default)
-    {
-        var setup = await MinecraftSetupReader.ReadAsync(accounts, instances, ct)
-            .ConfigureAwait(false);
-        var report = Report(setup);
-        return new LauncherGameState(
-            EcosystemId,
-            DisplayName,
-            report.Ready,
-            report.Summary,
-            report.Next,
-            report.Steps.Select(step => new LauncherStepView(
-                step.Label, step.Done, step.Command)).ToArray(),
-            setup.Account?.Id,
-            setup.Selected?.Id,
-            setup.Instances.Select(instance => MinecraftLauncherView.Instance(
-                instance, instance.Id == setup.Selected?.Id)).ToArray())
-        {
-            Capabilities = Capabilities,
-            InstallState = setup.Installed
-                ? LauncherGameInstallState.Installed
-                : LauncherGameInstallState.NotInstalled,
-            InstallDetail = setup.Selected?.DisplayName,
-        };
-    }
-
-    /// <summary>The same readiness facts as report and home-screen snapshot, so the two cannot
-    /// disagree about what is done or what to run next.</summary>
-    private EcosystemReadinessReport Report(MinecraftSetup setup)
-    {
         var steps = new List<ReadinessStep>(4)
         {
             new("Account", setup.Account is not null,
@@ -146,9 +113,15 @@ internal sealed class MinecraftReadiness(
                 : setup.Selected is null
                     ? "No instance"
                     : "Selected instance is not installed";
-        return new EcosystemReadinessReport(
-            Id, DisplayName, setup.Ready, summary, steps, setup.NextCommand)
+        return new GameStatus(
+            EcosystemId, DisplayName, setup.Ready, summary, steps, setup.NextCommand)
         {
+            Instances = setup.Instances
+                .Select(instance => MinecraftLauncherView.Instance(
+                    instance, instance.Id == setup.Selected?.Id))
+                .ToArray(),
+            SelectedInstanceId = setup.Selected?.Id,
+            SelectedAccountId = setup.Account?.Id,
             Capabilities = Capabilities,
             InstallState = setup.Installed
                 ? LauncherGameInstallState.Installed

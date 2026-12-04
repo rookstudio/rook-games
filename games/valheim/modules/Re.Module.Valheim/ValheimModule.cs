@@ -60,17 +60,17 @@ public sealed class ValheimModule : ILauncherModule
         var mods = new ValheimMods(layout, client, loader, profiles);
         var game = new ValheimGame(layout, environment, discovery, loader, profiles);
         var ecosystem = new ValheimPlugin(layout, game, plan: plan);
-        var launcher = new ValheimLauncher(
+        var handoff = new ValheimSteamHandoff(
             game, environment is null ? null : new SteamClient(environment));
 
         builder.AddPlugin(ValheimPlugin.Id, ecosystem);
         builder.AddShareGame(new ValheimShareGame(profiles, mods, layout, loader));
 
-        builder.AddReadiness(new ValheimReadiness(game));
+        builder.AddGame(new ValheimGameStatus(game));
         builder.AddPlugin(
             ValheimProductPlugin.Id,
             new ValheimProductPlugin(
-                game, loader, mods, profiles, launcher, client, options.Progress,
+                game, loader, mods, profiles, handoff, client, options.Progress,
                 ecosystem, launchWorkflow));
     }
 }

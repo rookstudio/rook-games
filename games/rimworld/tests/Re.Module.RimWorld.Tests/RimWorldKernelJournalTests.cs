@@ -2,7 +2,6 @@ using System.Text;
 using FluentAssertions;
 using Re.Eco.RimWorld;
 using Re.Kernel;
-using Re.Kernel.Contracts;
 
 namespace Re.Module.RimWorld.Tests;
 
@@ -71,29 +70,6 @@ public sealed class RimWorldKernelJournalTests
         File.Exists(filename).Should().BeTrue();
         workspace.ListProfiles().Profiles.Should().ContainSingle()
             .Which.Name.Should().Be("journaled");
-    }
-
-    [Fact]
-    public void ALaunchStepThroughTheJournalNamesItsProcessAndReportsAFailedStart()
-    {
-        using var fixture = new RimWorldFixture();
-        var workspace = Workspace(fixture);
-        var journal = Journal(fixture, workspace);
-        var spec = new ProcessSpec(
-            Path.Combine(fixture.Root, "absent-rimworld-binary"),
-            ["--quicktest"],
-            Path.Combine(fixture.Root, "game"),
-            new Dictionary<string, string>(StringComparer.Ordinal),
-            new Dictionary<string, string>(StringComparer.Ordinal),
-            new Dictionary<string, Re.Abi.SecretRef>(StringComparer.Ordinal),
-            WaitForExit: false,
-            new Dictionary<string, string>(StringComparer.Ordinal),
-            ProcessOwnership.Detached);
-
-        var outcome = journal.StartAsync(spec, CancellationToken.None)
-            .GetAwaiter().GetResult();
-
-        outcome.Started.Should().BeFalse();
     }
 
     private static RimWorldKernelJournal Journal(

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Re.Platform;
 
 namespace Re.Eco.Sunrise;
 
@@ -27,9 +28,14 @@ public sealed class SunrisePreparation
     private readonly HttpClient _http;
     private readonly JavaDiscovery _java;
 
-    /// <summary>Creates preparation over the launcher's Sunrise layout and HTTP client.</summary>
-    public SunrisePreparation(SunriseLayout layout, HttpClient http)
-        : this(layout, http, JavaDiscovery.ForLayout(layout))
+    /// <summary>Creates preparation over the launcher's Sunrise layout, HTTP client, host
+    /// environment and Java runtime probe.</summary>
+    public SunrisePreparation(
+        SunriseLayout layout,
+        HttpClient http,
+        IPlatformEnvironment environment,
+        IJavaRuntimeProbe probe)
+        : this(layout, http, JavaDiscovery.ForLayout(layout, environment, probe))
     {
     }
 
@@ -273,9 +279,6 @@ public sealed class SunrisePreparation
     private static string DescribeJavaFailure(string subject, JavaProbe probe, int required) =>
         probe.Failure switch
         {
-            JavaProbeFailure.TimedOut =>
-                $"{subject} did not answer 'java -version' before the probe deadline. "
-                + $"Pass --java-home to a JDK {required} or newer.",
             JavaProbeFailure.Missing =>
                 $"{subject} has no bin/java. Pass --java-home to a JDK {required} or newer.",
             _ => $"{subject} is not version {required} or newer. Pass --java-home to a "

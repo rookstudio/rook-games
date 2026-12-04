@@ -64,7 +64,7 @@ public sealed class TerrariaModule : ILauncherModule
         builder.AddPlugin(TerrariaPlugin.Id, plugin);
         builder.AddShareGame(new TerrariaShareGame(mods));
 
-        builder.AddReadiness(new TerrariaReadiness(game));
+        builder.AddGame(new TerrariaGameStatus(game));
         builder.AddDoctorProbe(new TerrariaDoctorProbe(game));
         builder.AddPlugin(
             TerrariaProductPlugin.Id,

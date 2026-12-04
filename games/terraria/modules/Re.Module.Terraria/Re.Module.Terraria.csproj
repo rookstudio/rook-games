@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
+    <ModuleProject>true</ModuleProject>
     <AssemblyName>Re.Module.Terraria</AssemblyName>
     <RootNamespace>Re.Module.Terraria</RootNamespace>
     <IsPackable>false</IsPackable>

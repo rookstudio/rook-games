@@ -6,7 +6,7 @@
   "id": "minecraft",
   "assembly": "Re.Module.Minecraft.dll",
   "entry": "Re.Module.Minecraft.MinecraftModule",
-  "minHostApi": 1,
+  "minHostApi": 2,
   "after": [
     "accounts"
   ],

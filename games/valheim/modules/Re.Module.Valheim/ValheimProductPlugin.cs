@@ -15,7 +15,7 @@ internal sealed class ValheimProductPlugin(
     BepInExLoader loader,
     ValheimMods mods,
     ValheimProfiles profiles,
-    ValheimLauncher launcher,
+    ValheimSteamHandoff handoff,
     IThunderstoreClient client,
     IProgress<OperationProgress>? operationProgress,
     ValheimPlugin? ecosystem = null,
@@ -26,7 +26,7 @@ internal sealed class ValheimProductPlugin(
     public void Configure(IPluginBuilder builder)
     {
         builder.Export<IValheimOperations>(_ => new ValheimOperations(
-            game, loader, mods, profiles, launcher, client, operationProgress,
+            game, loader, mods, profiles, handoff, client, operationProgress,
             ecosystem, launchWorkflow));
         builder.AddValheimCommands();
     }
@@ -44,7 +44,7 @@ internal sealed class ValheimOperations(
     BepInExLoader loader,
     ValheimMods mods,
     ValheimProfiles profiles,
-    ValheimLauncher launcher,
+    ValheimSteamHandoff handoff,
     IThunderstoreClient client,
     IProgress<OperationProgress>? operationProgress,
     ValheimPlugin? ecosystem = null,
@@ -217,9 +217,8 @@ internal sealed class ValheimOperations(
             ? []
             : input.Args.Split(
                 ' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        var result = input.ViaSteam || launchWorkflow is null || ecosystem is null
-            ? await launcher.LaunchAsync(
-                input.AllowLaunch, input.ViaSteam, arguments, ct).ConfigureAwait(false)
+        var result = input.ViaSteam
+            ? await handoff.LaunchAsync(input.AllowLaunch, arguments, ct).ConfigureAwait(false)
             : await LaunchDirectThroughKernelAsync(input.AllowLaunch, arguments, ct)
                 .ConfigureAwait(false);
         var fields = new List<ResultField>
@@ -280,7 +279,13 @@ internal sealed class ValheimOperations(
         CancellationToken ct)
     {
         var status = await game.StatusAsync(ct).ConfigureAwait(false);
-        ecosystem!.Launch.SetArguments(arguments);
+        if (ecosystem is null)
+        {
+            return RefusedLaunch(
+                "The Valheim ecosystem is not loaded, so nothing can be started.",
+                status.Loader);
+        }
+        ecosystem.Launch.SetArguments(arguments);
         try
         {
             ValheimLocalLaunch local;
@@ -309,6 +314,14 @@ internal sealed class ValheimOperations(
                     local.Loader);
             }
 
+            if (launchWorkflow is null)
+            {
+                return RefusedLaunch(
+                    "The supervised launch workflow is not available in this composition, so "
+                    + "nothing was started.",
+                    local.Loader);
+            }
+
             var subject = status.ActiveProfile?.Name ?? ValheimProfileNames.DefaultName;
             ApplicationLaunchResult launched;
             try
@@ -324,7 +337,12 @@ internal sealed class ValheimOperations(
                 return RefusedLaunch(exception.Message, local.Loader);
             }
             if (launched.Refusal is { } refusal)
-                return RefusedLaunch(refusal, local.Loader);
+            {
+                return RefusedLaunch(refusal.Message, local.Loader) with
+                {
+                    Next = refusal.Next ?? "rl valheim status",
+                };
+            }
             if (!launched.Approved)
                 return RefusedLaunch("The launch was not approved.", local.Loader);
             var error = launched.Error

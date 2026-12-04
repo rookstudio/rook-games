@@ -1,5 +1,15 @@
 <Solution>
   <Folder Name="/games/" />
+  <Folder Name="/games/hytale/" />
+  <Folder Name="/games/hytale/modules/">
+    <Project Path="games/hytale/modules/Re.Module.Hytale/Re.Module.Hytale.csproj" />
+  </Folder>
+  <Folder Name="/games/hytale/src/">
+    <Project Path="games/hytale/src/Re.Eco.Hytale/Re.Eco.Hytale.csproj" />
+  </Folder>
+  <Folder Name="/games/hytale/tests/">
+    <Project Path="games/hytale/tests/Re.Eco.Hytale.Tests/Re.Eco.Hytale.Tests.csproj" />
+  </Folder>
   <Folder Name="/games/minecraft/" />
   <Folder Name="/games/minecraft/modules/">
     <Project Path="games/minecraft/modules/Re.Module.Minecraft/Re.Module.Minecraft.csproj" />

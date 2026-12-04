@@ -103,15 +103,6 @@ public sealed class ValheimModuleTests
 
         run.Succeeded.Should().BeTrue(run.StandardOutput + run.StandardError);
         fixture.Handler.Requests.Should().Be(0);
-        var readiness = fixture.Host.Readiness.Should().ContainSingle().Subject;
-        var report = await readiness.InspectAsync();
-        report.EcosystemId.Should().Be("eco:valheim");
-        report.DisplayName.Should().Be("Valheim");
-        report.Capabilities.HasMods.Should().BeTrue();
-        report.Capabilities.ManagesInstall.Should().BeFalse();
-        report.Capabilities.ManagesLaunch.Should().BeTrue();
-        report.Capabilities.ContributesInstances.Should().BeFalse();
-        report.Capabilities.UsesAccounts.Should().BeFalse();
     }
 
     [Fact]

@@ -1,13 +1,13 @@
 using Re.Eco.Sunrise;
-using Re.Module.Sdk;
+using Re.Product;
 
 namespace Re.Module.Sunrise;
 
-/// <summary>Sunrise's first-run readiness, read from the same local state the product commands
-/// use. The platform status renders this without knowing which game produced it.</summary>
-internal sealed class SunriseReadiness(
+/// <summary>Sunrise's first-run status, read from the same local state the product commands use.
+/// The platform renders this without knowing which game produced it.</summary>
+internal sealed class SunriseGameStatus(
     ISunriseLauncher launcher,
-    ISunriseSessionSource sessions) : IEcosystemReadiness
+    ISunriseSessionSource sessions) : IGameStatus
 {
     /// <summary>The shortest command that installs and prepares a build in one step.</summary>
     internal const string SetupCommand = "rl sunrise setup";
@@ -28,7 +28,7 @@ internal sealed class SunriseReadiness(
     /// <summary>The sections Sunrise fills: shared accounts, its own instance commands, mods, and
     /// launcher-managed build install and launch. Its instances stay game-owned, not platform
     /// instances, so the generic instance card is suppressed.</summary>
-    internal static readonly LauncherGameCapabilities Capabilities = new()
+    internal static readonly GameCapabilities Capabilities = new()
     {
         UsesAccounts = true,
         HasMods = true,
@@ -37,7 +37,7 @@ internal sealed class SunriseReadiness(
     };
 
     /// <inheritdoc />
-    public async Task<EcosystemReadinessReport> InspectAsync(CancellationToken ct = default)
+    public async Task<GameStatus> InspectAsync(CancellationToken ct = default)
     {
         var status = await launcher.StatusAsync(ct).ConfigureAwait(false);
         var tag = InstalledTag(status);
@@ -58,7 +58,7 @@ internal sealed class SunriseReadiness(
             : tag is null
                 ? "No build installed"
                 : "Build installed but not prepared";
-        return new EcosystemReadinessReport(
+        return new GameStatus(
             Id, DisplayName, ready, summary, steps, NextCommand(status, online))
         {
             Capabilities = Capabilities,

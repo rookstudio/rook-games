@@ -6,7 +6,7 @@
   "id": "terraria",
   "assembly": "Re.Module.Terraria.dll",
   "entry": "Re.Module.Terraria.TerrariaModule",
-  "minHostApi": 1,
+  "minHostApi": 2,
   "settings": [
     "RELIB_STEAM_ROOT",
     "RL_STEAM_ROOT"

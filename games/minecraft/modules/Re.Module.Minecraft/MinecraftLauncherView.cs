@@ -1,53 +1,64 @@
-using Re.Eco.Minecraft;
-using Re.Eco.Minecraft.Catalog;
 using Re.Eco.Minecraft.Instances;
 using Re.Product;
+using Re.Vocab.Core;
 using ReLib.Meta.Abstractions;
 
 namespace Re.Module.Minecraft;
 
 /// <summary>Projects a durable Minecraft instance into the shared GUI payload. Kept in one place so
 /// the instance commands and the home-screen snapshot cannot describe the same instance
-/// differently.</summary>
+/// differently. The platform view is game-neutral: Minecraft's loader, Java policy, memory, window,
+/// server, JVM arguments, environment and hooks travel as stable facts rather than as fields every
+/// game must pretend to have.</summary>
 internal static class MinecraftLauncherView
 {
+    /// <summary>Stable fact keys a surface may render without parsing a label.</summary>
+    internal const string LoaderFact = "loader";
+    internal const string JavaFact = "java";
+    internal const string MemoryFact = "memory";
+    internal const string WindowFact = "window";
+    internal const string ServerFact = "server";
+    internal const string JvmArgsFact = "jvmArgs";
+    internal const string EnvironmentFact = "environment";
+    internal const string HooksFact = "hooks";
+
     /// <summary>A pinned loader as a display name and stable uid, or null for vanilla.</summary>
     public static LauncherLoaderView? Loader(MinecraftLoader? loader) =>
         loader is null
             ? null
             : new LauncherLoaderView(loader.Uid, LoaderName(loader.Uid), loader.Version);
 
-    /// <summary>The typed instance view, including its immutable game/loader and editable launch
-    /// preferences.</summary>
-    public static LauncherInstanceView Instance(MinecraftInstance instance, bool selected) =>
+    /// <summary>The neutral instance view, including its immutable game/loader and the launch
+    /// preferences published as facts. An optional image lets a caller that already owns the icon
+    /// hand it to the surface instead of making the platform guess.</summary>
+    public static LauncherInstanceView Instance(
+        MinecraftInstance instance,
+        bool selected,
+        ImageRef? image = null) =>
         new(
             instance.Id,
             instance.DisplayName,
             MinecraftReadiness.EcosystemId,
             instance.GameVersion,
-            Loader(instance.Loader),
             selected,
             instance.Install.ActiveSeal is not null,
             instance.Install.PendingSeal is not null,
-            instance.SelectedAccountId,
-            new LauncherJavaView(
-                instance.Java.Mode.ToString(),
-                instance.Java.Target,
-                instance.Java.RequiredMajor),
-            new LauncherLaunchView(
-                instance.Launch.MinimumMemoryMiB,
-                instance.Launch.MaximumMemoryMiB,
-                new LauncherWindowView(
-                    instance.Launch.Width,
-                    instance.Launch.Height,
-                    instance.Launch.Fullscreen),
-                new LauncherServerView(
-                    instance.Launch.ServerAddress,
-                    instance.Launch.ServerPort),
-                instance.Launch.ExtraJvmArguments,
-                instance.Launch.EnvironmentVariables,
-                instance.Launch.PreLaunchCommand,
-                instance.Launch.PostExitCommand));
+            instance.SelectedAccountId)
+        {
+            Facts = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                [LoaderFact] = LoaderSummary(instance.Loader),
+                [JavaFact] = JavaSummary(instance.Java),
+                [MemoryFact] =
+                    $"{instance.Launch.MinimumMemoryMiB}-{instance.Launch.MaximumMemoryMiB} MiB",
+                [WindowFact] = WindowSummary(instance.Launch),
+                [ServerFact] = ServerSummary(instance.Launch),
+                [JvmArgsFact] = JvmArgsSummary(instance.Launch),
+                [EnvironmentFact] = EnvironmentSummary(instance.Launch),
+                [HooksFact] = HooksSummary(instance.Launch),
+            },
+            Image = image,
+        };
 
     /// <summary>The human loader name for a pinned loader uid. Falls back to the raw uid for a
     /// loader this surface does not name, so an unexpected pin is shown honestly rather than
@@ -61,4 +72,46 @@ internal static class MinecraftLauncherView
         WellKnownUids.LiteLoader => "LiteLoader",
         _ => uid,
     };
+
+    /// <summary>The loader as one display fact: vanilla or the named family and its version.</summary>
+    public static string LoaderSummary(MinecraftLoader? loader) =>
+        loader is null ? "vanilla" : $"{LoaderName(loader.Uid)} {loader.Version}";
+
+    public static string JavaSummary(MinecraftJavaPolicy java) => java.Mode switch
+    {
+        MinecraftJavaMode.Explicit => $"explicit ({java.Target})",
+        MinecraftJavaMode.Managed => java.RequiredMajor is { } major
+            ? $"managed (Java {major})"
+            : "managed",
+        MinecraftJavaMode.Discovered => "discovered",
+        _ => "automatic",
+    };
+
+    public static string WindowSummary(MinecraftLaunchSettings launch) =>
+        launch.Fullscreen
+            ? $"{launch.Width}x{launch.Height} (fullscreen)"
+            : $"{launch.Width}x{launch.Height}";
+
+    public static string ServerSummary(MinecraftLaunchSettings launch) =>
+        launch.ServerAddress is null
+            ? "none"
+            : launch.ServerPort is { } port
+                ? $"{launch.ServerAddress}:{port}"
+                : launch.ServerAddress;
+
+    public static string JvmArgsSummary(MinecraftLaunchSettings launch) =>
+        launch.ExtraJvmArguments.Count == 0
+            ? "none"
+            : string.Join(' ', launch.ExtraJvmArguments);
+
+    public static string EnvironmentSummary(MinecraftLaunchSettings launch) =>
+        launch.EnvironmentVariables.Count == 0
+            ? "none"
+            : string.Join(", ", launch.EnvironmentVariables.Select(pair => $"{pair.Key}={pair.Value}"));
+
+    /// <summary>The configured pre-launch and post-exit commands as one display fact.</summary>
+    public static string HooksSummary(MinecraftLaunchSettings launch) =>
+        launch.PreLaunchCommand is null && launch.PostExitCommand is null
+            ? "none"
+            : $"pre: {launch.PreLaunchCommand ?? "none"}; post: {launch.PostExitCommand ?? "none"}";
 }

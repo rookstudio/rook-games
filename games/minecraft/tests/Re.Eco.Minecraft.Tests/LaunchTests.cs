@@ -103,6 +103,26 @@ public sealed class LaunchTests
             "--userType", "elyby");
     }
 
+    [Fact]
+    public async Task OfflineIdentityWithStoredUuidUsesItInsteadOfTheNameDerivedOne()
+    {
+        // A stored per-consumer UUID is the player's durable profile: the launch must honour it
+        // rather than re-deriving a different UUID from the display name.
+        await using var eco = await Ecosystem.StartAsync(new Fake());
+        var starter = new RecordingStarter();
+        const string stored = "12345678-1234-5678-90ab-cdef01234567";
+
+        var outcome = await eco.LaunchAsync(
+            starter, new LaunchRequest($"offline|Test_Player|{stored}"));
+
+        outcome.Successful.Should().BeTrue();
+        starter.Request!.Arguments.Should().ContainInOrder("--uuid", stored);
+        starter.Request!.Arguments.Should().ContainInOrder(
+            "--username", "Test_Player",
+            "--accessToken", "0",
+            "--userType", "legacy");
+    }
+
     [Theory]
     [InlineData("msa|ab|12345678-1234-5678-9abc-def012345678")]
     [InlineData("msa|invalid-name|12345678-1234-5678-9abc-def012345678")]
@@ -143,6 +163,160 @@ public sealed class LaunchTests
 
         outcome.Successful.Should().BeTrue();
         starter.Request!.Secrets.Should().BeSameAs(approvedSecrets);
+    }
+
+    [Fact]
+    public async Task ProcessSpecEnvironmentComesFromTheApprovedDescription()
+    {
+        // The description is the one environment a preview shows and a launch applies. StartAsync
+        // hands exactly that approved map to the process; the environment is not a channel the
+        // instance can change after consent.
+        await using var eco = await Ecosystem.StartAsync(new Fake());
+        var instance = await eco.CreateInstanceAsync(new CreateMinecraftInstance(
+            "env", "Env", Fake.Version,
+            Launch: new MinecraftLaunchSettings() with
+            {
+                EnvironmentVariables = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["INSTANCE_ENV"] = "from-instance",
+                },
+            }));
+        var starter = new RecordingStarter();
+        var subject = new EntityRef(MinecraftPlugin.Kind, instance.Id);
+        var request = new LaunchRequest("Test_Player");
+        var description = await eco.Launch.DescribeAsync(
+            subject, request, CancellationToken.None);
+        description.Environment.Should().ContainKey("INSTANCE_ENV")
+            .WhoseValue.Should().Be("from-instance");
+
+        var approved = description with
+        {
+            // Rebuilt maps, not the preview's instances: approval compares content, so an equal
+            // dictionary is the same consent.
+            Areas = new Dictionary<string, string>(description.Areas, StringComparer.Ordinal),
+            Environment = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["INSTANCE_ENV"] = "from-instance",
+            },
+        };
+        var outcome = await eco.Launch.StartAsync(
+            subject, request, approved, starter, CancellationToken.None);
+
+        outcome.Successful.Should().BeTrue();
+        starter.Request!.Environment.Should().BeEquivalentTo(approved.Environment);
+    }
+
+    [Fact]
+    public async Task EnvironmentChangedAfterPreviewIsRefusedBeforeTheStarter()
+    {
+        // The approved environment is authoritative, not the instance re-read at start: a setting
+        // edited after the surface showed it must not reach the game, so the launch is refused.
+        await using var eco = await Ecosystem.StartAsync(new Fake());
+        var instance = await eco.CreateInstanceAsync(new CreateMinecraftInstance(
+            "env", "Env", Fake.Version,
+            Launch: new MinecraftLaunchSettings() with
+            {
+                EnvironmentVariables = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["INSTANCE_ENV"] = "previewed",
+                },
+            }));
+        var subject = new EntityRef(MinecraftPlugin.Kind, instance.Id);
+        var request = new LaunchRequest("Test_Player");
+        var description = await eco.Launch.DescribeAsync(
+            subject, request, CancellationToken.None);
+
+        await RegistryOf(eco).SetLaunchAsync(
+            instance.Id,
+            instance.Launch with
+            {
+                EnvironmentVariables = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["INSTANCE_ENV"] = "changed-after-preview",
+                },
+            });
+
+        var starter = new RecordingStarter();
+        var start = () => eco.Launch.StartAsync(
+            subject, request, description, starter, CancellationToken.None);
+
+        await start.Should().ThrowAsync<InvalidOperationException>()
+            .WithMessage("*environment*INSTANCE_ENV*preview*");
+        starter.Calls.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task ApprovedEnvironmentCannotAddAVariableTheInstanceDoesNotHave()
+    {
+        // The approved map is verified against the instance; a surface cannot widen consent by
+        // adding a variable the preview never showed.
+        await using var eco = await Ecosystem.StartAsync(new Fake());
+        var subject = new EntityRef(MinecraftPlugin.Kind, Fake.Version);
+        var request = new LaunchRequest("Test_Player");
+        var description = await eco.Launch.DescribeAsync(
+            subject, request, CancellationToken.None);
+        var approved = description with
+        {
+            Environment = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["UNAPPROVED_ENV"] = "injected",
+            },
+        };
+        var starter = new RecordingStarter();
+
+        var start = () => eco.Launch.StartAsync(
+            subject, request, approved, starter, CancellationToken.None);
+
+        await start.Should().ThrowAsync<InvalidOperationException>()
+            .WithMessage("*environment*UNAPPROVED_ENV*preview*");
+        starter.Calls.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task ActiveModsChangedAfterPreviewAreRefusedBeforeTheStarter()
+    {
+        // The mod generation is part of the approved areas: activating a mod after the preview is
+        // a different launch and must be previewed again rather than silently loaded.
+        var version = new Fake();
+        await using var eco = await Ecosystem.StartAsync(
+            [version.Component(), Fake.FabricComponent()], version);
+        var instance = await eco.CreateInstanceAsync(new CreateMinecraftInstance(
+            "fabric", "Fabric", Fake.Version, MinecraftLoader.Fabric("0.15.11")));
+        var subject = new EntityRef(MinecraftPlugin.Kind, instance.Id);
+        var request = new LaunchRequest("Test_Player");
+        var description = await eco.Launch.DescribeAsync(
+            subject, request, CancellationToken.None);
+        description.Areas.Should().NotContainKey("${re_mods}");
+
+        var pending = await eco.PrepareModAsync(instance.Id, Fake.ModArtifact("sodium"));
+        await eco.ConfirmModAsync(instance.Id, pending.Lock.Revision, pending.Recipe.Generation);
+        var starter = new RecordingStarter();
+
+        var start = () => eco.Launch.StartAsync(
+            subject, request, description, starter, CancellationToken.None);
+
+        await start.Should().ThrowAsync<InvalidOperationException>()
+            .WithMessage("*areas*re_mods*preview*");
+        starter.Calls.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task ApprovedWorkingAreaThatNoLongerMatchesIsRefusedBeforeTheStarter()
+    {
+        await using var eco = await Ecosystem.StartAsync(new Fake());
+        var subject = new EntityRef(MinecraftPlugin.Kind, Fake.Version);
+        var request = new LaunchRequest("Test_Player");
+        var description = await eco.Launch.DescribeAsync(
+            subject, request, CancellationToken.None);
+        var approved = description with { WorkingArea = description.WorkingArea + "-moved" };
+        var starter = new RecordingStarter();
+
+        var start = () => eco.Launch.StartAsync(
+            subject, request, approved, starter, CancellationToken.None);
+
+        await start.Should().ThrowAsync<InvalidOperationException>()
+            .WithMessage("*working area*moved*preview*");
+        starter.Calls.Should().Be(0);
     }
 
     [Fact]
@@ -345,11 +519,12 @@ public sealed class LaunchTests
 
         // A hook carries no launch secret, and the launch honestly says a hook is not sandboxed.
         description.PreLaunch![0].Environment.Should().NotContainKey("${re_minecraft_access_token}");
+        description.Environment.Should().ContainKey("HOOK_ENV").WhoseValue.Should().Be("1");
         description.Caveat.Should().Contain("not sandboxed");
     }
 
     [Fact]
-    public async Task NoHooksLeaveTheDescriptionUnchanged()
+    public async Task NoHooksStillCaveatTheCommandLineAssembledAtStart()
     {
         await using var eco = await Ecosystem.StartAsync(new Fake());
         var subject = new EntityRef(MinecraftPlugin.Kind, Fake.Version);
@@ -359,7 +534,9 @@ public sealed class LaunchTests
 
         description.PreLaunch.Should().BeNull();
         description.PostExit.Should().BeNull();
-        description.Caveat.Should().BeNull();
+        description.Arguments.Should().Equal("<assembled by ReLib>");
+        description.Caveat.Should().Contain("assembled by ReLib at start")
+            .And.Contain("preview the launch again");
     }
 
     [Fact]
@@ -519,6 +696,20 @@ public sealed class LaunchTests
         await launch.Should().ThrowAsync<InvalidOperationException>()
             .WithMessage("*identity*");
         starter.Calls.Should().Be(0);
+    }
+
+    /// <summary>The one store a fixture host binds every registry to. A test-only reach into the
+    /// host is how this file simulates an instance settings edit racing a pending approval; the
+    /// production path offers no other way to change a descriptor between preview and start.</summary>
+    private static MinecraftInstanceRegistry RegistryOf(Ecosystem eco)
+    {
+        var store = (IStore)eco.Host.GetType()
+            .GetField(
+                "_store",
+                System.Reflection.BindingFlags.NonPublic
+                    | System.Reflection.BindingFlags.Instance)!
+            .GetValue(eco.Host)!;
+        return new MinecraftInstanceRegistry(store);
     }
 
     private sealed class RecordingJavaLocator(int inspectedMajor, string? discovered = null)

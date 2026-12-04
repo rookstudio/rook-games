@@ -87,6 +87,9 @@ public sealed class SunrisePluginTests
                 "/games/sunrise/versions/v2026.11.01/.local/sunrise-client/26.3");
             description.WorkingArea.Should().Be(home);
             description.Caveat.Should().Contain("game binary directly");
+            description.Environment["SUNRISE_HOME"].Should().Be(home);
+            description.Environment["SUNRISE_SESSION_FILE"].Should().NotBeNullOrEmpty(
+                "the preview names the read-once file the approved process will receive");
 
             var starter = new RecordingStarter();
             var outcome = await launch.StartAsync(
@@ -104,6 +107,8 @@ public sealed class SunrisePluginTests
             starter.Spec.Ownership.Should().Be(ProcessOwnership.Platform);
             starter.Spec.Environment["SUNRISE_SESSION_FILE"].Should().NotBeNullOrEmpty();
             starter.Spec.Environment["SUNRISE_HOME"].Should().Be(home);
+            starter.Spec.Environment.Should().BeEquivalentTo(description.Environment,
+                "StartAsync must run the environment the preview approved");
         }
         finally
         {
@@ -177,6 +182,7 @@ public sealed class SunrisePluginTests
 
             var description = await launch.DescribeAsync(subject, request, CancellationToken.None);
             description.Caveat.Should().Contain("Offline");
+            description.Environment["SUNRISE_PLAYER_NAME"].Should().Be("OfflineAlex");
 
             var starter = new RecordingStarter();
             var outcome = await launch.StartAsync(

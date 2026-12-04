@@ -1,0 +1,177 @@
+using Re.Eco.Hytale;
+
+namespace Re.Module.Hytale;
+
+/// <summary>One discovered Hytale tree as a machine surface reads it.</summary>
+public sealed record HytaleInstallView(
+    string Id,
+    string Kind,
+    string DisplayName,
+    string GameDirectory,
+    string? UserDataDirectory,
+    string Branch,
+    string? Build,
+    string? VersionName,
+    bool Installed,
+    bool HasAssets,
+    string? JavaExecutable,
+    string Detail)
+{
+    internal static HytaleInstallView From(HytaleInstallCandidate candidate) => new(
+        candidate.Id,
+        candidate.Kind,
+        candidate.DisplayName,
+        candidate.GameDirectory,
+        candidate.UserDataDirectory,
+        candidate.Branch,
+        candidate.Build,
+        candidate.VersionName,
+        candidate.Installed,
+        candidate.HasAssets,
+        candidate.JavaExecutable,
+        candidate.Detail);
+}
+
+/// <summary>Every install discovery found and every root it searched.</summary>
+public sealed record HytaleDiscoveryView(
+    IReadOnlyList<HytaleInstallView> Installations,
+    IReadOnlyList<string> Searched);
+
+/// <summary>One registered Hytale instance and the local facts a card or detail page shows.</summary>
+public sealed record HytaleInstanceView(
+    string Id,
+    string Name,
+    string Kind,
+    string Source,
+    string GameDirectory,
+    string UserDataDirectory,
+    bool OwnsUserData,
+    string? JavaExecutable,
+    string Branch,
+    string? Build,
+    string? VersionName,
+    bool Selected,
+    bool Installed,
+    int Mods,
+    int Worlds,
+    long PlayedSeconds,
+    DateTimeOffset? LastPlayed)
+{
+    internal static HytaleInstanceView From(
+        HytaleInstance instance,
+        HytaleStateDocument document,
+        int mods = 0,
+        int worlds = 0) => new(
+        instance.Id,
+        instance.Name,
+        instance.Kind,
+        instance.Source,
+        instance.GameDirectory,
+        instance.UserDataDirectory,
+        instance.OwnsUserData,
+        instance.JavaExecutable,
+        instance.Branch,
+        instance.Build,
+        instance.VersionName,
+        string.Equals(instance.Id, document.SelectedInstanceId, StringComparison.Ordinal),
+        File.Exists(HytaleLayout.ClientExecutable(instance.GameDirectory)),
+        mods,
+        worlds,
+        instance.PlayedSeconds,
+        instance.LastPlayed);
+}
+
+/// <summary>The instance listing's typed read.</summary>
+public sealed record HytaleInstanceList(IReadOnlyList<HytaleInstanceView> Instances);
+
+/// <summary>One offline identity as a machine surface reads it.</summary>
+public sealed record HytaleProfileView(
+    string Id,
+    string Name,
+    string Uuid,
+    bool Selected,
+    DateTimeOffset CreatedAt)
+{
+    internal static HytaleProfileView From(HytaleProfile profile, HytaleStateDocument document) =>
+        new(
+            profile.Id,
+            profile.Name,
+            profile.Uuid,
+            string.Equals(profile.Id, document.SelectedProfileId, StringComparison.Ordinal),
+            profile.CreatedAt);
+}
+
+/// <summary>The profile listing's typed read.</summary>
+public sealed record HytaleProfileList(IReadOnlyList<HytaleProfileView> Profiles);
+
+/// <summary>The complete local Hytale snapshot: discovery, instances, offline profiles, runtime,
+/// process state and the next command.</summary>
+public sealed record HytaleStatusView(
+    HytaleDiscoveryView Discovery,
+    IReadOnlyList<HytaleInstanceView> Instances,
+    IReadOnlyList<HytaleProfileView> Profiles,
+    string? SelectedInstanceId,
+    string? SelectedProfileId,
+    string? ClientExecutable,
+    bool ClientInstalled,
+    string? JavaExecutable,
+    bool JavaFound,
+    bool Running,
+    string Next);
+
+/// <summary>The result of registering the first instance and profile.</summary>
+public sealed record HytaleSetupView(
+    string InstanceId,
+    string ProfileId,
+    string GameDirectory,
+    string UserDataDirectory,
+    string? JavaExecutable,
+    string Next);
+
+/// <summary>A supervised offline launch, previewed or started.</summary>
+public sealed record HytalePlayView(
+    string InstanceId,
+    string ProfileId,
+    bool Preview,
+    bool Started,
+    int? ExitCode,
+    string Launch);
+
+/// <summary>The mods of one instance.</summary>
+public sealed record HytaleModList(string InstanceId, IReadOnlyList<HytaleModInfo> Mods);
+
+/// <summary>The local worlds of one instance.</summary>
+public sealed record HytaleWorldList(string InstanceId, IReadOnlyList<HytaleWorldInfo> Worlds);
+
+/// <summary>What one HyPrism import registered.</summary>
+public sealed record HytaleImportView(
+    int InstancesAdded,
+    int InstancesSkipped,
+    int ProfilesAdded,
+    int ProfilesSkipped,
+    IReadOnlyList<string> Roots);
+
+/// <summary>The Java runtime one instance would use.</summary>
+public sealed record HytaleJavaView(
+    string InstanceId,
+    string? JavaExecutable,
+    bool Exists,
+    bool Compatible,
+    int? Major,
+    string? Detail);
+
+/// <summary>The local evidence a doctor page shows for one instance.</summary>
+public sealed record HytaleDoctorView(
+    HytaleDiscoveryView Discovery,
+    IReadOnlyList<HytaleInstanceView> Instances,
+    IReadOnlyList<HytaleProfileView> Profiles,
+    string? SelectedInstanceId,
+    string? SelectedProfileId,
+    bool ClientInstalled,
+    bool AssetsPresent,
+    string? JavaExecutable,
+    bool JavaFound,
+    bool JavaCompatible,
+    int? JavaMajor,
+    bool Running,
+    string Next);

@@ -1,8 +1,10 @@
 using System.Text.Json;
 using FluentAssertions;
+using Re.Eco.RimWorld;
 using Re.Module.Sdk;
 using Re.Module.Testing;
 using Re.Platform.Local;
+using Re.Product;
 
 namespace Re.Module.RimWorld.Tests;
 
@@ -93,7 +95,13 @@ public sealed class RimWorldModuleTests
                 ["RL_RIMWORLD_DIR"] = Path.Combine(fixture.Root, "missing-game"),
                 ["RL_RIMWORLD_CONFIG"] = Path.Combine(fixture.Root, "missing-config"),
                 ["RELIB_STEAM_ROOT"] = fixture.NoSteam,
-            }));
+            }).WithSettings(
+            [
+                "RL_RIMWORLD_DIR",
+                "RL_RIMWORLD_CONFIG",
+                "RELIB_STEAM_ROOT",
+                "RL_STEAM_ROOT",
+            ]));
         await using var host = await ModuleTestHost.StartAsync(fixture.Module, new ModuleTestHostOptions
         {
             Services = services,
@@ -243,6 +251,32 @@ public sealed class RimWorldModuleTests
             "rimworld", "mods", "import", Path.Combine(fixture.Root, "missing.zip"));
         import.Succeeded.Should().BeFalse();
         (import.StandardOutput + import.StandardError).Should().Contain("--yes");
+    }
+
+    [Fact]
+    public async Task GameStatusReportsTheInstallAndItsCapabilities()
+    {
+        using var fixture = new RimWorldFixture();
+        var workspace = new RimWorldWorkspace(
+            fixture.Paths.Data,
+            environmentGameDir: fixture.Game,
+            environmentConfigDir: fixture.GameConfig,
+            isGameRunning: () => false,
+            platform: RimWorldPlatform.Linux,
+            home: Path.Combine(fixture.Root, "home"));
+
+        var status = await new RimWorldGameStatus(workspace).InspectAsync();
+
+        status.Id.Should().Be("eco:rimworld");
+        status.DisplayName.Should().Be("RimWorld");
+        status.Ready.Should().BeTrue();
+        status.Capabilities.HasMods.Should().BeTrue();
+        status.Capabilities.ManagesInstall.Should().BeTrue();
+        status.Capabilities.ManagesLaunch.Should().BeTrue();
+        status.Capabilities.ContributesInstances.Should().BeFalse();
+        status.Capabilities.UsesAccounts.Should().BeFalse();
+        status.InstallState.Should().Be(LauncherGameInstallState.Installed);
+        status.Steps.Should().Contain(step => step.Label == "Game directory found" && step.Done);
     }
 
     private static JsonElement Payload(string output)

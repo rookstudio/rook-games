@@ -1,6 +1,8 @@
 using FluentAssertions;
 using Re.Abi;
 using Re.Kernel.Contracts;
+using Re.Module.Valheim;
+using Re.Product;
 using Re.Vocab.Core;
 
 namespace Re.Eco.Valheim.Tests;
@@ -136,12 +138,23 @@ public sealed class ValheimKernelTests : IDisposable
         description.WorkingArea.Should().Be(layout.GameDirectory);
         description.Ownership.Should().Be(ProcessOwnership.Platform);
         description.Caveat.Should().BeNull();
+        description.Environment["SteamAppId"].Should().Be("892970");
+        description.Environment["SteamGameId"].Should().Be("892970");
 
+        var approved = description with
+        {
+            Environment = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["SteamAppId"] = "892970",
+                ["SteamGameId"] = "892970",
+                ["VALHEIM_TEST"] = "approved",
+            },
+        };
         var starter = new RecordingStarter();
         var outcome = await launch.StartAsync(
             new EntityRef(ValheimPlugin.Kind, ValheimProfileNames.DefaultName),
             new LaunchRequest(null),
-            description,
+            approved,
             starter,
             default);
 
@@ -150,10 +163,27 @@ public sealed class ValheimKernelTests : IDisposable
         starter.Spec!.Executable.Should().Be(description.Executable);
         starter.Spec.Arguments.Should().Equal(description.Arguments);
         starter.Spec.WorkingArea.Should().Be(layout.GameDirectory);
-        starter.Spec.Environment["SteamAppId"].Should().Be("892970");
-        starter.Spec.Environment["SteamGameId"].Should().Be("892970");
+        starter.Spec.Environment.Should().BeEquivalentTo(approved.Environment);
         starter.Spec.WaitForExit.Should().BeTrue();
         starter.Spec.Ownership.Should().Be(ProcessOwnership.Platform);
+    }
+
+    [Fact]
+    public async Task GameStatusReportsTheSteamInstallAndItsCapabilities()
+    {
+        var (_, game, _) = Setup(withLoader: true);
+
+        var status = await new ValheimGameStatus(game).InspectAsync();
+
+        status.Id.Should().Be("eco:valheim");
+        status.DisplayName.Should().Be("Valheim");
+        status.InstallState.Should().Be(LauncherGameInstallState.Installed);
+        status.Capabilities.HasMods.Should().BeTrue();
+        status.Capabilities.ManagesInstall.Should().BeFalse();
+        status.Capabilities.ManagesLaunch.Should().BeTrue();
+        status.Capabilities.ContributesInstances.Should().BeFalse();
+        status.Capabilities.UsesAccounts.Should().BeFalse();
+        status.Steps.Should().Contain(step => step.Label == "Valheim installed" && step.Done);
     }
 
     [Fact]
