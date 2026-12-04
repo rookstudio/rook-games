@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "kind": "game",
+  "distribution": "registry",
+  "version": "1.0.0",
+  "id": "ss14",
+  "assembly": "Re.Module.SS14.dll",
+  "entry": "Re.Module.SS14.SS14Module",
+  "minHostApi": 2,
+  "after": [
+    "accounts"
+  ],
+  "settings": [
+    "RL_SS14_ROOT",
+    "RL_SS14_HUB",
+    "RL_SS14_AUTH_URL",
+    "RL_SS14_AUTH_FALLBACK_URL",
+    "RL_SS14_BUILDS_URL",
+    "RL_SS14_MODULES_URL",
+    "RL_SS14_PUBLIC_KEY",
+    "RL_SS14_LOADER",
+    "RL_SS14_RID",
+    "RL_SS14_NO_DEFAULT_HUBS"
+  ],
+  "capabilities": [
+    "ss14:servers",
+    "ss14:accounts",
+    "ss14:engine",
+    "ss14:content",
+    "ss14:launch",
+    "ss14:redial",
+    "ss14:bundles",
+    "ss14:storage",
+    "ss14:sessions",
+    "ss14:repair"
+  ]
+}

@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>Re.Eco.SS14</AssemblyName>
+    <RootNamespace>Re.Eco.SS14</RootNamespace>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- The SS14 ecosystem owns hub/auth discovery, Robust engine and content resolution, the
+         content store, the in-process engine host and the launch invocation. It only needs the
+         neutral contracts, vocabulary and the shared game primitives. -->
+    <InternalsVisibleTo Include="Re.Eco.SS14.Tests" />
+    <InternalsVisibleTo Include="Re.Module.SS14" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(RookRoot)\src\Re.Module.Contracts\Re.Module.Contracts.csproj" />
+    <ProjectReference Include="$(CoreRoot)\src\Re.Abi\Re.Abi.csproj" />
+    <ProjectReference Include="$(CoreRoot)\src\Re.Kernel.Contracts\Re.Kernel.Contracts.csproj" />
+    <ProjectReference Include="$(CoreRoot)\src\Re.Vocab.Core\Re.Vocab.Core.csproj" />
+    <ProjectReference Include="$(RookRoot)\src\Re.GameKit\Re.GameKit.csproj" />
+    <ProjectReference Include="$(RookRoot)\src\Re.Accounts\Re.Accounts.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="BouncyCastle.Cryptography" />
+    <PackageReference Include="ZstdSharp.Port" />
+    <PackageReference Include="Robust.LoaderApi" />
+    <PackageReference Include="Microsoft.Data.Sqlite" />
+  </ItemGroup>
+</Project>

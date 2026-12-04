@@ -69,6 +69,7 @@ so rebuilding a game is part of a host contract bump, not an optional cleanup.
 | `games/sunrise` | `sunrise` | Sunrise |
 | `games/terraria` | `terraria` | Terraria |
 | `games/rimworld` | `rimworld` | RimWorld |
+| `games/ss14` | `ss14` | Space Station 14 |
 | `games/valheim` | `valheim` | Valheim |
 
 ## Registries and signing

@@ -1,0 +1,121 @@
+using Re.Eco.SS14;
+using Re.Product;
+
+namespace Re.Module.SS14;
+
+/// <summary>SS14's one game contribution. It deliberately reports no instance model: a server
+/// session is transient, and the module's favorites/history are reached through its own commands.
+/// The status is a local read only; the account comes from the shared account directory.</summary>
+internal sealed class SS14GameStatus(SS14Game game) : IGameStatus
+{
+    internal const string EcosystemId = "eco:ss14";
+
+    internal static readonly GameCapabilities DeclaredCapabilities = new()
+    {
+        ContributesInstances = false,
+        UsesAccounts = true,
+        HasMods = false,
+        ManagesInstall = true,
+        ManagesLaunch = true,
+    };
+
+    public string Id => EcosystemId;
+    public string DisplayName => "Space Station 14";
+
+    public async Task<GameStatus> InspectAsync(CancellationToken ct = default)
+    {
+        var status = await game.StatusAsync(ct).ConfigureAwait(false);
+        var engines = status.Engines;
+        var selectedServer = status.State.LastServerAddress;
+        var steps = new List<ReadinessStep>
+        {
+            new(
+                "Accounts module installed",
+                status.AccountsAvailable,
+                status.AccountsAvailable ? null : "rl module registry install accounts"),
+            new(
+                "SS14 account selected",
+                status.Account is not null,
+                status.Account is not null ? null : "rl ss14 account add --username NAME"),
+            new(
+                "Robust engine cached",
+                engines.Count > 0,
+                engines.Count > 0 ? null : "rl ss14 servers"),
+            new(
+                "Server content cached",
+                status.Versions.Count > 0,
+                status.Versions.Count > 0 ? null : "rl ss14 servers"),
+            new(
+                "Server selected",
+                !string.IsNullOrWhiteSpace(selectedServer),
+                string.IsNullOrWhiteSpace(selectedServer) ? "rl ss14 servers" : null),
+        };
+        var ready = steps.All(step => step.Done);
+        var summary = !status.AccountsAvailable
+            ? "The accounts module is missing; SS14 sign-in and server auth are unavailable."
+            : status.Account is null
+                ? "Sign in to an SS14 account to join authenticated servers."
+                : engines.Count == 0
+                    ? "Ready to resolve a server; its Robust engine will be installed on request."
+                    : string.IsNullOrWhiteSpace(selectedServer)
+                        ? "Ready; choose a server from a hub or connect by address."
+                        : status.Running
+                            ? $"Running as {status.Account.Username}."
+                            : $"Ready for {selectedServer} as {status.Account.Username}.";
+        var installState = engines.Count > 0
+            ? engines.Any(engine => engine.Present)
+                ? LauncherGameInstallState.Installed
+                : LauncherGameInstallState.FilesCorrupt
+            : LauncherGameInstallState.NotInstalled;
+        var detail = engines.Count == 0
+            ? null
+            : string.Join(", ", engines.Select(engine => engine.Version));
+        var presentEngine = engines.FirstOrDefault(engine => engine.Present);
+        var evidence = presentEngine is not null
+            ? new LauncherGameInstallEvidence(
+                "robust-engine",
+                presentEngine.Version,
+                presentEngine.InstalledAt)
+            : null;
+        var facts = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (status.Account is not null)
+            facts["account"] = status.Account.Username;
+        if (presentEngine is not null)
+            facts["engine"] = presentEngine.Version;
+        facts["auth"] = !status.AccountsAvailable
+            ? "unavailable"
+            : status.Account is null ? "anonymous" : "account";
+        return new GameStatus(
+            EcosystemId,
+            DisplayName,
+            ready,
+            summary,
+            steps,
+            status.Next)
+        {
+            SelectedAccountId = status.Account?.Id,
+            SelectedSubject = string.IsNullOrWhiteSpace(selectedServer)
+                ? null
+                : new GameSubjectRef(
+                    SS14Kinds.Server,
+                    selectedServer,
+                    ServerName(status.State, selectedServer)),
+            Facts = facts,
+            Capabilities = DeclaredCapabilities,
+            InstallState = installState,
+            InstallDetail = detail,
+            InstallEvidence = evidence,
+        };
+    }
+
+    private static string? ServerName(SS14StateDocument state, string address)
+    {
+        var favorite = state.Favorites.FirstOrDefault(item => string.Equals(
+            item.Address, address, StringComparison.OrdinalIgnoreCase));
+        if (favorite is not null && !string.IsNullOrWhiteSpace(favorite.Name))
+            return favorite.Name;
+        return state.History.FirstOrDefault(item => string.Equals(
+            item.Address, address, StringComparison.OrdinalIgnoreCase))?.Name;
+    }
+
+}

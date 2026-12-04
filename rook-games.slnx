@@ -31,6 +31,16 @@
     <Project Path="games/rimworld/tests/Re.Eco.RimWorld.Tests/Re.Eco.RimWorld.Tests.csproj" />
     <Project Path="games/rimworld/tests/Re.Module.RimWorld.Tests/Re.Module.RimWorld.Tests.csproj" />
   </Folder>
+  <Folder Name="/games/ss14/" />
+  <Folder Name="/games/ss14/modules/">
+    <Project Path="games/ss14/modules/Re.Module.SS14/Re.Module.SS14.csproj" />
+  </Folder>
+  <Folder Name="/games/ss14/src/">
+    <Project Path="games/ss14/src/Re.Eco.SS14/Re.Eco.SS14.csproj" />
+  </Folder>
+  <Folder Name="/games/ss14/tests/">
+    <Project Path="games/ss14/tests/Re.Eco.SS14.Tests/Re.Eco.SS14.Tests.csproj" />
+  </Folder>
   <Folder Name="/games/sunrise/" />
   <Folder Name="/games/sunrise/modules/">
     <Project Path="games/sunrise/modules/Re.Module.Sunrise/Re.Module.Sunrise.csproj" />

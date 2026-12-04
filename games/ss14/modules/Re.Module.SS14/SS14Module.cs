@@ -1,0 +1,153 @@
+using System.Diagnostics;
+using Re.Abi;
+using Re.Accounts;
+using Re.Application.Launching;
+using Re.Eco.SS14;
+using Re.GameKit;
+using Re.Module.Sdk;
+using Re.Platform;
+using Re.Platform.Local;
+using Re.Product;
+using Re.Product.Sharing;
+
+[assembly: LauncherModuleContract(ModuleContract.Version)]
+
+namespace Re.Module.SS14;
+
+/// <summary>Space Station 14's product module: hub and direct server play, native SS14 auth,
+/// Robust engine/content resolution, redial and content bundles. The launcher core never names the
+/// game; this module is discovered from the modules directory.</summary>
+public sealed class SS14Module : ILauncherModule
+{
+    public string Id => "ss14";
+
+    public IReadOnlyList<ModuleCommandGroup> Groups =>
+    [
+        new("ss14", "Servers, accounts, engines, content, redial and bundles", 22),
+    ];
+
+    public void Register(IModuleBuilder builder)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        var services = builder.Services;
+        var paths = services.Require<ProductPaths>();
+        var options = services.Require<ModuleOptions>();
+        var http = services.Require<HttpClient>();
+        var launch = services.Find<LaunchWorkflow>();
+        var time = services.Find<TimeProvider>() ?? TimeProvider.System;
+        var processes = services.Find<IProcessQuery>();
+
+        var root = options.Setting("RL_SS14_ROOT") is { } configured
+            ? Path.GetFullPath(configured)
+            : Path.Combine(paths.Data, "ss14");
+        Directory.CreateDirectory(root);
+        var cache = Path.Combine(root, "cache");
+        Directory.CreateDirectory(cache);
+
+        var publicKey = SS14Signatures.ReadPublicKey(options.Setting("RL_SS14_PUBLIC_KEY"));
+        var authUrl = options.Setting("RL_SS14_AUTH_URL");
+        var auth = new SS14AuthClient(http, new SS14AuthOptions
+        {
+            Url = authUrl ?? "https://auth.spacestation14.com/",
+            FallbackUrl = options.Setting("RL_SS14_AUTH_FALLBACK_URL")
+                ?? (authUrl is null ? "https://auth.fallback.spacestation14.com/" : null),
+        });
+        var hubOptions = new SS14HubOptions
+        {
+            ExtraHubUrls = options.Setting("RL_SS14_HUB"),
+            DisableOfficialHub = IsTrue(options.Setting("RL_SS14_NO_DEFAULT_HUBS")),
+            CacheDirectory = cache,
+        };
+        var hubs = new SS14HubClient(http, hubOptions, time);
+        var resolver = new SS14ServerResolver(http, hubs);
+        var engines = new SS14EngineCatalog(http, new SS14EngineOptions
+        {
+            Root = root,
+            PublicKey = publicKey,
+            Rid = options.Setting("RL_SS14_RID"),
+            ManifestUrl = options.Setting("RL_SS14_BUILDS_URL")
+                ?? "https://robust-builds.cdn.spacestation14.com/manifest.json",
+            ModulesUrl = options.Setting("RL_SS14_MODULES_URL")
+                ?? "https://robust-builds.cdn.spacestation14.com/modules.json",
+        }, time);
+        var content = new SS14ContentStore(http, new SS14ContentOptions
+        {
+            Root = root,
+            RunningProbe = IsProcessAlive,
+        });
+        var client = new SS14ClientHost(new SS14ClientOptions
+        {
+            Root = root,
+            LoaderPath = options.Setting("RL_SS14_LOADER"),
+            Rid = options.Setting("RL_SS14_RID"),
+            PublicKeyPem = publicKey,
+        });
+        var accounts = new SS14Accounts(
+            services.Find<IAccountDirectory>(),
+            services.Find<IAccountSessionBroker>(),
+            auth,
+            services.Find<IAccountRegistrar>());
+        var state = new SS14State(services.Require<IStore>(), root);
+        var game = new SS14Game(
+            root,
+            state,
+            hubs,
+            resolver,
+            engines,
+            content,
+            accounts.Available ? accounts : null,
+            auth,
+            client,
+            () => processes is not null
+                && ProcessProbe.IsRunning(processes, ["Robust.Client"]));
+
+        builder.AddGame(new SS14GameStatus(game));
+        builder.AddPlugin(SS14Kinds.PluginId, new SS14Plugin(game));
+        builder.AddPlugin(
+            SS14ProductPlugin.Id,
+            new SS14ProductPlugin(game, launch, options.MachineReadable, options.GameProgress));
+        builder.AddAccountProvider(new SS14AccountProvider(auth));
+        builder.AddShareGame(new SS14ShareGame(state));
+        services.Find<ServerBrowserRegistry>()?.Add(new SS14ServerBrowser(game));
+        builder.AddDoctorProbe(new SS14DoctorProbe(game));
+        builder.AddDaemonHandler(
+            "ss14.install",
+            (request, ct) => SS14Daemon.InstallAsync(game, request, ct));
+    }
+
+    private static bool IsTrue(string? value) =>
+        value is not null
+        && (value.Equals("1", StringComparison.Ordinal)
+            || value.Equals("true", StringComparison.OrdinalIgnoreCase)
+            || value.Equals("yes", StringComparison.OrdinalIgnoreCase));
+
+    private static bool IsProcessAlive(int pid, string? mainModule)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(pid);
+            if (process.HasExited)
+                return false;
+            if (string.IsNullOrWhiteSpace(mainModule))
+                return true;
+            try
+            {
+                return string.Equals(
+                    process.MainModule?.FileName,
+                    mainModule,
+                    StringComparison.Ordinal);
+            }
+            catch (Exception exception) when (
+                exception is InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+                return true;
+            }
+        }
+        catch (Exception exception) when (
+            exception is ArgumentException or InvalidOperationException
+            or System.ComponentModel.Win32Exception)
+        {
+            return false;
+        }
+    }
+}

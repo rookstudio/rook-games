@@ -17,6 +17,14 @@
     <PackageVersion Include="Spectre.Console" Version="0.57.2" />
     <PackageVersion Include="SkiaSharp" Version="4.153.1" />
     <PackageVersion Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="4.153.1" />
+    <!-- SS14 verifies upstream Ed25519 build signatures and Blake2b-256 content hashes with the
+         same pure-managed implementation; no native crypto dependency is added to a game package. -->
+    <PackageVersion Include="BouncyCastle.Cryptography" Version="2.7.0" />
+    <!-- The SS14 manifest download protocol may pre-compress blobs with Zstandard. -->
+    <PackageVersion Include="ZstdSharp.Port" Version="0.9.1" />
+    <!-- The engine loader contract is the upstream public API package; the engine zip itself
+         carries the same assembly. -->
+    <PackageVersion Include="Robust.LoaderApi" Version="1.0.0" />
   </ItemGroup>
   <ItemGroup>
     <PackageVersion Include="xunit" Version="2.4.2" />
