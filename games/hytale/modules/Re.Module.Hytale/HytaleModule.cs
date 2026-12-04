@@ -20,7 +20,7 @@ public sealed class HytaleModule : ILauncherModule
     /// <inheritdoc />
     public IReadOnlyList<ModuleCommandGroup> Groups =>
     [
-        new("hytale", "Play Hytale offline; manage instances, profiles, mods and worlds", 27),
+        new("hytale", "Install, play offline and manage instances, profiles, mods and worlds", 28),
     ];
 
     /// <inheritdoc />
@@ -32,6 +32,7 @@ public sealed class HytaleModule : ILauncherModule
         var options = services.Require<ModuleOptions>();
         var store = services.Require<IStore>();
         var javaProbe = services.Require<IJavaRuntimeProbe>();
+        var http = services.Require<HttpClient>();
         var launch = services.Find<LaunchWorkflow>();
 
         var discovery = new HytaleDiscovery(new HytaleDiscoveryOptions(
@@ -41,6 +42,9 @@ public sealed class HytaleModule : ILauncherModule
             JavaExecutable: options.Setting("RL_HYTALE_JAVA")));
         var state = new HytaleState(store, Path.Combine(paths.Data, "hytale"));
         var game = new HytaleGame(state, discovery, javaProbe);
+        var installer = new HytaleInstaller(
+            http,
+            Path.Combine(Path.GetDirectoryName(paths.Data) ?? paths.Data, "Hytale"));
         var ecosystem = new HytalePlugin(game);
 
         builder.AddGame(new HytaleGameStatus(game));
@@ -50,8 +54,10 @@ public sealed class HytaleModule : ILauncherModule
             new HytaleProductPlugin(
                 game,
                 ecosystem.Launch,
+                installer,
                 launch,
-                options.MachineReadable));
+                options.MachineReadable,
+                options.Progress));
         builder.AddDoctorProbe(new HytaleDoctorProbe(game));
     }
 }

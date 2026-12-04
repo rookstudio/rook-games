@@ -14,8 +14,10 @@ namespace Re.Module.Hytale;
 internal sealed class HytaleOperations(
     HytaleGame game,
     HytaleLaunch launch,
+    HytaleInstaller installer,
     LaunchWorkflow? launchWorkflow,
-    bool machineReadable = false) : IHytaleOperations
+    bool machineReadable = false,
+    IProgress<OperationProgress>? progress = null) : IHytaleOperations
 {
     private readonly HytaleMods _mods = new(game);
     private readonly HytaleWorlds _worlds = new(game);
@@ -32,6 +34,8 @@ internal sealed class HytaleOperations(
             {
                 ("hytale.status", HytaleStatusInput) => await StatusAsync(ct),
                 ("hytale.setup", HytaleSetupInput value) => await SetupAsync(value, ct),
+                ("hytale.install", HytaleInstallInput value) =>
+                    await InstallAsync(value, context, ct),
                 ("hytale.play", HytalePlayInput value) => await PlayAsync(value, ct),
                 ("hytale.instance.discover", HytaleInstanceDiscoverInput) =>
                     await DiscoverAsync(ct),
@@ -224,6 +228,99 @@ internal sealed class HytaleOperations(
                 instance.JavaExecutable,
                 status.Next));
     }
+
+    private async Task<ProductCommandResult> InstallAsync(
+        HytaleInstallInput input,
+        IExecutionContext context,
+        CancellationToken ct)
+    {
+        var archive = string.IsNullOrWhiteSpace(input.Archive)
+            ? null
+            : Path.GetFullPath(input.Archive.Trim());
+        if (archive is null && !input.AllowDownload)
+        {
+            return ProductCommandResult.Refusal(
+                "hytale.download-consent",
+                "Downloading the Hytale client needs --allow-download. Pass --archive instead to "
+                + "import a package you already have.");
+        }
+
+        if (archive is null && !context.CanPrompt)
+        {
+            return ProductCommandResult.Refusal(
+                "hytale.sign-in-required",
+                "The official Hytale download needs an interactive device-code sign-in. Run this "
+                + "command in a terminal, or use --archive for an offline package.");
+        }
+
+        try
+        {
+            var result = await installer.InstallAsync(
+                new HytaleInstallRequest(input.Patchline, archive, input.Force),
+                archive is null
+                    ? async signIn =>
+                    {
+                        await context.Prompt.ShowAsync(
+                            "Hytale sign-in",
+                            [
+                                "Open this URL in a browser:",
+                                signIn.VerificationUriComplete,
+                                $"Authorization code: {signIn.UserCode}",
+                                $"This code expires in {signIn.ExpiresInSeconds} seconds.",
+                                "The download starts automatically after approval.",
+                            ],
+                            ct).ConfigureAwait(false);
+                    }
+                    : null,
+                progress: InstallProgress(),
+                ct: ct).ConfigureAwait(false);
+            var fields = new List<ResultField>
+            {
+                new("Version", result.Version),
+                new("Patchline", result.Patchline),
+                new("Game", result.GameDirectory),
+                new("Client", result.ClientExecutable),
+                new("Assets", result.HasAssets ? "present" : "missing"),
+                new("Archive", HomePath(result.ArchivePath)),
+                new("Size", $"{result.ArchiveBytes} bytes"),
+                new("Next", "rl hytale setup --name <name>"),
+            };
+            return new RichProductResult(
+                true,
+                fields,
+                ProductPresentation.Panel("Hytale client installed", fields),
+                new HytaleInstallResultView(
+                    result.Version,
+                    result.Patchline,
+                    result.GameDirectory,
+                    result.ClientExecutable,
+                    result.HasAssets,
+                    result.ArchivePath,
+                    result.ArchiveBytes));
+        }
+        catch (HytaleInstallException exception)
+        {
+            return ProductCommandResult.Failure(exception.Message);
+        }
+    }
+
+    private IProgress<HytaleInstallProgress>? InstallProgress() =>
+        progress is null
+            ? null
+            : new Progress<HytaleInstallProgress>(value => progress.Report(
+                new OperationProgress(
+                    "hytale.install",
+                    OperationStatus.Running,
+                    value.Stage,
+                    value.Stage,
+                    value.TotalBytes > 0
+                        ? Math.Clamp((double)value.CompletedBytes / value.TotalBytes, 0, 1)
+                        : 0,
+                    0,
+                    0,
+                    value.CompletedBytes,
+                    value.TotalBytes,
+                    value.Stage)));
 
     private async Task<ProductCommandResult> PlayAsync(
         HytalePlayInput input,

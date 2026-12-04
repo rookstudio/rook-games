@@ -122,8 +122,9 @@ public sealed class HytaleGame
         if (!candidate.Installed)
         {
             throw new HytaleException(
-                $"Hytale's client was not found under '{candidate.GameDirectory}'. Install Hytale "
-                + "with the official launcher, then run: rl hytale status");
+                $"Hytale's client was not found under '{candidate.GameDirectory}'. Run: "
+                + "rl hytale install --allow-download (or install it with the official launcher), "
+                + "then retry.");
         }
 
         var document = await State.ReadAsync(ct).ConfigureAwait(false);
@@ -203,8 +204,9 @@ public sealed class HytaleGame
         if (!candidate.Installed)
         {
             throw new HytaleException(
-                $"Hytale's client was not found under '{candidate.GameDirectory}'. Install Hytale "
-                + "with the official launcher first.");
+                $"Hytale's client was not found under '{candidate.GameDirectory}'. Run: "
+                + "rl hytale install --allow-download (or install it with the official launcher), "
+                + "then retry.");
         }
 
         var java = ResolveJava(javaExecutable, candidate.JavaExecutable);
@@ -398,8 +400,9 @@ public sealed class HytaleGame
 
         return report.Preferred
             ?? throw new HytaleException(
-                "No Hytale installation was found. Install Hytale with the official launcher "
-                + $"first. Searched: {string.Join(", ", report.Searched)}");
+                "No Hytale installation was found. Run: rl hytale install --allow-download, "
+                + "install it with the official launcher, or pass --game-dir. "
+                + $"Searched: {string.Join(", ", report.Searched)}");
     }
 
     private static string? ResolveJava(string? requested, string? discovered)
@@ -538,9 +541,10 @@ public sealed class HytaleGame
 /// <summary>Chooses the one command a person should run next from local facts alone.</summary>
 public static class HytaleNext
 {
-    /// <summary>The official launcher owns Hytale installation and updates.</summary>
+    /// <summary>The standalone installer or the official launcher can provide the client.</summary>
     public const string Install =
-        "Install Hytale with the official launcher, then run: rl hytale status";
+        "Run: rl hytale install --allow-download (or install it with the official launcher), "
+        + "then retry";
 
     /// <summary>The setup command with the placeholder a person replaces.</summary>
     public const string Setup = "rl hytale setup --name NAME";

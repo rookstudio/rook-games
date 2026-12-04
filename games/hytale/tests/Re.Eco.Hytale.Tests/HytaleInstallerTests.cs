@@ -1,0 +1,224 @@
+using System.IO.Compression;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Text;
+using FluentAssertions;
+
+namespace Re.Eco.Hytale.Tests;
+
+public sealed class HytaleInstallerTests
+{
+    [Fact]
+    public async Task InstallsAnOfficialArchiveIntoTheOfficialLayout()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var data = Path.Combine(root, "data");
+            var archive = Path.Combine(root, "hytale-package.zip");
+            WriteArchive(archive, "Client/HytaleClient", "client", "Assets.zip", "assets");
+            var installer = new HytaleInstaller(
+                new HttpClient(new EmptyHandler()),
+                Path.Combine(data, "Hytale"));
+
+            var result = await installer.InstallAsync(new HytaleInstallRequest(ArchivePath: archive));
+
+            var game = Path.Combine(data, "Hytale", "install", "release", "package", "game", "latest");
+            result.GameDirectory.Should().Be(game);
+            result.ClientExecutable.Should().Be(HytaleLayout.ClientExecutable(game));
+            result.HasAssets.Should().BeTrue();
+            File.Exists(result.ClientExecutable).Should().BeTrue();
+            if (!OperatingSystem.IsWindows())
+            {
+                File.GetUnixFileMode(result.ClientExecutable)
+                    .Should().HaveFlag(UnixFileMode.UserExecute);
+            }
+
+            var discovered = new HytaleDiscovery(new HytaleDiscoveryOptions(
+                Home: root,
+                XdgDataHome: data)).Discover();
+            discovered.Preferred!.GameDirectory.Should().Be(game);
+            discovered.Preferred.Installed.Should().BeTrue();
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task RefusesToReplaceAnInstallWithoutForce()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var archive = Path.Combine(root, "package.zip");
+            WriteArchive(archive, "Client/HytaleClient", "client", "Assets.zip", "assets");
+            var installer = new HytaleInstaller(
+                new HttpClient(new EmptyHandler()),
+                Path.Combine(root, "Hytale"));
+            await installer.InstallAsync(new HytaleInstallRequest(ArchivePath: archive));
+
+            var again = async () => await installer.InstallAsync(
+                new HytaleInstallRequest(ArchivePath: archive));
+            await again.Should().ThrowAsync<HytaleInstallException>()
+                .WithMessage("*already installed*--force*");
+
+            var replaced = await installer.InstallAsync(
+                new HytaleInstallRequest(ArchivePath: archive, Force: true));
+            File.Exists(replaced.ClientExecutable).Should().BeTrue();
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task RefusesAZipEntryThatEscapesTheStagingDirectory()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var archive = Path.Combine(root, "unsafe.zip");
+            WriteArchive(
+                archive,
+                "Client/HytaleClient", "client",
+                "Assets.zip", "assets",
+                "../escaped.txt", "no");
+            var installer = new HytaleInstaller(
+                new HttpClient(new EmptyHandler()),
+                Path.Combine(root, "Hytale"));
+
+            var install = async () => await installer.InstallAsync(
+                new HytaleInstallRequest(ArchivePath: archive));
+            await install.Should().ThrowAsync<HytaleInstallException>()
+                .WithMessage("*unsafe path*");
+            File.Exists(Path.Combine(root, "Hytale", "escaped.txt")).Should().BeFalse();
+            Directory.Exists(Path.Combine(root, "Hytale", "install", "release", "package", "game", "latest"))
+                .Should().BeFalse();
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task DownloadsWithTheOfficialDeviceFlowAndVerifiesTheManifestHash()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var archive = ArchiveBytes("Client/HytaleClient", "client", "Assets.zip", "assets");
+            var hash = Convert.ToHexString(SHA256.HashData(archive)).ToLowerInvariant();
+            var handler = new DeviceFlowHandler(archive, hash);
+            var http = new HttpClient(handler);
+            var installer = new HytaleInstaller(
+                http,
+                Path.Combine(root, "Hytale"),
+                "https://auth.test",
+                "https://data.test",
+                static (_, _) => Task.CompletedTask,
+                http);
+            HytaleSignIn? shown = null;
+
+            var result = await installer.InstallAsync(
+                new HytaleInstallRequest("release"),
+                signIn =>
+                {
+                    shown = signIn;
+                    return Task.CompletedTask;
+                });
+
+            shown.Should().NotBeNull();
+            shown!.UserCode.Should().Be("ABCD-EFGH");
+            shown.VerificationUriComplete.Should().Contain("ABCD-EFGH");
+            result.Version.Should().Be("2026.12.04-test");
+            File.Exists(result.ClientExecutable).Should().BeTrue();
+            handler.AuthorizationHeaders.Should().OnlyContain(
+                value => value.Scheme == "Bearer" && value.Parameter == "access-token");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static byte[] ArchiveBytes(params string[] pairs)
+    {
+        using var stream = new MemoryStream();
+        using (var zip = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            for (var index = 0; index < pairs.Length; index += 2)
+            {
+                var entry = zip.CreateEntry(pairs[index]);
+                using var writer = new StreamWriter(entry.Open(), Encoding.UTF8);
+                writer.Write(pairs[index + 1]);
+            }
+        }
+
+        return stream.ToArray();
+    }
+
+    private static void WriteArchive(string path, params string[] pairs) =>
+        File.WriteAllBytes(path, ArchiveBytes(pairs));
+
+    private sealed class EmptyHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken) =>
+            throw new InvalidOperationException("No network was expected.");
+    }
+
+    private sealed class DeviceFlowHandler(byte[] archive, string hash) : HttpMessageHandler
+    {
+        public List<AuthenticationHeaderValue> AuthorizationHeaders { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            if (request.Headers.Authorization is { } authorization)
+                AuthorizationHeaders.Add(authorization);
+            var path = request.RequestUri!.AbsolutePath;
+            var body = path switch
+            {
+                "/oauth2/device/auth" => """
+                    {"device_code":"device","user_code":"ABCD-EFGH",
+                     "verification_uri":"https://auth.test/verify",
+                     "verification_uri_complete":"https://auth.test/verify?user_code=ABCD-EFGH",
+                     "expires_in":600,"interval":5}
+                    """,
+                "/oauth2/token" => """{"access_token":"access-token"}""",
+                "/game-assets/version/release.json" =>
+                    """{"url":"https://data.test/manifest.json"}""",
+                "/manifest.json" => $$"""
+                    {"version":"2026.12.04-test",
+                     "download_url":"patches/game.zip",
+                     "sha256":"{{hash}}"}
+                    """,
+                "/game-assets/patches/game.zip" =>
+                    """{"url":"https://cdn.test/game.zip"}""",
+                "/game.zip" => null,
+                _ => throw new InvalidOperationException($"Unexpected URL {request.RequestUri}"),
+            };
+            if (body is null)
+            {
+                var content = new ByteArrayContent(archive);
+                content.Headers.ContentType = new MediaTypeHeaderValue("application/zip");
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = content,
+                });
+            }
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(body),
+            });
+        }
+    }
+}

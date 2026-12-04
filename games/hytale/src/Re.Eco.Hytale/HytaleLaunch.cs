@@ -171,8 +171,8 @@ public sealed class HytaleLaunch : ILaunchable
         if (!File.Exists(executable))
         {
             throw new HytaleException(
-                $"Hytale's client was not found at '{executable}'. Install Hytale with the "
-                + "official launcher, then run: rl hytale status");
+                $"Hytale's client was not found at '{executable}'. Run: rl hytale install "
+                + "--allow-download (or install it with the official launcher), then retry.");
         }
         if (!Directory.Exists(instance.GameDirectory))
         {

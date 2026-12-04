@@ -9,6 +9,30 @@ namespace Re.Eco.Hytale;
 /// them; the launcher data root differs and stays outside this type.</summary>
 public static class HytaleLayout
 {
+    /// <summary>The official Hytale data root for this platform, before the launcher's own
+    /// <c>install</c> and <c>UserData</c> children. It follows the same XDG/APPDATA rules as
+    /// discovery so a package installed here is found without an override.</summary>
+    public static string OfficialRoot()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            return Path.Combine(appData, "Hytale");
+        }
+
+        var home = Environment.GetEnvironmentVariable("HOME");
+        if (string.IsNullOrWhiteSpace(home))
+            home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (OperatingSystem.IsMacOS())
+            return Path.Combine(home, "Library", "Application Support", "Hytale");
+
+        var xdg = Environment.GetEnvironmentVariable("XDG_DATA_HOME");
+        var data = !string.IsNullOrWhiteSpace(xdg) && Path.IsPathFullyQualified(xdg)
+            ? xdg
+            : Path.Combine(home, ".local", "share");
+        return Path.Combine(data, "Hytale");
+    }
+
     /// <summary>The client executable for the current platform.</summary>
     public static string ClientExecutable(string gameDirectory)
     {

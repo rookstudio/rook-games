@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Reflection;
 using System.Text.Json;
 using FluentAssertions;
@@ -34,6 +35,7 @@ public sealed class HytaleModuleTests
             [
                 "re.product/hytale.status",
                 "re.product/hytale.setup",
+                "re.product/hytale.install",
                 "re.product/hytale.play",
                 "re.product/hytale.instance.discover",
                 "re.product/hytale.instance.list",
@@ -55,7 +57,7 @@ public sealed class HytaleModuleTests
             ]);
             new HytaleModule().Groups.Should().ContainSingle()
                 .Which.Name.Should().Be("hytale");
-            new HytaleModule().Groups[0].Rank.Should().Be(27);
+            new HytaleModule().Groups[0].Rank.Should().Be(28);
         }
         finally
         {
@@ -167,10 +169,10 @@ public sealed class HytaleModuleTests
             status.Ready.Should().BeTrue(
                 string.Join("; ", status.Steps.Select(step => step.Label)));
             status.Capabilities.HasMods.Should().BeTrue();
-            status.Capabilities.ManagesInstall.Should().BeFalse();
+            status.Capabilities.ManagesInstall.Should().BeTrue();
             status.Capabilities.ManagesLaunch.Should().BeTrue();
             status.Capabilities.ContributesInstances.Should().BeTrue();
-            status.Capabilities.ExternalStore.Should().Be("hytale-launcher");
+            status.Capabilities.ExternalStore.Should().Be("hytale");
             status.InstallState.Should().Be(LauncherGameInstallState.Installed);
             status.InstallEvidence.Should().NotBeNull();
             status.InstallEvidence!.Source.Should().Be("hytale-client");
@@ -227,11 +229,49 @@ public sealed class HytaleModuleTests
         }
     }
 
+    [Fact]
+    public async Task InstallsAnArchiveAndFindsItThroughStatus()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var archive = Path.Combine(root, "hytale.zip");
+            using (var zip = ZipFile.Open(archive, ZipArchiveMode.Create))
+            {
+                using (var client = new StreamWriter(
+                    zip.CreateEntry("Client/HytaleClient").Open()))
+                {
+                    client.Write("client");
+                }
+                using var assets = new StreamWriter(zip.CreateEntry("Assets.zip").Open());
+                assets.Write("assets");
+            }
+
+            var data = Path.Combine(root, "rook-data", "Hytale");
+            await using var host = await StartAsync(root, gameDirectory: null, rootSetting: data);
+            var install = await host.RunAsync(
+                "--json", "hytale", "install", "--archive", archive);
+            install.Succeeded.Should().BeTrue(install.StandardOutput + install.StandardError);
+            var payload = Payload(install.StandardOutput);
+            payload.GetProperty("clientExecutable").GetString().Should().Be(
+                HytaleLayout.ClientExecutable(Path.Combine(
+                    data, "install", "release", "package", "game", "latest")));
+
+            var status = await host.Games.Single().InspectAsync();
+            status.InstallState.Should().Be(LauncherGameInstallState.Installed);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private static ModuleServices Services(string root, bool provideOptions = true)
     {
         var services = new ModuleServices();
         services.Provide<IStore>(new InMemoryStore());
         services.Provide<IJavaRuntimeProbe>(TestTree.Probe());
+        services.Provide(new HttpClient());
         services.Provide(new ProductPaths(
             Path.Combine(root, "rook-data"),
             Path.Combine(root, "rook-config"),

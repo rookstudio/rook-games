@@ -11,15 +11,17 @@ namespace Re.Module.Hytale;
 internal sealed class HytaleProductPlugin(
     HytaleGame game,
     HytaleLaunch launch,
+    HytaleInstaller installer,
     LaunchWorkflow? launchWorkflow,
-    bool machineReadable = false) : IPlugin
+    bool machineReadable = false,
+    IProgress<Re.Application.OperationProgress>? progress = null) : IPlugin
 {
     internal static readonly PluginId Id = new("re.product.hytale");
 
     public void Configure(IPluginBuilder builder)
     {
         builder.Export<IHytaleOperations>(_ => new HytaleOperations(
-            game, launch, launchWorkflow, machineReadable));
+            game, launch, installer, launchWorkflow, machineReadable, progress));
         builder.Export<IHytaleInstanceListing>(_ => new HytaleInstanceListing(game));
         builder.Export<IHytaleProfileListing>(_ => new HytaleProfileListing(game));
         builder.AddHytaleCommands();

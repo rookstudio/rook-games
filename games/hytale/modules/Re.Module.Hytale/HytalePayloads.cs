@@ -104,6 +104,16 @@ public sealed record HytaleProfileView(
 /// <summary>The profile listing's typed read.</summary>
 public sealed record HytaleProfileList(IReadOnlyList<HytaleProfileView> Profiles);
 
+/// <summary>The stock package one install produced, as a machine surface reads it.</summary>
+public sealed record HytaleInstallResultView(
+    string Version,
+    string Patchline,
+    string GameDirectory,
+    string ClientExecutable,
+    bool HasAssets,
+    string ArchivePath,
+    long ArchiveBytes);
+
 /// <summary>The complete local Hytale snapshot: discovery, instances, offline profiles, runtime,
 /// process state and the next command.</summary>
 public sealed record HytaleStatusView(

@@ -4,8 +4,8 @@ using Re.Eco.Hytale;
 namespace Re.Module.Hytale;
 
 /// <summary>Hytale's one game contribution: first-run steps, install evidence and the module-owned
-/// instances from a single local read. Installation and updates stay with the official launcher;
-/// this module owns the offline launcher surface.</summary>
+/// instances from a single local read. The module installs into the official layout without the
+/// launcher, while updates remain an explicit reinstall or launcher action.</summary>
 internal sealed class HytaleGameStatus(HytaleGame game) : IGameStatus
 {
     internal const string EcosystemId = "eco:hytale";
@@ -20,9 +20,9 @@ internal sealed class HytaleGameStatus(HytaleGame game) : IGameStatus
         ContributesInstances = true,
         UsesAccounts = false,
         HasMods = true,
-        ManagesInstall = false,
+        ManagesInstall = true,
         ManagesLaunch = true,
-        ExternalStore = "hytale-launcher",
+        ExternalStore = "hytale",
     };
 
     /// <inheritdoc />
@@ -104,7 +104,7 @@ internal sealed class HytaleGameStatus(HytaleGame game) : IGameStatus
         };
         var ready = steps.All(step => step.Done);
         var summary = !status.ClientInstalled
-            ? "Hytale was not found; the official launcher owns installation and updates."
+            ? "Hytale was not found; run: rl hytale install --allow-download."
             : instance is null
                 ? "Hytale found; register the game tree with rl hytale setup."
                 : profile is null

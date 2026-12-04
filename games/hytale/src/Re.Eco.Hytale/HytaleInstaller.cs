@@ -1,0 +1,695 @@
+using System.Buffers;
+using System.Globalization;
+using System.IO.Compression;
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Text.Json;
+
+namespace Re.Eco.Hytale;
+
+/// <summary>What one install request asks for. An archive skips the network entirely; otherwise the
+/// official Hytale downloader protocol is used with a device-code sign-in.</summary>
+public sealed record HytaleInstallRequest(
+    string Patchline = "release",
+    string? ArchivePath = null,
+    bool Force = false);
+
+/// <summary>The short-lived, non-secret part of a device-code sign-in a person needs to see. The
+/// device code itself stays inside the installer and is never returned to a surface.</summary>
+public sealed record HytaleSignIn(
+    string VerificationUri,
+    string VerificationUriComplete,
+    string UserCode,
+    int ExpiresInSeconds);
+
+/// <summary>Coarse install progress; byte counters are zero while a stage has no byte meaning.</summary>
+public sealed record HytaleInstallProgress(
+    string Stage,
+    long CompletedBytes = 0,
+    long TotalBytes = 0);
+
+/// <summary>What one completed install produced. The version is the manifest's display version;
+/// the build is not invented when the official package does not expose one here.</summary>
+public sealed record HytaleInstallResult(
+    string Version,
+    string Patchline,
+    string ArchivePath,
+    string GameDirectory,
+    string ClientExecutable,
+    bool HasAssets,
+    long ArchiveBytes);
+
+/// <summary>Installs the stock Hytale package into the official launcher layout without running the
+/// launcher. It uses the same public downloader device-code flow and authenticated manifests as the
+/// official downloader, verifies the package SHA-256, and extracts atomically under
+/// <c>Hytale/install/&lt;patchline&gt;/package/game/latest</c>. A local archive can be imported
+/// instead, which is the supported route for a mirror or an already-downloaded package.</summary>
+public sealed class HytaleInstaller
+{
+    private const string DefaultOAuthBase = "https://oauth.accounts.hytale.com";
+    private const string DefaultAssetBase = "https://account-data.hytale.com";
+    private const string DeviceClientId = "hytale-downloader";
+    private const string DeviceScope = "offline auth:downloader";
+    private static readonly TimeSpan PollSlack = TimeSpan.FromSeconds(5);
+
+    private readonly HttpClient _http;
+    private readonly HttpClient _downloadHttp;
+    private readonly string _officialRoot;
+    private readonly string _oauthBase;
+    private readonly string _assetBase;
+    private readonly Func<TimeSpan, CancellationToken, Task> _delay;
+
+    /// <summary>Creates an installer over the host's HTTP client and the standard Hytale data root.</summary>
+    public HytaleInstaller(
+        HttpClient httpClient,
+        string? officialRoot = null,
+        HttpClient? downloadHttpClient = null)
+        : this(
+            httpClient,
+            officialRoot ?? HytaleLayout.OfficialRoot(),
+            DefaultOAuthBase,
+            DefaultAssetBase,
+            static (delay, ct) => Task.Delay(delay, ct),
+            downloadHttpClient)
+    {
+    }
+
+    internal HytaleInstaller(
+        HttpClient httpClient,
+        string officialRoot,
+        string oauthBase,
+        string assetBase,
+        Func<TimeSpan, CancellationToken, Task> delay,
+        HttpClient? downloadHttpClient = null)
+    {
+        _http = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
+        _downloadHttp = downloadHttpClient ?? new HttpClient(new SocketsHttpHandler
+        {
+            ConnectTimeout = TimeSpan.FromSeconds(30),
+        })
+        {
+            Timeout = Timeout.InfiniteTimeSpan,
+        };
+        ArgumentException.ThrowIfNullOrWhiteSpace(officialRoot);
+        _officialRoot = Path.GetFullPath(officialRoot);
+        _oauthBase = oauthBase.TrimEnd('/');
+        _assetBase = assetBase.TrimEnd('/');
+        _delay = delay ?? throw new ArgumentNullException(nameof(delay));
+    }
+
+    /// <summary>Installs from a local ZIP or downloads through the official device-code flow.</summary>
+    public async Task<HytaleInstallResult> InstallAsync(
+        HytaleInstallRequest request,
+        Func<HytaleSignIn, Task>? presentSignIn = null,
+        IProgress<HytaleInstallProgress>? progress = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var patchline = Patchline(request.Patchline);
+        var target = Target(patchline);
+        if (Directory.Exists(target) && !request.Force)
+        {
+            throw new HytaleInstallException(
+                $"Hytale is already installed at '{target}'. Pass --force to replace it.");
+        }
+
+        string archive;
+        string version;
+        if (!string.IsNullOrWhiteSpace(request.ArchivePath))
+        {
+            archive = Path.GetFullPath(request.ArchivePath.Trim());
+            if (!File.Exists(archive))
+                throw new HytaleInstallException($"Hytale archive '{archive}' does not exist.");
+            version = Path.GetFileNameWithoutExtension(archive);
+            progress?.Report(new HytaleInstallProgress("archive", 0, 0));
+        }
+        else
+        {
+            if (presentSignIn is null)
+            {
+                throw new HytaleInstallException(
+                    "The official Hytale downloader needs an interactive device-code sign-in.");
+            }
+
+            progress?.Report(new HytaleInstallProgress("sign-in", 0, 0));
+            var authorization = await BeginDeviceAuthorizationAsync(ct).ConfigureAwait(false);
+            await presentSignIn(new HytaleSignIn(
+                authorization.VerificationUri,
+                authorization.VerificationUriComplete,
+                authorization.UserCode,
+                authorization.ExpiresInSeconds)).ConfigureAwait(false);
+            var token = await WaitForTokenAsync(authorization, ct).ConfigureAwait(false);
+            var package = await ResolvePackageAsync(patchline, token, ct).ConfigureAwait(false);
+            version = package.Version;
+            archive = await DownloadArchiveAsync(
+                patchline,
+                package,
+                progress,
+                ct).ConfigureAwait(false);
+        }
+
+        var (gameDirectory, client, hasAssets) = Extract(
+            archive,
+            patchline,
+            request.Force,
+            progress,
+            ct);
+        return new HytaleInstallResult(
+            version,
+            patchline,
+            archive,
+            gameDirectory,
+            client,
+            hasAssets,
+            new FileInfo(archive).Length);
+    }
+
+    private static string Patchline(string? value)
+    {
+        var patchline = string.IsNullOrWhiteSpace(value) ? "release" : value.Trim();
+        if (patchline.Length > 32
+            || !patchline.All(character =>
+                char.IsAsciiLetterOrDigit(character) || character is '-' or '_'))
+        {
+            throw new HytaleInstallException(
+                $"Hytale patchline '{patchline}' is invalid; use letters, digits, '-' or '_'.");
+        }
+
+        return patchline;
+    }
+
+    private string Target(string patchline) => Path.Combine(
+        _officialRoot,
+        "install",
+        patchline,
+        "package",
+        "game",
+        "latest");
+
+    private async Task<DeviceAuthorization> BeginDeviceAuthorizationAsync(CancellationToken ct)
+    {
+        using var response = await _http.PostAsync(
+            new Uri($"{_oauthBase}/oauth2/device/auth"),
+            new FormUrlEncodedContent(new Dictionary<string, string>
+            {
+                ["client_id"] = DeviceClientId,
+                ["scope"] = DeviceScope,
+            }),
+            ct).ConfigureAwait(false);
+        using var document = await ReadJsonAsync(response, "start Hytale sign-in", ct)
+            .ConfigureAwait(false);
+        var root = document.RootElement;
+        var deviceCode = RequiredString(root, "device_code", "Hytale sign-in");
+        var userCode = RequiredString(root, "user_code", "Hytale sign-in");
+        var verification = RequiredString(root, "verification_uri", "Hytale sign-in");
+        var complete = OptionalString(root, "verification_uri_complete") ?? verification;
+        var expires = OptionalInt(root, "expires_in") ?? 600;
+        var interval = OptionalInt(root, "interval") ?? 5;
+        return new DeviceAuthorization(
+            deviceCode,
+            verification,
+            complete,
+            userCode,
+            Math.Max(1, expires),
+            Math.Max(1, interval));
+    }
+
+    private async Task<string> WaitForTokenAsync(
+        DeviceAuthorization authorization,
+        CancellationToken ct)
+    {
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(authorization.ExpiresInSeconds);
+        var interval = TimeSpan.FromSeconds(authorization.IntervalSeconds);
+        string? lastError = null;
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            ct.ThrowIfCancellationRequested();
+            await _delay(interval, ct).ConfigureAwait(false);
+
+            using var response = await _http.PostAsync(
+                new Uri($"{_oauthBase}/oauth2/token"),
+                new FormUrlEncodedContent(new Dictionary<string, string>
+                {
+                    ["client_id"] = DeviceClientId,
+                    ["grant_type"] = "urn:ietf:params:oauth:grant-type:device_code",
+                    ["device_code"] = authorization.DeviceCode,
+                }),
+                ct).ConfigureAwait(false);
+            using var document = await ReadJsonAsync(
+                response,
+                "complete Hytale sign-in",
+                ct,
+                allowError: true).ConfigureAwait(false);
+            var root = document.RootElement;
+            if (response.IsSuccessStatusCode)
+            {
+                return RequiredString(root, "access_token", "Hytale sign-in");
+            }
+
+            var error = OptionalString(root, "error") ?? "authorization_failed";
+            lastError = OptionalString(root, "error_description");
+            if (string.Equals(error, "authorization_pending", StringComparison.Ordinal))
+                continue;
+            if (string.Equals(error, "slow_down", StringComparison.Ordinal))
+            {
+                interval += PollSlack;
+                continue;
+            }
+            if (string.Equals(error, "access_denied", StringComparison.Ordinal))
+            {
+                throw new HytaleInstallException(
+                    "Hytale sign-in was denied; run the command again and approve the device.");
+            }
+            if (string.Equals(error, "expired_token", StringComparison.Ordinal))
+                break;
+
+            throw new HytaleInstallException(
+                "Hytale sign-in failed"
+                + (string.IsNullOrWhiteSpace(lastError) ? "." : $": {lastError}"));
+        }
+
+        throw new HytaleInstallException(
+            "Hytale sign-in expired before it was approved; run the command again.");
+    }
+
+    private async Task<Package> ResolvePackageAsync(
+        string patchline,
+        string token,
+        CancellationToken ct)
+    {
+        var versionUri = new Uri(
+            $"{_assetBase}/game-assets/version/{Uri.EscapeDataString(patchline)}.json");
+        using var versionDocument = await GetJsonWithBearerAsync(versionUri, token, ct)
+            .ConfigureAwait(false);
+        var manifestUri = Absolute(
+            versionUri,
+            RequiredString(versionDocument.RootElement, "url", "Hytale version manifest"));
+        using var manifestDocument = await GetJsonAsync(manifestUri, ct).ConfigureAwait(false);
+        var manifest = manifestDocument.RootElement;
+        var version = OptionalString(manifest, "version") ?? "unknown";
+        var downloadPath = RequiredString(manifest, "download_url", "Hytale package manifest");
+        var sha256 = RequiredString(manifest, "sha256", "Hytale package manifest");
+
+        var assetUri = downloadPath.StartsWith("http", StringComparison.OrdinalIgnoreCase)
+            ? new Uri(downloadPath, UriKind.Absolute)
+            : new Uri($"{_assetBase}/game-assets/{downloadPath.TrimStart('/')}");
+        using var downloadDocument = await GetJsonWithBearerAsync(assetUri, token, ct)
+            .ConfigureAwait(false);
+        var packageUri = Absolute(
+            assetUri,
+            RequiredString(downloadDocument.RootElement, "url", "Hytale download response"));
+        return new Package(version, packageUri, sha256);
+    }
+
+    private async Task<string> DownloadArchiveAsync(
+        string patchline,
+        Package package,
+        IProgress<HytaleInstallProgress>? progress,
+        CancellationToken ct)
+    {
+        var cache = Path.Combine(_officialRoot, "downloads");
+        Directory.CreateDirectory(cache);
+        var archive = Path.Combine(
+            cache,
+            $"{patchline}-{SafeName(package.Version)}.zip");
+        if (File.Exists(archive)
+            && string.Equals(
+                await HashFileAsync(archive, ct).ConfigureAwait(false),
+                package.Sha256,
+                StringComparison.OrdinalIgnoreCase))
+        {
+            progress?.Report(new HytaleInstallProgress("cached", 0, 0));
+            return archive;
+        }
+
+        var temporary = archive + ".part-" + Guid.NewGuid().ToString("n");
+        try
+        {
+            using var response = await _downloadHttp.GetAsync(
+                package.DownloadUri,
+                HttpCompletionOption.ResponseHeadersRead,
+                ct).ConfigureAwait(false);
+            EnsureSuccess(response, "download the Hytale package");
+            var total = response.Content.Headers.ContentLength ?? 0;
+            await using var input = await response.Content.ReadAsStreamAsync(ct)
+                .ConfigureAwait(false);
+            await using var output = new FileStream(
+                temporary,
+                FileMode.CreateNew,
+                FileAccess.Write,
+                FileShare.None,
+                128 * 1024,
+                useAsync: true);
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            var buffer = ArrayPool<byte>.Shared.Rent(128 * 1024);
+            long completed = 0;
+            try
+            {
+                int read;
+                while ((read = await input.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+                {
+                    await output.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+                    hash.AppendData(buffer, 0, read);
+                    completed += read;
+                    progress?.Report(new HytaleInstallProgress("download", completed, total));
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
+
+            await output.FlushAsync(ct).ConfigureAwait(false);
+            var actual = Convert.ToHexString(hash.GetHashAndReset());
+            if (!string.Equals(actual, package.Sha256, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new HytaleInstallException(
+                    "The Hytale package checksum did not match the signed manifest; the download "
+                    + "was discarded.");
+            }
+
+            File.Move(temporary, archive, overwrite: true);
+            return archive;
+        }
+        catch
+        {
+            TryDelete(temporary);
+            throw;
+        }
+    }
+
+    private (string GameDirectory, string Client, bool HasAssets) Extract(
+        string archive,
+        string patchline,
+        bool force,
+        IProgress<HytaleInstallProgress>? progress,
+        CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var gameRoot = Path.Combine(
+            _officialRoot,
+            "install",
+            patchline,
+            "package",
+            "game");
+        Directory.CreateDirectory(gameRoot);
+        var target = Path.Combine(gameRoot, "latest");
+        var staging = Path.Combine(gameRoot, ".staging-" + Guid.NewGuid().ToString("n"));
+        Directory.CreateDirectory(staging);
+        try
+        {
+            progress?.Report(new HytaleInstallProgress("extract", 0, 0));
+            ExtractArchive(archive, staging, ct);
+            var root = FindGameRoot(staging)
+                ?? throw new HytaleInstallException(
+                    "The Hytale archive did not contain Client/HytaleClient.");
+            var client = HytaleLayout.ClientExecutable(root);
+            EnsureExecutable(client);
+            var assets = Directory.Exists(HytaleLayout.AssetsDirectory(root))
+                || File.Exists(HytaleLayout.AssetsArchive(root));
+            if (!assets)
+            {
+                throw new HytaleInstallException(
+                    "The Hytale archive contained a client but no Assets.zip or Client/Assets.");
+            }
+
+            string? backup = null;
+            if (Directory.Exists(target))
+            {
+                if (!force)
+                    throw new HytaleInstallException(
+                        $"Hytale is already installed at '{target}'. Pass --force to replace it.");
+                backup = target + ".old-" + Guid.NewGuid().ToString("n");
+                Directory.Move(target, backup);
+            }
+
+            try
+            {
+                Directory.Move(root, target);
+            }
+            catch
+            {
+                if (backup is not null && !Directory.Exists(target))
+                    Directory.Move(backup, target);
+                throw;
+            }
+
+            if (backup is not null)
+                TryDeleteDirectory(backup);
+            progress?.Report(new HytaleInstallProgress("done", 0, 0));
+            return (target, HytaleLayout.ClientExecutable(target), assets);
+        }
+        finally
+        {
+            TryDeleteDirectory(staging);
+        }
+    }
+
+    private static void ExtractArchive(string archive, string destination, CancellationToken ct)
+    {
+        var root = Path.GetFullPath(destination);
+        var prefix = root.EndsWith(Path.DirectorySeparatorChar)
+            ? root
+            : root + Path.DirectorySeparatorChar;
+        using var zip = ZipFile.OpenRead(archive);
+        foreach (var entry in zip.Entries)
+        {
+            ct.ThrowIfCancellationRequested();
+            var output = Path.GetFullPath(Path.Combine(root, entry.FullName));
+            if (!output.StartsWith(prefix, StringComparison.Ordinal)
+                && !string.Equals(output, root, StringComparison.Ordinal))
+            {
+                throw new HytaleInstallException(
+                    $"The Hytale archive contains an unsafe path '{entry.FullName}'.");
+            }
+
+            if (string.IsNullOrEmpty(entry.Name))
+            {
+                Directory.CreateDirectory(output);
+                continue;
+            }
+
+            Directory.CreateDirectory(Path.GetDirectoryName(output)!);
+            entry.ExtractToFile(output, overwrite: true);
+            if (!OperatingSystem.IsWindows())
+            {
+                var mode = (UnixFileMode)((entry.ExternalAttributes >> 16) & 0x1FF);
+                if (mode != 0)
+                    File.SetUnixFileMode(output, mode);
+            }
+        }
+    }
+
+    private static string? FindGameRoot(string staging)
+    {
+        if (File.Exists(HytaleLayout.ClientExecutable(staging)))
+            return staging;
+        foreach (var child in Directory.GetDirectories(staging))
+        {
+            if (File.Exists(HytaleLayout.ClientExecutable(child)))
+                return child;
+        }
+
+        return null;
+    }
+
+    private static void EnsureExecutable(string path)
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+        var mode = File.GetUnixFileMode(path);
+        File.SetUnixFileMode(
+            path,
+            mode | UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute);
+    }
+
+    private async Task<JsonDocument> GetJsonWithBearerAsync(
+        Uri uri,
+        string token,
+        CancellationToken ct)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        using var response = await _http.SendAsync(
+            request,
+            HttpCompletionOption.ResponseHeadersRead,
+            ct).ConfigureAwait(false);
+        return await ReadJsonAsync(response, "read the Hytale manifest", ct).ConfigureAwait(false);
+    }
+
+    private async Task<JsonDocument> GetJsonAsync(Uri uri, CancellationToken ct)
+    {
+        using var response = await _http.GetAsync(
+            uri,
+            HttpCompletionOption.ResponseHeadersRead,
+            ct).ConfigureAwait(false);
+        return await ReadJsonAsync(response, "read the Hytale manifest", ct).ConfigureAwait(false);
+    }
+
+    private static async Task<JsonDocument> ReadJsonAsync(
+        HttpResponseMessage response,
+        string action,
+        CancellationToken ct,
+        bool allowError = false)
+    {
+        if (!allowError)
+            EnsureSuccess(response, action);
+        try
+        {
+            return await JsonDocument.ParseAsync(
+                await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false),
+                cancellationToken: ct).ConfigureAwait(false);
+        }
+        catch (JsonException)
+        {
+            throw new HytaleInstallException(
+                $"Could not {action}: the server returned an unreadable JSON response.");
+        }
+    }
+
+    private static void EnsureSuccess(HttpResponseMessage response, string action)
+    {
+        if (response.IsSuccessStatusCode)
+            return;
+        throw new HytaleInstallException(
+            $"Could not {action}: HTTP {(int)response.StatusCode} {response.ReasonPhrase}.");
+    }
+
+    private static Uri Absolute(Uri baseUri, string value) =>
+        Uri.TryCreate(value, UriKind.Absolute, out var absolute)
+            ? absolute
+            : new Uri(baseUri, value);
+
+    private static string RequiredString(JsonElement root, string name, string context) =>
+        OptionalString(root, name)
+        ?? throw new HytaleInstallException($"The {context} did not contain '{name}'.");
+
+    private static string? OptionalString(JsonElement root, string name)
+    {
+        if (root.ValueKind != JsonValueKind.Object)
+            return null;
+        foreach (var property in root.EnumerateObject())
+        {
+            if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase)
+                && property.Value.ValueKind == JsonValueKind.String)
+            {
+                var value = property.Value.GetString();
+                return string.IsNullOrWhiteSpace(value) ? null : value;
+            }
+        }
+
+        return null;
+    }
+
+    private static int? OptionalInt(JsonElement root, string name)
+    {
+        if (root.ValueKind != JsonValueKind.Object)
+            return null;
+        foreach (var property in root.EnumerateObject())
+        {
+            if (!string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (property.Value.ValueKind == JsonValueKind.Number
+                && property.Value.TryGetInt32(out var value))
+            {
+                return value;
+            }
+
+            if (property.Value.ValueKind == JsonValueKind.String
+                && int.TryParse(
+                    property.Value.GetString(),
+                    NumberStyles.Integer,
+                    CultureInfo.InvariantCulture,
+                    out value))
+            {
+                return value;
+            }
+        }
+
+        return null;
+    }
+
+    private static string SafeName(string value)
+    {
+        var safe = new string(value
+            .Select(character =>
+                char.IsAsciiLetterOrDigit(character) || character is '.' or '-' or '_'
+                    ? character
+                    : '_')
+            .ToArray()).Trim('_');
+        return safe.Length == 0 ? "package" : safe[..Math.Min(safe.Length, 80)];
+    }
+
+    private static async Task<string> HashFileAsync(string path, CancellationToken ct)
+    {
+        await using var stream = File.OpenRead(path);
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var buffer = ArrayPool<byte>.Shared.Rent(128 * 1024);
+        try
+        {
+            int read;
+            while ((read = await stream.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+                hash.AppendData(buffer, 0, read);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+
+        return Convert.ToHexString(hash.GetHashAndReset());
+    }
+
+    private static void TryDelete(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+                File.Delete(path);
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private static void TryDeleteDirectory(string path)
+    {
+        try
+        {
+            if (Directory.Exists(path))
+                Directory.Delete(path, recursive: true);
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private sealed record DeviceAuthorization(
+        string DeviceCode,
+        string VerificationUri,
+        string VerificationUriComplete,
+        string UserCode,
+        int ExpiresInSeconds,
+        int IntervalSeconds);
+
+    private sealed record Package(string Version, Uri DownloadUri, string Sha256);
+}
+
+/// <summary>One actionable install failure, never containing an access token or device code.</summary>
+public sealed class HytaleInstallException : HytaleException
+{
+    /// <summary>Creates one install failure.</summary>
+    public HytaleInstallException(string message) : base(message)
+    {
+    }
+
+    /// <summary>Creates one install failure with its cause.</summary>
+    public HytaleInstallException(string message, Exception inner) : base(message, inner)
+    {
+    }
+}

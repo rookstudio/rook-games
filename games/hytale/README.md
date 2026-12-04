@@ -1,9 +1,10 @@
 # Hytale, offline-first
 
-Hytale's official launcher owns the game install and its updates. This module adds a separate
-`rl hytale` surface around an already-installed client: named instances, stable offline identities,
-local mods, world listing and a supervised offline launch. It never downloads game files, patches
-`HytaleClient`, runs a local authentication server or reads Hytale's account store.
+This module can install the stock Hytale client without the official launcher, using the same
+official downloader device-code flow, then adds a separate `rl hytale` surface around it: named
+instances, stable offline identities, local mods, world listing and a supervised offline launch.
+It never patches `HytaleClient`, runs a local authentication server or reads Hytale's account store.
+An install still needs a Hytale account with game access; no public build mirror is bundled.
 
 The offline mode is the stock client's own launch mode:
 
@@ -24,6 +25,7 @@ identity; the module reports that instead of pretending otherwise.
 | Official launcher, Windows | `%APPDATA%\Hytale\install\<patchline>\package\game\latest` |
 | Official launcher, macOS | `~/Library/Application Support/Hytale/install/...` |
 | HyPrism | `$XDG_DATA_HOME/Hyprism/Instances/<id>/` with `Meta.json` |
+| This module's installer | `$XDG_DATA_HOME/Hytale/install/<patchline>/package/game/latest` |
 | hrs-launcher | `<root>/<patchline>/package/game/latest` |
 
 A root is also read from `RL_HYTALE_ROOT`; one game directory can be named directly with
@@ -39,6 +41,8 @@ before a launch starts.
 
 ```text
 rl hytale status
+rl hytale install [--patchline release|pre-release] [--allow-download] [--force]
+rl hytale install --archive PATH
 rl hytale setup --name NAME [--source ID|--game-dir PATH] [--user-data PATH]
                             [--isolated] [--java PATH] [--force]
 rl hytale play [INSTANCE] [--profile NAME] [--args "..."] [--java PATH] [--allow-launch]
@@ -64,6 +68,12 @@ rl hytale worlds list [INSTANCE]
 rl hytale import-hyprism
 rl hytale doctor
 ```
+
+`install` downloads through the official Hytale downloader protocol: it prints a device URL and
+code, waits for approval, verifies the package SHA-256, and extracts atomically into
+`$XDG_DATA_HOME/Hytale/install/<patchline>/package/game/latest` (the official layout). It does not
+need the official launcher. `--archive` imports an official ZIP already on disk and never touches
+the network. Without `--allow-download` the command refuses before any request.
 
 `play` is a preview unless `--allow-launch` is given. A real launch goes through the platform's
 consented, journalled process supervisor and waits for the client to exit; elapsed time is recorded
@@ -163,8 +173,11 @@ RL_MODULE_TRUST_KEY=/tmp/hytale-pub.pem rl module install \
 
 - Offline only. Online Hytale authentication is not implemented; there is no OAuth flow, token
   store or official game-session projection.
-- The official launcher owns install, repair and updates. The module never downloads a game archive
-  or patches the client binary.
+- Installation is an explicit `rl hytale install`. It does not implement differential patching or
+  background updates; rerun the install with `--force` to replace a build, or use the official
+  launcher. A Hytale account with game access is required for the download.
+- No public mirror is bundled. HyPrism also ships none: its official source needs an account and
+  third-party mirrors are user-added. `--archive` accepts a package you obtained yourself.
 - No mod catalog or dependency resolver. Download a mod with the normal tooling, then
   `rl hytale mods add`.
 - Mods are enabled per world by Hytale itself; this surface only manages the files.

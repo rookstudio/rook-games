@@ -69,7 +69,7 @@ public sealed record HytaleStatusInput();
     PayloadType = "HytaleSetupView",
     Description =
         "Finds an installed Hytale client, registers one launcher instance over it and creates a "
-        + "named offline profile. The official launcher still owns game installation and updates.",
+        + "named offline profile. Use 'rl hytale install' first when no client exists.",
     Examples = new[]
     {
         "rl hytale setup --name Player",
@@ -104,6 +104,43 @@ public sealed record HytaleSetupInput(
     string? Java = null,
     [property: Flag("--force", help:
         "Replace an existing default instance record that points at another tree.",
+        Effect = ParamEffect.Write)]
+    bool Force = false);
+
+/// <summary>Installs the stock client package into the official layout without the launcher.</summary>
+[Command("re.product/hytale.install", Summary = "Install the Hytale client",
+    PayloadType = "HytaleInstallResultView",
+    Execution = CommandExecution.LongRunning,
+    Description =
+        "Uses the official Hytale downloader device-code flow to download and verify the stock "
+        + "client, then extracts it under Hytale/install/<patchline>/package/game/latest. It does "
+        + "not require the official launcher. A Hytale account with game access is still required; "
+        + "there is no public mirror bundled. Use --archive to import an official ZIP you already "
+        + "have instead.",
+    Examples = new[]
+    {
+        "rl hytale install --allow-download",
+        "rl hytale install --archive ~/Downloads/hytale.zip",
+        "rl hytale install --patchline pre-release --allow-download",
+    })]
+public sealed class HytaleInstallCommand(IHytaleOperations service)
+    : ProductCommand<IHytaleOperations, HytaleInstallInput>(service, "hytale.install");
+
+/// <summary>Input for the standalone client install.</summary>
+public sealed record HytaleInstallInput(
+    [property: Option("--patchline", help:
+        "The Hytale patchline to install: release (default) or pre-release.")]
+    string Patchline = "release",
+    [property: Option("--archive", help:
+        "Import an official Hytale package ZIP instead of downloading.",
+        Control = ParamControl.File)]
+    string? Archive = null,
+    [property: Flag("--allow-download", help:
+        "Allow the official Hytale download after device-code sign-in.",
+        Effect = ParamEffect.Network)]
+    bool AllowDownload = false,
+    [property: Flag("--force", help:
+        "Replace an existing install at the same patchline.",
         Effect = ParamEffect.Write)]
     bool Force = false);
 
@@ -468,6 +505,7 @@ public static class HytaleCommandRegistration
     {
         builder.AddCommand<HytaleStatusCommand, HytaleStatusInput, ProductCommandResult>();
         builder.AddCommand<HytaleSetupCommand, HytaleSetupInput, ProductCommandResult>();
+        builder.AddCommand<HytaleInstallCommand, HytaleInstallInput, ProductCommandResult>();
         builder.AddCommand<HytalePlayCommand, HytalePlayInput, ProductCommandResult>();
         builder.AddCommand<HytaleInstanceDiscoverCommand, HytaleInstanceDiscoverInput,
             ProductCommandResult>();
