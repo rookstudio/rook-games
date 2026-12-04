@@ -147,6 +147,65 @@ public sealed class HytaleInstallerTests
     }
 
     [Fact]
+    public async Task InstallsAPwrFullBuildThroughButlerAndPromotesItAtomically()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+        var root = TestTree.NewRoot();
+        try
+        {
+            var officialRoot = Path.Combine(root, "Hytale");
+            var butler = Path.Combine(officialRoot, "butler", "butler");
+            Directory.CreateDirectory(Path.GetDirectoryName(butler)!);
+            File.WriteAllText(butler, """
+                #!/bin/sh
+                for last in "$@"; do :; done
+                mkdir -p "$last/Client"
+                printf client > "$last/Client/HytaleClient"
+                printf assets > "$last/Assets.zip"
+                """);
+            File.SetUnixFileMode(
+                butler,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            var http = new HttpClient(new PwrHandler());
+            var installer = new HytaleInstaller(
+                http,
+                officialRoot,
+                "https://auth.test",
+                "https://data.test",
+                static (_, _) => Task.CompletedTask,
+                http);
+            var descriptor = """
+                {
+                  "SourceType": "pattern",
+                  "Pattern": {
+                    "BaseUrl": "https://mirror.test",
+                    "FullBuildUrl": "https://mirror.test/build.pwr",
+                    "VersionDiscovery": { "Method": "static-list", "StaticVersions": [3] }
+                  }
+                }
+                """;
+            var mirror = new HytaleMirror(
+                "pwr", "PWR", "fixture", descriptor, DateTimeOffset.UtcNow);
+
+            var result = await installer.InstallFromMirrorAsync(
+                mirror,
+                patchline: "release",
+                version: null,
+                force: false,
+                progress: null);
+
+            result.ArchivePath.Should().EndWith(".pwr");
+            File.Exists(result.ClientExecutable).Should().BeTrue();
+            File.Exists(Path.Combine(result.GameDirectory, "Assets.zip")).Should().BeTrue();
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task InstallsAZipFullBuildFromAUserMirror()
     {
         var root = TestTree.NewRoot();
@@ -212,6 +271,17 @@ public sealed class HytaleInstallerTests
 
     private static void WriteArchive(string path, params string[] pairs) =>
         File.WriteAllBytes(path, ArchiveBytes(pairs));
+
+    private sealed class PwrHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent("PWR"u8.ToArray()),
+            });
+    }
 
     private sealed class ZipHandler(byte[] archive) : HttpMessageHandler
     {

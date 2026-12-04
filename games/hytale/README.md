@@ -87,6 +87,29 @@ resolves the newest full build (or `--build N`) and installs it. A `.zip` full b
 extraction path; a `.pwr` full build is applied by Butler into a staging tree first. Rook never
 bundles a mirror, and it does not follow a patch chain: use a mirror that publishes a full build.
 
+A minimal descriptor the user can write or receive from a mirror operator:
+
+```json
+{
+  "SchemaVersion": 1,
+  "Id": "community",
+  "Name": "Community",
+  "SourceType": "pattern",
+  "Pattern": {
+    "BaseUrl": "https://mirror.example/hytale",
+    "FullBuildUrl": "{base}/{os}/{arch}/{branch}/0_to_{version}.pwr",
+    "VersionDiscovery": {
+      "Method": "static-list",
+      "StaticVersions": [ 72, 71 ]
+    }
+  }
+}
+```
+
+`{os}` is `linux`, `windows` or `darwin`; `{arch}` is `amd64` or `arm64`; `{branch}` is the
+requested patchline. `OsMapping`, `ArchMapping` and `BranchMapping` adapt a mirror that uses other
+names. The descriptor is stored verbatim, so `mirror add` works offline once the file is local.
+
 `play` is a preview unless `--allow-launch` is given. A real launch goes through the platform's
 consented, journalled process supervisor and waits for the client to exit; elapsed time is recorded
 on the instance. The launcher refuses a second client while a `HytaleClient` process is visible.
@@ -192,7 +215,7 @@ RL_MODULE_TRUST_KEY=/tmp/hytale-pub.pem rl module install \
   third-party mirrors are user-added. `mirror add` is the user-controlled equivalent; Rook does
   not vouch for a descriptor or its operator.
 - Mirror installation supports a full build only. Differential patch chains and `json-index`
-  descriptors are rejected rather than guessed.
+  descriptors are rejected rather than guessed; custom request `Headers` are not applied yet.
 - No mod catalog or dependency resolver. Download a mod with the normal tooling, then
   `rl hytale mods add`.
 - Mods are enabled per world by Hytale itself; this surface only manages the files.
