@@ -1,3 +1,4 @@
+using Re.GameKit;
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -77,14 +78,7 @@ public static class HytaleLayout
     }
 
     /// <summary>The `bin/java` executable inside a JRE home for the current platform.</summary>
-    public static string JavaIn(string javaHome)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(javaHome);
-        return Path.Combine(
-            Path.GetFullPath(javaHome),
-            "bin",
-            OperatingSystem.IsWindows() ? "java.exe" : "java");
-    }
+    public static string JavaIn(string javaHome) => JavaHomes.Executable(javaHome);
 }
 
 /// <summary>Small, stable id rules shared by instances and profiles. Ids are path-free and safe

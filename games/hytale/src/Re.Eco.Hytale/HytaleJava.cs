@@ -1,4 +1,5 @@
 using System.Globalization;
+using Re.GameKit;
 using Re.Platform;
 
 namespace Re.Eco.Hytale;
@@ -32,39 +33,7 @@ public sealed class HytaleJava
     }
 
     /// <summary>Finds a Java executable from <c>JAVA_HOME</c> or <c>PATH</c>, or null.</summary>
-    public static string? FindOnPath()
-    {
-        var javaHome = Environment.GetEnvironmentVariable("JAVA_HOME");
-        if (!string.IsNullOrWhiteSpace(javaHome))
-        {
-            var fromHome = HytaleLayout.JavaIn(javaHome.Trim());
-            if (File.Exists(fromHome))
-                return fromHome;
-        }
-
-        var path = Environment.GetEnvironmentVariable("PATH");
-        if (string.IsNullOrWhiteSpace(path))
-            return null;
-        foreach (var directory in path.Split(
-            Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-        {
-            try
-            {
-                var candidate = Path.Combine(
-                    directory,
-                    OperatingSystem.IsWindows() ? "java.exe" : "java");
-                if (File.Exists(candidate))
-                    return candidate;
-            }
-            catch (Exception exception) when (
-                exception is ArgumentException or NotSupportedException)
-            {
-                // A malformed PATH entry is not a Java runtime; keep looking.
-            }
-        }
-
-        return null;
-    }
+    public static string? FindOnPath() => JavaHomes.FindOnPath();
 
     /// <summary>Asks the injected probe about one executable. A missing or unusable runtime is
     /// reported, never thrown.</summary>
