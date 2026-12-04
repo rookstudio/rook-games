@@ -515,7 +515,7 @@ internal sealed class HytaleOperations(
                 result = await launchWorkflow.LaunchAsync(
                     new ApplicationLaunchRequest(
                         new LaunchTarget(instance.Id, HytalePlugin.Kind),
-                        Identity: profile.Id,
+                        Identity: LaunchIdentity.Named(profile.Id),
                         AllowLaunch: input.AllowLaunch,
                         Offline: true),
                     ct).ConfigureAwait(false);

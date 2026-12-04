@@ -166,7 +166,7 @@ public sealed class HytaleLaunch : ILaunchable
         }
 
         var instance = await _game.InstanceByIdAsync(subject.Id, ct).ConfigureAwait(false);
-        var profile = await _game.ResolveProfileAsync(request.Identity, ct).ConfigureAwait(false);
+        var profile = await _game.ResolveProfileAsync(request.Identity?.Id, ct).ConfigureAwait(false);
         var executable = HytaleLayout.ClientExecutable(instance.GameDirectory);
         if (!File.Exists(executable))
         {

@@ -57,7 +57,7 @@ public sealed class LaunchTests
 
         var outcome = await eco.LaunchAsync(
             starter,
-            new LaunchRequest($"msa|Valid_Player|{profileId}"));
+            new LaunchRequest(LaunchIdentity.Named($"msa|Valid_Player|{profileId}")));
 
         outcome.Successful.Should().BeTrue();
         starter.Request!.Arguments.Should().ContainInOrder(
@@ -76,7 +76,7 @@ public sealed class LaunchTests
 
         var outcome = await eco.LaunchAsync(
             starter,
-            new LaunchRequest($"elyby|Valid_Player|{profileId}"));
+            new LaunchRequest(LaunchIdentity.Named($"elyby|Valid_Player|{profileId}")));
 
         outcome.Successful.Should().BeTrue();
         starter.Request!.Arguments.Should().ContainInOrder(
@@ -94,7 +94,8 @@ public sealed class LaunchTests
 
         var outcome = await eco.LaunchAsync(
             starter,
-            new LaunchRequest("elyby|Valid_Player|123456781234567890abcdef01234567"));
+            new LaunchRequest(
+                LaunchIdentity.Named("elyby|Valid_Player|123456781234567890abcdef01234567")));
 
         outcome.Successful.Should().BeTrue();
         starter.Request!.Arguments.Should().ContainInOrder(
@@ -113,7 +114,7 @@ public sealed class LaunchTests
         const string stored = "12345678-1234-5678-90ab-cdef01234567";
 
         var outcome = await eco.LaunchAsync(
-            starter, new LaunchRequest($"offline|Test_Player|{stored}"));
+            starter, new LaunchRequest(LaunchIdentity.Named($"offline|Test_Player|{stored}")));
 
         outcome.Successful.Should().BeTrue();
         starter.Request!.Arguments.Should().ContainInOrder("--uuid", stored);
@@ -135,7 +136,7 @@ public sealed class LaunchTests
         await using var eco = await Ecosystem.StartAsync(new Fake());
         var starter = new RecordingStarter();
 
-        var launch = () => eco.LaunchAsync(starter, new LaunchRequest(identity));
+        var launch = () => eco.LaunchAsync(starter, new LaunchRequest(LaunchIdentity.Named(identity)));
 
         await launch.Should().ThrowAsync<InvalidOperationException>();
         starter.Calls.Should().Be(0);
@@ -148,7 +149,7 @@ public sealed class LaunchTests
         var starter = new RecordingStarter();
         var subject = new EntityRef(MinecraftPlugin.Kind, Fake.Version);
         var request = new LaunchRequest(
-            "msa|Valid_Player|12345678-1234-5678-9abc-def012345678");
+            LaunchIdentity.Named("msa|Valid_Player|12345678-1234-5678-9abc-def012345678"));
         var description = await eco.Launch.DescribeAsync(
             subject, request, CancellationToken.None);
         IReadOnlyDictionary<string, SecretRef> approvedSecrets =
@@ -183,7 +184,7 @@ public sealed class LaunchTests
             }));
         var starter = new RecordingStarter();
         var subject = new EntityRef(MinecraftPlugin.Kind, instance.Id);
-        var request = new LaunchRequest("Test_Player");
+        var request = new LaunchRequest(LaunchIdentity.Named("Test_Player"));
         var description = await eco.Launch.DescribeAsync(
             subject, request, CancellationToken.None);
         description.Environment.Should().ContainKey("INSTANCE_ENV")
@@ -222,7 +223,7 @@ public sealed class LaunchTests
                 },
             }));
         var subject = new EntityRef(MinecraftPlugin.Kind, instance.Id);
-        var request = new LaunchRequest("Test_Player");
+        var request = new LaunchRequest(LaunchIdentity.Named("Test_Player"));
         var description = await eco.Launch.DescribeAsync(
             subject, request, CancellationToken.None);
 
@@ -252,7 +253,7 @@ public sealed class LaunchTests
         // adding a variable the preview never showed.
         await using var eco = await Ecosystem.StartAsync(new Fake());
         var subject = new EntityRef(MinecraftPlugin.Kind, Fake.Version);
-        var request = new LaunchRequest("Test_Player");
+        var request = new LaunchRequest(LaunchIdentity.Named("Test_Player"));
         var description = await eco.Launch.DescribeAsync(
             subject, request, CancellationToken.None);
         var approved = description with
@@ -283,7 +284,7 @@ public sealed class LaunchTests
         var instance = await eco.CreateInstanceAsync(new CreateMinecraftInstance(
             "fabric", "Fabric", Fake.Version, MinecraftLoader.Fabric("0.15.11")));
         var subject = new EntityRef(MinecraftPlugin.Kind, instance.Id);
-        var request = new LaunchRequest("Test_Player");
+        var request = new LaunchRequest(LaunchIdentity.Named("Test_Player"));
         var description = await eco.Launch.DescribeAsync(
             subject, request, CancellationToken.None);
         description.Areas.Should().NotContainKey("${re_mods}");
@@ -305,7 +306,7 @@ public sealed class LaunchTests
     {
         await using var eco = await Ecosystem.StartAsync(new Fake());
         var subject = new EntityRef(MinecraftPlugin.Kind, Fake.Version);
-        var request = new LaunchRequest("Test_Player");
+        var request = new LaunchRequest(LaunchIdentity.Named("Test_Player"));
         var description = await eco.Launch.DescribeAsync(
             subject, request, CancellationToken.None);
         var approved = description with { WorkingArea = description.WorkingArea + "-moved" };
@@ -330,7 +331,7 @@ public sealed class LaunchTests
         var starter = new RecordingStarter();
 
         var outcome = await eco.LaunchInstanceAsync(
-            instance.Id, starter, new LaunchRequest("Test_Player"));
+            instance.Id, starter, new LaunchRequest(LaunchIdentity.Named("Test_Player")));
 
         outcome.Successful.Should().BeTrue();
         starter.Calls.Should().Be(1);
@@ -359,7 +360,7 @@ public sealed class LaunchTests
         var starter = new RecordingStarter();
 
         var outcome = await eco.LaunchInstanceAsync(
-            instance.Id, starter, new LaunchRequest("Test_Player"));
+            instance.Id, starter, new LaunchRequest(LaunchIdentity.Named("Test_Player")));
 
         outcome.Successful.Should().BeTrue();
         var generation = Layout.ModGeneration(instance.StorageRoot, pending.Recipe.Generation);
@@ -391,7 +392,7 @@ public sealed class LaunchTests
         var starter = new RecordingStarter();
 
         var outcome = await eco.LaunchInstanceAsync(
-            instance.Id, starter, new LaunchRequest("Test_Player"));
+            instance.Id, starter, new LaunchRequest(LaunchIdentity.Named("Test_Player")));
 
         outcome.Successful.Should().BeTrue();
         var generation = Layout.ModGeneration(instance.StorageRoot, pending.Recipe.Generation);
@@ -415,7 +416,7 @@ public sealed class LaunchTests
         var starter = new RecordingStarter();
 
         var outcome = await eco.LaunchInstanceAsync(
-            instance.Id, starter, new LaunchRequest("Test_Player"));
+            instance.Id, starter, new LaunchRequest(LaunchIdentity.Named("Test_Player")));
 
         outcome.Successful.Should().BeTrue();
         starter.Request!.Areas.Should().NotContainKey("${re_mods}");
@@ -443,7 +444,7 @@ public sealed class LaunchTests
         var starter = new RecordingStarter();
 
         var outcome = await eco.LaunchInstanceAsync(
-            instance.Id, starter, new LaunchRequest("Test_Player"));
+            instance.Id, starter, new LaunchRequest(LaunchIdentity.Named("Test_Player")));
 
         outcome.Successful.Should().BeTrue();
         var arguments = starter.Request!.Arguments;
@@ -475,7 +476,7 @@ public sealed class LaunchTests
         var starter = new RecordingStarter();
 
         var outcome = await eco.LaunchInstanceAsync(
-            instance.Id, starter, new LaunchRequest("Test_Player"));
+            instance.Id, starter, new LaunchRequest(LaunchIdentity.Named("Test_Player")));
 
         outcome.Successful.Should().BeTrue();
         starter.Request!.Arguments.Should().Contain("-XX:+UseZGC");
@@ -502,7 +503,7 @@ public sealed class LaunchTests
         var subject = new EntityRef(MinecraftPlugin.Kind, instance.Id);
 
         var description = await eco.Launch.DescribeAsync(
-            subject, new LaunchRequest("Test_Player"), CancellationToken.None);
+            subject, new LaunchRequest(LaunchIdentity.Named("Test_Player")), CancellationToken.None);
 
         var shell = OperatingSystem.IsWindows() ? "cmd" : "/bin/sh";
         description.PreLaunch.Should().ContainSingle();
@@ -530,7 +531,7 @@ public sealed class LaunchTests
         var subject = new EntityRef(MinecraftPlugin.Kind, Fake.Version);
 
         var description = await eco.Launch.DescribeAsync(
-            subject, new LaunchRequest("Test_Player"), CancellationToken.None);
+            subject, new LaunchRequest(LaunchIdentity.Named("Test_Player")), CancellationToken.None);
 
         description.PreLaunch.Should().BeNull();
         description.PostExit.Should().BeNull();
@@ -548,7 +549,7 @@ public sealed class LaunchTests
 
         var outcome = await eco.LaunchAsync(
             starter,
-            new LaunchRequest("Test_Player", "/chosen/java"));
+            new LaunchRequest(LaunchIdentity.Named("Test_Player"), "/chosen/java"));
 
         outcome.Successful.Should().BeTrue();
         locator.Inspected.Should().Equal("/chosen/java", "/chosen/java");
@@ -576,7 +577,7 @@ public sealed class LaunchTests
         var locator = new RecordingJavaLocator(21, "/compatible/java");
         await using var eco = await Ecosystem.StartAsync(new Fake(), locator, javaTarget: null);
         var starter = new RecordingStarter();
-        var request = new LaunchRequest("Test_Player", "/wrong/java");
+        var request = new LaunchRequest(LaunchIdentity.Named("Test_Player"), "/wrong/java");
         var subject = new EntityRef(MinecraftPlugin.Kind, Fake.Version);
 
         var describe = () => eco.Launch.DescribeAsync(subject, request, CancellationToken.None);
@@ -600,7 +601,7 @@ public sealed class LaunchTests
         var starter = new RecordingStarter();
 
         var outcome = await eco.LaunchInstanceAsync(
-            instance.Id, starter, new LaunchRequest("Test_Player"));
+            instance.Id, starter, new LaunchRequest(LaunchIdentity.Named("Test_Player")));
 
         outcome.Successful.Should().BeTrue();
         // The confined generation target, not a discovered or explicit absolute path, is what ReLib
@@ -623,7 +624,7 @@ public sealed class LaunchTests
         var starter = new RecordingStarter();
 
         var outcome = await eco.LaunchInstanceAsync(
-            instance.Id, starter, new LaunchRequest("Test_Player"));
+            instance.Id, starter, new LaunchRequest(LaunchIdentity.Named("Test_Player")));
 
         outcome.Successful.Should().BeTrue();
         starter.Request!.Executable.Should().Be(generation.ExecutableTarget);
@@ -643,7 +644,7 @@ public sealed class LaunchTests
         var subject = new EntityRef(MinecraftPlugin.Kind, instance.Id);
 
         var describe = () => eco.Launch.DescribeAsync(
-            subject, new LaunchRequest("Test_Player"), CancellationToken.None);
+            subject, new LaunchRequest(LaunchIdentity.Named("Test_Player")), CancellationToken.None);
 
         await describe.Should().ThrowAsync<InvalidOperationException>()
             .WithMessage("*managed Java*install*");

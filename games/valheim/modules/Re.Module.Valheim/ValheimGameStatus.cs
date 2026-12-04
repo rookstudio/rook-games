@@ -59,6 +59,8 @@ internal sealed class ValheimGameStatus(ValheimGame game) : IGameStatus
                             + $"'{profile.Name}'"
                             + (status.Running ? " (game running)" : string.Empty);
         var install = InstallState(status);
+        // The profile is the subject a launch acts on; it is not a platform instance.
+        var launchProfile = profile?.Name ?? ValheimProfileNames.DefaultName;
         return new GameStatus(
             Id, DisplayName, ready, summary, steps, status.Next)
         {
@@ -66,6 +68,8 @@ internal sealed class ValheimGameStatus(ValheimGame game) : IGameStatus
             InstallState = install.State,
             InstallDetail = install.Detail,
             InstallEvidence = install.Evidence,
+            SelectedSubject = new GameSubjectRef(
+                ValheimPlugin.Kind, launchProfile, launchProfile),
         };
     }
 

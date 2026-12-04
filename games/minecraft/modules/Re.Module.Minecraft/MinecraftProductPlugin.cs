@@ -449,7 +449,7 @@ internal sealed class InstanceOperationsAdapter(
     // An offline launch carries the UUID stored for this consumer, or the bare username that makes
     // Minecraft derive the legacy name-based UUID; each online provider encodes a launch identity the
     // launcher decodes back into its access-token context.
-    private static string LaunchIdentity(Account account) => account.Provider switch
+    private static string IdentityValue(Account account) => account.Provider switch
     {
         _ when account.IsOffline => MinecraftOfflineIdentity.LaunchIdentity(account),
         AccountProviders.ElyBy =>
@@ -499,7 +499,7 @@ internal sealed class InstanceOperationsAdapter(
 
         var request = new ApplicationLaunchRequest(
             new LaunchTarget(instance.Id, MinecraftPlugin.Kind),
-            LaunchIdentity(account),
+            LaunchIdentity.Named(IdentityValue(account)),
             Executable: instance.Java.Mode == MinecraftJavaMode.Explicit
                 ? instance.Java.Target
                 : null,

@@ -218,7 +218,10 @@ internal sealed class SunriseOperationsAdapter(
         var result = await launch.LaunchAsync(
             new ApplicationLaunchRequest(
                 new LaunchTarget(instance.Id, SunrisePlugin.Kind),
-                Identity: input.Offline ? input.Username ?? "Player" : null,
+                Identity: input.Offline
+                    ? LaunchIdentity.Named(
+                        string.IsNullOrWhiteSpace(input.Username) ? "Player" : input.Username)
+                    : null,
                 AllowLaunch: input.AllowLaunch,
                 Offline: input.Offline),
             ct);

@@ -184,6 +184,10 @@ public sealed class ValheimKernelTests : IDisposable
         status.Capabilities.ContributesInstances.Should().BeFalse();
         status.Capabilities.UsesAccounts.Should().BeFalse();
         status.Steps.Should().Contain(step => step.Label == "Valheim installed" && step.Done);
+        status.SelectedSubject.Should().NotBeNull();
+        status.SelectedSubject!.Kind.Should().Be(ValheimPlugin.Kind);
+        status.SelectedSubject.Id.Should().Be(ValheimProfileNames.DefaultName);
+        status.SelectedSubject.DisplayName.Should().Be(ValheimProfileNames.DefaultName);
     }
 
     [Fact]

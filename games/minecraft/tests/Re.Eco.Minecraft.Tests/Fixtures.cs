@@ -653,7 +653,8 @@ internal sealed class Ecosystem : IAsyncDisposable
     public Task<ProcessOutcome> LaunchAsync(
         IProcessStarter starter, string? identity = "Test_Player") => LaunchAsync(
             starter,
-            new LaunchRequest(identity));
+            new LaunchRequest(
+                identity is { Length: > 0 } ? LaunchIdentity.Named(identity) : null));
 
     /// <summary>Describes and runs one request through the same approved description a surface would
     /// pass back after consent.</summary>

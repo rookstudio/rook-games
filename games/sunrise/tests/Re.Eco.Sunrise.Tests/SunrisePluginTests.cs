@@ -178,7 +178,8 @@ public sealed class SunrisePluginTests
             launcher.Accounts = launcher.Accounts with { Owner = false };
             var launch = new SunriseLaunch(launcher, new FakeGames(), new FakeSessions(null));
             var subject = new EntityRef(SunrisePlugin.Kind, "demo");
-            var request = new LaunchRequest(Identity: "OfflineAlex", Offline: true);
+            var request = new LaunchRequest(
+                Identity: LaunchIdentity.Named("OfflineAlex"), Offline: true);
 
             var description = await launch.DescribeAsync(subject, request, CancellationToken.None);
             description.Caveat.Should().Contain("Offline");

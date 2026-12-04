@@ -161,7 +161,7 @@ internal sealed class MinecraftLaunch : ILaunchable
         IProcessStarter starter,
         CancellationToken ct)
     {
-        var identity = LaunchIdentity.From(request.Identity);
+        var identity = MinecraftIdentity.From(request.Identity?.Id);
         var resolved = await _instances.ResolveAsync(subject, ct: ct);
         var instance = resolved.Instance;
         var profile = await _engine.ResolveAsync(resolved.Roots, ct);
@@ -378,7 +378,7 @@ internal sealed class MinecraftLaunch : ILaunchable
     private static PlaceholderContext Context(
         string version,
         LaunchProfile profile,
-        LaunchIdentity identity,
+        MinecraftIdentity identity,
         string javaTarget,
         string? loaderUid,
         string? mods,
@@ -609,13 +609,13 @@ internal sealed class MinecraftLaunch : ILaunchable
     internal static string ElyByIdentity(string username, string profileId) =>
         $"elyby|{username}|{profileId}";
 
-    private sealed record LaunchIdentity(
+    private sealed record MinecraftIdentity(
         string Name,
         string Uuid,
         string AccessToken,
         string UserType)
     {
-        public static LaunchIdentity From(string? value)
+        public static MinecraftIdentity From(string? value)
         {
             if (value?.Split('|') is ["msa", var username, var profileId])
             {
@@ -623,7 +623,8 @@ internal sealed class MinecraftLaunch : ILaunchable
                 if (!Guid.TryParse(profileId, out var uuid))
                     throw new InvalidOperationException(
                         "Microsoft Minecraft profile id must be a UUID.");
-                return new LaunchIdentity(username, uuid.ToString(), MinecraftLaunch.AccessToken, "msa");
+                return new MinecraftIdentity(
+                    username, uuid.ToString(), MinecraftLaunch.AccessToken, "msa");
             }
 
             if (value?.Split('|') is ["elyby", var elyName, var elyProfileId])
@@ -632,7 +633,7 @@ internal sealed class MinecraftLaunch : ILaunchable
                 if (!Guid.TryParse(elyProfileId, out var elyUuid))
                     throw new InvalidOperationException(
                         "Ely.by Minecraft profile id must be a UUID.");
-                return new LaunchIdentity(
+                return new MinecraftIdentity(
                     elyName, elyUuid.ToString(), MinecraftLaunch.AccessToken, "elyby");
             }
 
@@ -642,21 +643,21 @@ internal sealed class MinecraftLaunch : ILaunchable
                 if (!Guid.TryParse(offlineUuid, out var storedUuid))
                     throw new InvalidOperationException(
                         "A stored Minecraft offline profile id must be a UUID.");
-                return new LaunchIdentity(
+                return new MinecraftIdentity(
                     offlineName, storedUuid.ToString(), "0", "legacy");
             }
 
             return Offline(value);
         }
 
-        private static LaunchIdentity Offline(string? name)
+        private static MinecraftIdentity Offline(string? name)
         {
             if (name is null)
                 throw new InvalidOperationException(
                     "Minecraft offline launch requires an identity; provide --identity NAME");
             ValidateName(name);
 
-            return new LaunchIdentity(name, OfflineUuid(name), "0", "legacy");
+            return new MinecraftIdentity(name, OfflineUuid(name), "0", "legacy");
         }
 
         private static void ValidateName(string name)

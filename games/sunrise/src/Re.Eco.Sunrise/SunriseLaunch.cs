@@ -50,9 +50,10 @@ internal sealed class SunriseLaunch(
         };
         if (request.Offline)
         {
-            environment["SUNRISE_PLAYER_NAME"] = string.IsNullOrWhiteSpace(request.Identity)
+            var player = request.Identity?.Id?.Trim();
+            environment["SUNRISE_PLAYER_NAME"] = string.IsNullOrEmpty(player)
                 ? "Player"
-                : request.Identity.Trim();
+                : player;
         }
         else
         {

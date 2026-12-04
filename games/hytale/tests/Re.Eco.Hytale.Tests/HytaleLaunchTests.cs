@@ -98,7 +98,7 @@ public sealed class HytaleLaunchTests
             var (_, launch, instance, profile) = await PrepareAsync(root);
             var local = await launch.DescribeLocalAsync(
                 new EntityRef(HytalePlugin.Kind, instance.Id),
-                new LaunchRequest(profile.Id, Offline: true),
+                new LaunchRequest(LaunchIdentity.Named(profile.Id), Offline: true),
                 CancellationToken.None);
 
             local.Executable.Should().Be(HytaleLayout.ClientExecutable(instance.GameDirectory));
@@ -127,7 +127,7 @@ public sealed class HytaleLaunchTests
         {
             var (_, launch, instance, profile) = await PrepareAsync(root);
             var subject = new EntityRef(HytalePlugin.Kind, instance.Id);
-            var request = new LaunchRequest(profile.Id, Offline: true);
+            var request = new LaunchRequest(LaunchIdentity.Named(profile.Id), Offline: true);
             var description = await launch.DescribeAsync(
                 subject, request, CancellationToken.None);
             if (OperatingSystem.IsLinux())
@@ -176,7 +176,7 @@ public sealed class HytaleLaunchTests
             var subject = new EntityRef(HytalePlugin.Kind, instance.Id);
             var online = () => launch.DescribeAsync(
                 subject,
-                new LaunchRequest(profile.Id, Offline: false),
+                new LaunchRequest(LaunchIdentity.Named(profile.Id), Offline: false),
                 CancellationToken.None);
             await online.Should().ThrowAsync<HytaleException>()
                 .WithMessage("*offline only*");
@@ -189,7 +189,7 @@ public sealed class HytaleLaunchTests
             var running = new HytaleLaunch(runningGame, () => true);
             var second = () => running.DescribeAsync(
                 subject,
-                new LaunchRequest(profile.Id, Offline: true),
+                new LaunchRequest(LaunchIdentity.Named(profile.Id), Offline: true),
                 CancellationToken.None);
             await second.Should().ThrowAsync<HytaleException>()
                 .WithMessage("*already running*");
@@ -212,7 +212,7 @@ public sealed class HytaleLaunchTests
             {
                 var local = await launch.DescribeLocalAsync(
                     new EntityRef(HytalePlugin.Kind, instance.Id),
-                    new LaunchRequest(profile.Id, Offline: true),
+                    new LaunchRequest(LaunchIdentity.Named(profile.Id), Offline: true),
                     CancellationToken.None);
                 local.Arguments.TakeLast(2).Should().Equal("-windowed", "hello world");
             }
@@ -249,7 +249,7 @@ public sealed class HytaleLaunchTests
             try
             {
                 var subject = new EntityRef(HytalePlugin.Kind, instance.Id);
-                var request = new LaunchRequest(profile.Id, Offline: true);
+                var request = new LaunchRequest(LaunchIdentity.Named(profile.Id), Offline: true);
                 var description = await launch.DescribeAsync(
                     subject, request, CancellationToken.None);
                 var start = () => launch.StartAsync(

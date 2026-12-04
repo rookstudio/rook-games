@@ -266,7 +266,7 @@ public sealed class MinecraftModule : ILauncherModule
 
             var launchRequest = new ApplicationLaunchRequest(
                 new LaunchTarget(instance.Id, MinecraftPlugin.Kind),
-                Identity: LaunchIdentity(account),
+                Identity: LaunchIdentity.Named(IdentityValue(account)),
                 Executable: instance.Java.Mode == MinecraftJavaMode.Explicit
                     ? instance.Java.Target
                     : null,
@@ -312,7 +312,7 @@ public sealed class MinecraftModule : ILauncherModule
     // An offline launch carries the UUID stored for this consumer, or the bare username that makes
     // the game derive the legacy name-based UUID; each online provider encodes a launch identity the
     // game decodes back into its access-token context.
-    private static string LaunchIdentity(Account account) => account.Provider switch
+    private static string IdentityValue(Account account) => account.Provider switch
     {
         _ when account.IsOffline => MinecraftOfflineIdentity.LaunchIdentity(account),
         AccountProviders.ElyBy => MinecraftLaunch.ElyByIdentity(
