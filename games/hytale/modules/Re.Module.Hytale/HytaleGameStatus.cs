@@ -1,5 +1,7 @@
 using System.Globalization;
+using Re.GameKit;
 using Re.Eco.Hytale;
+using Re.Product;
 
 namespace Re.Module.Hytale;
 
@@ -144,13 +146,5 @@ internal sealed class HytaleGameStatus(HytaleGame game) : IGameStatus
             updated);
     }
 
-    private static string Played(long seconds)
-    {
-        if (seconds <= 0)
-            return "0m";
-        var span = TimeSpan.FromSeconds(seconds);
-        return span.TotalHours >= 1
-            ? $"{(int)span.TotalHours}h {span.Minutes}m"
-            : $"{span.Minutes}m";
-    }
+    private static string Played(long seconds) => DisplayText.Playtime(seconds);
 }

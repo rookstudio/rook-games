@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
+using Re.GameKit;
 
 namespace Re.Eco.Minecraft.Packs;
 
@@ -24,14 +25,12 @@ internal static class PackArchiveGuard
     /// target.</summary>
     internal static string? Confine(string? path, List<string> conflicts)
     {
-        if (string.IsNullOrWhiteSpace(path) || Path.IsPathRooted(path) || path.Contains('\\')
-            || path.Split('/').Any(segment =>
-                segment.Length == 0 || segment is "." or ".."))
+        if (!PathSafety.TryRelative(path, out var normalized))
         {
             conflicts.Add($"unsafe path '{path}'");
             return null;
         }
-        return path;
+        return normalized;
     }
 
     /// <summary>Whether a zip entry is anything other than a regular file — a symlink, a device, a

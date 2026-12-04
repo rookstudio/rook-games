@@ -1,5 +1,6 @@
 using FluentAssertions;
 using ReLib.Meta.Abstractions;
+using MetaPlatform = ReLib.Meta.Abstractions.Platform;
 using ReLib.Meta.Abstractions.Libraries;
 using ReLib.Meta.Abstractions.Profiles;
 
@@ -17,7 +18,7 @@ public sealed class NativeProjectionTests
     [Fact]
     public void ModernStandaloneClassifierNativesAreExtracted()
     {
-        var nativeName = $"org.lwjgl:lwjgl:3.3.3:natives-{Platform.OsName}";
+        var nativeName = $"org.lwjgl:lwjgl:3.3.3:natives-{MetaPlatform.OsName}";
         var profile = new LaunchProfile
         {
             MainClass = "net.minecraft.client.main.Main",
@@ -58,7 +59,7 @@ public sealed class NativeProjectionTests
     public void LegacyPerOsNativesMapStillExtracts()
     {
         // LWJGL 2.x / old Mojang: a parent library with a per-OS `natives` map + `classifiers`.
-        var classifier = $"natives-{Platform.OsName}";
+        var classifier = $"natives-{MetaPlatform.OsName}";
         var profile = new LaunchProfile
         {
             MainClass = "net.minecraft.client.main.Main",
@@ -70,7 +71,7 @@ public sealed class NativeProjectionTests
                     Sha1 = new string('a', 40),
                     Natives = new NativeLibrarySpec
                     {
-                        Natives = new Dictionary<string, string> { [Platform.OsName] = classifier },
+                        Natives = new Dictionary<string, string> { [MetaPlatform.OsName] = classifier },
                     },
                     Classifiers = new Dictionary<string, ClassifierEntry>
                     {

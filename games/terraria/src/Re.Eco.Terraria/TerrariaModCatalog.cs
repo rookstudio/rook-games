@@ -1,3 +1,4 @@
+using Re.GameKit;
 using System.Globalization;
 using System.Text.Json;
 
@@ -119,9 +120,7 @@ public sealed class TerrariaModCatalog
                     if (parsed.RootElement.ValueKind != JsonValueKind.Array)
                         throw new JsonException("The mod list is not an array.");
                     Directory.CreateDirectory(_cacheDirectory);
-                    var temporary = cache + ".tmp";
-                    await File.WriteAllBytesAsync(temporary, bytes, ct).ConfigureAwait(false);
-                    File.Move(temporary, cache, overwrite: true);
+                    await AtomicFile.WriteAsync(cache, bytes, ct: ct).ConfigureAwait(false);
                     _lastSource = "network";
                 }
                 catch (OperationCanceledException) when (!ct.IsCancellationRequested)

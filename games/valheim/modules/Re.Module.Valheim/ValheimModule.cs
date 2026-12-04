@@ -1,5 +1,7 @@
 using System.Net.Http;
 using Re.Eco.Valheim;
+using Re.GameKit;
+using Re.Platform;
 using Re.Module.Sdk;
 using Re.Platform.Local;
 using Re.Product.Sharing;
@@ -30,6 +32,7 @@ public sealed class ValheimModule : ILauncherModule
         var http = services.Require<HttpClient>();
         var paths = services.Require<ProductPaths>();
         var options = services.Require<ModuleOptions>();
+        var processes = services.Find<IProcessQuery>();
 
         var steamRoot = options.Setting("RELIB_STEAM_ROOT")
             ?? options.Setting("RL_STEAM_ROOT");
@@ -58,8 +61,15 @@ public sealed class ValheimModule : ILauncherModule
             new ValheimKernelProfileWriter(layout, workspace, plan, reconciliation));
         var client = new ThunderstoreClient(http);
         var mods = new ValheimMods(layout, client, loader, profiles);
-        var game = new ValheimGame(layout, environment, discovery, loader, profiles);
-        var ecosystem = new ValheimPlugin(layout, game, plan: plan);
+        var game = new ValheimGame(
+            layout, environment, discovery, loader, profiles, processes: processes);
+        var ecosystem = new ValheimPlugin(
+            layout,
+            game,
+            processes is null
+                ? null
+                : () => ProcessProbe.IsRunning(processes, ValheimProcess.Names),
+            plan);
         var handoff = new ValheimSteamHandoff(
             game, environment is null ? null : new SteamClient(environment));
 

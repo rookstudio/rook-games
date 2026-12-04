@@ -1,3 +1,5 @@
+using Re.GameKit;
+using Re.Platform;
 using Re.Steam;
 using Re.Vocab.Core;
 
@@ -26,14 +28,18 @@ public sealed class RimWorldWorkspace
         Func<bool>? isGameRunning = null,
         RimWorldPlatform? platform = null,
         string? home = null,
-        string? xdgConfigHome = null)
+        string? xdgConfigHome = null,
+        IProcessQuery? processes = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(dataRoot);
         SettingsStore = new RimWorldSettingsStore(dataRoot);
         _environmentGameDir = environmentGameDir;
         _environmentConfigDir = environmentConfigDir;
         _steam = steam;
-        _isRunning = isGameRunning ?? RimWorldProcess.IsRunning;
+        _isRunning = isGameRunning
+            ?? (processes is null
+                ? RimWorldProcess.IsRunning
+                : () => ProcessProbe.IsRunning(processes, RimWorldProcess.Names));
         _platform = platform;
         _home = home;
         _xdgConfigHome = xdgConfigHome;

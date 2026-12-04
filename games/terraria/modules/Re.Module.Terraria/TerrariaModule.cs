@@ -5,6 +5,7 @@ using Re.Eco.Terraria;
 using Re.Module.Sdk;
 using Re.Platform.Local;
 using Re.Product.Sharing;
+using Re.Platform;
 using Re.Steam;
 
 [assembly: LauncherModuleContract(ModuleContract.Version)]
@@ -35,6 +36,7 @@ public sealed class TerrariaModule : ILauncherModule
         var options = services.Require<ModuleOptions>();
         var store = services.Require<IStore>();
         var reconciliation = services.Require<ReconciliationWorkflow>();
+        var processes = services.Find<IProcessQuery>();
 
         var steamRoot = options.Setting("RELIB_STEAM_ROOT")
             ?? options.Setting("RL_STEAM_ROOT");
@@ -58,11 +60,13 @@ public sealed class TerrariaModule : ILauncherModule
             environment,
             steam,
             catalog,
-            apply: new KernelModFileApply(reconciliation, plugin.ModSet));
-        var game = new TerrariaGame(layout, environment, steam, mods, discovery);
+            apply: new KernelModFileApply(reconciliation, plugin.ModSet),
+            processes: processes);
+        var game = new TerrariaGame(
+            layout, environment, steam, mods, discovery, processes: processes);
 
         builder.AddPlugin(TerrariaPlugin.Id, plugin);
-        builder.AddShareGame(new TerrariaShareGame(mods));
+        builder.AddShareGame(new TerrariaShareGame(mods, processes));
 
         builder.AddGame(new TerrariaGameStatus(game));
         builder.AddDoctorProbe(new TerrariaDoctorProbe(game));

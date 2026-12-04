@@ -4,6 +4,7 @@ using System.Text.Json;
 using Re.Kernel.Contracts;
 using Re.Vocab.Core;
 using ReLib.Meta.Abstractions;
+using MetaPlatform = ReLib.Meta.Abstractions.Platform;
 using ReLib.Meta.Abstractions.Libraries;
 using ReLib.Meta.Abstractions.Profiles;
 
@@ -67,7 +68,7 @@ internal static class NativeProjection
 
         // Legacy (LWJGL 2.x / old Mojang): a parent library declares a per-OS `natives` classifier
         // map and publishes the classifier jar under `classifiers`.
-        var classifier = Layout.NativeClassifier(library.Natives.Natives, Platform.OsName);
+        var classifier = Layout.NativeClassifier(library.Natives.Natives, MetaPlatform.OsName);
         if (classifier is null)
             return null;
 
@@ -108,8 +109,8 @@ internal static class NativeProjection
     /// (<c>natives-linux-arm64</c>) or its family (<c>natives-linux</c>). Another OS's natives, and
     /// non-native classifiers such as <c>sources</c>, are not selected.</summary>
     private static bool IsPlatformNativeClassifier(string classifier) =>
-        classifier == $"natives-{Platform.OsName}"
-        || classifier == $"natives-{Platform.OsFamily(Platform.OsName)}";
+        classifier == $"natives-{MetaPlatform.OsName}"
+        || classifier == $"natives-{MetaPlatform.OsFamily(MetaPlatform.OsName)}";
 
     private static string Base64Url(byte[] bytes) => Convert.ToBase64String(bytes)
         .TrimEnd('=').Replace('+', '-').Replace('/', '_');

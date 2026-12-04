@@ -167,6 +167,7 @@ public sealed class HytaleInstallerTests
             File.SetUnixFileMode(
                 butler,
                 UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            var pwrHash = Convert.ToHexString(SHA256.HashData("PWR"u8.ToArray())).ToLowerInvariant();
             var http = new HttpClient(new PwrHandler());
             var installer = new HytaleInstaller(
                 http,
@@ -175,12 +176,13 @@ public sealed class HytaleInstallerTests
                 "https://data.test",
                 static (_, _) => Task.CompletedTask,
                 http);
-            var descriptor = """
+            var descriptor = $$"""
                 {
                   "SourceType": "pattern",
                   "Pattern": {
                     "BaseUrl": "https://mirror.test",
                     "FullBuildUrl": "https://mirror.test/build.pwr",
+                    "Sha256": "{{pwrHash}}",
                     "VersionDiscovery": { "Method": "static-list", "StaticVersions": [3] }
                   }
                 }
@@ -206,12 +208,52 @@ public sealed class HytaleInstallerTests
     }
 
     [Fact]
+    public async Task RefusesAMirrorBuildWithoutChecksum()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var http = new HttpClient(new PwrHandler());
+            var installer = new HytaleInstaller(
+                http,
+                Path.Combine(root, "Hytale"),
+                "https://auth.test",
+                "https://data.test",
+                static (_, _) => Task.CompletedTask,
+                http);
+            const string descriptor = """
+                {
+                  "SourceType": "pattern",
+                  "Pattern": {
+                    "BaseUrl": "https://mirror.test",
+                    "FullBuildUrl": "https://mirror.test/build.pwr",
+                    "VersionDiscovery": { "Method": "static-list", "StaticVersions": [3] }
+                  }
+                }
+                """;
+            var mirror = new HytaleMirror(
+                "pwr", "PWR", "fixture", descriptor, DateTimeOffset.UtcNow);
+
+            var install = async () => await installer.InstallFromMirrorAsync(
+                mirror, "release", version: null, force: false, progress: null);
+
+            await install.Should().ThrowAsync<HytaleInstallException>()
+                .WithMessage("*Pattern.Sha256*");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task InstallsAZipFullBuildFromAUserMirror()
     {
         var root = TestTree.NewRoot();
         try
         {
             var archive = ArchiveBytes("Client/HytaleClient", "client", "Assets.zip", "assets");
+            var zipHash = Convert.ToHexString(SHA256.HashData(archive)).ToLowerInvariant();
             var http = new HttpClient(new ZipHandler(archive));
             var installer = new HytaleInstaller(
                 http,
@@ -220,12 +262,13 @@ public sealed class HytaleInstallerTests
                 "https://data.test",
                 static (_, _) => Task.CompletedTask,
                 http);
-            var descriptor = """
+            var descriptor = $$"""
                 {
                   "SourceType": "pattern",
                   "Pattern": {
                     "BaseUrl": "https://mirror.test",
                     "FullBuildUrl": "https://mirror.test/builds/{version}.zip",
+                    "Sha256": "{{zipHash}}",
                     "VersionDiscovery": {
                       "Method": "static-list",
                       "StaticVersions": [4, 9]
@@ -244,7 +287,7 @@ public sealed class HytaleInstallerTests
                 progress: null);
 
             result.Version.Should().Be("9");
-            result.ArchivePath.Should().EndWith("mirror-release-9.zip");
+            result.ArchivePath.Should().EndWith(".zip");
             File.Exists(result.ClientExecutable).Should().BeTrue();
         }
         finally

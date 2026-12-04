@@ -3,6 +3,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Re.Eco.Terraria;
+using Re.GameKit;
+using Re.Platform;
 using Re.Product.Sharing;
 
 namespace Re.Module.Terraria;
@@ -10,7 +12,9 @@ namespace Re.Module.Terraria;
 /// <summary>Exports and materializes the tModLoader enabled set as a shared launcher document.
 /// The payload pins every installed mod name, Workshop id and enabled flag; installs go through
 /// the Steam client, so the declared source is Steam rather than an HTTP host.</summary>
-public sealed class TerrariaShareGame(TerrariaMods mods) : IShareGame
+public sealed class TerrariaShareGame(
+    TerrariaMods mods,
+    IProcessQuery? processes = null) : IShareGame
 {
     /// <summary>The adapter's payload schema name.</summary>
     public const string PayloadKind = "terraria.mods.v1";
@@ -97,7 +101,9 @@ public sealed class TerrariaShareGame(TerrariaMods mods) : IShareGame
         ArgumentNullException.ThrowIfNull(request);
         var payload = ReadPayload(request.Profile);
         var local = await mods.ListWithIssuesAsync(ct).ConfigureAwait(false);
-        var running = TerrariaProcess.IsRunning();
+        var running = processes is null
+            ? TerrariaProcess.IsRunning()
+            : ProcessProbe.IsRunning(processes, TerrariaProcess.Names);
         var installedIds = local.Mods
             .Where(mod => mod.WorkshopId is not null)
             .Select(mod => mod.WorkshopId!.Value)

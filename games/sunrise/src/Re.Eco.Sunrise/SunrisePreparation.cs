@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Re.GameKit;
 using Re.Platform;
 
 namespace Re.Eco.Sunrise;
@@ -26,6 +27,7 @@ public sealed class SunrisePreparation
 
     private readonly SunriseLayout _layout;
     private readonly HttpClient _http;
+    private readonly ContentFetcher _content;
     private readonly JavaDiscovery _java;
 
     /// <summary>Creates preparation over the launcher's Sunrise layout, HTTP client, host
@@ -44,6 +46,7 @@ public sealed class SunrisePreparation
     {
         _layout = layout;
         _http = http;
+        _content = new ContentFetcher(http);
         _java = java;
     }
 
@@ -315,19 +318,7 @@ public sealed class SunrisePreparation
                 url, archive, checksum, progress, "Java runtime", 0.85, 0.94, ct, "sha256")
                 .ConfigureAwait(false);
             Directory.CreateDirectory(temporary);
-            if (extension == ".zip")
-            {
-                System.IO.Compression.ZipFile.ExtractToDirectory(
-                    archive, temporary, overwriteFiles: true);
-            }
-            else
-            {
-                using var file = File.OpenRead(archive);
-                using var gzip = new System.IO.Compression.GZipStream(
-                    file, System.IO.Compression.CompressionMode.Decompress);
-                System.Formats.Tar.TarFile.ExtractToDirectory(
-                    gzip, temporary, overwriteFiles: true);
-            }
+            Archives.Extract(archive, temporary);
             if (Directory.Exists(target))
                 Directory.Delete(target, recursive: true);
             var top = Directory.EnumerateFileSystemEntries(temporary).ToArray();
@@ -446,54 +437,31 @@ public sealed class SunrisePreparation
         CancellationToken ct,
         string algorithm = "sha1")
     {
-        if (File.Exists(path)
-            && await HashAsync(path, algorithm, ct).ConfigureAwait(false) is { } existing
-            && string.Equals(existing, expectedHash, StringComparison.OrdinalIgnoreCase))
-        {
-            return;
-        }
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var temporary = path + $".part-{Guid.NewGuid():n}";
-        try
-        {
-            using var response = await _http.GetAsync(
-                url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-            response.EnsureSuccessStatusCode();
-            await using (var source = await response.Content.ReadAsStreamAsync(ct)
-                .ConfigureAwait(false))
-            await using (var target = File.Create(temporary))
-            {
-                await source.CopyToAsync(target, ct).ConfigureAwait(false);
-            }
-            var actual = await HashAsync(temporary, algorithm, ct).ConfigureAwait(false);
-            if (!string.Equals(actual, expectedHash, StringComparison.OrdinalIgnoreCase))
-            {
-                throw new SunriseGameException(
-                    $"{label} from {url} failed its {Label(algorithm)} check; nothing was kept.");
-            }
-            File.Move(temporary, path, overwrite: true);
-            progress?.Report(new($"{label} ready", Math.Min(end, start + 0.01)));
-        }
-        finally
-        {
-            File.Delete(temporary);
-        }
+        await _content.DownloadToAsync(
+            new ContentRequest(
+                new Uri(url),
+                Path.GetDirectoryName(Path.GetFullPath(path))!,
+                expectedHash,
+                algorithm),
+            path,
+            new ProgressSink(progress, label, start, end),
+            ct).ConfigureAwait(false);
+        progress?.Report(new($"{label} ready", Math.Min(end, start + 0.01)));
     }
 
-    private static async Task<string> HashAsync(
-        string path,
-        string algorithm,
-        CancellationToken ct)
+    private sealed class ProgressSink(
+        IProgress<SunrisePrepareProgress>? progress,
+        string label,
+        double start,
+        double end) : IProgress<ContentProgress>
     {
-        await using var stream = File.OpenRead(path);
-        var hash = algorithm switch
+        public void Report(ContentProgress value)
         {
-            "sha1" => await SHA1.HashDataAsync(stream, ct).ConfigureAwait(false),
-            "sha256" => await SHA256.HashDataAsync(stream, ct).ConfigureAwait(false),
-            _ => throw new ArgumentException(
-                $"unsupported artifact hash '{algorithm}'", nameof(algorithm)),
-        };
-        return Convert.ToHexStringLower(hash);
+            if (value.Total is not > 0)
+                return;
+            var fraction = start + ((end - start) * value.Bytes / value.Total.Value);
+            progress?.Report(new($"Downloading {label}", Math.Min(end, fraction)));
+        }
     }
 
     private static string Label(string algorithm) => algorithm switch

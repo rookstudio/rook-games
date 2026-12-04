@@ -1,9 +1,11 @@
 using System.Diagnostics;
 using System.Globalization;
+using Re.GameKit;
 using Re.Abi;
 using Re.Application;
 using Re.Application.Launching;
 using Re.Eco.Hytale;
+using Re.Product;
 using Re.Vocab.Core;
 
 namespace Re.Module.Hytale;
@@ -104,8 +106,8 @@ internal sealed class HytaleOperations(
             new("Source", selected?.Source ?? status.Discovery.Preferred?.Kind ?? "—"),
             new("Patchline", selected?.Branch ?? status.Discovery.Preferred?.Branch ?? "—"),
             new("Build", selected?.Build ?? status.Discovery.Preferred?.Build ?? "—"),
-            new("User data", selected is null ? "—" : HomePath(selected.UserDataDirectory)),
-            new("Java", status.JavaFound ? HomePath(status.JavaExecutable) : "not found"),
+            new("User data", selected is null ? "—" : DisplayText.Home(selected.UserDataDirectory)),
+            new("Java", status.JavaFound ? DisplayText.Home(status.JavaExecutable) : "not found"),
             new("Instances", instances.Length.ToString(CultureInfo.InvariantCulture)),
             new("Profile", selectedProfile is null
                 ? "none"
@@ -126,7 +128,7 @@ internal sealed class HytaleOperations(
                     ProductPresentation.Fact(
                         FetchIcon.Package,
                         "Install",
-                        HomePath(selected?.GameDirectory
+                        DisplayText.Home(selected?.GameDirectory
                             ?? status.Discovery.Preferred?.GameDirectory)),
                     ProductPresentation.Fact(
                         FetchIcon.Version,
@@ -139,12 +141,12 @@ internal sealed class HytaleOperations(
                     ProductPresentation.Fact(
                         FetchIcon.Path,
                         "User data",
-                        HomePath(selected?.UserDataDirectory)),
+                        DisplayText.Home(selected?.UserDataDirectory)),
                     ProductPresentation.Fact(
                         FetchIcon.Java,
                         "Java 25",
                         status.JavaFound
-                            ? HomePath(status.JavaExecutable)
+                            ? DisplayText.Home(status.JavaExecutable)
                             : "not found",
                         status.JavaFound ? Emphasis.Positive : Emphasis.Negative),
                 ]),
@@ -215,10 +217,10 @@ internal sealed class HytaleOperations(
         {
             new("Instance", $"{instance.Name} ({instance.Id})"),
             new("Game", instance.GameDirectory),
-            new("User data", HomePath(instance.UserDataDirectory)),
+            new("User data", DisplayText.Home(instance.UserDataDirectory)),
             new("Java", instance.JavaExecutable is null
                 ? "not found; install Java 25"
-                : HomePath(instance.JavaExecutable)),
+                : DisplayText.Home(instance.JavaExecutable)),
             new("Profile", $"{profile.Name} ({profile.Uuid})"),
             new("Next", status.Next),
         };
@@ -295,7 +297,7 @@ internal sealed class HytaleOperations(
                 new("Game", result.GameDirectory),
                 new("Client", result.ClientExecutable),
                 new("Assets", result.HasAssets ? "present" : "missing"),
-                new("Archive", HomePath(result.ArchivePath)),
+                new("Archive", DisplayText.Home(result.ArchivePath)),
                 new("Size", $"{result.ArchiveBytes} bytes"),
                 new("Next", "rl hytale setup --name <name>"),
             };
@@ -347,7 +349,7 @@ internal sealed class HytaleOperations(
                 new("Game", result.GameDirectory),
                 new("Client", result.ClientExecutable),
                 new("Assets", result.HasAssets ? "present" : "missing"),
-                new("Archive", HomePath(result.ArchivePath)),
+                new("Archive", DisplayText.Home(result.ArchivePath)),
                 new("Next", "rl hytale setup --name <name>"),
             };
             return new RichProductResult(
@@ -615,7 +617,7 @@ internal sealed class HytaleOperations(
                 ProductPresentation.Cell(
                     view.Installed ? "installed" : "missing",
                     view.Installed ? Emphasis.Positive : Emphasis.Negative),
-                ProductPresentation.Cell(HomePath(view.GameDirectory), Emphasis.Muted),
+                ProductPresentation.Cell(DisplayText.Home(view.GameDirectory), Emphasis.Muted),
             }));
         return new RichProductResult(
             true,
@@ -999,7 +1001,7 @@ internal sealed class HytaleOperations(
             new("Next", status.Next),
         };
         foreach (var root in status.Discovery.Searched)
-            fields.Add(new ResultField("Searched", HomePath(root)));
+            fields.Add(new ResultField("Searched", DisplayText.Home(root)));
         return new RichProductResult(
             true,
             fields,
@@ -1113,12 +1115,12 @@ internal sealed class HytaleOperations(
         new("Instance", $"{view.Name} ({view.Id})"),
         new("Source", view.Source),
         new("Game", view.GameDirectory),
-        new("User data", HomePath(view.UserDataDirectory)),
+        new("User data", DisplayText.Home(view.UserDataDirectory)),
         new("Owned data", view.OwnsUserData ? "yes" : "no; borrowed"),
         new("Patchline", view.Branch),
         new("Build", view.Build ?? "latest"),
         new("Version", view.VersionName ?? "—"),
-        new("Java", HomePath(view.JavaExecutable)),
+        new("Java", DisplayText.Home(view.JavaExecutable)),
         new("Mods", view.Mods.ToString(CultureInfo.InvariantCulture)),
         new("Worlds", view.Worlds.ToString(CultureInfo.InvariantCulture)),
         new("Played", Played(view.PlayedSeconds)),
@@ -1137,29 +1139,6 @@ internal sealed class HytaleOperations(
             ? value
             : "\"" + value.Replace("\"", "\\\"", StringComparison.Ordinal) + "\"";
 
-    private static string Played(long seconds)
-    {
-        if (seconds <= 0)
-            return "0m";
-        var span = TimeSpan.FromSeconds(seconds);
-        return span.TotalHours >= 1
-            ? $"{(int)span.TotalHours}h {span.Minutes}m"
-            : $"{span.Minutes}m";
-    }
+    private static string Played(long seconds) => DisplayText.Playtime(seconds);
 
-    private static string? HomePath(string? path)
-    {
-        if (string.IsNullOrWhiteSpace(path))
-            return path;
-        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        if (string.IsNullOrWhiteSpace(home))
-            return path;
-        home = Path.TrimEndingDirectorySeparator(home);
-        if (string.Equals(path, home, StringComparison.Ordinal))
-            return "~";
-        var prefix = home + Path.DirectorySeparatorChar;
-        return path.StartsWith(prefix, StringComparison.Ordinal)
-            ? "~" + path[home.Length..]
-            : path;
-    }
 }

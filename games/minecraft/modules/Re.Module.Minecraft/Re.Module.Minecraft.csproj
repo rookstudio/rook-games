@@ -18,6 +18,7 @@
     <ProjectReference Include="$(RookRoot)\src\Re.Kernel\Re.Kernel.csproj" />
     <ProjectReference Include="$(RookRoot)\src\Re.Platform.Local\Re.Platform.Local.csproj" />
     <ProjectReference Include="..\..\src\Re.Eco.Minecraft\Re.Eco.Minecraft.csproj" />
+    <ProjectReference Include="$(RookRoot)\src\Re.GameKit\Re.GameKit.csproj" />
     <ProjectReference Include="$(CoreRoot)\src\Re.Abi\Re.Abi.csproj" />
     <ProjectReference Include="$(CoreRoot)\src\Re.Vocab.Core\Re.Vocab.Core.csproj" />
     <ProjectReference Include="$(CoreRoot)\src\Re.Kernel.Contracts\Re.Kernel.Contracts.csproj" />

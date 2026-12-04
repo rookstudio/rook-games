@@ -1,5 +1,7 @@
 using System.Reflection;
 using System.Runtime.InteropServices;
+using Re.GameKit;
+using Re.Platform;
 using Re.Steam;
 
 namespace Re.Eco.Terraria;
@@ -13,9 +15,13 @@ public sealed class TerrariaGame(
     SteamClient? steam,
     TerrariaMods mods,
     SteamDiscoveryReport? discovery = null,
-    Func<bool>? isGameRunning = null)
+    Func<bool>? isGameRunning = null,
+    IProcessQuery? processes = null)
 {
-    private readonly Func<bool> _isGameRunning = isGameRunning ?? TerrariaProcess.IsRunning;
+    private readonly Func<bool> _isGameRunning = isGameRunning
+        ?? (processes is null
+            ? TerrariaProcess.IsRunning
+            : () => ProcessProbe.IsRunning(processes, TerrariaProcess.Names));
     /// <summary>The save/mod layout this game reads.</summary>
     public TerrariaLayout Layout { get; } = layout;
 

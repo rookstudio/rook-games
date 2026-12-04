@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "game",
   "distribution": "registry",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "id": "terraria",
   "assembly": "Re.Module.Terraria.dll",
   "entry": "Re.Module.Terraria.TerrariaModule",

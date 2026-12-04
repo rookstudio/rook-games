@@ -1,5 +1,7 @@
 using Re.Application.Launching;
 using Re.Eco.RimWorld;
+using Re.GameKit;
+using Re.Platform;
 using Re.Kernel;
 using Re.Module.Sdk;
 using Re.Platform.Local;
@@ -34,6 +36,7 @@ public sealed class RimWorldModule : ILauncherModule
         var paths = services.Require<ProductPaths>();
         var options = services.Require<ModuleOptions>();
         var kernel = services.Require<KernelWorkspace>();
+        var processes = services.Find<IProcessQuery>();
 
         var steamRoot = options.Setting("RELIB_STEAM_ROOT")
             ?? options.Setting("RL_STEAM_ROOT");
@@ -44,7 +47,8 @@ public sealed class RimWorldModule : ILauncherModule
             paths.Data,
             options.Setting("RL_RIMWORLD_DIR"),
             options.Setting("RL_RIMWORLD_CONFIG"),
-            steam);
+            steam,
+            processes: processes);
 
         // One storage declaration serves the workspace's plans and the platform's own surfaces; the
         // journal is the only thing that may act on it, and it is bound before any command runs.

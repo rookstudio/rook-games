@@ -1,4 +1,5 @@
 using System.Globalization;
+using Re.GameKit;
 using Re.Abi;
 using Re.Application;
 using Re.Application.Launching;
@@ -135,7 +136,7 @@ internal sealed class ValheimOperations(
                     ProductPresentation.Fact(
                         FetchIcon.Steam,
                         "Root",
-                        HomePath(status.SteamRoot) ?? "not found",
+                        DisplayText.Home(status.SteamRoot) ?? "not found",
                         status.SteamFound ? Emphasis.Neutral : Emphasis.Negative),
                     ProductPresentation.Fact(FetchIcon.State, "Client", client, clientTone),
                     ProductPresentation.Fact(
@@ -150,7 +151,7 @@ internal sealed class ValheimOperations(
                     ProductPresentation.Fact(
                         FetchIcon.Path,
                         "Game dir",
-                        HomePath(app.InstallDirectory) ?? "not installed"),
+                        DisplayText.Home(app.InstallDirectory) ?? "not installed"),
                     ProductPresentation.Fact(
                         FetchIcon.Package,
                         "Game",
@@ -919,19 +920,4 @@ internal sealed class ValheimOperations(
             : "no remembered login";
     }
 
-    private static string? HomePath(string? path)
-    {
-        if (string.IsNullOrWhiteSpace(path))
-            return path;
-        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        if (string.IsNullOrWhiteSpace(home))
-            return path;
-        home = Path.TrimEndingDirectorySeparator(home);
-        if (path.Equals(home, StringComparison.Ordinal))
-            return "~";
-        var prefix = home + Path.DirectorySeparatorChar;
-        return path.StartsWith(prefix, StringComparison.Ordinal)
-            ? "~" + path[home.Length..]
-            : path;
-    }
 }

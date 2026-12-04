@@ -1,8 +1,9 @@
 using Re.Abi;
 using Re.Application.Launching;
 using Re.Eco.Hytale;
-using Re.Module.Sdk;
+using Re.GameKit;
 using Re.Platform;
+using Re.Module.Sdk;
 using Re.Platform.Local;
 
 [assembly: LauncherModuleContract(ModuleContract.Version)]
@@ -34,6 +35,7 @@ public sealed class HytaleModule : ILauncherModule
         var javaProbe = services.Require<IJavaRuntimeProbe>();
         var http = services.Require<HttpClient>();
         var launch = services.Find<LaunchWorkflow>();
+        var processes = services.Find<IProcessQuery>();
 
         var discovery = new HytaleDiscovery(new HytaleDiscoveryOptions(
             Root: options.Setting("RL_HYTALE_ROOT"),
@@ -41,10 +43,10 @@ public sealed class HytaleModule : ILauncherModule
             UserDataDirectory: options.Setting("RL_HYTALE_USER_DATA"),
             JavaExecutable: options.Setting("RL_HYTALE_JAVA")));
         var state = new HytaleState(store, Path.Combine(paths.Data, "hytale"));
-        var game = new HytaleGame(state, discovery, javaProbe);
+        var game = new HytaleGame(state, discovery, javaProbe, processes: processes);
         var installer = new HytaleInstaller(
             http,
-            Path.Combine(Path.GetDirectoryName(paths.Data) ?? paths.Data, "Hytale"));
+            options.Setting("RL_HYTALE_ROOT") ?? HytaleLayout.OfficialRoot());
         var mirrors = new HytaleMirrors(store);
         var ecosystem = new HytalePlugin(game);
 

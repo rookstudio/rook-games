@@ -1,6 +1,5 @@
-using System.Diagnostics;
-using System.IO.Compression;
 using System.Runtime.InteropServices;
+using Re.GameKit;
 
 namespace Re.Eco.Hytale;
 
@@ -58,7 +57,15 @@ internal sealed class HytaleButler(HttpClient http, string root)
 
         try
         {
-            ZipFile.ExtractToDirectory(archive, directory, overwriteFiles: true);
+            Archives.Extract(
+                archive,
+                directory,
+                new ArchiveLimits { MaxEntries = 512, MaxEntryBytes = 256L * 1024 * 1024 });
+        }
+        catch (Exception exception) when (exception is PathSafetyException or ArchiveLimitException)
+        {
+            throw new HytaleInstallException(
+                $"The Butler archive is invalid: {exception.Message}", exception);
         }
         finally
         {
@@ -92,48 +99,22 @@ internal sealed class HytaleButler(HttpClient http, string root)
         Directory.CreateDirectory(staging);
         try
         {
-            var start = new ProcessStartInfo(executable)
-            {
-                WorkingDirectory = target,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true,
-            };
-            start.ArgumentList.Add("apply");
-            start.ArgumentList.Add("--staging-dir");
-            start.ArgumentList.Add(staging);
-            start.ArgumentList.Add(pwr);
-            start.ArgumentList.Add(target);
-            using var process = Process.Start(start)
-                ?? throw new HytaleInstallException("Could not start Butler.");
-            using var timeout = new CancellationTokenSource(ApplyTimeout);
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
-            var output = process.StandardOutput.ReadToEndAsync(linked.Token);
-            var error = process.StandardError.ReadToEndAsync(linked.Token);
-            try
-            {
-                await process.WaitForExitAsync(linked.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-            {
-                TryKill(process);
+            var result = await new ToolRunner().RunAsync(
+                new ToolRequest(
+                    executable,
+                    ["apply", "--staging-dir", staging, pwr, target],
+                    WorkingDirectory: target,
+                    Timeout: ApplyTimeout,
+                    KillTree: true),
+                ct).ConfigureAwait(false);
+            if (result.TimedOut)
                 throw new HytaleInstallException("Butler timed out while applying the PWR package.");
-            }
-            catch (OperationCanceledException)
-            {
-                TryKill(process);
-                throw;
-            }
-
-            var diagnostics = await error.ConfigureAwait(false);
-            if (process.ExitCode != 0)
+            if (result.ExitCode != 0)
             {
                 throw new HytaleInstallException(
-                    $"Butler could not apply the PWR package (exit {process.ExitCode}): "
-                    + Tail(diagnostics));
+                    $"Butler could not apply the PWR package (exit {result.ExitCode}): "
+                    + Tail(result.StandardError));
             }
-            _ = await output.ConfigureAwait(false);
         }
         finally
         {
@@ -145,21 +126,6 @@ internal sealed class HytaleButler(HttpClient http, string root)
     {
         var clean = value.Trim();
         return clean.Length <= 2_000 ? clean : clean[^2_000..];
-    }
-
-    private static void TryKill(Process process)
-    {
-        try
-        {
-            if (!process.HasExited)
-                process.Kill(entireProcessTree: true);
-        }
-        catch (InvalidOperationException)
-        {
-        }
-        catch (System.ComponentModel.Win32Exception)
-        {
-        }
     }
 
     private static void TryDelete(string path)

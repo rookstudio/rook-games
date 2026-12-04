@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Re.GameKit;
 using Re.Platform;
 
 namespace Re.Eco.Hytale;
@@ -15,13 +16,17 @@ public sealed class HytaleGame
         HytaleState state,
         HytaleDiscovery discovery,
         IJavaRuntimeProbe javaProbe,
-        Func<bool>? isRunning = null)
+        Func<bool>? isRunning = null,
+        IProcessQuery? processes = null)
     {
         State = state ?? throw new ArgumentNullException(nameof(state));
         Discovery = discovery ?? throw new ArgumentNullException(nameof(discovery));
         ArgumentNullException.ThrowIfNull(javaProbe);
         Java = new HytaleJava(javaProbe);
-        _isRunning = isRunning ?? HytaleProcess.IsRunning;
+        _isRunning = isRunning
+            ?? (processes is null
+                ? HytaleProcess.IsRunning
+                : () => ProcessProbe.IsRunning(processes, ["HytaleClient"]));
     }
 
     /// <summary>The durable state.</summary>

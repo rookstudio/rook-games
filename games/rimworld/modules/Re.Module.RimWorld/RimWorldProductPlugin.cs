@@ -1,7 +1,9 @@
 using System.Globalization;
+using Re.GameKit;
 using Re.Abi;
 using Re.Application.Launching;
 using Re.Eco.RimWorld;
+using Re.Product;
 using Re.Vocab.Core;
 
 namespace Re.Module.RimWorld;
@@ -94,8 +96,8 @@ internal sealed class RimWorldOperations(
         var status = workspace.Status();
         var fields = new List<ResultField>
         {
-            new("Game", status.GameDir is null ? "not found" : HomePath(status.GameDir)),
-            new("Config", HomePath(status.ConfigDir)),
+            new("Game", status.GameDir is null ? "not found" : DisplayText.Home(status.GameDir)),
+            new("Config", DisplayText.Home(status.ConfigDir)),
             new("Version", status.Version ?? "unknown"),
             new("Install", status.InstallSource),
             new("Mods", $"{status.ModCount} installed, {status.ActiveCount} active"),
@@ -115,7 +117,7 @@ internal sealed class RimWorldOperations(
                     ProductPresentation.Fact(
                         FetchIcon.Path,
                         "Game",
-                        status.GameDir is null ? "not found" : HomePath(status.GameDir),
+                        status.GameDir is null ? "not found" : DisplayText.Home(status.GameDir),
                         status.Found ? Emphasis.Neutral : Emphasis.Negative),
                     ProductPresentation.Fact(
                         FetchIcon.Version, "Version", status.GameVersion ?? "unknown"),
@@ -125,7 +127,7 @@ internal sealed class RimWorldOperations(
                         status.Found ? status.InstallSource : "not found",
                         status.Found ? Emphasis.Positive : Emphasis.Negative),
                     ProductPresentation.Fact(
-                        FetchIcon.Data, "Config", HomePath(status.ConfigDir)),
+                        FetchIcon.Data, "Config", DisplayText.Home(status.ConfigDir)),
                 ]),
             new(
                 "Mods",
@@ -178,10 +180,10 @@ internal sealed class RimWorldOperations(
         var view = workspace.Setup(input.GameDir, input.ConfigDir, input.Clear);
         var fields = new List<ResultField>
         {
-            new("Game", view.GameDir is null ? "not set" : HomePath(view.GameDir)),
-            new("Config", view.ConfigDir is null ? "not set" : HomePath(view.ConfigDir)),
+            new("Game", view.GameDir is null ? "not set" : DisplayText.Home(view.GameDir)),
+            new("Config", view.ConfigDir is null ? "not set" : DisplayText.Home(view.ConfigDir)),
             new("Cleared", view.Cleared ? "yes" : "no"),
-            new("Settings", HomePath(view.SettingsFile)),
+            new("Settings", DisplayText.Home(view.SettingsFile)),
             new("Next", "rl rimworld status"),
         };
         if (!string.IsNullOrWhiteSpace(view.Note))
@@ -398,7 +400,7 @@ internal sealed class RimWorldOperations(
         {
             new("Order", $"{sort.Order.Count.ToString(CultureInfo.InvariantCulture)} mods"),
             new("Applied", outcome.Applied ? "yes" : "no"),
-            new("Config", HomePath(outcome.ModsConfigPath)),
+            new("Config", DisplayText.Home(outcome.ModsConfigPath)),
         };
         if (sort.CycleMembers.Count > 0)
             fields.Add(new ResultField("Cycle", string.Join(", ", sort.CycleMembers)));
@@ -464,7 +466,7 @@ internal sealed class RimWorldOperations(
         {
             new("Mod", result.Name),
             new("Package", result.PackageId),
-            new("Target", HomePath(result.TargetDir)),
+            new("Target", DisplayText.Home(result.TargetDir)),
             new("Format", result.Extracted ? "zip" : "directory"),
             new("Next", "rl rimworld mods list --all"),
         };
@@ -487,7 +489,7 @@ internal sealed class RimWorldOperations(
             .ToList();
         if (fields.Count == 0)
             fields.Add(new ResultField("Profiles", "none"));
-        fields.Add(new ResultField("Directory", HomePath(view.Directory)));
+        fields.Add(new ResultField("Directory", DisplayText.Home(view.Directory)));
         return new ProductCommandResult(true, fields, view);
     }
 
@@ -543,7 +545,7 @@ internal sealed class RimWorldOperations(
             new("Action", view.Action),
             new("Profile", view.Profile.Name),
             new("Mods", view.Profile.ActiveMods.Count.ToString(CultureInfo.InvariantCulture)),
-            new("Path", HomePath(view.Path)),
+            new("Path", DisplayText.Home(view.Path)),
             new("Next", next),
         };
         if (!string.IsNullOrWhiteSpace(view.Profile.GameVersion))
@@ -600,19 +602,4 @@ internal sealed class RimWorldOperations(
         _ => "local",
     };
 
-    private static string? HomePath(string? path)
-    {
-        if (string.IsNullOrWhiteSpace(path))
-            return path;
-        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        if (string.IsNullOrWhiteSpace(home))
-            return path;
-        home = Path.TrimEndingDirectorySeparator(home);
-        if (path.Equals(home, StringComparison.Ordinal))
-            return "~";
-        var prefix = home + Path.DirectorySeparatorChar;
-        return path.StartsWith(prefix, StringComparison.Ordinal)
-            ? "~" + path[home.Length..]
-            : path;
-    }
 }

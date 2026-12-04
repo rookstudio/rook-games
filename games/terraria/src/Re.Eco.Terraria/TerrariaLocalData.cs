@@ -1,3 +1,4 @@
+using Re.GameKit;
 using System.Text.Json;
 
 namespace Re.Eco.Terraria;
@@ -126,12 +127,11 @@ public static class TerrariaLocalData
             TerrariaModpack.CurrentFormat,
             DateTimeOffset.UtcNow,
             installed);
-        var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        await File.WriteAllTextAsync(
-            temporary,
-            JsonSerializer.Serialize(pack, new JsonSerializerOptions { WriteIndented = true }),
-            ct).ConfigureAwait(false);
-        File.Move(temporary, path, overwrite: true);
+        await AtomicFile.WriteAsync(
+            path,
+            JsonSerializer.SerializeToUtf8Bytes(
+                pack, new JsonSerializerOptions { WriteIndented = true }),
+            ct: ct).ConfigureAwait(false);
         return pack;
     }
 

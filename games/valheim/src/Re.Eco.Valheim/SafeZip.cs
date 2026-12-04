@@ -1,4 +1,4 @@
-using System.IO.Compression;
+using Re.GameKit;
 
 namespace Re.Eco.Valheim;
 
@@ -13,39 +13,26 @@ internal sealed record SafeZipEntry(
 /// <summary>Reads zip archives into validated entries before anything touches the filesystem.</summary>
 internal static class SafeZip
 {
-    private const int SymbolicLinkMode = 0xA000;
-
-    /// <summary>Reads every entry, rejecting absolute paths, parent traversal and symlinks.</summary>
+    /// <summary>Reads every entry through the shared archive policy. Unsafe names, links and
+    /// limits surface as <see cref="InvalidDataException"/>, the type the loader already reports.</summary>
     internal static IReadOnlyList<SafeZipEntry> Read(byte[] bytes)
     {
         ArgumentNullException.ThrowIfNull(bytes);
-        using var stream = new MemoryStream(bytes, writable: false);
-        using var archive = new ZipArchive(stream, ZipArchiveMode.Read);
-        var entries = new List<SafeZipEntry>();
-        foreach (var entry in archive.Entries)
+        try
         {
-            var path = entry.FullName.Replace('\\', '/');
-            if (string.IsNullOrWhiteSpace(path))
-                continue;
-            if (!ValheimFiles.IsSafeRelative(path))
-            {
-                throw new InvalidDataException(
-                    $"The archive contains unsafe path '{entry.FullName}'.");
-            }
-            var mode = (entry.ExternalAttributes >> 16) & 0xFFFF;
-            if ((mode & 0xF000) == SymbolicLinkMode)
-            {
-                throw new InvalidDataException(
-                    $"The archive contains symbolic link '{entry.FullName}'.");
-            }
-            var directory = path.EndsWith('/') || string.IsNullOrEmpty(entry.Name);
-            entries.Add(new SafeZipEntry(
-                path.TrimEnd('/'),
-                directory,
-                directory ? [] : ReadEntry(entry),
-                mode));
+            return Archives.ReadAll(bytes)
+                .Select(entry => new SafeZipEntry(
+                    entry.Path,
+                    entry.IsDirectory,
+                    entry.Content,
+                    entry.UnixMode))
+                .ToArray();
         }
-        return entries;
+        catch (Exception exception) when (exception is PathSafetyException
+            or ArchiveLimitException)
+        {
+            throw new InvalidDataException(exception.Message, exception);
+        }
     }
 
     /// <summary>Strips a wrapper prefix from the entries under it, leaving other entries
@@ -79,13 +66,5 @@ internal static class SafeZip
             .Select(entry => entry with { Path = entry.Path[prefix.Length..] })
             .Where(entry => entry.Path.Length > 0)
             .ToArray();
-    }
-
-    private static byte[] ReadEntry(ZipArchiveEntry entry)
-    {
-        using var input = entry.Open();
-        using var output = new MemoryStream();
-        input.CopyTo(output);
-        return output.ToArray();
     }
 }

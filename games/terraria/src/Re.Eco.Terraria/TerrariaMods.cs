@@ -1,4 +1,6 @@
 using System.Globalization;
+using Re.GameKit;
+using Re.Platform;
 using Re.Steam;
 
 namespace Re.Eco.Terraria;
@@ -14,10 +16,14 @@ public sealed class TerrariaMods(
     TerrariaModCatalog? catalog,
     Func<bool>? isGameRunning = null,
     TimeSpan? downloadTimeout = null,
-    ITerrariaModFileApply? apply = null)
+    ITerrariaModFileApply? apply = null,
+    IProcessQuery? processes = null)
 {
     private readonly TimeSpan _downloadTimeout = downloadTimeout ?? TimeSpan.FromMinutes(3);
-    private readonly Func<bool> _isGameRunning = isGameRunning ?? TerrariaProcess.IsRunning;
+    private readonly Func<bool> _isGameRunning = isGameRunning
+        ?? (processes is null
+            ? TerrariaProcess.IsRunning
+            : () => ProcessProbe.IsRunning(processes, TerrariaProcess.Names));
     private IReadOnlyList<TerrariaModIssue> _lastIssues = [];
 
     /// <summary>Issues from the most recent listing, so a product surface can show skipped or
@@ -320,10 +326,10 @@ public sealed class TerrariaMods(
             return;
         }
         Directory.CreateDirectory(layout.Mods);
-        var temporary = layout.EnabledFile + ".tmp";
-        await File.WriteAllBytesAsync(temporary, TerrariaEnabledFile.Render(ordered), ct)
-            .ConfigureAwait(false);
-        File.Move(temporary, layout.EnabledFile, overwrite: true);
+        await AtomicFile.WriteAsync(
+            layout.EnabledFile,
+            TerrariaEnabledFile.Render(ordered),
+            ct: ct).ConfigureAwait(false);
     }
 
     private async Task WaitForDownloadAsync(

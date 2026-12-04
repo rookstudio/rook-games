@@ -8,7 +8,8 @@ namespace Re.Eco.Terraria;
 public static class TerrariaProcess
 {
     /// <summary>The process names tModLoader uses on the supported platforms.</summary>
-    private static readonly string[] Names = ["tModLoader", "tmodloader"];
+    /// <summary>The process names tModLoader uses on the supported platforms.</summary>
+    public static readonly IReadOnlyList<string> Names = ["tModLoader", "tmodloader"];
 
     /// <summary>True when a tModLoader process is visible to this account.</summary>
     public static bool IsRunning()

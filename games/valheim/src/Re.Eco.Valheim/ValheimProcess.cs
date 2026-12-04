@@ -7,7 +7,8 @@ namespace Re.Eco.Valheim;
 /// all refuse while the process is alive.</summary>
 public static class ValheimProcess
 {
-    private static readonly string[] Names =
+    /// <summary>The process names the local launch and status surface share.</summary>
+    public static readonly IReadOnlyList<string> Names =
     [
         "valheim",
         "valheim.x86_64",

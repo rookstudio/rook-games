@@ -1,3 +1,4 @@
+using Re.GameKit;
 using System.Text.Json;
 
 namespace Re.Eco.Valheim;
@@ -420,14 +421,8 @@ public sealed class ValheimProfiles
     /// <summary>Validates a profile directory name.</summary>
     public static void ValidateName(string name)
     {
-        if (string.IsNullOrWhiteSpace(name)
-            || name is "." or ".."
-            || name.Length > 64
-            || name.IndexOfAny(['/', '\\', ':', '*', '?', '"', '<', '>', '|', '\0']) >= 0)
-        {
-            throw new ArgumentException(
-                "A profile name must be one directory name without separators.", nameof(name));
-        }
+        if (!PathSafety.TryFileStem(name, 64, out var reason))
+            throw new ArgumentException(reason, nameof(name));
     }
 
     private void LinkContent(

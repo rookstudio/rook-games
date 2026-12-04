@@ -1,3 +1,5 @@
+using Re.GameKit;
+using Re.Platform;
 using Re.Steam;
 
 namespace Re.Eco.Valheim;
@@ -10,9 +12,13 @@ public sealed class ValheimGame(
     SteamDiscoveryReport? steamDiscovery,
     BepInExLoader loader,
     ValheimProfiles profiles,
-    Func<bool>? isGameRunning = null)
+    Func<bool>? isGameRunning = null,
+    IProcessQuery? processes = null)
 {
-    private readonly Func<bool> _isGameRunning = isGameRunning ?? ValheimProcess.IsRunning;
+    private readonly Func<bool> _isGameRunning = isGameRunning
+        ?? (processes is null
+            ? ValheimProcess.IsRunning
+            : () => ProcessProbe.IsRunning(processes, ValheimProcess.Names));
 
     /// <summary>The launcher and game layout this status reads.</summary>
     public ValheimLayout Layout { get; } = layout;

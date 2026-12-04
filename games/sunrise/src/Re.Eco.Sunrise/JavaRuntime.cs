@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using Re.GameKit;
 using Re.Platform;
 
 namespace Re.Eco.Sunrise;
@@ -29,61 +30,19 @@ internal sealed record JavaSelection(string Home, int Major);
 internal static class JavaRuntime
 {
     /// <summary>The platform's launcher executable name.</summary>
-    internal static string ExecutableName => OperatingSystem.IsWindows() ? "java.exe" : "java";
+    internal static string ExecutableName => JavaHomes.ExecutableName;
 
     /// <summary>The launcher inside a Java home.</summary>
-    internal static string Executable(string home) =>
-        Path.Combine(home, "bin", ExecutableName);
+    internal static string Executable(string home) => JavaHomes.Executable(home);
 
     /// <summary>Normalizes a directory or a launcher path to its home.</summary>
-    internal static string Home(string path)
-    {
-        if (File.Exists(path))
-        {
-            var bin = Path.GetDirectoryName(path);
-            return Path.GetDirectoryName(bin) ?? Path.GetFullPath(path);
-        }
-        return Path.GetFullPath(path);
-    }
+    internal static string Home(string path) => JavaHomes.Home(path);
 
     /// <summary>Parses a Java version token into its feature major; legacy <c>1.8</c> reads as 8.</summary>
-    internal static int? ParseMajor(string version)
-    {
-        var text = version.AsSpan().Trim();
-        var first = LeadingInteger(text);
-        if (first is not { } major)
-            return null;
-        if (major != 1)
-            return major;
-        var dot = text.IndexOf('.');
-        if (dot < 0)
-            return null;
-        return LeadingInteger(text[(dot + 1)..]);
-    }
+    internal static int? ParseMajor(string version) => JavaHomes.ParseMajor(version);
 
     /// <summary>Reads <c>JAVA_VERSION</c> from the candidate home's <c>release</c> file.</summary>
-    internal static int? ReadRelease(string home)
-    {
-        var path = Path.Combine(home, "release");
-        if (!File.Exists(path))
-            return null;
-        try
-        {
-            foreach (var line in File.ReadLines(path))
-            {
-                if (!line.StartsWith("JAVA_VERSION=", StringComparison.Ordinal))
-                    continue;
-                var value = line["JAVA_VERSION=".Length..].Trim().Trim('"');
-                return ParseMajor(value);
-            }
-        }
-        catch (Exception exception) when (exception is IOException
-            or UnauthorizedAccessException)
-        {
-            return null;
-        }
-        return null;
-    }
+    internal static int? ReadRelease(string home) => JavaHomes.ReadRelease(home);
 
     /// <summary>Identifies a Java home, delegating the process start and timeout to the injected
     /// probe. A candidate with a readable <c>release</c> file never starts a process.</summary>
@@ -107,15 +66,6 @@ internal static class JavaRuntime
             : new JavaProbe(null, JavaProbeFailure.Unreadable);
     }
 
-    private static int? LeadingInteger(ReadOnlySpan<char> text)
-    {
-        var length = 0;
-        while (length < text.Length && char.IsAsciiDigit(text[length]))
-            length++;
-        if (length == 0)
-            return null;
-        return int.TryParse(text[..length], out var value) && value > 0 ? value : null;
-    }
 }
 
 /// <summary>Finds a system Java runtime in priority order through the platform runtime probe.</summary>

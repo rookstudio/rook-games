@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using Re.Cli.UiKit;
+using Re.GameKit;
 using Re.Eco.Minecraft.Instances;
 using ReLib.Meta.Abstractions;
 
@@ -49,19 +50,10 @@ internal sealed class InstanceIconStore(string directory)
                 return;
             Directory.CreateDirectory(directory);
             var path = PathFor(instanceId);
-            var temp = path + ".tmp";
-            try
-            {
-                using (var source = entry.Open())
-                using (var destination = File.Create(temp))
-                    CopyBounded(source, destination, MaxIconBytes);
-                File.Move(temp, path, overwrite: true);
-            }
-            finally
-            {
-                if (File.Exists(temp))
-                    File.Delete(temp);
-            }
+            using var source = entry.Open();
+            using var bounded = new MemoryStream();
+            CopyBounded(source, bounded, MaxIconBytes);
+            AtomicFile.Write(path, bounded.ToArray());
         }
         catch
         {

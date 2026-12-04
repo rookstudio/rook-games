@@ -98,6 +98,7 @@ A minimal descriptor the user can write or receive from a mirror operator:
   "Pattern": {
     "BaseUrl": "https://mirror.example/hytale",
     "FullBuildUrl": "{base}/{os}/{arch}/{branch}/0_to_{version}.pwr",
+    "Sha256": "{version}.pwr.sha256",
     "VersionDiscovery": {
       "Method": "static-list",
       "StaticVersions": [ 72, 71 ]
@@ -108,7 +109,9 @@ A minimal descriptor the user can write or receive from a mirror operator:
 
 `{os}` is `linux`, `windows` or `darwin`; `{arch}` is `amd64` or `arm64`; `{branch}` is the
 requested patchline. `OsMapping`, `ArchMapping` and `BranchMapping` adapt a mirror that uses other
-names. The descriptor is stored verbatim, so `mirror add` works offline once the file is local.
+names. `Sha256` is required for install and may use the same placeholders as `FullBuildUrl`; it is
+the expected lowercase SHA-256 of the full build. The descriptor is stored verbatim, so `mirror
+add` works offline once the file is local.
 
 `play` is a preview unless `--allow-launch` is given. A real launch goes through the platform's
 consented, journalled process supervisor and waits for the client to exit; elapsed time is recorded
@@ -201,7 +204,7 @@ openssl ecparam -name prime256v1 -genkey -noout -out /tmp/hytale-key.pem
 openssl ec -in /tmp/hytale-key.pem -pubout -out /tmp/hytale-pub.pem
 RL_MODULE_SIGNING_KEY=/tmp/hytale-key.pem ./scripts/package-module.sh
 RL_MODULE_TRUST_KEY=/tmp/hytale-pub.pem rl module install \
-  artifacts/modules/hytale-2.0.0.tar.gz
+  artifacts/modules/hytale-2.3.0.tar.gz
 ```
 
 ## Known limits
@@ -216,6 +219,7 @@ RL_MODULE_TRUST_KEY=/tmp/hytale-pub.pem rl module install \
   not vouch for a descriptor or its operator.
 - Mirror installation supports a full build only. Differential patch chains and `json-index`
   descriptors are rejected rather than guessed; custom request `Headers` are not applied yet.
+- A build without `Pattern.Sha256` is refused rather than installed unverified.
 - No mod catalog or dependency resolver. Download a mod with the normal tooling, then
   `rl hytale mods add`.
 - Mods are enabled per world by Hytale itself; this surface only manages the files.

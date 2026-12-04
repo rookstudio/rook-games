@@ -1,7 +1,9 @@
 using System.Globalization;
+using Re.GameKit;
 using Re.Abi;
 using Re.Application;
 using Re.Eco.Terraria;
+using Re.Product;
 using Re.Steam;
 using Re.Vocab.Core;
 
@@ -151,7 +153,7 @@ internal sealed class TerrariaOperations(
                         "Mods",
                         $"{status.Mods.Count} installed · {enabled} enabled"),
                     ProductPresentation.Fact(
-                        FetchIcon.Data, "Save", HomePath(status.Layout.TModLoaderRoot)),
+                        FetchIcon.Data, "Save", DisplayText.Home(status.Layout.TModLoaderRoot)),
                     ProductPresentation.Fact(
                         FetchIcon.Target,
                         "Target",
@@ -656,7 +658,7 @@ internal sealed class TerrariaOperations(
     {
         if (!status.SteamFound)
             return "not found";
-        var root = HomePath(status.SteamRoot) ?? "found";
+        var root = DisplayText.Home(status.SteamRoot) ?? "found";
         var extra = Math.Max(0, (status.Discovery?.Libraries.Count ?? 1) - 1);
         return extra == 0
             ? root
@@ -701,7 +703,7 @@ internal sealed class TerrariaOperations(
         if (string.IsNullOrWhiteSpace(install))
             return "—";
         var directory = Path.GetDirectoryName(install);
-        return HomePath(string.IsNullOrEmpty(directory) ? install : directory) ?? install;
+        return DisplayText.Home(string.IsNullOrEmpty(directory) ? install : directory) ?? install;
     }
 
     private static string GameBuilds(TerrariaStatus status)
@@ -722,22 +724,6 @@ internal sealed class TerrariaOperations(
         return string.IsNullOrWhiteSpace(integration)
             ? target.Runtime
             : $"{target.Runtime} · {integration}";
-    }
-
-    private static string? HomePath(string? path)
-    {
-        if (string.IsNullOrWhiteSpace(path))
-            return path;
-        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        if (string.IsNullOrWhiteSpace(home))
-            return path;
-        home = Path.TrimEndingDirectorySeparator(home);
-        if (path.Equals(home, StringComparison.Ordinal))
-            return "~";
-        var prefix = home + Path.DirectorySeparatorChar;
-        return path.StartsWith(prefix, StringComparison.Ordinal)
-            ? "~" + path[home.Length..]
-            : path;
     }
 
     private static string App(TerrariaApp app) => app.Installed

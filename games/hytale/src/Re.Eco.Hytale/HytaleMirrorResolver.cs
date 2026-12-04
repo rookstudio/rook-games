@@ -9,7 +9,8 @@ namespace Re.Eco.Hytale;
 public sealed record HytaleMirrorBuild(
     string Version,
     string Branch,
-    Uri DownloadUri);
+    Uri DownloadUri,
+    string? Sha256);
 
 /// <summary>Reads HyPrism-compatible <c>.mirror.json</c> descriptors and resolves one full build.
 /// This is deliberately a full-build reader: it does not invent a differential chain or trust a
@@ -148,8 +149,47 @@ public sealed partial class HytaleMirrorResolver
         var download = Absolute(baseUrl, url)
             ?? throw new HytaleInstallException(
                 $"The mirror produced an invalid full-build URL '{url}'.");
-        return new HytaleMirrorBuild(selected, branch, download);
+        var checksum = Text(pattern, "Sha256");
+        if (checksum is not null)
+        {
+            checksum = Expand(
+                checksum,
+                baseUrl,
+                mappedOs,
+                mappedArch,
+                mappedBranch,
+                selected);
+            if (!IsSha256(checksum))
+            {
+                if (Absolute(baseUrl, checksum) is not { } checksumUri)
+                {
+                    throw new HytaleInstallException(
+                        $"The mirror's checksum reference '{checksum}' is not an absolute URL.");
+                }
+                checksum = await ReadChecksumAsync(checksumUri, ct).ConfigureAwait(false);
+            }
+        }
+        return new HytaleMirrorBuild(selected, branch, download, checksum);
     }
+
+    private async Task<string> ReadChecksumAsync(Uri uri, CancellationToken ct)
+    {
+        using var response = await _http.GetAsync(uri, ct).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new HytaleInstallException(
+                $"Could not read the mirror checksum: HTTP {(int)response.StatusCode}.");
+        }
+        var text = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        var match = Regex.Match(text, "[0-9a-fA-F]{64}", RegexOptions.CultureInvariant);
+        return match.Success
+            ? match.Value.ToLowerInvariant()
+            : throw new HytaleInstallException(
+                "The mirror checksum reference did not contain a SHA-256 digest.");
+    }
+
+    private static bool IsSha256(string value) =>
+        value.Length == 64 && value.All(char.IsAsciiHexDigit);
 
     private async Task<string> DiscoverVersionAsync(
         JsonElement pattern,

@@ -18,6 +18,7 @@
     <ProjectReference Include="$(CoreRoot)\src\Re.Vocab.Core\Re.Vocab.Core.csproj" />
     <!-- Steam discovery, library layout and launch plumbing live in the base launcher's Re.Steam,
          shared by every Steam-backed ecosystem. Keep the reference at the repository boundary. -->
+    <ProjectReference Include="$(RookRoot)\src\Re.GameKit\Re.GameKit.csproj" />
     <ProjectReference Include="$(RookRoot)\src\Re.Steam\Re.Steam.csproj" />
   </ItemGroup>
 </Project>

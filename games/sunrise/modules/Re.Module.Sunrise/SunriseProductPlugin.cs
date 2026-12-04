@@ -4,6 +4,8 @@ using Re.Application.Launching;
 using Re.Module.Sunrise;
 using Re.Contracts.Commands;
 using Re.Eco.Sunrise;
+using Re.GameKit;
+using Re.Product;
 using Re.Vocab.Core;
 
 namespace Re.Module.Sunrise;
@@ -660,13 +662,8 @@ internal sealed class SunriseOperationsAdapter(
         return fields;
     }
 
-    private static string Played(SunriseInstance instance)
-    {
-        var played = TimeSpan.FromSeconds(instance.PlayedSeconds);
-        return played.TotalHours >= 1
-            ? $"{(int)played.TotalHours}h {played.Minutes}m"
-            : $"{played.Minutes}m";
-    }
+    private static string Played(SunriseInstance instance) =>
+        DisplayText.Playtime(instance.PlayedSeconds);
 }
 
 /// <summary>Projects Sunrise install/prepare reports onto the shared live progress contract. A

@@ -1,4 +1,4 @@
-using System.IO.Compression;
+using Re.GameKit;
 
 namespace Re.Eco.RimWorld;
 
@@ -40,11 +40,13 @@ public sealed class RimWorldModImporter(string modsDirectory)
                 $"A mod already exists at {target}. Remove it first or pass --name with a new "
                 + "directory name.");
         }
-        System.IO.Directory.CreateDirectory(ModsDirectory);
-        var temp = System.IO.Path.Combine(ModsDirectory, ".import-" + Guid.NewGuid().ToString("n"));
+        var temp = System.IO.Path.Combine(
+            System.IO.Path.GetTempPath(),
+            "rook-rimworld-import-" + Guid.NewGuid().ToString("n"));
         try
         {
             CopyDirectory(root, temp);
+            System.IO.Directory.CreateDirectory(ModsDirectory);
             System.IO.Directory.Move(temp, target);
         }
         catch
@@ -57,68 +59,61 @@ public sealed class RimWorldModImporter(string modsDirectory)
 
     private RimWorldImportResult ImportZip(string source, string? name)
     {
-        using var archive = ZipFile.OpenRead(source);
-        var entries = new List<(ZipArchiveEntry Entry, string Relative)>();
-        foreach (var entry in archive.Entries)
-        {
-            var relative = NormalizeEntry(entry);
-            if (relative is null)
-                continue;
-            entries.Add((entry, relative));
-        }
-
-        var roots = entries
-            .Where(item => item.Relative.EndsWith(
-                "About/About.xml", StringComparison.OrdinalIgnoreCase))
-            .Select(item => RootPrefix(item.Relative))
-            .Where(prefix => prefix.Length == 0 || prefix.Count(character => character == '/') <= 1)
-            .Distinct(StringComparer.Ordinal)
-            .ToArray();
-        if (roots.Length == 0)
-        {
-            throw new InvalidOperationException(
-                $"{source} does not contain an About/About.xml mod root.");
-        }
-        if (roots.Length > 1)
-        {
-            throw new InvalidOperationException(
-                $"{source} contains more than one mod root ({string.Join(", ", roots)}). "
-                + "Extract one mod at a time.");
-        }
-
-        var prefix = roots[0];
-        System.IO.Directory.CreateDirectory(ModsDirectory);
-        var temp = System.IO.Path.Combine(ModsDirectory, ".import-" + Guid.NewGuid().ToString("n"));
+        var temp = System.IO.Path.Combine(
+            System.IO.Path.GetTempPath(),
+            "rook-rimworld-import-" + Guid.NewGuid().ToString("n"));
         try
         {
             System.IO.Directory.CreateDirectory(temp);
-            foreach (var (entry, relative) in entries)
+            try
             {
-                if (entry.FullName.EndsWith('/') || entry.FullName.EndsWith('\\'))
-                    continue;
-                var remainder = RelativeToRoot(relative, prefix);
-                if (remainder is null)
-                    continue;
-                var destination = System.IO.Path.GetFullPath(
-                    System.IO.Path.Combine(temp, remainder));
-                if (!destination.StartsWith(
-                        temp + System.IO.Path.DirectorySeparatorChar,
-                        StringComparison.Ordinal))
+                Archives.Extract(source, temp, new ArchiveLimits
                 {
-                    throw new InvalidOperationException(
-                        $"Archive entry '{entry.FullName}' escapes the mod directory.");
-                }
-                var directory = System.IO.Path.GetDirectoryName(destination);
-                if (!string.IsNullOrWhiteSpace(directory))
-                    System.IO.Directory.CreateDirectory(directory);
-                entry.ExtractToFile(destination, overwrite: false);
+                    MaxEntries = 4096,
+                    MaxEntryBytes = 256L * 1024 * 1024,
+                    MaxTotalBytes = 1024L * 1024 * 1024,
+                });
+            }
+            catch (Exception exception) when (exception is PathSafetyException
+                or ArchiveLimitException)
+            {
+                throw new InvalidOperationException(exception.Message, exception);
             }
 
-            var parsed = RimWorldAboutReader.Read(temp);
+            var roots = System.IO.Directory
+                .EnumerateFiles(temp, "About.xml", SearchOption.AllDirectories)
+                .Where(file => string.Equals(
+                    System.IO.Path.GetFileName(System.IO.Path.GetDirectoryName(file)),
+                    "About",
+                    StringComparison.OrdinalIgnoreCase))
+                .Select(file => System.IO.Path.GetDirectoryName(
+                    System.IO.Path.GetDirectoryName(file))!)
+                .Select(root => System.IO.Path.GetRelativePath(temp, root))
+                .Distinct(StringComparer.Ordinal)
+                .Where(relative => relative == "."
+                    || relative.Count(character => character == System.IO.Path.DirectorySeparatorChar) <= 1)
+                .ToArray();
+            if (roots.Length == 0)
+            {
+                throw new InvalidOperationException(
+                    $"{source} does not contain an About/About.xml mod root.");
+            }
+            if (roots.Length > 1)
+            {
+                throw new InvalidOperationException(
+                    $"{source} contains more than one mod root ({string.Join(", ", roots)}). "
+                    + "Extract one mod at a time.");
+            }
+
+            var root = roots[0] == "."
+                ? temp
+                : System.IO.Path.GetFullPath(System.IO.Path.Combine(temp, roots[0]));
+            var parsed = RimWorldAboutReader.Read(root);
             if (parsed.Issue is not null)
                 throw new InvalidOperationException(parsed.Issue.Message);
             var about = parsed.About!;
             var directoryName = TargetName(name, about);
+            System.IO.Directory.CreateDirectory(ModsDirectory);
             var target = System.IO.Path.Combine(ModsDirectory, directoryName);
             if (System.IO.Directory.Exists(target) || File.Exists(target))
             {
@@ -126,13 +121,18 @@ public sealed class RimWorldModImporter(string modsDirectory)
                     $"A mod already exists at {target}. Remove it first or pass --name with a new "
                     + "directory name.");
             }
-            System.IO.Directory.Move(temp, target);
+
+            System.IO.Directory.Move(root, target);
             return new RimWorldImportResult(source, target, about.PackageId, about.Name, Extracted: true);
         }
         catch
         {
             TryDeleteDirectory(temp);
             throw;
+        }
+        finally
+        {
+            TryDeleteDirectory(temp);
         }
     }
 
@@ -191,53 +191,6 @@ public sealed class RimWorldModImporter(string modsDirectory)
     }
 
     /// <summary>Normalizes an archive path and rejects absolute, traversal, and link entries.</summary>
-    private static string? NormalizeEntry(ZipArchiveEntry entry)
-    {
-        var raw = entry.FullName.Replace('\\', '/');
-        if (raw.Length == 0)
-            return null;
-        if (raw.StartsWith('/') || raw.StartsWith('~') || HasDrivePrefix(raw))
-        {
-            throw new InvalidOperationException(
-                $"Archive entry '{entry.FullName}' is an absolute path and was rejected.");
-        }
-        var isLink = ((entry.ExternalAttributes >> 16) & 0xF000) == 0xA000;
-        if (isLink && !raw.EndsWith('/'))
-        {
-            throw new InvalidOperationException(
-                $"Archive entry '{entry.FullName}' is a symbolic link and was rejected.");
-        }
-        var segments = raw.Split('/', StringSplitOptions.RemoveEmptyEntries);
-        if (segments.Any(segment => segment == ".."))
-        {
-            throw new InvalidOperationException(
-                $"Archive entry '{entry.FullName}' contains '..' and was rejected.");
-        }
-        return string.Join('/', segments.Where(segment => segment != "."));
-    }
-
-    private static bool HasDrivePrefix(string path) =>
-        path.Length >= 2 && char.IsAsciiLetter(path[0]) && path[1] == ':';
-
-    private static string RootPrefix(string relative)
-    {
-        const string about = "About/About.xml";
-        if (string.Equals(relative, about, StringComparison.OrdinalIgnoreCase))
-            return string.Empty;
-        var index = relative.Length - about.Length;
-        return relative[..index].TrimEnd('/');
-    }
-
-    private static string? RelativeToRoot(string relative, string prefix)
-    {
-        if (prefix.Length == 0)
-            return relative;
-        var marker = prefix + "/";
-        return relative.StartsWith(marker, StringComparison.Ordinal)
-            ? relative[marker.Length..]
-            : null;
-    }
-
     private static void CopyDirectory(string source, string destination)
     {
         System.IO.Directory.CreateDirectory(destination);

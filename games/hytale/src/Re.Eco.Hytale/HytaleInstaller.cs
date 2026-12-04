@@ -4,6 +4,7 @@ using System.IO.Compression;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Re.GameKit;
 
 namespace Re.Eco.Hytale;
 
@@ -56,6 +57,7 @@ public sealed class HytaleInstaller
     private readonly HttpClient _downloadHttp;
     private readonly HytaleMirrorResolver _mirrors;
     private readonly HytaleButler _butler;
+    private readonly ContentFetcher _content;
     private readonly string _officialRoot;
     private readonly string _oauthBase;
     private readonly string _assetBase;
@@ -96,6 +98,7 @@ public sealed class HytaleInstaller
         _officialRoot = Path.GetFullPath(officialRoot);
         _mirrors = new HytaleMirrorResolver(_downloadHttp);
         _butler = new HytaleButler(_downloadHttp, _officialRoot);
+        _content = new ContentFetcher(_downloadHttp);
         _oauthBase = oauthBase.TrimEnd('/');
         _assetBase = assetBase.TrimEnd('/');
         _delay = delay ?? throw new ArgumentNullException(nameof(delay));
@@ -192,6 +195,12 @@ public sealed class HytaleInstaller
             patchline,
             version,
             ct).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(build.Sha256))
+        {
+            throw new HytaleInstallException(
+                "The mirror descriptor must declare Pattern.Sha256 for the resolved build; "
+                + "refusing to install unverified mirror bytes.");
+        }
         var target = Target(build.Branch);
         if (Directory.Exists(target) && !force)
         {
@@ -240,57 +249,24 @@ public sealed class HytaleInstaller
         CancellationToken ct)
     {
         var cache = Path.Combine(_officialRoot, "downloads");
-        Directory.CreateDirectory(cache);
         var extension = build.DownloadUri.AbsolutePath.EndsWith(
             ".zip", StringComparison.OrdinalIgnoreCase) ? ".zip" : ".pwr";
-        var name = $"mirror-{SafeName(build.Branch)}-{SafeName(build.Version)}{extension}";
-        var archive = Path.Combine(cache, name);
-        if (File.Exists(archive) && new FileInfo(archive).Length > 0)
-            return archive;
-
-        var temporary = archive + ".part-" + Guid.NewGuid().ToString("n");
-        try
-        {
-            using var response = await _downloadHttp.GetAsync(
+        return (await _content.FetchAsync(
+            new ContentRequest(
                 build.DownloadUri,
-                HttpCompletionOption.ResponseHeadersRead,
-                ct).ConfigureAwait(false);
-            EnsureSuccess(response, "download the Hytale mirror package");
-            var total = response.Content.Headers.ContentLength ?? 0;
-            await using var input = await response.Content.ReadAsStreamAsync(ct)
-                .ConfigureAwait(false);
-            await using var output = new FileStream(
-                temporary,
-                FileMode.CreateNew,
-                FileAccess.Write,
-                FileShare.None,
-                128 * 1024,
-                useAsync: true);
-            var buffer = ArrayPool<byte>.Shared.Rent(128 * 1024);
-            long completed = 0;
-            try
-            {
-                int read;
-                while ((read = await input.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
-                {
-                    await output.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
-                    completed += read;
-                    progress?.Report(new HytaleInstallProgress("download", completed, total));
-                }
-            }
-            finally
-            {
-                ArrayPool<byte>.Shared.Return(buffer);
-            }
-            await output.FlushAsync(ct).ConfigureAwait(false);
-            File.Move(temporary, archive, overwrite: true);
-            return archive;
-        }
-        catch
-        {
-            TryDelete(temporary);
-            throw;
-        }
+                cache,
+                build.Sha256!,
+                "sha256",
+                CacheExtension: extension),
+            new Progress(progress),
+            ct).ConfigureAwait(false)).Path;
+    }
+
+    private sealed class Progress(IProgress<HytaleInstallProgress>? progress)
+        : IProgress<ContentProgress>
+    {
+        public void Report(ContentProgress value) =>
+            progress?.Report(new HytaleInstallProgress("download", value.Bytes, value.Total ?? 0));
     }
 
     private async Task<(string GameDirectory, string Client, bool HasAssets)> ApplyPwrAsync(
@@ -654,36 +630,25 @@ public sealed class HytaleInstaller
 
     private static void ExtractArchive(string archive, string destination, CancellationToken ct)
     {
-        var root = Path.GetFullPath(destination);
-        var prefix = root.EndsWith(Path.DirectorySeparatorChar)
-            ? root
-            : root + Path.DirectorySeparatorChar;
-        using var zip = ZipFile.OpenRead(archive);
-        foreach (var entry in zip.Entries)
+        try
         {
-            ct.ThrowIfCancellationRequested();
-            var output = Path.GetFullPath(Path.Combine(root, entry.FullName));
-            if (!output.StartsWith(prefix, StringComparison.Ordinal)
-                && !string.Equals(output, root, StringComparison.Ordinal))
-            {
-                throw new HytaleInstallException(
-                    $"The Hytale archive contains an unsafe path '{entry.FullName}'.");
-            }
-
-            if (string.IsNullOrEmpty(entry.Name))
-            {
-                Directory.CreateDirectory(output);
-                continue;
-            }
-
-            Directory.CreateDirectory(Path.GetDirectoryName(output)!);
-            entry.ExtractToFile(output, overwrite: true);
-            if (!OperatingSystem.IsWindows())
-            {
-                var mode = (UnixFileMode)((entry.ExternalAttributes >> 16) & 0x1FF);
-                if (mode != 0)
-                    File.SetUnixFileMode(output, mode);
-            }
+            Archives.Extract(
+                archive,
+                destination,
+                new ArchiveLimits
+                {
+                    MaxEntries = 100_000,
+                    MaxEntryBytes = 2L * 1024 * 1024 * 1024,
+                    MaxTotalBytes = 8L * 1024 * 1024 * 1024,
+                },
+                ct: ct);
+        }
+        catch (Exception exception) when (exception is PathSafetyException
+            or ArchiveLimitException)
+        {
+            throw new HytaleInstallException(
+                $"The Hytale archive contains an unsafe path or invalid entry: {exception.Message}",
+                exception);
         }
     }
 

@@ -10,6 +10,7 @@
     <Using Include="Re.Product" />
     <InternalsVisibleTo Include="Re.Eco.Hytale.Tests" />
     <InternalsVisibleTo Include="Re.Module.Hytale.Tests" />
+    <ProjectReference Include="$(RookRoot)\src\Re.GameKit\Re.GameKit.csproj" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="$(RookRoot)\src\Re.Module.Sdk\Re.Module.Sdk.csproj" />

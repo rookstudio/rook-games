@@ -7,6 +7,7 @@ using Re.Kernel.Contracts;
 using Re.Testing;
 using Re.Vocab.Core;
 using ReLib.Meta.Abstractions;
+using MetaPlatform = ReLib.Meta.Abstractions.Platform;
 using ReLib.Engine.Abstractions.Java;
 using ReLib.Meta.Abstractions.Components;
 using ReLib.Meta.Abstractions.Libraries;
@@ -197,7 +198,7 @@ internal sealed record Fake
     /// <summary>The classifier this platform's native is published under, from the fixture's own
     /// table rather than from the ecosystem's resolution: that the two agree is the
     /// assertion.</summary>
-    public static string NativeClassifier => Platform.OsFamily(Platform.OsName) switch
+    public static string NativeClassifier => MetaPlatform.OsFamily(MetaPlatform.OsName) switch
     {
         "windows" => "natives-windows",
         "osx" => "natives-macos",

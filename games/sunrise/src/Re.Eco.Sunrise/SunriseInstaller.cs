@@ -1,6 +1,4 @@
-using System.Formats.Tar;
-using System.IO.Compression;
-using System.Security.Cryptography;
+using Re.GameKit;
 using System.Text.Json;
 using System.Xml.Linq;
 
@@ -24,6 +22,7 @@ public sealed record SunriseInstallProgress(string Message, double Fraction);
 /// installs the archive's version folder. Sunrise's launcher is not involved.</summary>
 public sealed class SunriseInstaller(SunriseLayout layout, HttpClient http)
 {
+    private readonly ContentFetcher _content = new(http);
     private const string ReleasesFeed =
         "https://github.com/sunrise-org/sunrise/releases.atom";
     private const string DownloadBase =
@@ -138,16 +137,16 @@ public sealed class SunriseInstaller(SunriseLayout layout, HttpClient http)
             var sums = await ReadSumsAsync(release, ct).ConfigureAwait(false);
             var expected = ParseSums(sums, release.AssetName!);
             progress?.Report(new($"Downloading {release.AssetName}", 0.03));
-            await DownloadAsync(
-                release.AssetUrl!, archive, release.AssetName ?? "Sunrise archive",
-                release.AssetSize, progress, ct).ConfigureAwait(false);
-            var actual = await Sha256Async(archive, ct).ConfigureAwait(false);
-            if (!string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
-            {
-                throw new SunriseGameException(
-                    $"Sunrise {release.Tag}'s archive failed its published SHA-256 check; "
-                    + "nothing was installed.");
-            }
+            await _content.DownloadToAsync(
+                new ContentRequest(
+                    new Uri(release.AssetUrl!),
+                    layout.Root,
+                    expected,
+                    "sha256",
+                    release.AssetSize > 0 ? release.AssetSize : null),
+                archive,
+                new InstallProgress(progress, release.AssetName ?? "Sunrise archive"),
+                ct).ConfigureAwait(false);
 
             progress?.Report(new("Unpacking Sunrise", 0.94));
             Directory.CreateDirectory(unpacked);
@@ -268,59 +267,22 @@ public sealed class SunriseInstaller(SunriseLayout layout, HttpClient http)
         return await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
     }
 
-    private async Task DownloadAsync(
-        string url,
-        string path,
-        string label,
-        long size,
-        IProgress<SunriseInstallProgress>? progress,
-        CancellationToken ct)
-    {
-        using var response = await http.GetAsync(
-            url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-        if (!response.IsSuccessStatusCode)
-        {
-            throw new SunriseGameException(
-                $"Downloading {label} from {url} failed with HTTP "
-                + $"{(int)response.StatusCode}. Check the build tag with: "
-                + "rl sunrise versions --available");
-        }
-        await using var source = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-        await using var target = File.Create(path);
-        var total = size > 0 ? size : response.Content.Headers.ContentLength ?? 0;
-        var buffer = new byte[1 << 16];
-        long done = 0;
-        while (true)
-        {
-            var read = await source.ReadAsync(buffer, ct).ConfigureAwait(false);
-            if (read == 0)
-                break;
-            await target.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
-            done += read;
-            if (total > 0)
-            {
-                progress?.Report(new(
-                    $"Downloading {label}",
-                    0.03 + (0.9 * done / total)));
-            }
-        }
-    }
-
     private static void Extract(string archive, string name, string directory)
     {
-        if (name.EndsWith(".tar.gz", StringComparison.Ordinal))
-        {
-            using var file = File.OpenRead(archive);
-            using var gzip = new GZipStream(file, CompressionMode.Decompress);
-            TarFile.ExtractToDirectory(gzip, directory, overwriteFiles: true);
-        }
-        else if (name.EndsWith(".zip", StringComparison.Ordinal))
-        {
-            ZipFile.ExtractToDirectory(archive, directory, overwriteFiles: true);
-        }
-        else
+        if (!name.EndsWith(".tar.gz", StringComparison.Ordinal)
+            && !name.EndsWith(".zip", StringComparison.Ordinal))
         {
             throw new SunriseGameException($"Unsupported Sunrise archive '{name}'.");
+        }
+        try
+        {
+            Archives.Extract(archive, directory);
+        }
+        catch (Exception exception) when (exception is PathSafetyException
+            or ArchiveLimitException)
+        {
+            throw new SunriseGameException(
+                $"Sunrise's archive contains an unsafe path or invalid entry: {exception.Message}");
         }
     }
 
@@ -351,15 +313,23 @@ public sealed class SunriseInstaller(SunriseLayout layout, HttpClient http)
             $"Sunrise's SHA256SUMS does not name {asset}; refusing to install an unverified archive.");
     }
 
-    private static async Task<string> Sha256Async(string path, CancellationToken ct)
+
+    private sealed class InstallProgress(
+        IProgress<SunriseInstallProgress>? progress,
+        string label) : IProgress<ContentProgress>
     {
-        await using var stream = File.OpenRead(path);
-        var hash = await SHA256.HashDataAsync(stream, ct).ConfigureAwait(false);
-        return Convert.ToHexStringLower(hash);
+        public void Report(ContentProgress value)
+        {
+            if (value.Total is not > 0)
+                return;
+            progress?.Report(new(
+                $"Downloading {label}",
+                0.03 + (0.9 * value.Bytes / value.Total.Value)));
+        }
     }
 }
 
-/// <summary>The one build an install left on disk.</summary>
+/// <summary>What one installed Sunrise build produced.</summary>
 public sealed record SunriseInstallResult(
     string Tag,
     string Directory,
