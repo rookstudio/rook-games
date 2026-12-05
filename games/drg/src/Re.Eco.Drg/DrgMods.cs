@@ -372,7 +372,12 @@ public sealed class DrgMods
                         continue;
                     ct.ThrowIfCancellationRequested();
                     using var depFetched = await FetchModIoAsync(
-                        dependency, null, isDependency: true, [], [], ct).ConfigureAwait(false);
+                        dependency,
+                        null,
+                        isDependency: true,
+                        [],
+                        DirectDependencies(resolved, dependency.ModId),
+                        ct).ConfigureAwait(false);
                     var depInfo = DrgPak.Inspect(depFetched.PakPath);
                     var depName = NameFor(null, depFetched, depInfo.Sha256);
                     if (working.Any(existing => existing.Name == depName))
@@ -398,7 +403,7 @@ public sealed class DrgMods
                         dependency.ModId,
                         dependency.FileId,
                         dependency.Version,
-                        []);
+                        DirectDependencies(resolved, dependency.ModId));
                     working.Add(depEntry);
                     updated.Add(depEntry);
                     warnings.Add($"Installed dependency '{depName}'.");
@@ -408,9 +413,7 @@ public sealed class DrgMods
                     && File.Exists(library)
                     && new FileInfo(library).Length == mod.Size)
                 {
-                    var dependencies = resolved.Dependencies
-                        .Select(dependency => dependency.ModId)
-                        .ToArray();
+                    var dependencies = DirectDependencies(resolved, resolved.Main.ModId);
                     if (!dependencies.SequenceEqual(mod.Dependencies)
                         || !string.Equals(mod.ModIoVersion, resolved.Main.Version,
                             StringComparison.Ordinal))
@@ -434,7 +437,7 @@ public sealed class DrgMods
                     null,
                     isDependency: false,
                     resolved.Warnings,
-                    resolved.Dependencies.Select(dependency => dependency.ModId).ToArray(),
+                    DirectDependencies(resolved, resolved.Main.ModId),
                     ct).ConfigureAwait(false);
             var info = DrgPak.Inspect(fetched.PakPath);
             warnings.AddRange(fetched.Warnings);
@@ -702,7 +705,7 @@ public sealed class DrgMods
                     source.Name,
                     isDependency: false,
                     resolved.Warnings,
-                    resolved.Dependencies.Select(dependency => dependency.ModId).ToArray(),
+                    DirectDependencies(resolved, resolved.Main.ModId),
                     ct).ConfigureAwait(false));
                 foreach (var dependency in resolved.Dependencies)
                 {
@@ -711,7 +714,7 @@ public sealed class DrgMods
                         null,
                         isDependency: true,
                         [],
-                        [],
+                        DirectDependencies(resolved, dependency.ModId),
                         ct).ConfigureAwait(false));
                 }
                 return fetched;
@@ -760,7 +763,7 @@ public sealed class DrgMods
                 null,
                 isDependency: false,
                 resolved.Warnings,
-                resolved.Dependencies.Select(dependency => dependency.ModId).ToArray(),
+                DirectDependencies(resolved, resolved.Main.ModId),
                 ct).ConfigureAwait(false);
         }
         if (!Uri.TryCreate(value, UriKind.Absolute, out var uri)
@@ -771,6 +774,11 @@ public sealed class DrgMods
         }
         return await FetchUrlAsync(uri, allowNetwork, ct).ConfigureAwait(false);
     }
+
+    private static IReadOnlyList<long> DirectDependencies(
+        DrgModIoResolution resolved,
+        long modId) =>
+        resolved.DependencyGraph.TryGetValue(modId, out var direct) ? direct : [];
 
     private async Task<FetchedSource> FetchModIoAsync(
         DrgModIoFile file,

@@ -394,6 +394,34 @@ public sealed class DrgModIoTests
     }
 
     [Fact]
+    public async Task NestedDependenciesKeepTheirOwnGraphAndCascade()
+    {
+        using var temp = new TempDirectory();
+        var layout = DrgLayout.Create(temp.Path, null);
+        var profiles = new DrgProfiles(layout);
+        var dub = ZipOfPak(temp.Path, "Dub.pak", "dub.zip");
+        var hub = ZipOfPak(temp.Path, "ModHub.pak", "modhub.zip");
+        var shout = ZipOfPak(temp.Path, "Shout.pak", "shout.zip");
+        var voice = ZipOfPak(temp.Path, "Voice.pak", "voice.zip");
+        var handler = new ModIoHandler(dub, hub, shout: shout, voice: voice) { Nested = true };
+        using var http = new HttpClient(handler);
+        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+        profiles.EnsureDefaultActive();
+
+        var added = await mods.AddAsync([new DrgModSource(MainUrl)], true, CancellationToken.None);
+
+        added.Added.Should().HaveCount(3);
+        added.Added[0].Dependencies.Should().Equal(300);
+        added.Added[1].Dependencies.Should().Equal(301);
+        added.Added[2].Dependencies.Should().BeEmpty();
+        mods.SetEnabled(["Voice Pack"], false);
+        mods.Audit().Issues.Should().Contain(issue =>
+            issue.Code == "drg-modio-dependency-disabled"
+            && issue.Mods.Contains("Shout Framework"));
+        mods.SetEnabled([MainName], true).Mods.Should().OnlyContain(mod => mod.Enabled);
+    }
+
+    [Fact]
     public async Task DownloadRetriesAfterServerError()
     {
         using var temp = new TempDirectory();
@@ -480,6 +508,8 @@ public sealed class DrgModIoTests
         private readonly byte[] _dub;
         private readonly byte[] _hub;
         private readonly byte[]? _pinned;
+        private readonly byte[]? _shout;
+        private readonly byte[]? _voice;
         private int _metadataFailures;
         private int _downloadFailures;
 
@@ -488,14 +518,20 @@ public sealed class DrgModIoTests
             byte[] hub,
             byte[]? pinned = null,
             int metadataFailures = 0,
-            int downloadFailures = 0)
+            int downloadFailures = 0,
+            byte[]? shout = null,
+            byte[]? voice = null)
         {
             _dub = dub;
             _hub = hub;
             _pinned = pinned;
             _metadataFailures = metadataFailures;
             _downloadFailures = downloadFailures;
+            _shout = shout;
+            _voice = voice;
         }
+
+        public bool Nested { get; init; }
 
         public long MainFileId { get; init; } = 5435864;
 
@@ -525,7 +561,9 @@ public sealed class DrgModIoTests
                     }
                     return Task.FromResult(Json(MainJson));
                 case "https://mod.io/v1/games/@drg/mods/2500275/dependencies?_limit=100":
-                    return Task.FromResult(Json(DependenciesJson));
+                    return Task.FromResult(Json(Nested ? NestedRootJson : DependenciesJson));
+                case "https://mod.io/v1/games/@drg/mods/300/dependencies?_limit=100":
+                    return Task.FromResult(Json(NestedLeafJson));
                 case "https://mod.io/v1/games/@drg/mods/2500275/files/999":
                     return Task.FromResult(Json(PinnedJson));
                 case "https://cdn.test/dub.zip":
@@ -539,6 +577,10 @@ public sealed class DrgModIoTests
                     return Task.FromResult(Bytes(_dub));
                 case "https://cdn.test/modhub.zip":
                     return Task.FromResult(Bytes(_hub));
+                case "https://cdn.test/shout.zip" when _shout is not null:
+                    return Task.FromResult(Bytes(_shout));
+                case "https://cdn.test/voice.zip" when _voice is not null:
+                    return Task.FromResult(Bytes(_voice));
                 case "https://cdn.test/pinned.zip" when _pinned is not null:
                     return Task.FromResult(Bytes(_pinned));
                 default:
@@ -580,6 +622,50 @@ public sealed class DrgModIoTests
                         filesize = _hub.Length,
                         version = "2.0",
                         download = new { binary_url = DependencyUrl },
+                    },
+                },
+            },
+        });
+
+        private string NestedRootJson => JsonSerializer.Serialize(new
+        {
+            data = new[]
+            {
+                new
+                {
+                    id = 300,
+                    name = "Shout Framework",
+                    name_id = "shout-framework",
+                    dependencies = true,
+                    modfile = new
+                    {
+                        id = 500,
+                        filename = "shout.zip",
+                        filesize = _shout?.Length ?? 0,
+                        version = "3.6.3",
+                        download = new { binary_url = "https://cdn.test/shout.zip" },
+                    },
+                },
+            },
+        });
+
+        private string NestedLeafJson => JsonSerializer.Serialize(new
+        {
+            data = new[]
+            {
+                new
+                {
+                    id = 301,
+                    name = "Voice Pack",
+                    name_id = "voice-pack",
+                    dependencies = false,
+                    modfile = new
+                    {
+                        id = 600,
+                        filename = "voice.zip",
+                        filesize = _voice?.Length ?? 0,
+                        version = "1.0",
+                        download = new { binary_url = "https://cdn.test/voice.zip" },
                     },
                 },
             },

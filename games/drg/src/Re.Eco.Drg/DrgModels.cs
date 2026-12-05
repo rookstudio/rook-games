@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Re.Steam;
 
 namespace Re.Eco.Drg;
@@ -72,12 +73,15 @@ public sealed record DrgProfileMod(
     IReadOnlyList<long>? ModIoDependencies = null)
 {
     /// <summary>The library file name, derived from the content hash.</summary>
+    [JsonIgnore]
     public string FileName => Sha256 + ".pak";
 
     /// <summary>True when this entry came from a mod.io catalogue link.</summary>
+    [JsonIgnore]
     public bool IsModIo => ModIoModId is not null;
 
     /// <summary>Declared mod.io dependencies, never null.</summary>
+    [JsonIgnore]
     public IReadOnlyList<long> Dependencies => ModIoDependencies ?? [];
 }
 

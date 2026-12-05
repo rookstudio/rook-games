@@ -112,10 +112,12 @@ public sealed record DrgModIoFile(
     }
 }
 
-/// <summary>The resolved main file plus every dependency mod.io lists for it.</summary>
+/// <summary>The resolved main file plus every dependency mod.io lists for it. The graph maps each
+/// mod id to its direct dependencies, so nested chains stay visible after installation.</summary>
 public sealed record DrgModIoResolution(
     DrgModIoFile Main,
     IReadOnlyList<DrgModIoFile> Dependencies,
+    IReadOnlyDictionary<long, IReadOnlyList<long>> DependencyGraph,
     IReadOnlyList<string> Warnings);
 
 /// <summary>Resolves mod.io Deep Rock Galactic catalogue links through the public web API the
@@ -147,6 +149,7 @@ internal sealed class DrgModIoClient(HttpClient http)
                     $"mod.io mod '{link.NameId}' has no published file.");
         var main = ToFile(mod, file, link.PageUrl);
         var dependencies = new List<DrgModIoFile>();
+        var graph = new Dictionary<long, IReadOnlyList<long>>();
         var warnings = new List<string>();
         if (mod.Dependencies)
         {
@@ -158,11 +161,15 @@ internal sealed class DrgModIoClient(HttpClient http)
                 foreach (var entry in level)
                 {
                     if (!entry.Dependencies)
+                    {
+                        graph.TryAdd(entry.Id, []);
                         continue;
+                    }
                     var found = await GetAsync<ListDto<ModDto>>(
                         ApiRoot + entry.Id.ToString(System.Globalization.CultureInfo.InvariantCulture)
                         + "/dependencies?_limit=100",
                         ct).ConfigureAwait(false);
+                    graph[entry.Id] = found.Data.Select(dependency => dependency.Id).ToArray();
                     foreach (var dependency in found.Data)
                     {
                         if (!seen.Add(dependency.Id))
@@ -179,7 +186,10 @@ internal sealed class DrgModIoClient(HttpClient http)
                 level = next;
             }
         }
-        return new DrgModIoResolution(main, dependencies, warnings);
+        graph.TryAdd(mod.Id, []);
+        foreach (var dependency in dependencies)
+            graph.TryAdd(dependency.ModId, []);
+        return new DrgModIoResolution(main, dependencies, graph, warnings);
     }
 
     private async Task<T> GetAsync<T>(string url, CancellationToken ct)
