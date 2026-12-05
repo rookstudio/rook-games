@@ -394,6 +394,28 @@ public sealed class DrgModIoTests
     }
 
     [Fact]
+    public async Task DownloadRetriesAfterServerError()
+    {
+        using var temp = new TempDirectory();
+        var layout = DrgLayout.Create(temp.Path, null);
+        var profiles = new DrgProfiles(layout);
+        var dub = ZipOfPak(temp.Path, "Dub.pak", "dub.zip");
+        var hub = ZipOfPak(temp.Path, "ModHub.pak", "modhub.zip");
+        var handler = new ModIoHandler(dub, hub, downloadFailures: 1)
+        {
+            MainMd5 = Md5(dub),
+        };
+        using var http = new HttpClient(handler);
+        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+        profiles.EnsureDefaultActive();
+
+        var added = await mods.AddAsync([new DrgModSource(MainUrl)], true, CancellationToken.None);
+
+        added.Added.Should().HaveCount(2);
+        handler.Requests.Count(url => url == "https://cdn.test/dub.zip").Should().Be(2);
+    }
+
+    [Fact]
     public async Task LinkNeedsNetworkConsent()
     {
         using var temp = new TempDirectory();
@@ -459,17 +481,20 @@ public sealed class DrgModIoTests
         private readonly byte[] _hub;
         private readonly byte[]? _pinned;
         private int _metadataFailures;
+        private int _downloadFailures;
 
         public ModIoHandler(
             byte[] dub,
             byte[] hub,
             byte[]? pinned = null,
-            int metadataFailures = 0)
+            int metadataFailures = 0,
+            int downloadFailures = 0)
         {
             _dub = dub;
             _hub = hub;
             _pinned = pinned;
             _metadataFailures = metadataFailures;
+            _downloadFailures = downloadFailures;
         }
 
         public long MainFileId { get; init; } = 5435864;
@@ -504,7 +529,14 @@ public sealed class DrgModIoTests
                 case "https://mod.io/v1/games/@drg/mods/2500275/files/999":
                     return Task.FromResult(Json(PinnedJson));
                 case "https://cdn.test/dub.zip":
-                    return Task.FromResult(FailDownloads ? Error() : Bytes(_dub));
+                    if (FailDownloads)
+                        return Task.FromResult(Error());
+                    if (_downloadFailures > 0)
+                    {
+                        _downloadFailures--;
+                        return Task.FromResult(Error());
+                    }
+                    return Task.FromResult(Bytes(_dub));
                 case "https://cdn.test/modhub.zip":
                     return Task.FromResult(Bytes(_hub));
                 case "https://cdn.test/pinned.zip" when _pinned is not null:

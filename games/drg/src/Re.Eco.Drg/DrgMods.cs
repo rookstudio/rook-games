@@ -878,10 +878,35 @@ public sealed class DrgMods
 
     private async Task DownloadAsync(Uri uri, string destination, CancellationToken ct)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
-        request.Headers.UserAgent.Add(new ProductInfoHeaderValue("Rook", "1.0"));
-        using var response = await _http.SendAsync(
-            request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        for (var attempt = 0; ; attempt++)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+            request.Headers.UserAgent.Add(new ProductInfoHeaderValue("Rook", "1.0"));
+            var response = await _http.SendAsync(
+                request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            if (attempt < 2
+                && (response.StatusCode == HttpStatusCode.TooManyRequests
+                    || (int)response.StatusCode >= 500))
+            {
+                var delay = RetryDelay(response, attempt);
+                response.Dispose();
+                await Task.Delay(delay, ct).ConfigureAwait(false);
+                continue;
+            }
+            using (response)
+            {
+                await WriteDownloadAsync(response, uri, destination, ct).ConfigureAwait(false);
+            }
+            return;
+        }
+    }
+
+    private static async Task WriteDownloadAsync(
+        HttpResponseMessage response,
+        Uri uri,
+        string destination,
+        CancellationToken ct)
+    {
         if (!response.IsSuccessStatusCode)
         {
             throw new HttpRequestException(
@@ -905,6 +930,17 @@ public sealed class DrgMods
                 await output.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
             }
         }
+    }
+
+    private static TimeSpan RetryDelay(HttpResponseMessage response, int attempt)
+    {
+        var retryAfter = response.Headers.RetryAfter;
+        var delay = retryAfter?.Delta
+            ?? (retryAfter?.Date is { } date ? date - DateTimeOffset.UtcNow : (TimeSpan?)null)
+            ?? TimeSpan.FromSeconds(1 << attempt);
+        return delay < TimeSpan.Zero
+            ? TimeSpan.Zero
+            : delay > TimeSpan.FromSeconds(10) ? TimeSpan.FromSeconds(10) : delay;
     }
 
     private async Task<FetchedSource> MaterializeAsync(
