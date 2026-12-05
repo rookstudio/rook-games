@@ -525,7 +525,7 @@ public sealed class LaunchTests
     }
 
     [Fact]
-    public async Task NoHooksStillCaveatTheCommandLineAssembledAtStart()
+    public async Task NoHooksStillCarryTheExactReLibCommandAndItsCaveat()
     {
         await using var eco = await Ecosystem.StartAsync(new Fake());
         var subject = new EntityRef(MinecraftPlugin.Kind, Fake.Version);
@@ -535,8 +535,9 @@ public sealed class LaunchTests
 
         description.PreLaunch.Should().BeNull();
         description.PostExit.Should().BeNull();
-        description.Arguments.Should().Equal("<assembled by ReLib>");
-        description.Caveat.Should().Contain("assembled by ReLib at start")
+        description.Arguments.Should().Contain("net.minecraft.client.main.Main");
+        description.Arguments.Should().Contain("--username");
+        description.Caveat.Should().Contain("exact JVM invocation")
             .And.Contain("preview the launch again");
     }
 

@@ -1,0 +1,363 @@
+using Re.Abi;
+using Re.Vocab.Core;
+using Re.Contracts.Commands;
+using Re.Eco.Minecraft.Diagnostics;
+using Re.Eco.Minecraft.Instances;
+using Re.GameKit;
+using Re.Kernel;
+
+namespace Re.Module.Minecraft;
+
+/// <summary>Read-only instance diagnostics: the rotating <c>logs</c> files and Minecraft's own crash
+/// reports. It never launches the game, writes a file or reaches the network, so a surface can show
+/// "what happened last time" without side effects.</summary>
+internal interface IDiagnosticOperations : IProductOperations;
+
+/// <summary>Lists an instance's log files.</summary>
+[Command("re.product/minecraft.logs.list", Summary = "List Minecraft log files",
+    Examples = new[] { "rl minecraft logs list", "rl minecraft logs list --instance MyPack" })]
+internal sealed class LogsListCommand(IDiagnosticOperations service)
+    : ProductCommand<IDiagnosticOperations, LogsListInput>(service, "logs.list");
+
+/// <summary>Input for listing logs.</summary>
+public sealed record LogsListInput(
+    [property: Option("--instance", help: "Instance whose logs to list; defaults to the selected one."),
+        Completer(typeof(InstanceCompleter))]
+    string? Instance = null);
+
+/// <summary>Shows the end of one log file.</summary>
+[Command("re.product/minecraft.logs.show", Summary = "Show the end of a Minecraft log",
+    Examples = new[] { "rl minecraft logs show", "rl minecraft logs show --file 2024-01-01-1.log.gz --tail 100" })]
+internal sealed class LogsShowCommand(IDiagnosticOperations service)
+    : ProductCommand<IDiagnosticOperations, LogsShowInput>(service, "logs.show");
+
+/// <summary>Input for reading a log tail. The default file is <c>latest.log</c> (or the newest log
+/// when the game has not written one); the default tail is the last 200 lines.</summary>
+public sealed record LogsShowInput(
+    [property: Option("--instance", help: "Instance whose log to read; defaults to the selected one."),
+        Completer(typeof(InstanceCompleter))]
+    string? Instance = null,
+    [property: Option("--file", help: "Log file name inside the instance's logs directory.")]
+    string? File = null,
+    [property: Option("--tail", help: "Number of trailing lines to show (default 200, max 5000).")]
+    int? Tail = null);
+
+/// <summary>Lists crash reports.</summary>
+[Command("re.product/minecraft.crash.list", Summary = "List Minecraft crash reports",
+    Examples = new[] { "rl minecraft crash list" })]
+internal sealed class CrashListCommand(IDiagnosticOperations service)
+    : ProductCommand<IDiagnosticOperations, CrashListInput>(service, "crash.list");
+
+/// <summary>Input for listing crash reports.</summary>
+public sealed record CrashListInput(
+    [property: Option("--instance", help: "Instance whose crashes to list; defaults to the selected one."),
+        Completer(typeof(InstanceCompleter))]
+    string? Instance = null);
+
+/// <summary>Shows one crash report's header and a bounded excerpt.</summary>
+[Command("re.product/minecraft.crash.show", Summary = "Show a Minecraft crash report",
+    Examples = new[] { "rl minecraft crash show crash-2024-01-01_12.00.00-client.txt" })]
+internal sealed class CrashShowCommand(IDiagnosticOperations service)
+    : ProductCommand<IDiagnosticOperations, CrashShowInput>(service, "crash.show");
+
+/// <summary>Input for reading one crash report.</summary>
+public sealed record CrashShowInput(
+    [property: Argument("file", help: "Crash report file name (Tab-completes from the instance)."),
+        Completer(typeof(CrashCompleter))]
+    string File,
+    [property: Option("--instance", help: "Instance that owns the report; defaults to the selected one."),
+        Completer(typeof(InstanceCompleter))]
+    string? Instance = null);
+
+/// <summary>Adds diagnostic commands to a plugin.</summary>
+internal static class DiagnosticCommandRegistration
+{
+    public static void AddDiagnosticCommands(this IPluginBuilder builder)
+    {
+        builder.AddCommand<LogsListCommand, LogsListInput, ProductCommandResult>();
+        builder.AddCommand<LogsShowCommand, LogsShowInput, ProductCommandResult>();
+        builder.AddCommand<CrashListCommand, CrashListInput, ProductCommandResult>();
+        builder.AddCommand<CrashShowCommand, CrashShowInput, ProductCommandResult>();
+    }
+}
+
+internal sealed class DiagnosticProductPlugin(
+    IStore store,
+    KernelWorkspace? workspace) : IPlugin
+{
+    internal static readonly PluginId Id = new("re.product.diagnostics");
+
+    public void Configure(IPluginBuilder builder)
+    {
+        builder.Export<IDiagnosticOperations>(_ =>
+            new DiagnosticOperationsAdapter(store, workspace));
+        builder.Export<ICrashListing>(_ => new CrashListing(store, workspace));
+        builder.AddDiagnosticCommands();
+    }
+
+    public Task ActivateAsync(IActivationContext context, CancellationToken ct) =>
+        Task.CompletedTask;
+
+    public Task DeactivateAsync(CancellationToken ct) => Task.CompletedTask;
+}
+
+/// <summary>Crash report candidates for the <c>crash show</c> argument.</summary>
+public interface ICrashListing
+{
+    Task<IReadOnlyList<CompletionCandidate>> ListAsync(string? instance, CancellationToken ct);
+}
+
+/// <summary>Completes a crash report file name from the selected or sibling instance.</summary>
+public sealed class CrashCompleter(ICrashListing listing) : ICompletionSource
+{
+    public async Task<IReadOnlyList<CompletionCandidate>> CompleteAsync(
+        CompletionRequest request, CancellationToken ct)
+    {
+        var instance = request.SiblingValues.GetValueOrDefault("instance") as string;
+        var crashes = await listing.ListAsync(instance, ct).ConfigureAwait(false);
+        return
+        [
+            .. crashes.Where(candidate => candidate.Value.StartsWith(
+                request.Prefix, StringComparison.OrdinalIgnoreCase)),
+        ];
+    }
+}
+
+internal sealed class CrashListing(IStore store, KernelWorkspace? workspace) : ICrashListing
+{
+    public async Task<IReadOnlyList<CompletionCandidate>> ListAsync(
+        string? instance,
+        CancellationToken ct)
+    {
+        if (workspace is null)
+            return [];
+        var registry = new MinecraftInstanceRegistry(store);
+        var resolved = instance is null
+            ? await registry.SelectedAsync(ct).ConfigureAwait(false)
+            : await registry.GetAsync(instance, ct).ConfigureAwait(false);
+        if (resolved is null)
+            return [];
+        var root = PathSafety.CombineWithin(workspace.World, resolved.StorageRoot);
+        return MinecraftDiagnostics.ListCrashes(root)
+            .Select(report => new CompletionCandidate(
+                report.File,
+                report.Description ?? report.Cause ?? "crash report"))
+            .ToArray();
+    }
+}
+
+internal sealed class DiagnosticOperationsAdapter(
+    IStore store,
+    KernelWorkspace? workspace) : IDiagnosticOperations
+{
+    private readonly MinecraftInstanceRegistry _instances = new(store);
+
+    public async Task<ProductCommandResult> ExecuteAsync(
+        string operation,
+        object input,
+        IExecutionContext context,
+        CancellationToken ct)
+    {
+        try
+        {
+            return (operation, input) switch
+            {
+                ("logs.list", LogsListInput value) => await ListLogsAsync(value, ct),
+                ("logs.show", LogsShowInput value) => await ShowLogAsync(value, ct),
+                ("crash.list", CrashListInput value) => await ListCrashesAsync(value, ct),
+                ("crash.show", CrashShowInput value) => await ShowCrashAsync(value, ct),
+                _ => ProductCommandResult.Failure(
+                    $"Diagnostic operation '{operation}' is not available in this build."),
+            };
+        }
+        catch (MinecraftInstanceNotFoundException exception)
+        {
+            return ProductCommandResult.Failure(exception.Message);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            return ProductCommandResult.Failure(exception.Message);
+        }
+    }
+
+    private async Task<ProductCommandResult> ListLogsAsync(
+        LogsListInput input,
+        CancellationToken ct)
+    {
+        var (instance, root) = await ResolveAsync(input.Instance, ct);
+        var logs = MinecraftDiagnostics.ListLogs(root);
+        if (logs.Count == 0)
+            return ProductCommandResult.Success("Logs", "none")
+                with { Payload = new MinecraftLogListView(instance.Id, []) };
+
+        var fields = logs.Select(log => new ResultField(
+            log.Name,
+            $"{Human(log.SizeBytes)}; {log.ModifiedUtc.UtcDateTime:yyyy-MM-dd HH:mm} UTC")).ToArray();
+        var view = ProductPresentation.Table(
+            $"Logs of {instance.Id}",
+            ["File", "Size", "Modified"],
+            logs.Select(log => new[]
+            {
+                ProductPresentation.Cell(log.Name),
+                ProductPresentation.Cell(Human(log.SizeBytes), Emphasis.Muted),
+                ProductPresentation.Cell(
+                    $"{log.ModifiedUtc.UtcDateTime:yyyy-MM-dd HH:mm} UTC", Emphasis.Muted),
+            }));
+        return new RichProductResult(
+            true, fields, view,
+            new MinecraftLogListView(
+                instance.Id,
+                logs.Select(log => new MinecraftLogFileView(
+                    log.Name, log.SizeBytes, log.ModifiedUtc)).ToArray()));
+    }
+
+    private async Task<ProductCommandResult> ShowLogAsync(
+        LogsShowInput input,
+        CancellationToken ct)
+    {
+        var (instance, root) = await ResolveAsync(input.Instance, ct);
+        var tail = await MinecraftDiagnostics.ReadLogAsync(
+            root, input.File, input.Tail ?? 200, ct);
+        var fields = new[]
+        {
+            new ResultField("Instance", instance.Id),
+            new ResultField("File", tail.Name),
+            new ResultField("Lines", tail.Lines.ToString()),
+            new ResultField("Truncated", tail.Truncated ? "yes" : "no"),
+            new ResultField("Log", tail.Content),
+        };
+        return new RichProductResult(
+            true, fields,
+            ProductPresentation.Panel($"Log: {tail.Name}", fields),
+            new MinecraftLogTailView(
+                instance.Id, tail.Name, tail.Lines, tail.Truncated, tail.Content));
+    }
+
+    private async Task<ProductCommandResult> ListCrashesAsync(
+        CrashListInput input,
+        CancellationToken ct)
+    {
+        var (instance, root) = await ResolveAsync(input.Instance, ct);
+        var crashes = MinecraftDiagnostics.ListCrashes(root);
+        if (crashes.Count == 0)
+            return ProductCommandResult.Success("Crash reports", "none")
+                with { Payload = new MinecraftCrashListView(instance.Id, []) };
+
+        var fields = crashes.Select(report => new ResultField(
+            report.File,
+            $"{report.Description ?? "no description"}; {report.MinecraftVersion ?? "unknown version"}; "
+            + $"{report.ModifiedUtc.UtcDateTime:yyyy-MM-dd HH:mm} UTC")).ToArray();
+        var view = ProductPresentation.Table(
+            $"Crash reports of {instance.Id}",
+            ["File", "Description", "Minecraft", "Written"],
+            crashes.Select(report => new[]
+            {
+                ProductPresentation.Cell(report.File),
+                ProductPresentation.Cell(report.Description ?? "no description", Emphasis.Warning),
+                ProductPresentation.Cell(report.MinecraftVersion ?? "unknown", Emphasis.Muted),
+                ProductPresentation.Cell(
+                    $"{report.ModifiedUtc.UtcDateTime:yyyy-MM-dd HH:mm} UTC", Emphasis.Muted),
+            }));
+        return new RichProductResult(
+            true, fields, view,
+            new MinecraftCrashListView(
+                instance.Id,
+                crashes.Select(report => View(instance.Id, report)).ToArray()));
+    }
+
+    private async Task<ProductCommandResult> ShowCrashAsync(
+        CrashShowInput input,
+        CancellationToken ct)
+    {
+        var (instance, root) = await ResolveAsync(input.Instance, ct);
+        var report = MinecraftDiagnostics.FindCrash(root, input.File);
+        if (report is null)
+            return ProductCommandResult.Failure(
+                $"Instance '{instance.Id}' has no crash report '{input.File}'.");
+        var excerpt = MinecraftDiagnostics.ReadCrashExcerpt(root, input.File);
+        var fields = new List<ResultField>
+        {
+            new("Instance", instance.Id),
+            new("File", report.File),
+            new("Description", report.Description ?? "unknown"),
+            new("Time", report.Time ?? "unknown"),
+            new("Minecraft", report.MinecraftVersion ?? "unknown"),
+            new("Cause", report.Cause ?? "not detected"),
+            new("Top frame", report.TopFrame ?? "not detected"),
+            new("Size", Human(report.SizeBytes)),
+            new("Report", excerpt),
+        };
+        return new RichProductResult(
+            true, fields,
+            ProductPresentation.Panel($"Crash: {report.File}", fields),
+            new MinecraftCrashView(
+                instance.Id, report.File, report.Description, report.Time,
+                report.MinecraftVersion, report.Cause, report.TopFrame,
+                report.SizeBytes, report.ModifiedUtc, excerpt));
+    }
+
+    private async Task<(MinecraftInstance Instance, string Root)> ResolveAsync(
+        string? requested,
+        CancellationToken ct)
+    {
+        if (workspace is null)
+            throw new InvalidOperationException("Diagnostics need a kernel workspace.");
+        var instance = requested is null
+            ? await _instances.SelectedAsync(ct).ConfigureAwait(false)
+            : await _instances.GetAsync(requested, ct).ConfigureAwait(false);
+        if (instance is null)
+        {
+            throw new InvalidOperationException(
+                requested is null
+                    ? "No Minecraft instance is selected. Use --instance INSTANCE or run instance use INSTANCE."
+                    : $"Minecraft instance '{requested}' does not exist.");
+        }
+        return (instance, PathSafety.CombineWithin(workspace.World, instance.StorageRoot));
+    }
+
+    private static MinecraftCrashView View(string instance, MinecraftCrashReport report) => new(
+        instance, report.File, report.Description, report.Time, report.MinecraftVersion,
+        report.Cause, report.TopFrame, report.SizeBytes, report.ModifiedUtc, null);
+
+    private static string Human(long bytes) => bytes switch
+    {
+        < 1024 => $"{bytes} B",
+        < 1024 * 1024 => $"{bytes / 1024.0:0.#} KiB",
+        < 1024L * 1024 * 1024 => $"{bytes / (1024.0 * 1024):0.#} MiB",
+        _ => $"{bytes / (1024.0 * 1024 * 1024):0.#} GiB",
+    };
+}
+
+/// <summary>One log file in the typed listing.</summary>
+public sealed record MinecraftLogFileView(string Name, long SizeBytes, DateTimeOffset ModifiedUtc);
+
+/// <summary>The logs of one instance.</summary>
+public sealed record MinecraftLogListView(
+    string Instance,
+    IReadOnlyList<MinecraftLogFileView> Files);
+
+/// <summary>The tail of one log.</summary>
+public sealed record MinecraftLogTailView(
+    string Instance,
+    string File,
+    int Lines,
+    bool Truncated,
+    string Content);
+
+/// <summary>One crash report summary.</summary>
+public sealed record MinecraftCrashView(
+    string Instance,
+    string File,
+    string? Description,
+    string? Time,
+    string? MinecraftVersion,
+    string? Cause,
+    string? TopFrame,
+    long SizeBytes,
+    DateTimeOffset ModifiedUtc,
+    string? Report);
+
+/// <summary>The crash reports of one instance.</summary>
+public sealed record MinecraftCrashListView(
+    string Instance,
+    IReadOnlyList<MinecraftCrashView> Reports);

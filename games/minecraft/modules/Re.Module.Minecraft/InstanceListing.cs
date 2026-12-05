@@ -27,6 +27,8 @@ internal sealed class MinecraftInstanceListing(MinecraftInstanceRegistry registr
         var description = $"{instance.DisplayName} — Minecraft {instance.GameVersion}";
         if (instance.Loader is { } loader)
             description += $" + {LoaderName(loader.Uid)} {loader.Version}";
+        if (instance.Group is { } group)
+            description += $" [{group}]";
         if (instance.Id == selectedId)
             description += " (selected)";
         return description;

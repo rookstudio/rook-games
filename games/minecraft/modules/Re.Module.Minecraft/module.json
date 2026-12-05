@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "game",
   "distribution": "registry",
-  "version": "2.0.1",
+  "version": "2.1.0",
   "id": "minecraft",
   "assembly": "Re.Module.Minecraft.dll",
   "entry": "Re.Module.Minecraft.MinecraftModule",
@@ -18,6 +18,9 @@
     "minecraft:mods",
     "minecraft:java",
     "minecraft:packs",
-    "minecraft:launch"
+    "minecraft:launch",
+    "minecraft:worlds",
+    "minecraft:diagnostics",
+    "minecraft:copy"
   ]
 }

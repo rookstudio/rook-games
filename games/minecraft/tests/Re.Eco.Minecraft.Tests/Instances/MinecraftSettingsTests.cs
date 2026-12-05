@@ -20,7 +20,7 @@ public sealed class MinecraftSettingsTests
 
         fields.Select(field => field.Name).Should().Equal(
         [
-            "gameVersion", "loader", "minMemoryMiB", "maxMemoryMiB", "width", "height",
+            "group", "notes", "gameVersion", "loader", "minMemoryMiB", "maxMemoryMiB", "width", "height",
             "fullscreen", "server", "port", "jvmArgs", "environment", "preLaunch", "postExit",
             "javaMode", "javaTarget", "modRevision",
         ]);

@@ -66,6 +66,38 @@ internal static partial class MinecraftInstanceRules
             : slug;
     }
 
+    /// <summary>A group label is trimmed and bounded, and a blank value means "ungrouped". It is
+    /// deliberately not a path or an id: the label is display metadata that never names storage.</summary>
+    public static string? Group(string? value, string parameter)
+    {
+        if (value is null)
+            return null;
+        var trimmed = value.Trim();
+        if (trimmed.Length == 0)
+            return null;
+        if (trimmed.Length > 64)
+            throw new ArgumentException("Group names must be at most 64 characters.", parameter);
+        if (trimmed.Any(character => char.IsControl(character) && character != '\t'))
+            throw new ArgumentException("Group names must not contain control characters.", parameter);
+        return trimmed;
+    }
+
+    /// <summary>Notes are local free-form text: bounded and NUL-free, with newlines preserved so a
+    /// multi-line note reads as written. A blank note clears the field.</summary>
+    public static string? Notes(string? value, string parameter)
+    {
+        if (value is null)
+            return null;
+        var trimmed = value.Trim();
+        if (trimmed.Length == 0)
+            return null;
+        if (trimmed.Length > 4096)
+            throw new ArgumentException("Instance notes must be at most 4096 characters.", parameter);
+        if (trimmed.Contains('\0'))
+            throw new ArgumentException("Instance notes must not contain NUL.", parameter);
+        return trimmed;
+    }
+
     public static string DisplayName(string value, string parameter)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(value, parameter);

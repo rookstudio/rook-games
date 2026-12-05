@@ -51,6 +51,53 @@ internal sealed class MinecraftInstanceRegistry
         return renamed;
     }
 
+    /// <summary>Replaces the optional group label and notes in one descriptor write. A blank value
+    /// clears that field; the storage root, game pin and launch settings are untouched.</summary>
+    public async Task<MinecraftInstance> SetOrganizationAsync(
+        string id,
+        string? group,
+        string? notes,
+        CancellationToken ct = default)
+    {
+        var current = await RequiredAsync(id, ct);
+        var nextGroup = MinecraftInstanceRules.Group(group, nameof(group));
+        var nextNotes = MinecraftInstanceRules.Notes(notes, nameof(notes));
+        if (string.Equals(current.Group, nextGroup, StringComparison.Ordinal)
+            && string.Equals(current.Notes, nextNotes, StringComparison.Ordinal))
+            return current;
+
+        var updated = current with { Group = nextGroup, Notes = nextNotes };
+        await _store.SetAsync(Entity(current.Id), updated, ct);
+        return updated;
+    }
+
+    /// <summary>Changes the game version and/or loader an instance pins. The install seal is
+    /// cleared because the files that earned it belonged to the old version; user data, launch
+    /// settings, mods, pack state and the storage root are deliberately kept, exactly like a manual
+    /// version edit in a desktop launcher. The caller is expected to plan/install before launching.</summary>
+    public async Task<MinecraftInstance> SetVersionAsync(
+        string id,
+        string gameVersion,
+        MinecraftLoader? loader,
+        CancellationToken ct = default)
+    {
+        var current = await RequiredAsync(id, ct);
+        var version = MinecraftInstanceRules.MetadataId(gameVersion, nameof(gameVersion));
+        var pinned = MinecraftInstanceRules.Loader(loader, nameof(loader));
+        if (string.Equals(current.GameVersion, version, StringComparison.Ordinal)
+            && Equals(current.Loader, pinned))
+            return current;
+
+        var updated = current with
+        {
+            GameVersion = version,
+            Loader = pinned,
+            Install = new MinecraftInstallState(),
+        };
+        await _store.SetAsync(Entity(current.Id), updated, ct);
+        return updated;
+    }
+
     /// <summary>Atomically replaces the Java policy in one durable descriptor write.</summary>
     public async Task<MinecraftInstance> SetJavaAsync(
         string id,
@@ -177,6 +224,8 @@ internal sealed class MinecraftInstanceRegistry
             Id = id,
             DisplayName = MinecraftInstanceRules.DisplayName(
                 request.DisplayName, nameof(request.DisplayName)),
+            Group = MinecraftInstanceRules.Group(request.Group, nameof(request.Group)),
+            Notes = MinecraftInstanceRules.Notes(request.Notes, nameof(request.Notes)),
             GameVersion = MinecraftInstanceRules.MetadataId(
                 request.GameVersion, nameof(request.GameVersion)),
             Loader = MinecraftInstanceRules.Loader(request.Loader, nameof(request.Loader)),

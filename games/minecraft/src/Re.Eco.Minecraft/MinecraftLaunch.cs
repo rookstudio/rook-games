@@ -57,6 +57,7 @@ internal sealed class MinecraftLaunch : ILaunchable
         var resolved = await _instances.ResolveAsync(subject, ct: ct);
         var profile = await _engine.ResolveAsync(resolved.Roots, ct);
         var instance = resolved.Instance;
+        var identity = MinecraftIdentity.From(request.Identity?.Id);
         var managed = await ManagedRuntimeAsync(
             instance, ct, hasExplicitOverride: request.ExecutableTarget is not null);
 
@@ -64,10 +65,29 @@ internal sealed class MinecraftLaunch : ILaunchable
         // passes exactly it through ReLib's strict inspection, so the approved executable is the
         // generation's own target rather than a discovered or explicit absolute path.
         using var client = _engine.Create(locatorOverride: managed?.Locator);
-        var selected = await client.SelectJavaAsync(
+        // Resolve the explicit/managed target directly; only an instance that names no runtime
+        // falls through to ReLib's strict locator. Passing an already selected path to the describe
+        // step keeps a preview from triggering a managed-runtime install.
+        var javaTarget = managed?.Target ?? request.ExecutableTarget ?? _javaTarget;
+        if (javaTarget is null)
+        {
+            javaTarget = (await client.SelectJavaAsync(
+                profile, explicitJavaPath: null, ct).ConfigureAwait(false)).JavaPath;
+        }
+        var mods = await ActiveModsAsync(instance, ct);
+        var launchOptions = LaunchOptionsFor(instance.Launch);
+        var launch = await client.DescribeLaunchAsync(
             profile,
-            managed?.Target ?? request.ExecutableTarget ?? _javaTarget,
+            Context(
+                instance.GameVersion, profile, identity, javaTarget,
+                instance.Loader?.Uid, mods, launchOptions, instance.Launch.ExtraJvmArguments),
+            Paths(instance.StorageRoot),
+            launchOptions,
             ct);
+        var arguments = launch.JvmArguments
+            .Append(launch.MainClass)
+            .Concat(launch.GameArguments)
+            .ToArray();
 
         var pre = HooksFor(
             instance.Launch.PreLaunchCommand, "Pre-launch hook",
@@ -76,23 +96,20 @@ internal sealed class MinecraftLaunch : ILaunchable
             instance.Launch.PostExitCommand, "Post-exit hook",
             instance.StorageRoot, instance.Launch.EnvironmentVariables);
 
-        // The exact command line cannot be fixed by a preview: ReLib assembles it at start from the
-        // approved executable, areas and environment. The caveat says so, and StartAsync refuses to
-        // run when the instance no longer resolves to those same values.
         var caveat = pre is null && post is null
-            ? AssemblyCaveat
-            : AssemblyCaveat + "; " + HookCaveat;
+            ? ExactCommandCaveat
+            : ExactCommandCaveat + "; " + HookCaveat;
 
         return new LaunchDescription(
-            Executable: selected.JavaPath,
-            Arguments: ["<assembled by ReLib>"],
+            Executable: launch.JavaPath,
+            Arguments: arguments,
             WorkingArea: instance.StorageRoot,
             Areas: Areas(
                 instance.StorageRoot,
                 instance.GameVersion,
                 AssetsRoot(instance.StorageRoot, profile),
                 NativeTarget(instance.StorageRoot, profile),
-                await ActiveModsAsync(instance, ct)),
+                mods),
             Secrets: new Dictionary<string, SecretRef>(),
             Ownership: ProcessOwnership.Platform,
             Caveat: caveat,
@@ -107,14 +124,14 @@ internal sealed class MinecraftLaunch : ILaunchable
         };
     }
 
-    /// <summary>What a preview cannot pin: ReLib assembles the JVM invocation at start, so the
-    /// arguments shown here are a placeholder and the approved executable, areas and environment
-    /// are verified again before the process is allowed to start.</summary>
-    private const string AssemblyCaveat =
-        "the exact JVM command line is assembled by ReLib at start from the approved executable, "
-        + "areas and environment; the placeholder arguments shown here are replaced then, and a "
-        + "launch is refused if the instance, its active mods or its environment no longer match "
-        + "what was approved - preview the launch again";
+    /// <summary>The arguments are ReLib's exact final command, not a placeholder. Area and secret
+    /// tokens are still opaque until the supervisor resolves them at the process boundary, and a
+    /// start refuses when the command no longer matches what was approved.</summary>
+    private const string ExactCommandCaveat =
+        "the command line is the exact JVM invocation ReLib assembled for this profile; area and "
+        + "secret tokens are resolved by the supervisor at the process boundary, and a launch is "
+        + "refused if the instance, its active mods or its environment no longer produce it - "
+        + "preview the launch again";
 
     // A launch hook is the person's own command. It is declared up front as a fully tokenized shell
     // invocation the platform grants, supervises and journals exactly like the game, and it is
@@ -208,15 +225,22 @@ internal sealed class MinecraftLaunch : ILaunchable
         // which the platform runs as declared, journalled, capability-granted kernel steps around
         // this one — see DescribeAsync and docs/known-gaps.md.
         var launchOptions = LaunchOptionsFor(instance.Launch);
-        var result = await client.LaunchAsync(
-            profile,
-            Context(
-                instance.GameVersion, profile, identity, approved.Executable,
-                instance.Loader?.Uid, mods, launchOptions, instance.Launch.ExtraJvmArguments),
-            Paths(instance.StorageRoot),
-            options: null,
-            waitForExit: true,
-            ct);
+        var context = Context(
+            instance.GameVersion, profile, identity, approved.Executable,
+            instance.Loader?.Uid, mods, launchOptions, instance.Launch.ExtraJvmArguments);
+        var launch = await client.DescribeLaunchAsync(
+            profile, context, Paths(instance.StorageRoot), launchOptions, ct);
+        var arguments = launch.JvmArguments
+            .Append(launch.MainClass)
+            .Concat(launch.GameArguments)
+            .ToArray();
+        if (!string.Equals(launch.JavaPath, approved.Executable, StringComparison.Ordinal)
+            || !arguments.SequenceEqual(approved.Arguments, StringComparer.Ordinal))
+        {
+            throw new InvalidOperationException(
+                "the launch command changed after approval; preview the launch again");
+        }
+        var result = await client.LaunchAsync(launch, waitForExit: true, ct);
 
         return adapter.Outcome ?? new ProcessOutcome(
             result.Started,
@@ -379,7 +403,7 @@ internal sealed class MinecraftLaunch : ILaunchable
         string version,
         LaunchProfile profile,
         MinecraftIdentity identity,
-        string javaTarget,
+        string? javaTarget,
         string? loaderUid,
         string? mods,
         LaunchOptions options,
@@ -416,7 +440,7 @@ internal sealed class MinecraftLaunch : ILaunchable
         },
         Runtime = new RuntimePlaceholders
         {
-            JavaPath = javaTarget,
+            JavaPath = string.IsNullOrWhiteSpace(javaTarget) ? null : javaTarget,
 
             // Two independent sources of extra JVM arguments, joined here: a knot loader's addMods
             // property (the loader's own documented way to point at a mods directory the game would
@@ -579,8 +603,8 @@ internal sealed class MinecraftLaunch : ILaunchable
             }
             : $"{root}/assets";
 
-    private static string NativeTarget(string subject, LaunchProfile profile) =>
-        NativeProjection.Build(subject, profile).Target;
+    private string NativeTarget(string subject, LaunchProfile profile) =>
+        NativeProjection.Build(subject, _engine.DescribeNatives(profile, subject)).Target;
 
     /// <summary>The launch identity for an offline player. A supplied UUID is the one stored for
     /// this consumer, so a rename does not change the player's profile; a null UUID keeps the bare

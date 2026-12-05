@@ -29,6 +29,8 @@ internal sealed class MinecraftSettings : IPresentable
 
         return
         [
+            ReadOnly("group", "string", "Instance group", instance.Group),
+            ReadOnly("notes", "string", "Instance notes", instance.Notes),
             ReadOnly("gameVersion", "string", "Minecraft version", instance.GameVersion),
             ReadOnly("loader", "string", "Mod loader", Loader(instance.Loader)),
             Setting("minMemoryMiB", "int", "Minimum JVM heap (MiB)",

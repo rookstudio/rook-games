@@ -1,0 +1,432 @@
+using Re.Abi;
+using Re.Vocab.Core;
+using Re.Contracts.Commands;
+using Re.Eco.Minecraft.Instances;
+using Re.Eco.Minecraft.Worlds;
+using Re.GameKit;
+using Re.Kernel;
+
+namespace Re.Module.Minecraft;
+
+/// <summary>World operations backed by one instance registry and the kernel workspace. Every path
+/// is derived from the instance's durable storage root, never from a caller-supplied absolute path,
+/// and a backup default lands under the launcher's data directory.</summary>
+internal sealed class WorldProductPlugin(
+    KernelWorkspace? workspace,
+    string dataDirectory) : IPlugin
+{
+    internal static readonly PluginId Id = new("re.product.world");
+    private IStore? _store;
+
+    public void Configure(IPluginBuilder builder)
+    {
+        builder.Export<IWorldOperations>(_ =>
+            new WorldOperationsAdapter(Store(), workspace, dataDirectory));
+        builder.Export<IWorldListing>(_ => new WorldListing(Store(), workspace));
+        builder.AddWorldCommands();
+    }
+
+    public Task ActivateAsync(IActivationContext context, CancellationToken ct)
+    {
+        _store = context.Store;
+        return Task.CompletedTask;
+    }
+
+    public Task DeactivateAsync(CancellationToken ct) => Task.CompletedTask;
+
+    private IStore Store() => _store ?? throw new InvalidOperationException(
+        "The Minecraft world store is not active.");
+}
+
+/// <summary>Read-only world candidates for the <c>world</c> argument.</summary>
+public interface IWorldListing
+{
+    Task<IReadOnlyList<CompletionCandidate>> ListAsync(string? instance, CancellationToken ct);
+}
+
+/// <summary>Completes a world name from the selected or sibling instance's saves directory.</summary>
+public sealed class WorldCompleter(IWorldListing listing) : ICompletionSource
+{
+    public async Task<IReadOnlyList<CompletionCandidate>> CompleteAsync(
+        CompletionRequest request, CancellationToken ct)
+    {
+        var instance = request.SiblingValues.GetValueOrDefault("instance") as string;
+        var worlds = await listing.ListAsync(instance, ct).ConfigureAwait(false);
+        return
+        [
+            .. worlds.Where(candidate => candidate.Value.StartsWith(
+                request.Prefix, StringComparison.OrdinalIgnoreCase)),
+        ];
+    }
+}
+
+internal sealed class WorldListing(IStore store, KernelWorkspace? workspace) : IWorldListing
+{
+    public async Task<IReadOnlyList<CompletionCandidate>> ListAsync(
+        string? instance,
+        CancellationToken ct)
+    {
+        if (workspace is null)
+            return [];
+        var registry = new MinecraftInstanceRegistry(store);
+        var resolved = instance is null
+            ? await registry.SelectedAsync(ct).ConfigureAwait(false)
+            : await registry.GetAsync(instance, ct).ConfigureAwait(false);
+        if (resolved is null)
+            return [];
+        var root = PathSafety.CombineWithin(workspace.World, resolved.StorageRoot);
+        return MinecraftWorlds.List(Path.Combine(root, "saves"), includeSize: false)
+            .Select(world => new CompletionCandidate(
+                world.Name,
+                $"{world.DisplayName} — {world.Level?.VersionName ?? "unknown version"}"))
+            .ToArray();
+    }
+}
+
+internal sealed class WorldOperationsAdapter(
+    IStore store,
+    KernelWorkspace? workspace,
+    string dataDirectory) : IWorldOperations
+{
+    private readonly MinecraftInstanceRegistry _instances = new(store);
+
+    public async Task<ProductCommandResult> ExecuteAsync(
+        string operation,
+        object input,
+        IExecutionContext context,
+        CancellationToken ct)
+    {
+        try
+        {
+            return (operation, input) switch
+            {
+                ("world.list", WorldListInput value) => await ListAsync(value, ct),
+                ("world.show", WorldShowInput value) => await ShowAsync(value, ct),
+                ("world.export", WorldExportInput value) => await ExportAsync(value, ct),
+                ("world.backup", WorldBackupInput value) => await BackupAsync(value, ct),
+                ("world.backups", WorldBackupsInput value) => await BackupsAsync(value, ct),
+                ("world.import", WorldImportInput value) => await ImportAsync(value, ct),
+                ("world.delete", WorldDeleteInput value) => await DeleteAsync(value, ct),
+                _ => ProductCommandResult.Failure(
+                    $"World operation '{operation}' is not available in this build."),
+            };
+        }
+        catch (MinecraftInstanceNotFoundException exception)
+        {
+            return ProductCommandResult.Failure(exception.Message);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            return ProductCommandResult.Failure(exception.Message);
+        }
+    }
+
+    private async Task<ProductCommandResult> ListAsync(
+        WorldListInput input,
+        CancellationToken ct)
+    {
+        var (instance, saves) = await ResolveAsync(input.Instance, ct);
+        var worlds = MinecraftWorlds.List(saves);
+        if (worlds.Count == 0)
+        {
+            return ProductCommandResult.Success("Worlds", "none")
+                with { Payload = new MinecraftWorldList(instance.Id, []) };
+        }
+
+        var fields = worlds
+            .Select(world => new ResultField(
+                world.Name,
+                $"{world.DisplayName}; {world.Level?.VersionName ?? "unknown"}; "
+                + $"{Human(world.SizeBytes)}; {LastPlayed(world)}"
+                + (world.ReadError is null ? string.Empty : $"; unreadable: {world.ReadError}")))
+            .ToArray();
+        var rows = worlds.Select(world => new[]
+        {
+            ProductPresentation.Cell(world.Name),
+            ProductPresentation.Cell(world.DisplayName),
+            ProductPresentation.Cell(world.Level?.VersionName ?? "unknown", Emphasis.Muted),
+            ProductPresentation.Cell(Human(world.SizeBytes), Emphasis.Muted),
+            ProductPresentation.Cell(LastPlayed(world), Emphasis.Muted),
+            world.ReadError is null
+                ? ProductPresentation.Cell("readable", Emphasis.Positive)
+                : ProductPresentation.Cell("unreadable", Emphasis.Warning),
+        });
+        var view = ProductPresentation.Table(
+            $"Worlds of {instance.Id}",
+            ["Directory", "Name", "Version", "Size", "Last played", "Level.dat"],
+            rows);
+        return new RichProductResult(
+            true, fields, view,
+            new MinecraftWorldList(
+                instance.Id,
+                worlds.Select(world => View(world)).ToArray()));
+    }
+
+    private async Task<ProductCommandResult> ShowAsync(
+        WorldShowInput input,
+        CancellationToken ct)
+    {
+        var (instance, saves) = await ResolveAsync(input.Instance, ct);
+        var world = MinecraftWorlds.Find(saves, input.World)
+            ?? throw new DirectoryNotFoundException(
+                $"Instance '{instance.Id}' has no world '{input.World}'.");
+        var fields = Detail(world);
+        return new RichProductResult(
+            true, fields, ProductPresentation.Panel($"World: {world.Name}", fields),
+            View(world));
+    }
+
+    private async Task<ProductCommandResult> ExportAsync(
+        WorldExportInput input,
+        CancellationToken ct)
+    {
+        var (instance, saves) = await ResolveAsync(input.Instance, ct);
+        var world = MinecraftWorlds.Find(saves, input.World)
+            ?? throw new DirectoryNotFoundException(
+                $"Instance '{instance.Id}' has no world '{input.World}'.");
+        var path = Path.GetFullPath(input.File);
+        var result = await MinecraftWorlds.ExportAsync(world, path, ct);
+        var fields = new[]
+        {
+            new ResultField("World", result.World),
+            new ResultField("File", result.File),
+            new ResultField("Files", result.Files.ToString()),
+            new ResultField("Size", Human(result.Bytes)),
+            new ResultField("Skipped links", result.SkippedLinks.ToString()),
+        };
+        return new RichProductResult(
+            true, fields, ProductPresentation.Panel("World exported", fields),
+            new MinecraftWorldArchiveView(
+                instance.Id, result.World, result.File, result.Files, result.Bytes, result.SkippedLinks));
+    }
+
+    private async Task<ProductCommandResult> BackupAsync(
+        WorldBackupInput input,
+        CancellationToken ct)
+    {
+        var (instance, saves) = await ResolveAsync(input.Instance, ct);
+        var world = MinecraftWorlds.Find(saves, input.World)
+            ?? throw new DirectoryNotFoundException(
+                $"Instance '{instance.Id}' has no world '{input.World}'.");
+        var path = input.Out is { Length: > 0 } given
+            ? Path.GetFullPath(given)
+            : UniqueBackupPath(instance, world);
+        var result = await MinecraftWorlds.ExportAsync(world, path, ct);
+        var fields = new[]
+        {
+            new ResultField("World", result.World),
+            new ResultField("Backup", result.File),
+            new ResultField("Files", result.Files.ToString()),
+            new ResultField("Size", Human(result.Bytes)),
+            new ResultField("Skipped links", result.SkippedLinks.ToString()),
+        };
+        return new RichProductResult(
+            true, fields, ProductPresentation.Panel("World backed up", fields),
+            new MinecraftWorldArchiveView(
+                instance.Id, result.World, result.File, result.Files, result.Bytes, result.SkippedLinks));
+    }
+
+    private async Task<ProductCommandResult> BackupsAsync(
+        WorldBackupsInput input,
+        CancellationToken ct)
+    {
+        var (instance, _) = await ResolveAsync(input.Instance, ct);
+        var directory = BackupDirectory(instance);
+        if (!Directory.Exists(directory))
+            return ProductCommandResult.Success("Backups", "none");
+        var files = Directory.EnumerateFiles(directory, "*.zip")
+            .Select(file => new FileInfo(file))
+            .OrderByDescending(file => file.LastWriteTimeUtc)
+            .ThenBy(file => file.Name, StringComparer.Ordinal)
+            .ToArray();
+        if (files.Length == 0)
+            return ProductCommandResult.Success("Backups", "none");
+        var fields = files
+            .Select(file => new ResultField(
+                file.Name,
+                $"{file.Length} bytes; {file.LastWriteTimeUtc:yyyy-MM-dd HH:mm} UTC"))
+            .ToArray();
+        var view = ProductPresentation.Table(
+            $"World backups of {instance.Id}",
+            ["File", "Size", "Written"],
+            files.Select(file => new[]
+            {
+                ProductPresentation.Cell(file.Name),
+                ProductPresentation.Cell(Human(file.Length), Emphasis.Muted),
+                ProductPresentation.Cell($"{file.LastWriteTimeUtc:yyyy-MM-dd HH:mm} UTC", Emphasis.Muted),
+            }));
+        return new RichProductResult(true, fields, view);
+    }
+
+    private async Task<ProductCommandResult> ImportAsync(
+        WorldImportInput input,
+        CancellationToken ct)
+    {
+        var (instance, saves) = await ResolveAsync(input.Instance, ct);
+        var result = await MinecraftWorlds.ImportAsync(
+            Path.GetFullPath(input.File), saves, input.Name, ct);
+        var fields = new[]
+        {
+            new ResultField("World", result.Name),
+            new ResultField("Instance", instance.Id),
+            new ResultField("Source", result.SourceArchive),
+            new ResultField("Path", result.Path),
+        };
+        return new RichProductResult(
+            true, fields, ProductPresentation.Panel("World imported", fields),
+            new MinecraftWorldImportView(instance.Id, result.Name, result.SourceArchive, result.Path));
+    }
+
+    private async Task<ProductCommandResult> DeleteAsync(
+        WorldDeleteInput input,
+        CancellationToken ct)
+    {
+        var (instance, saves) = await ResolveAsync(input.Instance, ct);
+        if (MinecraftWorlds.Find(saves, input.World) is null)
+            throw new DirectoryNotFoundException(
+                $"Instance '{instance.Id}' has no world '{input.World}'.");
+        if (!input.Confirmed)
+            return ProductCommandResult.Failure(
+                $"Deleting world '{input.World}' is permanent; re-run with --yes to proceed.");
+        MinecraftWorlds.Delete(saves, input.World);
+        return ProductCommandResult.Success("Deleted", input.World);
+    }
+
+    private async Task<(MinecraftInstance Instance, string Saves)> ResolveAsync(
+        string? requested,
+        CancellationToken ct)
+    {
+        if (workspace is null)
+            throw new InvalidOperationException("World operations need a kernel workspace.");
+        var instance = requested is null
+            ? await _instances.SelectedAsync(ct).ConfigureAwait(false)
+            : await _instances.GetAsync(requested, ct).ConfigureAwait(false);
+        if (instance is null)
+        {
+            throw new InvalidOperationException(
+                requested is null
+                    ? "No Minecraft instance is selected. Use --instance INSTANCE or run instance use INSTANCE."
+                    : $"Minecraft instance '{requested}' does not exist.");
+        }
+        var root = PathSafety.CombineWithin(workspace.World, instance.StorageRoot);
+        return (instance, Path.Combine(root, "saves"));
+    }
+
+    private string BackupDirectory(MinecraftInstance instance) =>
+        Path.Combine(dataDirectory, "minecraft", "backups", instance.Id);
+
+    private string UniqueBackupPath(MinecraftInstance instance, MinecraftWorld world)
+    {
+        var directory = BackupDirectory(instance);
+        Directory.CreateDirectory(directory);
+        var stem = $"{world.Name}-{DateTime.UtcNow:yyyyMMdd-HHmmss}";
+        var path = Path.Combine(directory, stem + ".zip");
+        for (var index = 1; File.Exists(path); index++)
+            path = Path.Combine(directory, $"{stem}-{index}.zip");
+        return path;
+    }
+
+    private static IReadOnlyList<ResultField> Detail(MinecraftWorld world)
+    {
+        var fields = new List<ResultField>
+        {
+            new("Directory", world.Name),
+            new("Name", world.DisplayName),
+            new("Version", world.Level?.VersionName ?? "unknown"),
+            new("Seed", world.Level?.Seed?.ToString() ?? "unknown"),
+            new("Game mode", GameMode(world.Level?.GameType)),
+            new("Difficulty", Difficulty(world.Level?.Difficulty)),
+            new("Hardcore", world.Level?.Hardcore == true ? "yes" : "no"),
+            new("Last played", LastPlayed(world)),
+            new("Size", Human(world.SizeBytes)),
+        };
+        if (world.ReadError is not null)
+            fields.Add(new ResultField("level.dat", $"unreadable: {world.ReadError}"));
+        return fields;
+    }
+
+    private static MinecraftWorldView View(MinecraftWorld world) => new(
+        world.Name,
+        world.DisplayName,
+        world.Level?.VersionName,
+        world.Level?.Seed,
+        world.Level?.GameType,
+        world.Level?.Difficulty,
+        world.Level?.Hardcore == true,
+        world.Level?.LastPlayedMillis,
+        world.SizeBytes,
+        world.ReadError);
+
+    private static string LastPlayed(MinecraftWorld world)
+    {
+        if (world.Level?.LastPlayedMillis is not { } millis)
+            return "unknown";
+        try
+        {
+            return DateTimeOffset.FromUnixTimeMilliseconds(millis).UtcDateTime
+                .ToString("yyyy-MM-dd HH:mm");
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            return "unknown";
+        }
+    }
+
+    private static string GameMode(int? type) => type switch
+    {
+        0 => "survival",
+        1 => "creative",
+        2 => "adventure",
+        3 => "spectator",
+        _ => "unknown",
+    };
+
+    private static string Difficulty(int? difficulty) => difficulty switch
+    {
+        0 => "peaceful",
+        1 => "easy",
+        2 => "normal",
+        3 => "hard",
+        _ => "unknown",
+    };
+
+    private static string Human(long bytes) => bytes switch
+    {
+        < 1024 => $"{bytes} B",
+        < 1024 * 1024 => $"{bytes / 1024.0:0.#} KiB",
+        < 1024L * 1024 * 1024 => $"{bytes / (1024.0 * 1024):0.#} MiB",
+        _ => $"{bytes / (1024.0 * 1024 * 1024):0.#} GiB",
+    };
+}
+
+/// <summary>One world in the typed list payload.</summary>
+public sealed record MinecraftWorldView(
+    string Directory,
+    string Name,
+    string? Version,
+    long? Seed,
+    int? GameType,
+    int? Difficulty,
+    bool Hardcore,
+    long? LastPlayedMillis,
+    long SizeBytes,
+    string? ReadError);
+
+/// <summary>The worlds of one instance.</summary>
+public sealed record MinecraftWorldList(string Instance, IReadOnlyList<MinecraftWorldView> Worlds);
+
+/// <summary>An export or backup outcome.</summary>
+public sealed record MinecraftWorldArchiveView(
+    string Instance,
+    string World,
+    string File,
+    int Files,
+    long Bytes,
+    int SkippedLinks);
+
+/// <summary>An import outcome.</summary>
+public sealed record MinecraftWorldImportView(
+    string Instance,
+    string World,
+    string Source,
+    string Path);

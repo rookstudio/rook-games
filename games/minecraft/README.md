@@ -9,8 +9,12 @@ launcher.
 - Vanilla and loader version catalogs (Fabric, Quilt, Forge, NeoForge) and metadata resolution.
 - Named instances, their launch settings, Java selection and repair.
 - Modrinth/CurseForge mod search and per-instance mod lifecycle.
-- Modpack inspect/import/export and save/config snapshots.
-- Content-store collection and the Minecraft-specific doctor probes.
+- Modpack inspect/import/export, including a Modrinth pack browser that resolves a project version,
+  verifies the published `.mrpack` digest and then uses the same import path as a local archive.
+- World listing with level.dat metadata, export/import, timestamped backups and deletion.
+- Instance diagnostics: log tails and crash-report summaries, read-only and offline.
+- Independent instance copies (files, mods, pack state, managed Java and snapshots).
+- Save/config snapshots, content-store collection and the Minecraft-specific doctor probes.
 - Account session consumption through the shared account broker. The module does not own accounts
   or provider credentials.
 
@@ -18,10 +22,19 @@ launcher.
 
 ```text
 rl minecraft status
-rl minecraft instance create NAME --game-version VERSION [--loader fabric|quilt|forge|neoforge|liteloader --loader-version VERSION]
-rl minecraft instance list
+rl minecraft instance create NAME --game-version VERSION [--loader fabric|quilt|forge|neoforge|liteloader --loader-version VERSION] [--group GROUP] [--notes TEXT]
+rl minecraft instance list [--group GROUP]
 rl minecraft instance show INSTANCE
 rl minecraft instance use INSTANCE
+rl minecraft instance copy INSTANCE NAME [--select]
+rl minecraft instance set-version INSTANCE --game-version VERSION [--loader KIND --loader-version VERSION | --vanilla]
+rl minecraft instance group list
+rl minecraft instance group assign INSTANCE GROUP
+rl minecraft instance group clear INSTANCE
+rl minecraft instance group rename FROM TO
+rl minecraft instance note set INSTANCE TEXT
+rl minecraft instance note clear INSTANCE
+rl minecraft instance configure INSTANCE [--group GROUP] [--notes TEXT] [launch settings]
 rl minecraft instance plan INSTANCE
 rl minecraft instance install INSTANCE [--allow-sources all]
 rl minecraft instance launch INSTANCE [--allow-launch]
@@ -40,6 +53,21 @@ rl minecraft mod update INSTANCE [--mod MOD]
 rl minecraft pack inspect PATH [--allow-sources all]
 rl minecraft pack import PATH [--instance INSTANCE] [--allow-sources all]
 rl minecraft pack export INSTANCE PATH [--format mrpack|prism|curseforge]
+rl minecraft pack search QUERY [--minecraft VERSION] [--loader KIND] --allow-sources all
+rl minecraft pack install PROJECT [--version-id ID] [--instance NAME] --allow-sources all
+rl minecraft world list [--instance INSTANCE]
+rl minecraft world show WORLD [--instance INSTANCE]
+rl minecraft world export WORLD FILE [--instance INSTANCE]
+rl minecraft world backup WORLD [--out FILE] [--instance INSTANCE]
+rl minecraft world backups [--instance INSTANCE]
+rl minecraft world import FILE [--name NAME] [--instance INSTANCE]
+rl minecraft world delete WORLD --yes [--instance INSTANCE]
+rl minecraft logs list [--instance INSTANCE]
+rl minecraft logs show [--file NAME] [--tail N] [--instance INSTANCE]
+rl minecraft crash list [--instance INSTANCE]
+rl minecraft crash show FILE [--instance INSTANCE]
+rl minecraft resourcepack list|add FILE|remove NAME|enable NAME|disable NAME [--instance INSTANCE]
+rl minecraft shaderpack list|add FILE|remove NAME [--instance INSTANCE]
 rl minecraft snapshot create [INSTANCE] [--label TEXT]
 rl minecraft snapshot list [INSTANCE]
 rl minecraft snapshot restore SNAPSHOT [INSTANCE] --yes
@@ -48,9 +76,10 @@ rl minecraft store collect [--apply]
 rl minecraft play [NAME] --yes
 ```
 
-`--allow-launch` is the explicit consent boundary for starting a game process; without it the
-command describes the process and stops. Networked installs, pack imports and Java installs also
-require `--allow-sources`. Run `rl minecraft <command> --help` for the full option set.
+See [`docs/parity.md`](docs/parity.md) for the capability matrix against Prism and the deliberately
+missing pieces. `--allow-launch` is the explicit consent boundary for starting a game process; without it the
+command describes the process and stops. Networked installs, Modrinth pack search/install and Java
+installs also require `--allow-sources`. Run `rl minecraft <command> --help` for the full option set.
 
 ## Package
 
@@ -71,6 +100,14 @@ load.
 - Live client and modpack behavior is verified only by the opt-in checks in
   [`docs/live.md`](docs/live.md); the hermetic gate uses fake metadata and Java.
 - CurseForge search needs `RELIB_CURSEFORGE_API_KEY`; without it, use Modrinth or a direct pack.
+- Modpack discovery is Modrinth-only. A CurseForge pack remains a local-file import.
+- Resource packs can be selected and unselected because that is one JSON line in `options.txt`;
+  shader packs are listed, added and removed, but not selected, because Iris and OptiFine disagree
+  about their options file.
+- `instance copy` duplicates the full game directory, so a large instance takes as long as a normal
+  filesystem copy. Symlinked entries are skipped rather than followed.
+- World backups and world exports are ordinary zips written to the path (or the launcher data
+  directory) you name; they are not deduplicated by the content store.
 - The official registry index is published and signed, so this game installs with
   `rl module registry install minecraft` as well as from a local archive with
   `rl module install <archive>`.

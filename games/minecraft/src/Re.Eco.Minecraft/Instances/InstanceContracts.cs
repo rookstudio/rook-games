@@ -10,7 +10,9 @@ internal sealed record CreateMinecraftInstance(
     MinecraftJavaPolicy? Java = null,
     MinecraftLaunchSettings? Launch = null,
     long DesiredModRevision = 0,
-    MinecraftPackProvenance? Pack = null);
+    MinecraftPackProvenance? Pack = null,
+    string? Group = null,
+    string? Notes = null);
 
 internal sealed class MinecraftInstanceNotFoundException(string id)
     : InvalidOperationException($"Minecraft instance '{id}' does not exist.");

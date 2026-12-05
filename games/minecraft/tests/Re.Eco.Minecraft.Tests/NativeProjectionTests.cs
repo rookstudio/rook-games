@@ -1,87 +1,77 @@
 using FluentAssertions;
-using ReLib.Meta.Abstractions;
-using MetaPlatform = ReLib.Meta.Abstractions.Platform;
-using ReLib.Meta.Abstractions.Libraries;
-using ReLib.Meta.Abstractions.Profiles;
+using ReLib.Engine.Abstractions.Install;
 
 namespace Re.Eco.Minecraft.Tests;
 
-/// <summary>The native projection must cover both native representations. Modern Minecraft (1.19+,
-/// LWJGL 3.x) publishes natives as standalone libraries whose coordinate carries a
-/// <c>:natives-&lt;platform&gt;</c> classifier and no per-OS <c>natives</c> map; a live 1.21.1 launch
-/// proved that missing this made the tree empty, so the game self-extracted into the immutable
-/// projection at runtime and the next launch refused it.</summary>
+/// <summary>The native projection consumes ReLib's platform-selected native sources. The
+/// classification itself is ReLib's (both legacy per-OS maps and modern standalone classifier
+/// libraries); this side owns only the kernel archive-projection recipe built from them.</summary>
 public sealed class NativeProjectionTests
 {
     private const string Subject = "eco.minecraft/instance/mc";
 
     [Fact]
-    public void ModernStandaloneClassifierNativesAreExtracted()
+    public void SelectedNativeSourcesBecomeOneProjectionStep()
     {
-        var nativeName = $"org.lwjgl:lwjgl:3.3.3:natives-{MetaPlatform.OsName}";
-        var profile = new LaunchProfile
+        var natives = new[]
         {
-            MainClass = "net.minecraft.client.main.Main",
-            Libraries =
-            [
-                new LibraryEntry { Name = "org.lwjgl:lwjgl:3.3.3", Sha1 = new string('a', 40) },
-                new LibraryEntry { Name = nativeName, Sha1 = new string('b', 40) },
-            ],
+            Native("libraries/org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3-natives-linux.jar", 'a'),
+            Native("libraries/org/lwjgl/lwjgl-glfw/3.3.3/lwjgl-glfw-3.3.3-natives-linux.jar", 'b'),
         };
 
-        var plan = NativeProjection.Build(Subject, profile);
+        var plan = NativeProjection.Build(Subject, natives);
 
-        // The standalone native jar is the one and only extraction source; the main jar is not.
+        plan.Target.Should().StartWith($"{Subject}/natives/");
         plan.Step.Step.Effects.Where(effect => !effect.Write).Select(effect => effect.Target)
-            .Should().ContainSingle().Which.Should().Be(Layout.Library(Subject, nativeName));
+            .Should().Equal(
+                Layout.Target(Subject, natives[0].RelativePath),
+                Layout.Target(Subject, natives[1].RelativePath));
         plan.Step.Expected.Single().Value.Should().StartWith("archive-projection-v1:");
     }
 
     [Fact]
-    public void NonNativeClassifiersAreNotExtracted()
+    public void NoNativeSourcesStillProduceAnEmptyProjection()
     {
-        // A `sources`/`javadoc` classifier is not a native; nothing to extract, empty projection.
-        var profile = new LaunchProfile
-        {
-            MainClass = "net.minecraft.client.main.Main",
-            Libraries =
-            [
-                new LibraryEntry { Name = "org.lwjgl:lwjgl:3.3.3", Sha1 = new string('a', 40) },
-                new LibraryEntry { Name = "org.lwjgl:lwjgl:3.3.3:sources", Sha1 = new string('c', 40) },
-            ],
-        };
+        var plan = NativeProjection.Build(Subject, []);
 
-        NativeProjection.Build(Subject, profile).Step.Step.Effects
-            .Where(effect => !effect.Write).Should().BeEmpty();
+        plan.Step.Step.Effects.Where(effect => !effect.Write).Should().BeEmpty();
+        plan.Step.Step.Effects.Should().ContainSingle(effect => effect.Write);
     }
 
     [Fact]
-    public void LegacyPerOsNativesMapStillExtracts()
+    public void RefusesASourceWithoutADigest()
     {
-        // LWJGL 2.x / old Mojang: a parent library with a per-OS `natives` map + `classifiers`.
-        var classifier = $"natives-{MetaPlatform.OsName}";
-        var profile = new LaunchProfile
+        var natives = new[]
         {
-            MainClass = "net.minecraft.client.main.Main",
-            Libraries =
-            [
-                new LibraryEntry
-                {
-                    Name = "org.lwjgl.lwjgl:lwjgl-platform:2.9.4",
-                    Sha1 = new string('a', 40),
-                    Natives = new NativeLibrarySpec
-                    {
-                        Natives = new Dictionary<string, string> { [MetaPlatform.OsName] = classifier },
-                    },
-                    Classifiers = new Dictionary<string, ClassifierEntry>
-                    {
-                        [classifier] = new() { Url = "https://example/native.jar", Sha1 = new string('d', 40) },
-                    },
-                },
-            ],
+            new NativeLibrarySource
+            {
+                RelativePath = "libraries/example/native.jar",
+                Digest = null,
+                DigestAlgorithm = FileHashAlgorithm.Sha1,
+                ExtractExcludes = [],
+            },
         };
 
-        NativeProjection.Build(Subject, profile).Step.Step.Effects
-            .Where(effect => !effect.Write).Should().ContainSingle();
+        var act = () => NativeProjection.Build(Subject, natives);
+
+        act.Should().Throw<InvalidOperationException>().WithMessage("*no digest*");
     }
+
+    [Fact]
+    public void MergesDuplicateRelativeTargets()
+    {
+        var native = Native("libraries/example/native.jar", 'c');
+
+        var plan = NativeProjection.Build(Subject, [native, native]);
+
+        plan.Step.Step.Effects.Where(effect => !effect.Write).Should().ContainSingle();
+    }
+
+    private static NativeLibrarySource Native(string relativePath, char digest) => new()
+    {
+        RelativePath = relativePath,
+        Digest = new string(digest, 40),
+        DigestAlgorithm = FileHashAlgorithm.Sha1,
+        ExtractExcludes = ["META-INF/"],
+    };
 }

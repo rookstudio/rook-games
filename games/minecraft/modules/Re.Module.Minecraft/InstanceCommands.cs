@@ -24,7 +24,11 @@ public sealed record InstanceCreateInput(
     [property: Option("--account", help:
         "Account to bind as this instance's default (id or username)."),
         Completer(typeof(AccountCompleter))]
-    string? Account = null);
+    string? Account = null,
+    [property: Option("--group", help: "Group label for the instance list.")]
+    string? Group = null,
+    [property: Option("--notes", help: "Free-form notes shown with the instance.")]
+    string? Notes = null);
 
 /// <summary>Lists named instances.</summary>
 [Command("re.product/minecraft.instance.list", Summary = "List Minecraft instances",
@@ -33,8 +37,12 @@ public sealed record InstanceCreateInput(
 public sealed class InstanceListCommand(IInstanceOperations service)
     : ProductCommand<IInstanceOperations, InstanceListInput>(service, "instance.list");
 
-/// <summary>Input for instance listing.</summary>
-public sealed record InstanceListInput();
+/// <summary>Input for instance listing. A group filter keeps only that group; an empty value keeps
+/// only ungrouped instances.</summary>
+public sealed record InstanceListInput(
+    [property: Option("--group", help:
+        "Only instances in this group; an empty value lists ungrouped instances.")]
+    string? Group = null);
 
 /// <summary>Shows a named instance.</summary>
 [Command("re.product/minecraft.instance.show", Summary = "Show a Minecraft instance",
@@ -174,6 +182,38 @@ public sealed record InstanceRepairInput(
         + "daemon (rl daemon start). Without --json the command attaches a live view.")]
     bool Background = false);
 
+/// <summary>Changes the Minecraft version or loader an instance pins.</summary>
+[Command("re.product/minecraft.instance.set-version", Summary = "Change an instance's Minecraft version",
+    Description =
+        "Change the game version and optionally the loader of an existing instance. User data, "
+        + "launch settings and the storage root stay in place; the install seal is cleared, so run "
+        + "'instance plan' and 'instance install' before launching.",
+    Examples = new[]
+    {
+        "rl minecraft instance set-version MyPack --game-version 1.21.1",
+        "rl minecraft instance set-version MyPack --game-version 1.21.1 --loader fabric --loader-version 0.16.9",
+        "rl minecraft instance set-version MyPack --game-version 1.21.1 --vanilla",
+    })]
+internal sealed class InstanceSetVersionCommand(IInstanceOperations service)
+    : ProductCommand<IInstanceOperations, InstanceSetVersionInput>(service, "instance.set-version");
+
+/// <summary>Input for changing the pinned game version. A null loader keeps the current loader;
+/// <c>--vanilla</c> clears it. A loader family always needs its exact version, as on create.</summary>
+public sealed record InstanceSetVersionInput(
+    [property: Argument("instance", help: "The instance to change (name or id; Tab-completes)."),
+        Completer(typeof(InstanceCompleter))]
+    string Instance,
+    [property: Option("--game-version", required: true, help:
+        "The Minecraft version to pin, e.g. 1.21.1.")]
+    string Version,
+    [property: Option("--loader", help:
+        "New loader family: fabric, quilt, forge, neoforge or liteloader. Omit to keep the current one.")]
+    LoaderKind? Loader = null,
+    [property: Option("--loader-version", help: "Loader version; required with --loader.")]
+    string? LoaderVersion = null,
+    [property: Flag("--vanilla", help: "Remove the loader and pin a vanilla instance.")]
+    bool Vanilla = false);
+
 /// <summary>Configures an instance's launch settings — memory, window size, fullscreen and the
 /// server to auto-join — without touching its game version, loader or account.</summary>
 [Command("re.product/minecraft.instance.configure", Summary = "Configure instance launch settings",
@@ -216,7 +256,87 @@ public sealed record InstanceConfigureInput(
     string? PreLaunch = null,
     [property: Option("--post-exit", help:
         "Shell command run after the game exits as a journalled step; empty clears the hook.")]
-    string? PostExit = null);
+    string? PostExit = null,
+    [property: Option("--group", help:
+        "Instance group label; an empty value clears it.")]
+    string? Group = null,
+    [property: Option("--notes", help:
+        "Free-form instance notes; an empty value clears them.")]
+    string? Notes = null);
+
+/// <summary>Lists the groups the local instance set uses.</summary>
+[Command("re.product/minecraft.instance.group.list", Summary = "List instance groups",
+    Examples = new[] { "rl minecraft instance group list" })]
+internal sealed class InstanceGroupListCommand(IInstanceOperations service)
+    : ProductCommand<IInstanceOperations, InstanceGroupListInput>(service, "instance.group.list");
+
+/// <summary>Input for listing groups; it takes none.</summary>
+public sealed record InstanceGroupListInput();
+
+/// <summary>Assigns an instance to a group.</summary>
+[Command("re.product/minecraft.instance.group.assign", Summary = "Assign an instance to a group",
+    Examples = new[] { "rl minecraft instance group assign MyPack Survival" })]
+internal sealed class InstanceGroupAssignCommand(IInstanceOperations service)
+    : ProductCommand<IInstanceOperations, InstanceGroupAssignInput>(service, "instance.group.assign");
+
+/// <summary>Input for assigning a group. An empty group clears the label.</summary>
+public sealed record InstanceGroupAssignInput(
+    [property: Argument("instance", help: "The instance to change (name or id; Tab-completes)."),
+        Completer(typeof(InstanceCompleter))]
+    string Instance,
+    [property: Argument("group", help: "The group label; empty clears it.")]
+    string Group);
+
+/// <summary>Clears an instance's group label.</summary>
+[Command("re.product/minecraft.instance.group.clear", Summary = "Clear an instance's group",
+    Examples = new[] { "rl minecraft instance group clear MyPack" })]
+internal sealed class InstanceGroupClearCommand(IInstanceOperations service)
+    : ProductCommand<IInstanceOperations, InstanceGroupClearInput>(service, "instance.group.clear");
+
+/// <summary>Input for clearing a group label.</summary>
+public sealed record InstanceGroupClearInput(
+    [property: Argument("instance", help: "The instance to change (name or id; Tab-completes)."),
+        Completer(typeof(InstanceCompleter))]
+    string Instance);
+
+/// <summary>Renames a group, moving every instance that uses it.</summary>
+[Command("re.product/minecraft.instance.group.rename", Summary = "Rename an instance group",
+    Description =
+        "Rename a group label across every instance that uses it. Renaming onto an existing group "
+        + "merges the two labels; no files move.",
+    Examples = new[] { "rl minecraft instance group rename Survival Vanilla+" })]
+internal sealed class InstanceGroupRenameCommand(IInstanceOperations service)
+    : ProductCommand<IInstanceOperations, InstanceGroupRenameInput>(service, "instance.group.rename");
+
+/// <summary>Input for renaming a group.</summary>
+public sealed record InstanceGroupRenameInput(
+    [property: Argument("from", help: "The group label to rename.")] string From,
+    [property: Argument("to", help: "The new group label.")] string To);
+
+/// <summary>Sets an instance's notes.</summary>
+[Command("re.product/minecraft.instance.note.set", Summary = "Set instance notes",
+    Examples = new[] { "rl minecraft instance note set MyPack \"keep this world on 1.20.1\"" })]
+internal sealed class InstanceNoteSetCommand(IInstanceOperations service)
+    : ProductCommand<IInstanceOperations, InstanceNoteSetInput>(service, "instance.note.set");
+
+/// <summary>Input for setting notes. A blank value clears them.</summary>
+public sealed record InstanceNoteSetInput(
+    [property: Argument("instance", help: "The instance to change (name or id; Tab-completes)."),
+        Completer(typeof(InstanceCompleter))]
+    string Instance,
+    [property: Argument("text", help: "Free-form note text.")] string Text);
+
+/// <summary>Clears an instance's notes.</summary>
+[Command("re.product/minecraft.instance.note.clear", Summary = "Clear instance notes",
+    Examples = new[] { "rl minecraft instance note clear MyPack" })]
+internal sealed class InstanceNoteClearCommand(IInstanceOperations service)
+    : ProductCommand<IInstanceOperations, InstanceNoteClearInput>(service, "instance.note.clear");
+
+/// <summary>Input for clearing notes.</summary>
+public sealed record InstanceNoteClearInput(
+    [property: Argument("instance", help: "The instance to change (name or id; Tab-completes)."),
+        Completer(typeof(InstanceCompleter))]
+    string Instance);
 
 /// <summary>Adds all instance commands to a plugin.</summary>
 public static class InstanceCommandRegistration
@@ -235,5 +355,12 @@ public static class InstanceCommandRegistration
         builder.AddCommand<InstanceLaunchCommand, InstanceLaunchInput, ProductCommandResult>();
         builder.AddCommand<InstanceRepairCommand, InstanceRepairInput, ProductCommandResult>();
         builder.AddCommand<InstanceConfigureCommand, InstanceConfigureInput, ProductCommandResult>();
+        builder.AddCommand<InstanceSetVersionCommand, InstanceSetVersionInput, ProductCommandResult>();
+        builder.AddCommand<InstanceGroupListCommand, InstanceGroupListInput, ProductCommandResult>();
+        builder.AddCommand<InstanceGroupAssignCommand, InstanceGroupAssignInput, ProductCommandResult>();
+        builder.AddCommand<InstanceGroupClearCommand, InstanceGroupClearInput, ProductCommandResult>();
+        builder.AddCommand<InstanceGroupRenameCommand, InstanceGroupRenameInput, ProductCommandResult>();
+        builder.AddCommand<InstanceNoteSetCommand, InstanceNoteSetInput, ProductCommandResult>();
+        builder.AddCommand<InstanceNoteClearCommand, InstanceNoteClearInput, ProductCommandResult>();
     }
 }

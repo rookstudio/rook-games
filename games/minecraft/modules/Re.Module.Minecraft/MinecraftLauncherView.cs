@@ -21,6 +21,8 @@ internal static class MinecraftLauncherView
     internal const string JvmArgsFact = "jvmArgs";
     internal const string EnvironmentFact = "environment";
     internal const string HooksFact = "hooks";
+    internal const string GroupFact = "group";
+    internal const string NotesFact = "notes";
 
     /// <summary>A pinned loader as a display name and stable uid, or null for vanilla.</summary>
     public static LauncherLoaderView? Loader(MinecraftLoader? loader) =>
@@ -56,6 +58,8 @@ internal static class MinecraftLauncherView
                 [JvmArgsFact] = JvmArgsSummary(instance.Launch),
                 [EnvironmentFact] = EnvironmentSummary(instance.Launch),
                 [HooksFact] = HooksSummary(instance.Launch),
+                [GroupFact] = instance.Group ?? "ungrouped",
+                [NotesFact] = instance.Notes ?? "none",
             },
             Image = image,
         };

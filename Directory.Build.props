@@ -23,6 +23,5 @@
     <ReLibMetaSourcesRoot Condition="'$(ReLibMetaSourcesRoot)' == ''">$(MSBuildThisFileDirectory)..\libs\ReLib</ReLibMetaSourcesRoot>
     <ReLibModsRoot Condition="'$(ReLibModsRoot)' == ''">$(MSBuildThisFileDirectory)..\libs\ReLib</ReLibModsRoot>
     <ReLibModrinthRoot Condition="'$(ReLibModrinthRoot)' == ''">$(MSBuildThisFileDirectory)..\libs\ReLib</ReLibModrinthRoot>
-    <ReLibModsImportRoot Condition="'$(ReLibModsImportRoot)' == ''">$(MSBuildThisFileDirectory)..\libs\ReLib</ReLibModsImportRoot>
   </PropertyGroup>
 </Project>

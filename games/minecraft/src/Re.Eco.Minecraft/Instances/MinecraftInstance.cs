@@ -13,6 +13,12 @@ internal sealed record MinecraftInstance
 
     public required string Id { get; init; }
     public required string DisplayName { get; init; }
+    /// <summary>An optional flat group label for the instance list. It is display metadata, not a
+    /// storage namespace: renaming or clearing a group never moves a file.</summary>
+    public string? Group { get; init; }
+    /// <summary>Free-form notes shown beside the instance. They are local metadata only and never
+    /// reach a launch, an install plan or a shared profile.</summary>
+    public string? Notes { get; init; }
     public required string GameVersion { get; init; }
     public MinecraftLoader? Loader { get; init; }
     public required string StorageRoot { get; init; }

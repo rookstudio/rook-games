@@ -63,6 +63,70 @@ public sealed record PackImportInput(
 public sealed class PackExportCommand(IPackOperations service)
     : ProductCommand<IPackOperations, PackExportInput>(service, "pack.export");
 
+/// <summary>Searches Modrinth's modpack catalogue.</summary>
+[Command("re.product/minecraft.pack.search", Summary = "Search Modrinth modpacks",
+    Description =
+        "Search Modrinth for modpacks. The search reads Modrinth's catalogue over the network, so it "
+        + "is refused without --allow-sources. A game version or loader narrows the results to packs "
+        + "that publish a matching version.",
+    Examples = new[] { "rl minecraft pack search better mc --allow-sources all", "rl minecraft pack search create --minecraft 1.20.1 --loader fabric --allow-sources all" })]
+public sealed class PackSearchCommand(IPackOperations service)
+    : ProductCommand<IPackOperations, PackSearchInput>(service, "pack.search");
+
+/// <summary>Input for Modrinth modpack search.</summary>
+public sealed record PackSearchInput(
+    [property: Argument("query", help: "Text to search for, e.g. a pack name or keyword.")]
+    string Query,
+    [property: Option("--limit", help: "Maximum hits to return (default 20, max 50).")] int? Limit = null,
+    [property: Option("--minecraft", help: "Only packs with a version for this Minecraft release.")]
+    string? Minecraft = null,
+    [property: Option("--loader", help: "Only packs with a version for this loader.")]
+    LoaderKind? Loader = null,
+    [property: Option("--allow-sources", help:
+        "Allow the Modrinth catalogue read, by host prefix or 'all'. The search is refused without "
+        + "consent.", Effect = ParamEffect.Network)]
+    string? AllowSources = null);
+
+/// <summary>Installs a modpack directly from Modrinth.</summary>
+[Command("re.product/minecraft.pack.install", Summary = "Install a Modrinth modpack",
+    Execution = CommandExecution.LongRunning,
+    Description =
+        "Resolve a Modrinth modpack, download its exact .mrpack file, verify its published digest and "
+        + "import it through the same staged path as a local pack. Downloads are refused without "
+        + "--allow-sources.",
+    Examples = new[] { "rl minecraft pack install better-mc --allow-sources all", "rl minecraft pack install create --version-id 1.20.1-forge-0.5.1 --instance Create120 --allow-sources all" })]
+public sealed class PackInstallCommand(IPackOperations service)
+    : ProductCommand<IPackOperations, PackInstallInput>(service, "pack.install");
+
+/// <summary>Input for installing a Modrinth modpack by project.</summary>
+public sealed record PackInstallInput(
+    [property: Argument("project", help: "Modrinth project id or slug.")] string Project,
+    [property: Option("--version-id", help:
+        "A specific Modrinth version id or version number; defaults to the newest compatible one.")]
+    string? Version = null,
+    [property: Option("--minecraft", help: "Only consider versions for this Minecraft release.")]
+    string? Minecraft = null,
+    [property: Option("--loader", help: "Only consider versions for this loader.")]
+    LoaderKind? Loader = null,
+    [property: Option("--instance", help:
+        "Instance to import into (name or id); a missing name creates an instance from the pack."),
+        Completer(typeof(InstanceCompleter))]
+    string? Instance = null,
+    [property: Option("--allow-sources", help:
+        "Allow the Modrinth catalogue and archive download, by host prefix or 'all'. Refused without "
+        + "consent.", Effect = ParamEffect.Network)]
+    string? AllowSources = null,
+    [property: Flag("--replace", help:
+        "Allow a pack override to overwrite a file already on disk; without it such a clash is "
+        + "refused.", Effect = ParamEffect.Write)]
+    bool Replace = false,
+    [property: Flag("--allow-user-data", help:
+        "Allow the pack to place files under user-owned data paths (e.g. saves, options).")]
+    bool AllowUserData = false,
+    [property: Flag("--background", help:
+        "Run the download-heavy apply in the daemon so it survives this command exiting.")]
+    bool Background = false);
+
 /// <summary>Input for modpack export. <c>--format</c> selects the output format (mrpack, prism or
 /// curseforge); it defaults to mrpack, the most portable.</summary>
 public sealed record PackExportInput(
@@ -88,4 +152,17 @@ public static class PackCommandRegistration
         builder.AddCommand<PackImportCommand, PackImportInput, ProductCommandResult>();
         builder.AddCommand<PackExportCommand, PackExportInput, ProductCommandResult>();
     }
+
+    /// <summary>Registers the Modrinth pack browser commands, which need a configured HTTP browser
+    /// and the same import path a local archive uses.</summary>
+    public static void AddPackBrowserCommands(this IPluginBuilder builder)
+    {
+        builder.AddCommand<PackSearchCommand, PackSearchInput, ProductCommandResult>();
+        builder.AddCommand<PackInstallCommand, PackInstallInput, ProductCommandResult>();
+    }
+
+    /// <summary>Registers only the read-only Modrinth search, for a build that can inspect a pack
+    /// but cannot materialize one.</summary>
+    public static void AddPackSearchCommand(this IPluginBuilder builder) =>
+        builder.AddCommand<PackSearchCommand, PackSearchInput, ProductCommandResult>();
 }

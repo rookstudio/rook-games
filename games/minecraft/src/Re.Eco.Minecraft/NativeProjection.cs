@@ -3,16 +3,13 @@ using System.Text;
 using System.Text.Json;
 using Re.Kernel.Contracts;
 using Re.Vocab.Core;
-using ReLib.Meta.Abstractions;
-using MetaPlatform = ReLib.Meta.Abstractions.Platform;
-using ReLib.Meta.Abstractions.Libraries;
-using ReLib.Meta.Abstractions.Profiles;
+using ReLib.Engine.Abstractions.Install;
 
 namespace Re.Eco.Minecraft;
 
 /// <summary>Spells the platform's neutral archive-projection protocol for the native classifier
-/// jars selected by this profile. The kernel understands archives, not Minecraft
-/// metadata.</summary>
+/// jars ReLib selected for this profile. The kernel understands archives, not Minecraft metadata;
+/// this class owns only the projection recipe, not the decision of which libraries are native.</summary>
 internal static class NativeProjection
 {
     private const string SchemaId = "re.archive/project@1";
@@ -23,14 +20,15 @@ internal static class NativeProjection
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
     };
 
-    /// <summary>Builds the extraction step and its immutable generation target. Null means this
-    /// profile publishes no native classifier for the current platform.</summary>
-    public static NativeProjectionPlan Build(string subject, LaunchProfile profile)
+    /// <summary>Builds the extraction step and its immutable generation target. Null means the
+    /// profile contributes no native classifier for the current platform.</summary>
+    public static NativeProjectionPlan Build(
+        string subject,
+        IReadOnlyList<NativeLibrarySource> natives)
     {
-        var sources = profile.Libraries
-            .Select(library => Source(subject, library))
-            .Where(source => source is not null)
-            .Cast<SourceRecipe>()
+        ArgumentNullException.ThrowIfNull(natives);
+        var sources = natives
+            .Select(native => Source(subject, native))
             .DistinctBy(source => source.Target, StringComparer.Ordinal)
             .ToList();
         var recipe = new Recipe(
@@ -56,61 +54,25 @@ internal static class NativeProjection
         return new NativeProjectionPlan(target, step);
     }
 
-    private static SourceRecipe? Source(string subject, LibraryEntry library)
+    private static SourceRecipe Source(string subject, NativeLibrarySource native)
     {
-        // Modern (LWJGL 3.x era, Mojang 1.19+): natives are standalone libraries whose own
-        // coordinate carries a ":natives-<platform>" classifier and no per-OS `natives` map. The
-        // library jar IS the native archive, so extract straight from it. Without this the native
-        // tree comes out empty and the game self-extracts into it at launch, corrupting an immutable
-        // projection and refusing the next launch.
-        if (library.Natives is null)
-            return ModernNativeSource(subject, library);
-
-        // Legacy (LWJGL 2.x / old Mojang): a parent library declares a per-OS `natives` classifier
-        // map and publishes the classifier jar under `classifiers`.
-        var classifier = Layout.NativeClassifier(library.Natives.Natives, MetaPlatform.OsName);
-        if (classifier is null)
-            return null;
-
-        var coordinate = Layout.WithClassifier(library.Name, classifier);
-        var published = library.Classifiers is not null
-            && library.Classifiers.TryGetValue(classifier, out var entry) ? entry : null;
-        var digest = published?.Sha1 ?? throw new InvalidOperationException(
-            $"'{coordinate}' publishes no SHA-1, so its extracted bytes cannot be tied to a "
-            + "verified archive");
-
+        ArgumentNullException.ThrowIfNull(native);
+        if (string.IsNullOrWhiteSpace(native.Digest))
+            throw new InvalidOperationException(
+                $"'{native.RelativePath}' publishes no digest, so its extracted bytes cannot be tied "
+                + "to a verified archive");
+        var algorithm = native.DigestAlgorithm switch
+        {
+            FileHashAlgorithm.Sha1 => "sha1",
+            FileHashAlgorithm.Sha256 => "sha256",
+            _ => throw new InvalidOperationException(
+                $"Native digest algorithm '{native.DigestAlgorithm}' is unsupported."),
+        };
         return new SourceRecipe(
-            Layout.Library(subject, coordinate),
-            Promise.Published("sha1", digest),
-            library.ExtractExcludes);
+            Layout.Target(subject, native.RelativePath),
+            Promise.Published(algorithm, native.Digest),
+            native.ExtractExcludes);
     }
-
-    /// <summary>A native source for a standalone classifier-named native library, or null when the
-    /// coordinate names no classifier or names another platform's. The jar at the coordinate's own
-    /// path is the native archive; its published SHA-1 ties the extracted bytes to it.</summary>
-    private static SourceRecipe? ModernNativeSource(string subject, LibraryEntry library)
-    {
-        // group:artifact:version[:classifier]; a native source is the classifier for this platform.
-        var parts = library.Name.Split(':');
-        if (parts.Length < 4 || !IsPlatformNativeClassifier(parts[3]))
-            return null;
-
-        var digest = library.Sha1 ?? throw new InvalidOperationException(
-            $"'{library.Name}' publishes no SHA-1, so its extracted bytes cannot be tied to a "
-            + "verified archive");
-
-        return new SourceRecipe(
-            Layout.Library(subject, library.Name),
-            Promise.Published("sha1", digest),
-            library.ExtractExcludes);
-    }
-
-    /// <summary>Whether a coordinate classifier names this platform's natives — the exact OS variant
-    /// (<c>natives-linux-arm64</c>) or its family (<c>natives-linux</c>). Another OS's natives, and
-    /// non-native classifiers such as <c>sources</c>, are not selected.</summary>
-    private static bool IsPlatformNativeClassifier(string classifier) =>
-        classifier == $"natives-{MetaPlatform.OsName}"
-        || classifier == $"natives-{MetaPlatform.OsFamily(MetaPlatform.OsName)}";
 
     private static string Base64Url(byte[] bytes) => Convert.ToBase64String(bytes)
         .TrimEnd('=').Replace('+', '-').Replace('/', '_');
@@ -124,8 +86,8 @@ internal static class NativeProjection
     private sealed record SourceRecipe(
         string Target,
         string Promise,
-        IReadOnlyList<string> ExcludePrefixes);
+        IReadOnlyList<string> Excludes);
 }
 
-/// <summary>One profile's native generation and the step that materializes it.</summary>
+/// <summary>The native projection target and the one kernel step that materializes it.</summary>
 internal sealed record NativeProjectionPlan(string Target, PlannedStep Step);

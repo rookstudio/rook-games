@@ -25,7 +25,9 @@ internal sealed class PackProductPlugin(
     IProgress<OperationProgress>? progress = null,
     InstanceIconStore? icons = null,
     DaemonGateway? daemon = null,
-    bool machineReadable = false) : IPlugin
+    bool machineReadable = false,
+    ModrinthPackBrowser? browser = null,
+    string? browserCache = null) : IPlugin
 {
     internal static readonly PluginId Id = new("re.product.pack");
     private IStore? _store;
@@ -47,13 +49,21 @@ internal sealed class PackProductPlugin(
             icons,
             daemon,
             machineReadable,
-            progress));
+            progress,
+            browser,
+            browserCache));
         builder.Export<Re.Module.Minecraft.IInstanceListing>(_ =>
             new MinecraftInstanceListing(new MinecraftInstanceRegistry(Store())));
 
         // Inspection reads an archive and reports what it declares, needing no store or workflow.
         // Import and export materialize or read a durable generation, which needs a reconciliation
-        // workflow; without one only inspection ships, exactly as search does for mods.
+        // workflow; without one only inspection ships, exactly as search does for mods. The Modrinth
+        // browser needs an HTTP transport and, for install, the same import path; search alone is
+        // still useful without a reconciliation workflow.
+        if (browser is not null && reconciliation is not null)
+            builder.AddPackBrowserCommands();
+        else if (browser is not null)
+            builder.AddPackSearchCommand();
         if (reconciliation is null)
             builder.AddAvailablePackCommands();
         else
@@ -103,7 +113,9 @@ internal sealed class PackOperationsAdapter(
     InstanceIconStore? icons = null,
     DaemonGateway? daemon = null,
     bool machineReadable = false,
-    IProgress<OperationProgress>? progress = null) : IPackOperations
+    IProgress<OperationProgress>? progress = null,
+    ModrinthPackBrowser? browser = null,
+    string? browserCache = null) : IPackOperations
 {
     public async Task<ProductCommandResult> ExecuteAsync(
         string operation,
@@ -118,6 +130,8 @@ internal sealed class PackOperationsAdapter(
                 ("pack.inspect", PackInspectInput value) => await InspectAsync(value, ct),
                 ("pack.import", PackImportInput value) => await ImportAsync(value, ct),
                 ("pack.export", PackExportInput value) => await ExportAsync(value, ct),
+                ("pack.search", PackSearchInput value) => await SearchAsync(value, ct),
+                ("pack.install", PackInstallInput value) => await InstallAsync(value, ct),
                 _ => ProductCommandResult.Failure(
                     $"Pack operation '{operation}' is not available in this build."),
             };
@@ -167,6 +181,110 @@ internal sealed class PackOperationsAdapter(
                 pack.Overrides.Count,
                 pack.Conflicts.ToArray()));
     }
+
+    private async Task<ProductCommandResult> SearchAsync(
+        PackSearchInput input,
+        CancellationToken ct)
+    {
+        if (!HasSourceConsent(input.AllowSources))
+            return ProductCommandResult.Failure(
+                "Searching Modrinth reads its catalogue over the network; re-run with "
+                + "--allow-sources all (or the Modrinth API host prefix) to permit it.");
+        if (browser is null)
+            return ProductCommandResult.Failure("Modpack search is not available in this build.");
+
+        var hits = await browser.SearchAsync(
+            input.Query,
+            input.Limit ?? 20,
+            input.Minecraft,
+            LoaderTag(input.Loader),
+            ct).ConfigureAwait(false);
+        if (hits.Count == 0)
+            return ProductCommandResult.Success("Modpacks", "none")
+                with { Payload = new MinecraftPackSearchView([]) };
+
+        var fields = hits.Select(hit => new ResultField(
+            hit.ProjectId,
+            $"{hit.Title} by {hit.Author ?? "unknown"} — {hit.Downloads} downloads"
+            + (hit.Summary is null ? string.Empty : $"; {hit.Summary}"))).ToArray();
+        var view = ProductPresentation.Table(
+            "Modrinth modpacks",
+            ["Project", "Name", "Author", "Downloads"],
+            hits.Select(hit => new[]
+            {
+                ProductPresentation.Cell(hit.ProjectId, Emphasis.Muted),
+                ProductPresentation.Cell(hit.Title),
+                ProductPresentation.Cell(hit.Author ?? "unknown", Emphasis.Muted),
+                ProductPresentation.Cell(hit.Downloads.ToString(), Emphasis.Muted),
+            }));
+        return new RichProductResult(
+            true, fields, view, new MinecraftPackSearchView(hits));
+    }
+
+    /// <summary>Resolves a Modrinth modpack, downloads its exact mrpack file, and hands it to the
+    /// same import path a local archive uses. The archive remains in the pack cache, so a retry or a
+    /// second install does not re-download it.</summary>
+    private async Task<ProductCommandResult> InstallAsync(
+        PackInstallInput input,
+        CancellationToken ct)
+    {
+        if (!HasSourceConsent(input.AllowSources))
+            return ProductCommandResult.Failure(
+                "Installing a Modrinth modpack reads its catalogue and downloads its archive; re-run "
+                + "with --allow-sources all (or the Modrinth host prefixes) to permit it.");
+        if (browser is null || browserCache is null)
+            return ProductCommandResult.Failure("Modpack installation is not available in this build.");
+        if (reconciliation is null)
+            return ProductCommandResult.Failure(
+                "Modpack installation needs the reconciliation workflow, which this build did not "
+                + "wire; use 'pack inspect' and 'pack import' instead.");
+
+        var version = await browser.ResolveAsync(
+            input.Project,
+            input.Version,
+            input.Minecraft,
+            LoaderTag(input.Loader),
+            ct).ConfigureAwait(false);
+        var archive = await browser.DownloadAsync(version, browserCache, ct).ConfigureAwait(false);
+        var imported = await ImportAsync(
+            new PackImportInput(
+                archive,
+                input.Instance,
+                "all",
+                input.Replace,
+                input.AllowUserData,
+                input.Background),
+            ct).ConfigureAwait(false);
+
+        var fields = new List<ResultField>
+        {
+            new("Project", version.ProjectId),
+            new("Version", $"{version.Name} ({version.VersionNumber})"),
+            new("Archive", archive),
+        };
+        fields.AddRange(imported.Fields);
+        return imported.Succeeded
+            ? new RichProductResult(
+                true, fields, ProductPresentation.Panel("Modpack installed", fields), imported.Payload)
+                { SchemaVersion = imported.SchemaVersion }
+            : new ProductCommandResult(false, fields, imported.Payload)
+            {
+                Error = imported.Error,
+                SchemaVersion = imported.SchemaVersion,
+            };
+    }
+
+    // The lowercase token Modrinth uses for a loader's category. A null loader leaves the search
+    // unfiltered rather than guessing the selected instance's loader.
+    private static string? LoaderTag(LoaderKind? loader) => loader switch
+    {
+        LoaderKind.Fabric => "fabric",
+        LoaderKind.Quilt => "quilt",
+        LoaderKind.Forge => "forge",
+        LoaderKind.NeoForge => "neoforge",
+        LoaderKind.LiteLoader => "liteloader",
+        _ => null,
+    };
 
     /// <summary>Inspects the archive, records a pending pack revision, stages its overrides from the
     /// archive, applies its downloads through reconciliation, and confirms the exact revision and
@@ -505,3 +623,8 @@ internal sealed class PackOperationsAdapter(
         return created.Id;
     }
 }
+
+/// <summary>The typed Modrinth search result. It stays module-internal because its rows are the
+/// ecosystem's provider-neutral model; a surface reads the same values from the flat fields and the
+/// serialized payload.</summary>
+internal sealed record MinecraftPackSearchView(IReadOnlyList<ModpackSearchHit> Hits);

@@ -1,0 +1,104 @@
+using Re.Abi;
+using Re.Contracts.Commands;
+using Re.Vocab.Core;
+
+namespace Re.Module.Minecraft;
+
+/// <summary>Resource-pack and shader-pack files under an instance, with confined add/remove and the
+/// one options.txt selection Minecraft understands.</summary>
+internal interface IContentPackOperations : IProductOperations;
+
+[Command("re.product/minecraft.resourcepack.list", Summary = "List resource packs",
+    Examples = new[] { "rl minecraft resourcepack list", "rl minecraft resourcepack list --instance MyPack" })]
+internal sealed class ResourcePackListCommand(IContentPackOperations service)
+    : ProductCommand<IContentPackOperations, ContentPackListInput>(service, "resourcepack.list");
+
+[Command("re.product/minecraft.shaderpack.list", Summary = "List shader packs",
+    Examples = new[] { "rl minecraft shaderpack list" })]
+internal sealed class ShaderPackListCommand(IContentPackOperations service)
+    : ProductCommand<IContentPackOperations, ContentPackListInput>(service, "shaderpack.list");
+
+/// <summary>Input for listing either pack kind.</summary>
+public sealed record ContentPackListInput(
+    [property: Option("--instance", help: "Instance whose packs to list; defaults to the selected one."),
+        Completer(typeof(InstanceCompleter))]
+    string? Instance = null);
+
+[Command("re.product/minecraft.resourcepack.add", Summary = "Add a resource pack",
+    Examples = new[] { "rl minecraft resourcepack add MyPack.zip", "rl minecraft resourcepack add MyPack.zip --name Better.zip --replace" })]
+internal sealed class ResourcePackAddCommand(IContentPackOperations service)
+    : ProductCommand<IContentPackOperations, ContentPackAddInput>(service, "resourcepack.add");
+
+[Command("re.product/minecraft.shaderpack.add", Summary = "Add a shader pack",
+    Examples = new[] { "rl minecraft shaderpack add Complementary.zip" })]
+internal sealed class ShaderPackAddCommand(IContentPackOperations service)
+    : ProductCommand<IContentPackOperations, ContentPackAddInput>(service, "shaderpack.add");
+
+/// <summary>Input for adding a pack zip.</summary>
+public sealed record ContentPackAddInput(
+    [property: Argument("file", help: "Path to the pack zip.", Control = ParamControl.File)]
+    string File,
+    [property: Option("--name", help: "Name to store the pack under; defaults to the source file name.")]
+    string? Name = null,
+    [property: Flag("--replace", help: "Overwrite an existing pack with the same name.",
+        Effect = ParamEffect.Write)]
+    bool Replace = false,
+    [property: Option("--instance", help: "Instance to add the pack to; defaults to the selected one."),
+        Completer(typeof(InstanceCompleter))]
+    string? Instance = null);
+
+[Command("re.product/minecraft.resourcepack.remove", Summary = "Remove a resource pack",
+    Description = "Delete a resource pack file. Refuses to run without --yes.",
+    Examples = new[] { "rl minecraft resourcepack remove MyPack.zip --yes" })]
+internal sealed class ResourcePackRemoveCommand(IContentPackOperations service)
+    : ProductCommand<IContentPackOperations, ContentPackRemoveInput>(service, "resourcepack.remove");
+
+[Command("re.product/minecraft.shaderpack.remove", Summary = "Remove a shader pack",
+    Description = "Delete a shader pack file. Refuses to run without --yes.",
+    Examples = new[] { "rl minecraft shaderpack remove Complementary.zip --yes" })]
+internal sealed class ShaderPackRemoveCommand(IContentPackOperations service)
+    : ProductCommand<IContentPackOperations, ContentPackRemoveInput>(service, "shaderpack.remove");
+
+/// <summary>Input for removing a pack by its stored file name.</summary>
+public sealed record ContentPackRemoveInput(
+    [property: Argument("name", help: "The pack file name as the listing shows it.")]
+    string Name,
+    [property: Option("--instance", help: "Instance that owns the pack; defaults to the selected one."),
+        Completer(typeof(InstanceCompleter))]
+    string? Instance = null,
+    [property: Flag("--yes", help: "Confirm the deletion; the command refuses without it.",
+        Effect = ParamEffect.Delete)]
+    bool Confirmed = false);
+
+[Command("re.product/minecraft.resourcepack.enable", Summary = "Enable a resource pack",
+    Examples = new[] { "rl minecraft resourcepack enable MyPack.zip" })]
+internal sealed class ResourcePackEnableCommand(IContentPackOperations service)
+    : ProductCommand<IContentPackOperations, ContentPackToggleInput>(service, "resourcepack.enable");
+
+[Command("re.product/minecraft.resourcepack.disable", Summary = "Disable a resource pack",
+    Examples = new[] { "rl minecraft resourcepack disable MyPack.zip" })]
+internal sealed class ResourcePackDisableCommand(IContentPackOperations service)
+    : ProductCommand<IContentPackOperations, ContentPackToggleInput>(service, "resourcepack.disable");
+
+/// <summary>Input for selecting or unselecting a resource pack.</summary>
+public sealed record ContentPackToggleInput(
+    [property: Argument("name", help: "The pack file name as the listing shows it.")]
+    string Name,
+    [property: Option("--instance", help: "Instance that owns the pack; defaults to the selected one."),
+        Completer(typeof(InstanceCompleter))]
+    string? Instance = null);
+
+internal static class ContentPackCommandRegistration
+{
+    public static void AddContentPackCommands(this IPluginBuilder builder)
+    {
+        builder.AddCommand<ResourcePackListCommand, ContentPackListInput, ProductCommandResult>();
+        builder.AddCommand<ShaderPackListCommand, ContentPackListInput, ProductCommandResult>();
+        builder.AddCommand<ResourcePackAddCommand, ContentPackAddInput, ProductCommandResult>();
+        builder.AddCommand<ShaderPackAddCommand, ContentPackAddInput, ProductCommandResult>();
+        builder.AddCommand<ResourcePackRemoveCommand, ContentPackRemoveInput, ProductCommandResult>();
+        builder.AddCommand<ShaderPackRemoveCommand, ContentPackRemoveInput, ProductCommandResult>();
+        builder.AddCommand<ResourcePackEnableCommand, ContentPackToggleInput, ProductCommandResult>();
+        builder.AddCommand<ResourcePackDisableCommand, ContentPackToggleInput, ProductCommandResult>();
+    }
+}

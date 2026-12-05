@@ -73,6 +73,24 @@ internal sealed class MinecraftEngine(
         }
     }
 
+    /// <summary>Describes the native classifier jars ReLib selected for this profile, without
+    /// reading the asset index. The same selection is reported by the install plan, so the launch's
+    /// native target and the materialized tree are derived from one decision.</summary>
+    public IReadOnlyList<NativeLibrarySource> DescribeNatives(
+        LaunchProfile profile,
+        string gameDirectory)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+        ArgumentException.ThrowIfNullOrWhiteSpace(gameDirectory);
+        using var client = Create();
+        var paths = new PathsConfig
+        {
+            GameDirectory = gameDirectory,
+            LibrariesDirectory = $"{gameDirectory}/libraries",
+        };
+        return client.DescribeNatives(profile, paths, gameDirectory);
+    }
+
     public ReLibClient Create(
         IProcessLauncher? processLauncher = null,
         IJavaRuntimeLocator? locatorOverride = null) =>

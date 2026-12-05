@@ -37,6 +37,39 @@ public sealed class MinecraftInstanceRegistryTests
     }
 
     [Fact]
+    public async Task Create_persists_group_and_notes_and_blank_clears_them()
+    {
+        var store = new MemoryStore();
+        var registry = new MinecraftInstanceRegistry(store);
+        var created = await registry.CreateAsync(new CreateMinecraftInstance(
+            "main", "Main", "1.20.1", Group: "Survival", Notes: "Keep 1.20.1"));
+
+        created.Group.Should().Be("Survival");
+        created.Notes.Should().Be("Keep 1.20.1");
+        (await registry.GetAsync("main"))!.Group.Should().Be("Survival");
+
+        var cleared = await registry.SetOrganizationAsync("main", "  ", notes: null);
+
+        cleared.Group.Should().BeNull();
+        cleared.Notes.Should().BeNull();
+        cleared.StorageRoot.Should().Be(created.StorageRoot);
+    }
+
+    [Fact]
+    public async Task SetOrganization_refuses_oversized_or_control_group_names()
+    {
+        var registry = new MinecraftInstanceRegistry(new MemoryStore());
+        await registry.CreateAsync(new CreateMinecraftInstance("main", "Main", "1.20.1"));
+
+        var tooLong = () => registry.SetOrganizationAsync(
+            "main", new string('x', 65), notes: null);
+        var control = () => registry.SetOrganizationAsync("main", "bad\ngroup", notes: null);
+
+        await tooLong.Should().ThrowAsync<ArgumentException>();
+        await control.Should().ThrowAsync<ArgumentException>();
+    }
+
+    [Fact]
     public async Task Rename_changes_only_display_name_and_keeps_storage_root()
     {
         var registry = new MinecraftInstanceRegistry(new MemoryStore());
@@ -47,6 +80,43 @@ public sealed class MinecraftInstanceRegistryTests
 
         renamed.Should().Be(original with { DisplayName = "After" });
         renamed.StorageRoot.Should().Be(original.StorageRoot);
+    }
+
+    [Fact]
+    public async Task SetVersion_changes_the_pin_clears_the_seal_and_keeps_user_state()
+    {
+        var store = new MemoryStore();
+        var registry = new MinecraftInstanceRegistry(store);
+        var original = await registry.CreateAsync(new CreateMinecraftInstance(
+            "main", "Main", "1.20.1", MinecraftLoader.Fabric("0.15.11"))) with
+        {
+            Install = new MinecraftInstallState("2024-01-01T00:00:00Z"),
+        };
+        await store.SetAsync(
+            new EntityRef(MinecraftInstance.ComponentId, original.Id), original);
+
+        var updated = await registry.SetVersionAsync(
+            "main", "1.21.1", MinecraftLoader.Fabric("0.16.9"));
+
+        updated.GameVersion.Should().Be("1.21.1");
+        updated.Loader.Should().Be(MinecraftLoader.Fabric("0.16.9"));
+        updated.Install.Should().Be(new MinecraftInstallState());
+        updated.StorageRoot.Should().Be(original.StorageRoot);
+        updated.Launch.Should().Be(original.Launch);
+        (await registry.GetAsync("main"))!.Should().Be(updated);
+    }
+
+    [Fact]
+    public async Task SetVersion_to_vanilla_clears_the_loader()
+    {
+        var registry = new MinecraftInstanceRegistry(new MemoryStore());
+        await registry.CreateAsync(new CreateMinecraftInstance(
+            "main", "Main", "1.20.1", MinecraftLoader.Forge("47.2.0")));
+
+        var updated = await registry.SetVersionAsync("main", "1.21.1", loader: null);
+
+        updated.Loader.Should().BeNull();
+        updated.GameVersion.Should().Be("1.21.1");
     }
 
     [Fact]

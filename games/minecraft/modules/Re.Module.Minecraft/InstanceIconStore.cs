@@ -75,6 +75,27 @@ internal sealed class InstanceIconStore(string directory)
         }
     }
 
+    /// <summary>Copies a real imported icon, if one exists, to a copied instance. A missing or
+    /// unreadable source icon leaves the copy on the same procedural fallback every new instance
+    /// gets; the copy never invents a different picture.</summary>
+    public void Copy(string sourceId, string targetId)
+    {
+        try
+        {
+            var source = PathFor(sourceId);
+            if (!File.Exists(source))
+                return;
+            Directory.CreateDirectory(directory);
+            File.Copy(source, PathFor(targetId), overwrite: false);
+        }
+        catch (Exception exception) when (exception is IOException
+            or UnauthorizedAccessException
+            or NotSupportedException)
+        {
+            // The icon is a cache; its copy failure must not fail the instance copy.
+        }
+    }
+
     private static ZipArchiveEntry? FindIcon(ZipArchive archive)
     {
         foreach (var name in IconEntryNames)

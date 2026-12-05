@@ -100,7 +100,7 @@ internal sealed class MinecraftPlan : IReconcilable
                     obj.Size,
                     "sha1");
 
-        var natives = NativeProjection.Build(root, profile);
+        var natives = NativeProjection.Build(root, install.Natives);
         var java = await ManagedJavaAsync(resolved.Instance, ct);
         var mods = await ModsAsync(resolved.Instance, ct);
         var packs = await PacksAsync(resolved.Instance, ct);

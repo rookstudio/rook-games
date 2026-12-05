@@ -96,13 +96,27 @@ public sealed class MinecraftModule : ILauncherModule
             PackProductPlugin.Id,
             new PackProductPlugin(
                 minecraft, reconciliation, workspace, options.Progress, icons, daemon,
-                options.MachineReadable));
+                options.MachineReadable,
+                new Re.Eco.Minecraft.Packs.ModrinthPackBrowser(http),
+                Path.Combine(paths.Cache, "eco.minecraft", "packs")));
         builder.AddPlugin(
             SnapshotProductPlugin.Id,
             new SnapshotProductPlugin(minecraft, workspace));
         builder.AddPlugin(
             StoreProductPlugin.Id,
             new StoreProductPlugin(minecraft, workspace));
+        builder.AddPlugin(
+            WorldProductPlugin.Id,
+            new WorldProductPlugin(workspace, paths.Data));
+        builder.AddPlugin(
+            DiagnosticProductPlugin.Id,
+            new DiagnosticProductPlugin(store, workspace));
+        builder.AddPlugin(
+            CopyProductPlugin.Id,
+            new CopyProductPlugin(store, workspace, icons));
+        builder.AddPlugin(
+            ContentPackProductPlugin.Id,
+            new ContentPackProductPlugin(store, workspace));
 
         builder.AddShareGame(new MinecraftShareGame(store, minecraft, workspace, reconciliation));
 

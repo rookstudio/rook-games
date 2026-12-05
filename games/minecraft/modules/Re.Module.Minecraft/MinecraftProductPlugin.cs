@@ -395,8 +395,8 @@ internal sealed class InstanceOperationsAdapter(
                     await PlayAsync(value, context, ct),
                 ("instance.create", InstanceCreateInput value) =>
                     await CreateAsync(value, ct),
-                ("instance.list", InstanceListInput) =>
-                    await ListAsync(ct),
+                ("instance.list", InstanceListInput value) =>
+                    await ListAsync(value, ct),
                 ("instance.show", InstanceShowInput value) =>
                     await ShowAsync(value.Instance, ct),
                 ("instance.use", InstanceUseInput value) =>
@@ -405,6 +405,21 @@ internal sealed class InstanceOperationsAdapter(
                     await RenameAsync(value, ct),
                 ("instance.configure", InstanceConfigureInput value) =>
                     await ConfigureAsync(value, ct),
+                ("instance.set-version", InstanceSetVersionInput value) =>
+                    await SetVersionAsync(value, ct),
+                ("instance.group.list", InstanceGroupListInput) =>
+                    await GroupListAsync(ct),
+                ("instance.group.assign", InstanceGroupAssignInput value) =>
+                    await GroupAssignAsync(value, ct),
+                ("instance.group.clear", InstanceGroupClearInput value) =>
+                    await GroupAssignAsync(
+                        new InstanceGroupAssignInput(value.Instance, string.Empty), ct),
+                ("instance.group.rename", InstanceGroupRenameInput value) =>
+                    await GroupRenameAsync(value, ct),
+                ("instance.note.set", InstanceNoteSetInput value) =>
+                    await NoteSetAsync(value, ct),
+                ("instance.note.clear", InstanceNoteClearInput value) =>
+                    await NoteClearAsync(value, ct),
                 ("instance.delete", InstanceDeleteInput value) =>
                     await DeleteAsync(value, ct),
                 ("instance.plan", InstancePlanInput value) when reconciliation is not null =>
@@ -635,7 +650,8 @@ internal sealed class InstanceOperationsAdapter(
         var selectedAccount = await OptionalAccountAsync(input.Account, ct);
         var instance = await instances.CreateAsync(new CreateMinecraftInstance(
             MinecraftInstanceRules.Canonicalize(input.Name, nameof(input.Name)),
-            input.Name, input.Version, loader, selectedAccount?.Id), ct);
+            input.Name, input.Version, loader, selectedAccount?.Id,
+            Group: input.Group, Notes: input.Notes), ct);
 
         // The first instance a person creates becomes the selected one, so the commands that follow
         // -- java select, install, launch -- act on it without a separate `instance use`. A later
@@ -1188,10 +1204,13 @@ internal sealed class InstanceOperationsAdapter(
     private static string PlayCommandFor(MinecraftInstance instance, string flags) =>
         $"rl minecraft play {instance.Id} {flags}";
 
-    private async Task<ProductCommandResult> ListAsync(CancellationToken ct)
+    private async Task<ProductCommandResult> ListAsync(
+        InstanceListInput input,
+        CancellationToken ct)
     {
         var selected = await instances.SelectedAsync(ct);
         var all = await instances.ListAsync(ct);
+        all = FilterGroup(all, input.Group);
         var data = new LauncherInstanceList(
             all.Select(instance => Instance(instance, instance.Id == selected?.Id)).ToArray(),
             selected?.Id);
@@ -1205,6 +1224,7 @@ internal sealed class InstanceOperationsAdapter(
             + (instance.Loader is null
                 ? string.Empty
                 : $" + {LoaderName(instance.Loader.Uid)} {instance.Loader.Version}")
+            + (instance.Group is null ? string.Empty : $" [{instance.Group}]")
             + (instance.Id == selected?.Id ? " (selected)" : string.Empty)))
             .ToArray();
         // A drawing surface scans instances as one compact table: a lit dot marks the selected
@@ -1220,8 +1240,141 @@ internal sealed class InstanceOperationsAdapter(
             .Select(instance => InstanceRow(instance, instance.Id == selected?.Id))
             .ToList();
         var view = ProductPresentation.Table(
-            "Instances", [" ", "Name", "Minecraft", "Loader", "Id"], rows);
+            "Instances", [" ", "Name", "Group", "Minecraft", "Loader", "Id"], rows);
         return new RichProductResult(true, fields, view, data);
+    }
+
+    private static IReadOnlyList<MinecraftInstance> FilterGroup(
+        IReadOnlyList<MinecraftInstance> instances,
+        string? group)
+    {
+        if (group is null)
+            return instances;
+        var name = group.Trim();
+        if (name.Length == 0)
+            return instances.Where(instance => instance.Group is null).ToArray();
+        return instances
+            .Where(instance => string.Equals(instance.Group, name, StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+    }
+
+    private async Task<ProductCommandResult> GroupListAsync(CancellationToken ct)
+    {
+        var all = await instances.ListAsync(ct);
+        var groups = all
+            .Where(instance => instance.Group is not null)
+            .GroupBy(instance => instance.Group!, StringComparer.OrdinalIgnoreCase)
+            .OrderBy(group => group.Key, StringComparer.OrdinalIgnoreCase)
+            .Select(group => new MinecraftInstanceGroupView(group.Key, group.Count()))
+            .ToArray();
+        var ungrouped = all.Count(instance => instance.Group is null);
+        var payload = new MinecraftInstanceGroupList(groups, ungrouped);
+        if (all.Count == 0)
+            return ProductCommandResult.Success("Groups", "no instances")
+                with { Payload = payload };
+
+        var fields = groups.Select(group => new ResultField(
+            group.Name, $"{group.Count} instance{(group.Count == 1 ? string.Empty : "s")}"))
+            .ToList();
+        fields.Add(new ResultField(
+            "Ungrouped", $"{ungrouped} instance{(ungrouped == 1 ? string.Empty : "s")}"));
+        var view = ProductPresentation.Table(
+            "Instance groups",
+            ["Group", "Instances"],
+            groups.Select(group => new[]
+            {
+                ProductPresentation.Cell(group.Name, Emphasis.Accent),
+                ProductPresentation.Cell(group.Count.ToString()),
+            }).Append(new[]
+            {
+                ProductPresentation.Cell("Ungrouped", Emphasis.Muted),
+                ProductPresentation.Cell(ungrouped.ToString(), Emphasis.Muted),
+            }));
+        return new RichProductResult(true, fields, view, payload);
+    }
+
+    private async Task<ProductCommandResult> GroupAssignAsync(
+        InstanceGroupAssignInput input,
+        CancellationToken ct)
+    {
+        var instance = await instances.GetAsync(input.Instance, ct)
+            ?? throw new MinecraftInstanceNotFoundException(input.Instance);
+        var updated = await instances.SetOrganizationAsync(
+            instance.Id, input.Group, instance.Notes, ct);
+        var fields = new[]
+        {
+            new ResultField("Instance", updated.Id),
+            new ResultField("Group", updated.Group ?? "ungrouped"),
+            new ResultField("Notes", updated.Notes ?? "none"),
+        };
+        return new RichProductResult(
+            true, fields, ProductPresentation.Panel("Instance group", fields));
+    }
+
+    private async Task<ProductCommandResult> GroupRenameAsync(
+        InstanceGroupRenameInput input,
+        CancellationToken ct)
+    {
+        var from = MinecraftInstanceRules.Group(input.From, nameof(input.From))
+            ?? throw new ArgumentException("The old group name is empty.", nameof(input.From));
+        var to = MinecraftInstanceRules.Group(input.To, nameof(input.To))
+            ?? throw new ArgumentException(
+                "The new group name is empty; use 'instance group assign INSTANCE \"\"' to clear a group.",
+                nameof(input.To));
+
+        var moved = 0;
+        foreach (var instance in await instances.ListAsync(ct))
+        {
+            if (!string.Equals(instance.Group, from, StringComparison.OrdinalIgnoreCase))
+                continue;
+            await instances.SetOrganizationAsync(instance.Id, to, instance.Notes, ct);
+            moved++;
+        }
+
+        var fields = new[]
+        {
+            new ResultField("From", from),
+            new ResultField("To", to),
+            new ResultField("Instances", moved.ToString()),
+        };
+        return new RichProductResult(
+            true, fields, ProductPresentation.Panel("Group renamed or merged", fields));
+    }
+
+    private async Task<ProductCommandResult> NoteSetAsync(
+        InstanceNoteSetInput input,
+        CancellationToken ct)
+    {
+        var instance = await instances.GetAsync(input.Instance, ct)
+            ?? throw new MinecraftInstanceNotFoundException(input.Instance);
+        var updated = await instances.SetOrganizationAsync(
+            instance.Id, instance.Group, input.Text, ct);
+        var fields = new[]
+        {
+            new ResultField("Instance", updated.Id),
+            new ResultField("Notes", updated.Notes ?? "none"),
+        };
+        return new RichProductResult(
+            true, fields, ProductPresentation.Panel("Instance note", fields));
+    }
+
+    private async Task<ProductCommandResult> NoteClearAsync(
+        InstanceNoteClearInput input,
+        CancellationToken ct)
+    {
+        var instance = await instances.GetAsync(input.Instance, ct)
+            ?? throw new MinecraftInstanceNotFoundException(input.Instance);
+        var updated = await instances.SetOrganizationAsync(
+            instance.Id, instance.Group, notes: null, ct: ct);
+        return new RichProductResult(
+            true,
+            [
+                new ResultField("Instance", updated.Id),
+                new ResultField("Notes", "none"),
+            ],
+            ProductPresentation.Panel(
+                "Instance note cleared",
+                [new ResultField("Instance", updated.Id), new ResultField("Notes", "none")]));
     }
 
     private async Task<ProductCommandResult> ShowAsync(string id, CancellationToken ct)
@@ -1264,6 +1417,8 @@ internal sealed class InstanceOperationsAdapter(
         MinecraftInstance instance, bool selected) =>
     [
         PresentedField.Of("Id", instance.Id, Emphasis.Muted),
+        PresentedField.Of("Group", instance.Group ?? "ungrouped",
+            instance.Group is null ? Emphasis.Muted : Emphasis.Accent),
         PresentedField.Of("Minecraft", instance.GameVersion),
         instance.Loader is null
             ? PresentedField.Of("Loader", "vanilla", Emphasis.Muted)
@@ -1280,6 +1435,7 @@ internal sealed class InstanceOperationsAdapter(
         PresentedField.Of("Environment", EnvironmentSummary(instance.Launch)),
         PresentedField.Of("Pre-launch", instance.Launch.PreLaunchCommand ?? "none"),
         PresentedField.Of("Post-exit", instance.Launch.PostExitCommand ?? "none"),
+        PresentedField.Of("Notes", instance.Notes ?? "none", Emphasis.Muted),
         PresentedField.Of(
             "Selected", selected ? "yes" : "no", selected ? Emphasis.Positive : Emphasis.Muted),
     ];
@@ -1293,6 +1449,9 @@ internal sealed class InstanceOperationsAdapter(
         ProductPresentation.Cell(selected ? "\u25cf" : " ", Emphasis.Positive),
         ProductPresentation.Cell(
             instance.DisplayName, selected ? Emphasis.Positive : Emphasis.Neutral),
+        instance.Group is null
+            ? ProductPresentation.Cell("—", Emphasis.Muted)
+            : ProductPresentation.Cell(instance.Group, Emphasis.Accent),
         ProductPresentation.Cell(instance.GameVersion),
         instance.Loader is null
             ? ProductPresentation.Cell("vanilla", Emphasis.Muted)
@@ -1355,6 +1514,47 @@ internal sealed class InstanceOperationsAdapter(
         return Result(renamed, selected);
     }
 
+    private async Task<ProductCommandResult> SetVersionAsync(
+        InstanceSetVersionInput input,
+        CancellationToken ct)
+    {
+        if (input.Vanilla && input.Loader is not null)
+            return ProductCommandResult.Failure(
+                "Choose either --vanilla or --loader, not both.");
+        if (input.Vanilla && input.LoaderVersion is not null)
+            return ProductCommandResult.Failure(
+                "--vanilla does not take --loader-version.");
+
+        var instance = await instances.GetAsync(input.Instance, ct)
+            ?? throw new MinecraftInstanceNotFoundException(input.Instance);
+        MinecraftLoader? loader;
+        if (input.Vanilla)
+        {
+            loader = null;
+        }
+        else if (input.Loader is not null)
+        {
+            if (!TryLoader(
+                    input.Loader.Value.ToString(),
+                    input.LoaderVersion,
+                    out loader,
+                    out var failure))
+                return ProductCommandResult.Failure(failure!);
+        }
+        else
+        {
+            if (input.LoaderVersion is not null)
+                return ProductCommandResult.Failure(
+                    "--loader-version requires a --loader (or use --vanilla).");
+            loader = instance.Loader;
+        }
+
+        var updated = await instances.SetVersionAsync(
+            instance.Id, input.Version, loader, ct);
+        var selected = updated.Id == (await instances.SelectedAsync(ct))?.Id;
+        return Result(updated, selected);
+    }
+
     private async Task<ProductCommandResult> ConfigureAsync(
         InstanceConfigureInput input,
         CancellationToken ct)
@@ -1398,7 +1598,15 @@ internal sealed class InstanceOperationsAdapter(
             PostExitCommand = MapHook(input.PostExit, current.PostExitCommand),
         };
 
+        var group = input.Group is null
+            ? instance.Group
+            : MinecraftInstanceRules.Group(input.Group, nameof(input.Group));
+        var notes = input.Notes is null
+            ? instance.Notes
+            : MinecraftInstanceRules.Notes(input.Notes, nameof(input.Notes));
+
         var updated = await instances.SetLaunchAsync(instance.Id, settings, ct);
+        updated = await instances.SetOrganizationAsync(updated.Id, group, notes, ct);
         return Result(updated, updated.Id == (await instances.SelectedAsync(ct))?.Id);
     }
 
@@ -1634,6 +1842,7 @@ internal sealed class InstanceOperationsAdapter(
         {
             new("Instance", instance.Id),
             new("Name", instance.DisplayName),
+            new("Group", instance.Group ?? "ungrouped"),
             new("Minecraft", instance.GameVersion),
             new("Loader", instance.Loader is null
                 ? "vanilla"
@@ -1647,6 +1856,7 @@ internal sealed class InstanceOperationsAdapter(
             new("Environment", EnvironmentSummary(instance.Launch)),
             new("Pre-launch", instance.Launch.PreLaunchCommand ?? "none"),
             new("Post-exit", instance.Launch.PostExitCommand ?? "none"),
+            new("Notes", instance.Notes ?? "none"),
             new("Selected", selected ? "yes" : "no"),
         };
         var view = PresentationView.Detail(
@@ -1689,3 +1899,12 @@ internal sealed class InstanceOperationsAdapter(
 
 }
 
+
+
+/// <summary>One instance group and its member count.</summary>
+internal sealed record MinecraftInstanceGroupView(string Name, int Count);
+
+/// <summary>The groups of the local instance set, including the ungrouped count.</summary>
+internal sealed record MinecraftInstanceGroupList(
+    IReadOnlyList<MinecraftInstanceGroupView> Groups,
+    int Ungrouped);
