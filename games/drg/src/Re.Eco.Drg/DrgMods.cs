@@ -6,8 +6,9 @@ using Re.GameKit;
 namespace Re.Eco.Drg;
 
 /// <summary>The DRG mod library and the profile entries that point into it. Sources are local
-/// <c>.pak</c>/<c>.zip</c> files or direct HTTP(S) URLs; mod.io catalogue links are deliberately not
-/// resolved, because the external loader does not depend on a mod.io account or token.</summary>
+/// <c>.pak</c>/<c>.zip</c> files, direct HTTP(S) URLs, or DRG mod.io catalogue links. A mod.io link
+/// resolves through the public web API the mod.io site uses, so no account or token is needed, and
+/// the mod's declared dependencies are added with it.</summary>
 public sealed class DrgMods
 {
     /// <summary>The largest single download or pak this loader accepts.</summary>
@@ -17,6 +18,7 @@ public sealed class DrgMods
     private readonly DrgProfiles _profiles;
     private readonly DrgIntegrator _integrator;
     private readonly HttpClient _http;
+    private readonly DrgModIoClient _modIo;
     private readonly Func<bool> _isGameRunning;
 
     /// <summary>Creates the library over a layout, its profiles, the integrator and an HTTP client.</summary>
@@ -31,6 +33,7 @@ public sealed class DrgMods
         _profiles = profiles ?? throw new ArgumentNullException(nameof(profiles));
         _integrator = integrator ?? throw new ArgumentNullException(nameof(integrator));
         _http = http ?? throw new ArgumentNullException(nameof(http));
+        _modIo = new DrgModIoClient(_http);
         _isGameRunning = isGameRunning ?? DrgProcess.IsRunning;
     }
 
@@ -55,16 +58,25 @@ public sealed class DrgMods
         var warnings = new List<string>();
         var names = document.Mods.Select(mod => mod.Name).ToHashSet(StringComparer.Ordinal);
         var staged = new List<(DrgProfileMod Entry, FetchedSource Fetched)>();
+        var fetchedSources = new List<FetchedSource>();
         try
         {
             foreach (var source in sources)
             {
                 ct.ThrowIfCancellationRequested();
-                var fetched = await FetchAsync(source, allowNetwork, ct).ConfigureAwait(false);
-                try
+                var fetchedList = await FetchAsync(source, allowNetwork, ct).ConfigureAwait(false);
+                fetchedSources.AddRange(fetchedList);
+                foreach (var fetched in fetchedList)
                 {
                     var info = DrgPak.Inspect(fetched.PakPath);
-                    var name = NameFor(source, fetched, info.Sha256);
+                    var name = NameFor(
+                        fetched.IsDependency ? null : source.Name, fetched, info.Sha256);
+                    if (fetched.IsDependency && names.Contains(name))
+                    {
+                        warnings.Add(
+                            $"Dependency '{name}' is already in profile '{active}'; skipped.");
+                        continue;
+                    }
                     if (!names.Add(name))
                     {
                         throw new InvalidOperationException(
@@ -76,7 +88,7 @@ public sealed class DrgMods
                         true,
                         info.Sha256,
                         info.Size,
-                        source.Value,
+                        fetched.IsDependency ? fetched.Url ?? source.Value : source.Value,
                         fetched.Url,
                         info.PakVersion,
                         info.MountPoint,
@@ -86,11 +98,6 @@ public sealed class DrgMods
                     staged.Add((entry, fetched));
                     warnings.AddRange(fetched.Warnings);
                     warnings.AddRange(info.Warnings ?? []);
-                }
-                catch
-                {
-                    fetched.Dispose();
-                    throw;
                 }
             }
 
@@ -106,7 +113,7 @@ public sealed class DrgMods
         }
         finally
         {
-            foreach (var (_, fetched) in staged)
+            foreach (var fetched in fetchedSources)
                 fetched.Dispose();
         }
     }
@@ -292,7 +299,7 @@ public sealed class DrgMods
                 warnings.Add($"'{mod.Name}' has no usable URL; it was not updated.");
                 continue;
             }
-            using var fetched = await FetchUrlAsync(uri, allowNetwork, ct).ConfigureAwait(false);
+            using var fetched = await FetchUriAsync(mod.Url, allowNetwork, ct).ConfigureAwait(false);
             var info = DrgPak.Inspect(fetched.PakPath);
             warnings.AddRange(fetched.Warnings);
             warnings.AddRange(info.Warnings ?? []);
@@ -451,7 +458,7 @@ public sealed class DrgMods
         return wanted;
     }
 
-    private async Task<FetchedSource> FetchAsync(
+    private async Task<IReadOnlyList<FetchedSource>> FetchAsync(
         DrgModSource source,
         bool allowNetwork,
         CancellationToken ct)
@@ -460,23 +467,107 @@ public sealed class DrgMods
         var value = source.Value.Trim();
         if (value.Length == 0)
             throw new ArgumentException("A mod source cannot be empty.", nameof(source));
+        if (DrgModIoLink.TryParse(value, out var modIo))
+        {
+            if (!allowNetwork)
+            {
+                throw new InvalidOperationException(
+                    "Downloading a mod requires --allow-network.");
+            }
+            var resolved = await _modIo.ResolveAsync(modIo, ct).ConfigureAwait(false);
+            var fetched = new List<FetchedSource>(resolved.Dependencies.Count + 1);
+            try
+            {
+                fetched.Add(await FetchModIoAsync(
+                    resolved.Main, source.Name, isDependency: false, resolved.Warnings, ct)
+                    .ConfigureAwait(false));
+                foreach (var dependency in resolved.Dependencies)
+                {
+                    fetched.Add(await FetchModIoAsync(
+                        dependency, null, isDependency: true, [], ct).ConfigureAwait(false));
+                }
+                return fetched;
+            }
+            catch
+            {
+                foreach (var item in fetched)
+                    item.Dispose();
+                throw;
+            }
+        }
         if (Uri.TryCreate(value, UriKind.Absolute, out var uri)
             && uri.Scheme is "http" or "https")
         {
-            if (value.Contains("mod.io/g/drg", StringComparison.OrdinalIgnoreCase))
+            if (DrgModIoLink.IsHost(uri))
             {
                 throw new InvalidOperationException(
-                    "mod.io catalogue links need a mod.io account and are not part of the "
-                    + "external loader. Download the mod's .pak/.zip and add that path instead.");
+                    "Only Deep Rock Galactic mod.io catalogue links are supported; the link must "
+                    + "look like https://mod.io/g/drg/m/<slug>.");
             }
-            return await FetchUrlAsync(uri, allowNetwork, ct).ConfigureAwait(false);
+            return [await FetchUrlAsync(uri, allowNetwork, ct).ConfigureAwait(false)];
         }
         var path = Path.GetFullPath(value);
         if (!File.Exists(path))
             throw new FileNotFoundException($"Mod source '{value}' does not exist.", path);
         if (new FileInfo(path).Length > MaxSourceBytes)
             throw new InvalidOperationException($"Mod source '{value}' is larger than 2 GiB.");
-        return await MaterializeAsync(path, null, ct).ConfigureAwait(false);
+        return [await MaterializeAsync(path, null, ct).ConfigureAwait(false)];
+    }
+
+    private async Task<FetchedSource> FetchUriAsync(
+        string value,
+        bool allowNetwork,
+        CancellationToken ct)
+    {
+        if (DrgModIoLink.TryParse(value, out var modIo))
+        {
+            if (!allowNetwork)
+            {
+                throw new InvalidOperationException(
+                    "Downloading a mod requires --allow-network.");
+            }
+            var resolved = await _modIo.ResolveAsync(modIo, ct).ConfigureAwait(false);
+            return await FetchModIoAsync(
+                resolved.Main, null, isDependency: false, resolved.Warnings, ct)
+                .ConfigureAwait(false);
+        }
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var uri)
+            || uri.Scheme is not ("http" or "https")
+            || DrgModIoLink.IsHost(uri))
+        {
+            throw new InvalidOperationException($"'{value}' is not a usable download URL.");
+        }
+        return await FetchUrlAsync(uri, allowNetwork, ct).ConfigureAwait(false);
+    }
+
+    private async Task<FetchedSource> FetchModIoAsync(
+        DrgModIoFile file,
+        string? requestedName,
+        bool isDependency,
+        IReadOnlyList<string> extraWarnings,
+        CancellationToken ct)
+    {
+        if (file.Size > MaxSourceBytes)
+            throw new InvalidOperationException($"'{file.ProfileName}' is larger than 2 GiB.");
+        Directory.CreateDirectory(_layout.CacheRoot);
+        var temporary = Path.Combine(_layout.CacheRoot, "download-" + Guid.NewGuid().ToString("n"));
+        var warnings = new List<string>(extraWarnings);
+        try
+        {
+            await DownloadAsync(new Uri(file.DownloadUrl), temporary, ct).ConfigureAwait(false);
+            return await MaterializeAsync(
+                temporary,
+                file.PageUrl,
+                ct,
+                file.FileName,
+                warnings,
+                requestedName ?? file.ProfileName,
+                isDependency).ConfigureAwait(false);
+        }
+        finally
+        {
+            TryDelete(temporary);
+        }
     }
 
     private async Task<FetchedSource> FetchUrlAsync(
@@ -491,33 +582,7 @@ public sealed class DrgMods
         var warnings = new List<string>();
         try
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, uri);
-            request.Headers.UserAgent.Add(new ProductInfoHeaderValue("Rook", "1.0"));
-            using var response = await _http.SendAsync(
-                request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode)
-            {
-                throw new HttpRequestException(
-                    $"HTTP {(int)response.StatusCode} {response.ReasonPhrase} from {uri}.");
-            }
-            if (response.Content.Headers.ContentLength is > MaxSourceBytes)
-                throw new InvalidOperationException($"'{uri}' is larger than 2 GiB.");
-            await using (var input = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false))
-            await using (var output = new FileStream(
-                temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None,
-                81920, FileOptions.Asynchronous))
-            {
-                var buffer = new byte[81920];
-                long total = 0;
-                int read;
-                while ((read = await input.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
-                {
-                    total += read;
-                    if (total > MaxSourceBytes)
-                        throw new InvalidOperationException($"'{uri}' is larger than 2 GiB.");
-                    await output.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
-                }
-            }
+            await DownloadAsync(uri, temporary, ct).ConfigureAwait(false);
             return await MaterializeAsync(
                 temporary,
                 uri.ToString(),
@@ -531,12 +596,45 @@ public sealed class DrgMods
         }
     }
 
+    private async Task DownloadAsync(Uri uri, string destination, CancellationToken ct)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+        request.Headers.UserAgent.Add(new ProductInfoHeaderValue("Rook", "1.0"));
+        using var response = await _http.SendAsync(
+            request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new HttpRequestException(
+                $"HTTP {(int)response.StatusCode} {response.ReasonPhrase} from {uri}.");
+        }
+        if (response.Content.Headers.ContentLength is > MaxSourceBytes)
+            throw new InvalidOperationException($"'{uri}' is larger than 2 GiB.");
+        await using (var input = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false))
+        await using (var output = new FileStream(
+            destination, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+            81920, FileOptions.Asynchronous))
+        {
+            var buffer = new byte[81920];
+            long total = 0;
+            int read;
+            while ((read = await input.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+            {
+                total += read;
+                if (total > MaxSourceBytes)
+                    throw new InvalidOperationException($"'{uri}' is larger than 2 GiB.");
+                await output.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+            }
+        }
+    }
+
     private async Task<FetchedSource> MaterializeAsync(
         string path,
         string? url,
         CancellationToken ct,
         string? downloadedName = null,
-        List<string>? warnings = null)
+        List<string>? warnings = null,
+        string? displayName = null,
+        bool isDependency = false)
     {
         warnings ??= [];
         Directory.CreateDirectory(_layout.CacheRoot);
@@ -590,7 +688,9 @@ public sealed class DrgMods
                 temporary,
                 url,
                 Path.GetFileNameWithoutExtension(downloadedName ?? path) + ".pak",
-                warnings);
+                warnings,
+                displayName,
+                isDependency);
         }
         var copy = Path.Combine(_layout.CacheRoot, "source-" + Guid.NewGuid().ToString("n") + ".pak");
         try
@@ -606,7 +706,9 @@ public sealed class DrgMods
             copy,
             url,
             downloadedName ?? Path.GetFileName(path),
-            warnings);
+            warnings,
+            displayName,
+            isDependency);
     }
 
     private void StoreInLibrary(string source, string sha256)
@@ -634,9 +736,11 @@ public sealed class DrgMods
         }
     }
 
-    private string NameFor(DrgModSource source, FetchedSource fetched, string sha256)
+    private static string NameFor(string? requested, FetchedSource fetched, string sha256)
     {
-        var name = source.Name;
+        var name = requested;
+        if (string.IsNullOrWhiteSpace(name))
+            name = fetched.DisplayName;
         if (string.IsNullOrWhiteSpace(name))
         {
             name = Path.GetFileNameWithoutExtension(fetched.Name);
@@ -704,13 +808,19 @@ public sealed class DrgMods
         string pakPath,
         string? url,
         string name,
-        IReadOnlyList<string> warnings) : IDisposable
+        IReadOnlyList<string> warnings,
+        string? displayName = null,
+        bool isDependency = false) : IDisposable
     {
         public string PakPath { get; } = pakPath;
 
         public string? Url { get; } = url;
 
         public string Name { get; } = name;
+
+        public string? DisplayName { get; } = displayName;
+
+        public bool IsDependency { get; } = isDependency;
 
         public IReadOnlyList<string> Warnings { get; } = warnings;
 

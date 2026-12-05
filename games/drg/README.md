@@ -2,9 +2,11 @@
 
 This module adds a first-class `rl drg` surface for Deep Rock Galactic (Steam app `548430`).
 Steam owns installation, updates and the process; Rook owns named mod profiles and builds one
-external `FSD/Content/Paks/mods_P.pak` that the game mounts on the next launch. It is the
-launcher-side replacement for the in-game mod.io flow, not a mod.io client: direct `.pak` files,
-`.zip` archives and direct HTTP(S) URLs are supported, while mod.io catalogue links are refused.
+external `FSD/Content/Paks/mods_P.pak` that the game mounts on the next launch. Mods come from a
+local `.pak`, a `.zip` containing one, a direct HTTP(S) URL, or a DRG mod.io catalogue link such as
+`https://mod.io/g/drg/m/russian-dub-for-mcdwarves`. A mod.io link resolves through the public web
+API the mod.io site uses, so no account or token is needed, and the mod's declared dependencies are
+added with it.
 
 The game has no native Linux build. On Linux Steam runs it through Proton, so Steam handoff is the
 only launch path Rook uses.
@@ -129,16 +131,22 @@ Rook's `-disablemodding` argument; `doctor` and `status` call that out. Launch t
 
 ## Sources and limits
 
-- Supported sources: a standalone `.pak`, a `.zip` containing a `.pak`, or a direct HTTP(S) URL to
-  either. Downloads are size-capped at 2 GiB.
-- mod.io catalogue pages, workshop URLs and other account-gated listings are not resolved. Supply
-  the actual pak/zip file instead.
+- Supported sources: a standalone `.pak`, a `.zip` containing a `.pak`, a direct HTTP(S) URL to
+  either, or a DRG mod.io catalogue link. Downloads are size-capped at 2 GiB.
+- A mod.io link (`https://mod.io/g/drg/m/<slug>`, optionally pinned with `#<mod id>/<file id>`)
+  resolves through the same public web API the mod.io site uses; no account or token is needed.
+  The latest published file is used unless the link pins one, and the mod's declared dependencies
+  are added in the same command. Titles are folded to a profile-safe name (for example
+  `Russian Dub for MC/Dwarves` becomes `Russian Dub for MC Dwarves`).
+- Other mod.io games, workshop URLs and other account-gated listings are not resolved. Supply the
+  actual pak/zip file instead.
 - `FSD/Mods` is not used. DRG's local-folder loader is a development path that forces sandbox mode;
   the external pak is the production path.
-- The loader does not download mods automatically, does not run a background update loop and does
-  not modify the game's `FSD/Saved` tree.
+- The loader downloads a mod only when a command asks for it, does not run a background update loop
+  and does not modify the game's `FSD/Saved` tree.
 - Mods that depend on the built-in mod.io UI are outside this integration; the external loader and
-  the bundled Mint hook do not use a mod.io account.
+  the bundled Mint hook do not use a mod.io account. A mod.io dependency that is only a UI hub is
+  installed like any other pak.
 
 ## Layout
 

@@ -148,20 +148,22 @@ public sealed record DrgPlayInput(
         Effect = ParamEffect.Write)]
     bool AllowWrite = false);
 
-/// <summary>Adds local paks/zips or direct URLs to the active profile.</summary>
+/// <summary>Adds local paks/zips, direct URLs or DRG mod.io links to the active profile.</summary>
 [Command("re.product/drg.mods.add", Summary = "Add DRG mods to the active profile",
     PayloadType = "DrgModsView",
     Execution = CommandExecution.LongRunning,
     Description =
-        "Copies a local .pak or a zip containing one into the content-addressed library, or "
-        + "downloads a direct HTTP(S) pak/zip. A mod.io catalogue link needs an account and is "
-        + "deliberately refused; download the file and add it locally. Adding does not touch the "
-        + "game; run: rl drg mods apply --allow-write.",
+        "Copies a local .pak or a zip containing one into the content-addressed library, downloads "
+        + "a direct HTTP(S) pak/zip, or resolves a Deep Rock Galactic mod.io catalogue link "
+        + "(https://mod.io/g/drg/m/<slug>) and adds the mod with its declared dependencies. mod.io "
+        + "needs no account or token. Adding does not touch the game; run: "
+        + "rl drg mods apply --allow-write.",
     Examples = new[]
     {
         "rl drg mods add ./MyMod.pak --allow-write",
         "rl drg mods add ./MyMod.zip --name \"My Mod\" --allow-write",
         "rl drg mods add https://example.org/MyMod.pak --allow-network --allow-write",
+        "rl drg mods add https://mod.io/g/drg/m/russian-dub-for-mcdwarves --allow-network --allow-write",
     })]
 public sealed class DrgModsAddCommand(IDrgOperations service)
     : ProductCommand<IDrgOperations, DrgModsAddInput>(service, "drg.mods.add");
@@ -169,12 +171,12 @@ public sealed class DrgModsAddCommand(IDrgOperations service)
 /// <summary>Input for adding mods.</summary>
 public sealed record DrgModsAddInput(
     [property: Argument("sources", help:
-        "One or more local paths or direct URLs, comma-separated.")]
+        "One or more local paths, direct URLs or DRG mod.io links, comma-separated.")]
     string Sources,
     [property: Option("--name", help:
-        "Profile display name for a single source; defaults to the file name.")]
+        "Profile display name for a single source; defaults to the file or mod.io name.")]
     string? Name = null,
-    [property: Flag("--allow-network", help: "Allow direct URL downloads.",
+    [property: Flag("--allow-network", help: "Allow mod.io resolution and URL downloads.",
         Effect = ParamEffect.Network)]
     bool AllowNetwork = false,
     [property: Flag("--allow-write", help: "Write the mod into the launcher library.",
@@ -187,22 +189,26 @@ public sealed record DrgModsAddInput(
     Execution = CommandExecution.LongRunning,
     Description =
         "Adds the sources to the active profile and immediately builds and installs mods_P.pak. "
-        + "The game must be closed for the install half.",
+        + "mod.io catalogue links resolve with their dependencies. The game must be closed for "
+        + "the install half.",
     Examples = new[]
     {
         "rl drg mods install ./MyMod.pak --allow-write",
         "rl drg mods install https://example.org/MyMod.pak --allow-network --allow-write",
+        "rl drg mods install https://mod.io/g/drg/m/shout-framework --allow-network --allow-write",
     })]
 public sealed class DrgModsInstallCommand(IDrgOperations service)
     : ProductCommand<IDrgOperations, DrgModsInstallInput>(service, "drg.mods.install");
 
 /// <summary>Input for install.</summary>
 public sealed record DrgModsInstallInput(
-    [property: Argument("sources", help: "One or more local paths or direct URLs, comma-separated.")]
+    [property: Argument("sources", help:
+        "One or more local paths, direct URLs or DRG mod.io links, comma-separated.")]
     string Sources,
-    [property: Option("--name", help: "Profile display name for a single source.")]
+    [property: Option("--name", help:
+        "Profile display name for a single source; defaults to the file or mod.io name.")]
     string? Name = null,
-    [property: Flag("--allow-network", help: "Allow direct URL downloads.",
+    [property: Flag("--allow-network", help: "Allow mod.io resolution and URL downloads.",
         Effect = ParamEffect.Network)]
     bool AllowNetwork = false,
     [property: Flag("--allow-write", help: "Write the library and the game pak.",
@@ -287,7 +293,7 @@ public sealed class DrgModsUpdateCommand(IDrgOperations service)
 public sealed record DrgModsUpdateInput(
     [property: Argument("mods", help: "Mod names, comma-separated, or 'all'.")]
     string Mods,
-    [property: Flag("--allow-network", help: "Allow URL downloads.",
+    [property: Flag("--allow-network", help: "Allow mod.io resolution and URL downloads.",
         Effect = ParamEffect.Network)]
     bool AllowNetwork = false,
     [property: Flag("--allow-write", help: "Write changed content into the library.",
