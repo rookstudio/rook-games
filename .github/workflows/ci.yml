@@ -35,36 +35,12 @@ jobs:
           ref: 80bf762ad5779bee6ad58103f90b7a7b398f5988
 
       # Minecraft is the only official game that consumes ReLib today. The other games build
-      # without these checkouts, but the workspace solution builds as one unit.
+      # without this checkout, but the workspace solution builds as one unit.
       - uses: actions/checkout@v4
         with:
           repository: rookstudio/ReLib
           path: libs/relib
-          ref: 70ecacfb14712ab8c5639eeab62b5a84d85d7e4f
-
-      - uses: actions/checkout@v4
-        with:
-          repository: rookstudio/ReLib.Meta.Sources
-          path: libs/relib-meta-sources
-          ref: 392fe96ff350b7ddec7498be331aa1ca8f0e3ba0
-
-      - uses: actions/checkout@v4
-        with:
-          repository: rookstudio/ReLib.Mods
-          path: libs/relib-mods
-          ref: 6a062f86eb491917cd86acab9cd1502ef75a03b0
-
-      - uses: actions/checkout@v4
-        with:
-          repository: rookstudio/ReLib.Mods.Providers.Modrinth
-          path: libs/relib-modrinth
-          ref: 19b18b130df95049c67a9fe92ecb10a4c02e020d
-
-      - uses: actions/checkout@v4
-        with:
-          repository: rookstudio/ReLib.Mods.Import
-          path: libs/relib-mods-import
-          ref: 871e06da00cbe04eb5595eb4b692b77aa0376f6d
+          ref: 2688a5e5953ad34891b9c8042cdcb28a5f3ee164
 
       - uses: actions/setup-dotnet@v4
         with:
@@ -74,7 +50,7 @@ jobs:
       # the abstractions as packages, so pack those two projects before restoring the games.
       - run: mkdir -p libs/_release/local-feed
       - run: dotnet pack libs/relib/src/ReLib.Meta.Abstractions/ReLib.Meta.Abstractions.csproj -c Release -o libs/_release/local-feed -p:PackageVersion=0.1.0-preview.1 -p:MinVerVersionOverride=0.1.0-preview.1 --nologo
-      - run: dotnet pack libs/relib-mods/src/ReLib.Mods.Abstractions/ReLib.Mods.Abstractions.csproj -c Release -o libs/_release/local-feed -p:PackageVersion=0.1.0-preview.1 -p:MinVerVersionOverride=0.1.0-preview.1 --nologo
+      - run: dotnet pack libs/relib/src/ReLib.Mods.Abstractions/ReLib.Mods.Abstractions.csproj -c Release -o libs/_release/local-feed -p:PackageVersion=0.1.0-preview.1 -p:MinVerVersionOverride=0.1.0-preview.1 --nologo
 
       - run: ./gate.sh
         env:
@@ -82,7 +58,7 @@ jobs:
           CoreRoot: ${{ github.workspace }}/rook-core
           RespectRoot: ${{ github.workspace }}/respect
           ReLibRoot: ${{ github.workspace }}/libs/relib
-          ReLibMetaSourcesRoot: ${{ github.workspace }}/libs/relib-meta-sources
-          ReLibModsRoot: ${{ github.workspace }}/libs/relib-mods
-          ReLibModrinthRoot: ${{ github.workspace }}/libs/relib-modrinth
-          ReLibModsImportRoot: ${{ github.workspace }}/libs/relib-mods-import
+          ReLibMetaSourcesRoot: ${{ github.workspace }}/libs/relib
+          ReLibModsRoot: ${{ github.workspace }}/libs/relib
+          ReLibModrinthRoot: ${{ github.workspace }}/libs/relib
+          ReLibModsImportRoot: ${{ github.workspace }}/libs/relib
