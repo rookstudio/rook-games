@@ -78,7 +78,35 @@ public sealed class DrgModIoTests
         dependency.Source.Should().Be("https://mod.io/g/drg/m/mod-hub");
         added.Added.Should().OnlyContain(mod => mod.Enabled);
         mods.List().Mods.Should().HaveCount(2);
-        Directory.EnumerateFileSystemEntries(layout.CacheRoot).Should().BeEmpty();
+        var cache = DrgModIoCache.Load(Path.Combine(layout.CacheRoot, "modio-files.json"));
+        cache.Find(2500275, 5435864)!.Sha256.Should().Be(mainEntry.Sha256);
+    }
+
+    [Fact]
+    public async Task ReaddingUsesTheCachedLibraryFile()
+    {
+        using var temp = new TempDirectory();
+        var layout = DrgLayout.Create(temp.Path, null);
+        var profiles = new DrgProfiles(layout);
+        var dub = ZipOfPak(temp.Path, "Dub.pak", "dub.zip");
+        var hub = ZipOfPak(temp.Path, "ModHub.pak", "modhub.zip");
+        using (var http = new HttpClient(new ModIoHandler(dub, hub)))
+        {
+            var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+            profiles.EnsureDefaultActive();
+            await mods.AddAsync([new DrgModSource(MainUrl)], true, CancellationToken.None);
+            mods.Remove([MainName]);
+        }
+
+        var handler = new ModIoHandler(dub, hub) { FailDownloads = true };
+        using var http2 = new HttpClient(handler);
+        var reAdder = new DrgMods(layout, profiles, new DrgIntegrator(layout), http2, () => false);
+
+        var added = await reAdder.AddAsync(
+            [new DrgModSource(MainUrl)], true, CancellationToken.None);
+
+        added.Added.Should().ContainSingle(mod => mod.Name == MainName);
+        handler.Requests.Should().NotContain("https://cdn.test/dub.zip");
     }
 
     [Fact]

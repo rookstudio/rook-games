@@ -147,6 +147,8 @@ Rook's `-disablemodding` argument; `doctor` and `status` call that out. Launch t
   disabled.
 - A downloaded mod.io archive is checked against the file's published MD5 before it is unpacked.
   Catalogue requests retry a rate-limited or failed response with `Retry-After` and backoff.
+- A mod.io file already present in the content-addressed library is reused from a per-file cache,
+  so removing and re-adding the same pinned mod does not download it again.
 - Other mod.io games, workshop URLs and other account-gated listings are not resolved. Supply the
   actual pak/zip file instead.
 - `FSD/Mods` is not used. DRG's local-folder loader is a development path that forces sandbox mode;

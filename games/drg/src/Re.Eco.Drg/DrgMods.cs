@@ -733,6 +733,24 @@ public sealed class DrgMods
         Directory.CreateDirectory(_layout.CacheRoot);
         var temporary = Path.Combine(_layout.CacheRoot, "download-" + Guid.NewGuid().ToString("n"));
         var warnings = new List<string>(extraWarnings);
+        var cache = DrgModIoCache.Load(Path.Combine(_layout.CacheRoot, "modio-files.json"));
+        if (cache.Find(file.ModId, file.FileId) is { } cached)
+        {
+            var cachedPath = _layout.LibraryFile(cached.Sha256);
+            if (File.Exists(cachedPath) && new FileInfo(cachedPath).Length == cached.Size)
+            {
+                return new FetchedSource(
+                    cachedPath,
+                    file.PageUrl,
+                    file.FileName,
+                    warnings,
+                    requestedName ?? file.ProfileName,
+                    isDependency,
+                    file,
+                    dependencies,
+                    ownsPath: false);
+            }
+        }
         try
         {
             await DownloadAsync(new Uri(file.DownloadUrl), temporary, ct).ConfigureAwait(false);
@@ -750,7 +768,7 @@ public sealed class DrgMods
                         + $"(expected {file.Md5}, got {actual}).");
                 }
             }
-            return await MaterializeAsync(
+            var materialized = await MaterializeAsync(
                 temporary,
                 file.PageUrl,
                 ct,
@@ -760,6 +778,19 @@ public sealed class DrgMods
                 isDependency,
                 file,
                 dependencies).ConfigureAwait(false);
+            try
+            {
+                var info = DrgPak.Inspect(materialized.PakPath);
+                cache.Record(file, info.Sha256, info.Size);
+            }
+            catch (Exception exception) when (exception is DrgPakException
+                or IOException
+                or UnauthorizedAccessException
+                or InvalidDataException)
+            {
+                // Add/update inspects the same pak and reports the failure with its own context.
+            }
+            return materialized;
         }
         finally
         {
@@ -1015,7 +1046,8 @@ public sealed class DrgMods
         string? displayName = null,
         bool isDependency = false,
         DrgModIoFile? modIo = null,
-        IReadOnlyList<long>? modIoDependencies = null) : IDisposable
+        IReadOnlyList<long>? modIoDependencies = null,
+        bool ownsPath = true) : IDisposable
     {
         public string PakPath { get; } = pakPath;
 
@@ -1033,6 +1065,10 @@ public sealed class DrgMods
 
         public IReadOnlyList<string> Warnings { get; } = warnings;
 
-        public void Dispose() => TryDelete(PakPath);
+        public void Dispose()
+        {
+            if (ownsPath)
+                TryDelete(PakPath);
+        }
     }
 }
