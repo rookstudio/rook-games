@@ -57,6 +57,10 @@ public sealed class DrgMods
         var added = new List<DrgProfileMod>();
         var warnings = new List<string>();
         var names = document.Mods.Select(mod => mod.Name).ToHashSet(StringComparer.Ordinal);
+        var modIds = document.Mods
+            .Where(mod => mod.ModIoModId is not null)
+            .GroupBy(mod => mod.ModIoModId!.Value)
+            .ToDictionary(group => group.Key, group => group.First().Name);
         var staged = new List<(DrgProfileMod Entry, FetchedSource Fetched)>();
         var fetchedSources = new List<FetchedSource>();
         try
@@ -64,7 +68,11 @@ public sealed class DrgMods
             foreach (var source in sources)
             {
                 ct.ThrowIfCancellationRequested();
-                var fetchedList = await FetchAsync(source, allowNetwork, ct).ConfigureAwait(false);
+                var fetchedList = await FetchAsync(
+                    source,
+                    allowNetwork,
+                    id => modIds.TryGetValue(id, out var existingName) ? existingName : null,
+                    ct).ConfigureAwait(false);
                 fetchedSources.AddRange(fetchedList);
                 foreach (var fetched in fetchedList)
                 {
@@ -77,12 +85,26 @@ public sealed class DrgMods
                             $"Dependency '{name}' is already in profile '{active}'; skipped.");
                         continue;
                     }
+                    if (fetched.ModIo is { } modIo && modIds.TryGetValue(modIo.ModId, out var existing))
+                    {
+                        if (fetched.IsDependency)
+                        {
+                            warnings.Add(
+                                $"Dependency '{existing}' is already in profile '{active}'; skipped.");
+                            continue;
+                        }
+                        throw new InvalidOperationException(
+                            $"mod.io mod '{modIo.Name}' is already in profile '{active}' as "
+                            + $"'{existing}'.");
+                    }
                     if (!names.Add(name))
                     {
                         throw new InvalidOperationException(
                             $"A mod named '{name}' is already in profile '{active}'. Pass --name to add "
                             + "a second copy under a different name.");
                     }
+                    if (fetched.ModIo is { } identity)
+                        modIds[identity.ModId] = name;
                     var entry = new DrgProfileMod(
                         name,
                         true,
@@ -94,7 +116,11 @@ public sealed class DrgMods
                         info.MountPoint,
                         info.InitSpacerig,
                         info.InitCave,
-                        DateTimeOffset.UtcNow);
+                        DateTimeOffset.UtcNow,
+                        fetched.ModIo?.ModId,
+                        fetched.ModIo?.FileId,
+                        fetched.ModIo?.Version,
+                        fetched.ModIoDependencies);
                     staged.Add((entry, fetched));
                     warnings.AddRange(fetched.Warnings);
                     warnings.AddRange(info.Warnings ?? []);
@@ -203,7 +229,11 @@ public sealed class DrgMods
                     found?.Entries ?? 0,
                     found?.Issues ?? 0,
                     found?.Conflicts ?? 0,
-                    found?.HasAssetRegistry ?? false);
+                    found?.HasAssetRegistry ?? false,
+                    mod.ModIoModId,
+                    mod.ModIoFileId,
+                    mod.ModIoVersion,
+                    mod.ModIoDependencies);
             })
             .ToArray();
         return new DrgModsViewResult(mods, active, _integrator.Inspect(active))
@@ -212,7 +242,8 @@ public sealed class DrgMods
         };
     }
 
-    /// <summary>Enables or disables entries by name.</summary>
+    /// <summary>Enables or disables entries by name. Enabling a mod.io mod also enables the
+    /// dependencies recorded on it; disabling never changes other entries.</summary>
     public DrgModsViewResult SetEnabled(IReadOnlyCollection<string> names, bool enabled)
     {
         ArgumentNullException.ThrowIfNull(names);
@@ -223,6 +254,33 @@ public sealed class DrgMods
         var updated = document.Mods
             .Select(mod => wanted.Contains(mod.Name) ? mod with { Enabled = enabled } : mod)
             .ToList();
+        if (enabled)
+        {
+            var byModId = updated
+                .Where(mod => mod.ModIoModId is not null)
+                .GroupBy(mod => mod.ModIoModId!.Value)
+                .ToDictionary(group => group.Key, group => group.First());
+            var enabledNames = updated
+                .Where(mod => mod.Enabled)
+                .Select(mod => mod.Name)
+                .ToHashSet(StringComparer.Ordinal);
+            var queue = new Queue<DrgProfileMod>(updated.Where(mod => mod.Enabled));
+            while (queue.Count > 0)
+            {
+                foreach (var dependencyId in queue.Dequeue().Dependencies)
+                {
+                    if (!byModId.TryGetValue(dependencyId, out var dependency)
+                        || !enabledNames.Add(dependency.Name))
+                    {
+                        continue;
+                    }
+                    queue.Enqueue(dependency);
+                }
+            }
+            updated = updated
+                .Select(mod => enabledNames.Contains(mod.Name) ? mod with { Enabled = true } : mod)
+                .ToList();
+        }
         _profiles.Save(document with { Mods = updated });
         return List();
     }
@@ -299,12 +357,48 @@ public sealed class DrgMods
                 warnings.Add($"'{mod.Name}' has no usable URL; it was not updated.");
                 continue;
             }
-            using var fetched = await FetchUriAsync(mod.Url, allowNetwork, ct).ConfigureAwait(false);
+            DrgModIoResolution? resolved = null;
+            if (DrgModIoLink.TryParse(mod.Url, out var link))
+            {
+                if (!allowNetwork)
+                {
+                    throw new InvalidOperationException(
+                        "Downloading a mod requires --allow-network.");
+                }
+                resolved = await _modIo.ResolveAsync(link, ct).ConfigureAwait(false);
+                var library = _layout.LibraryFile(mod.Sha256);
+                if (mod.ModIoFileId == resolved.Main.FileId
+                    && File.Exists(library)
+                    && new FileInfo(library).Length == mod.Size)
+                {
+                    unchanged.Add(mod.Name);
+                    continue;
+                }
+            }
+            using var fetched = resolved is null
+                ? await FetchUriAsync(mod.Url, allowNetwork, ct).ConfigureAwait(false)
+                : await FetchModIoAsync(
+                    resolved.Main,
+                    null,
+                    isDependency: false,
+                    resolved.Warnings,
+                    resolved.Dependencies.Select(dependency => dependency.ModId).ToArray(),
+                    ct).ConfigureAwait(false);
             var info = DrgPak.Inspect(fetched.PakPath);
             warnings.AddRange(fetched.Warnings);
             warnings.AddRange(info.Warnings ?? []);
             if (string.Equals(info.Sha256, mod.Sha256, StringComparison.Ordinal))
             {
+                if (fetched.ModIo is { } current)
+                {
+                    working[index] = mod with
+                    {
+                        ModIoModId = current.ModId,
+                        ModIoFileId = current.FileId,
+                        ModIoVersion = current.Version,
+                        ModIoDependencies = fetched.ModIoDependencies,
+                    };
+                }
                 unchanged.Add(mod.Name);
                 continue;
             }
@@ -318,12 +412,78 @@ public sealed class DrgMods
                 InitSpacerig = info.InitSpacerig,
                 InitCave = info.InitCave,
                 AddedAt = DateTimeOffset.UtcNow,
+                ModIoModId = fetched.ModIo?.ModId ?? mod.ModIoModId,
+                ModIoFileId = fetched.ModIo?.FileId ?? mod.ModIoFileId,
+                ModIoVersion = fetched.ModIo?.Version ?? mod.ModIoVersion,
+                ModIoDependencies = fetched.ModIo is not null
+                    ? fetched.ModIoDependencies
+                    : mod.ModIoDependencies,
             };
             working[index] = replacement;
             updated.Add(replacement);
         }
         _profiles.Save(document with { Mods = working });
         return new DrgModAddResult(updated, warnings) { Unchanged = unchanged };
+    }
+
+    /// <summary>Compares every mod.io-backed entry with its catalogue file without downloading
+    /// content. A pinned <c>#&lt;mod&gt;/&lt;file&gt;</c> link is compared with that pinned file.</summary>
+    public async Task<DrgModsViewResult> CheckUpdatesAsync(
+        bool allowNetwork,
+        CancellationToken ct)
+    {
+        var (active, document) = ActiveReadOnly();
+        var entries = new List<DrgModIoUpdateEntry>();
+        var warnings = new List<string>();
+        if (document is not null)
+        {
+            var modIoMods = document.Mods
+                .Where(mod => DrgModIoLink.TryParse(mod.Url, out _))
+                .ToArray();
+            if (modIoMods.Length > 0 && !allowNetwork)
+            {
+                throw new InvalidOperationException(
+                    "Checking mod.io updates requires --allow-network.");
+            }
+            foreach (var mod in modIoMods)
+            {
+                ct.ThrowIfCancellationRequested();
+                DrgModIoLink.TryParse(mod.Url!, out var link);
+                try
+                {
+                    var resolved = await _modIo.ResolveAsync(link, ct).ConfigureAwait(false);
+                    warnings.AddRange(resolved.Warnings);
+                    var latest = resolved.Main;
+                    var available = mod.ModIoFileId != latest.FileId;
+                    entries.Add(new DrgModIoUpdateEntry(
+                        mod.Name,
+                        available,
+                        mod.ModIoFileId,
+                        latest.FileId,
+                        mod.ModIoVersion,
+                        latest.Version,
+                        mod.ModIoFileId is null
+                            ? "no mod.io file id recorded yet; run: rl drg mods update " + mod.Name
+                            : available
+                                ? "a different mod.io file is published; run: rl drg mods update "
+                                  + mod.Name
+                                : "up to date"));
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException)
+                {
+                    warnings.Add($"{mod.Name}: {exception.Message}");
+                }
+            }
+        }
+        var listing = Listing(active, document);
+        return listing with
+        {
+            Updates = new DrgModIoUpdateReport(
+                entries.Count,
+                entries.Count(entry => entry.UpdateAvailable),
+                entries,
+                warnings),
+        };
     }
 
     /// <summary>Builds and installs the active profile as <c>mods_P.pak</c>.</summary>
@@ -461,6 +621,7 @@ public sealed class DrgMods
     private async Task<IReadOnlyList<FetchedSource>> FetchAsync(
         DrgModSource source,
         bool allowNetwork,
+        Func<long, string?> existingMod,
         CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(source);
@@ -475,16 +636,31 @@ public sealed class DrgMods
                     "Downloading a mod requires --allow-network.");
             }
             var resolved = await _modIo.ResolveAsync(modIo, ct).ConfigureAwait(false);
+            if (existingMod(resolved.Main.ModId) is { } existing)
+            {
+                throw new InvalidOperationException(
+                    $"mod.io mod '{resolved.Main.Name}' is already in profile '{_profiles.ActiveName ?? DrgProfiles.DefaultName}' as "
+                    + $"'{existing}'.");
+            }
             var fetched = new List<FetchedSource>(resolved.Dependencies.Count + 1);
             try
             {
                 fetched.Add(await FetchModIoAsync(
-                    resolved.Main, source.Name, isDependency: false, resolved.Warnings, ct)
-                    .ConfigureAwait(false));
+                    resolved.Main,
+                    source.Name,
+                    isDependency: false,
+                    resolved.Warnings,
+                    resolved.Dependencies.Select(dependency => dependency.ModId).ToArray(),
+                    ct).ConfigureAwait(false));
                 foreach (var dependency in resolved.Dependencies)
                 {
                     fetched.Add(await FetchModIoAsync(
-                        dependency, null, isDependency: true, [], ct).ConfigureAwait(false));
+                        dependency,
+                        null,
+                        isDependency: true,
+                        [],
+                        [],
+                        ct).ConfigureAwait(false));
                 }
                 return fetched;
             }
@@ -528,8 +704,12 @@ public sealed class DrgMods
             }
             var resolved = await _modIo.ResolveAsync(modIo, ct).ConfigureAwait(false);
             return await FetchModIoAsync(
-                resolved.Main, null, isDependency: false, resolved.Warnings, ct)
-                .ConfigureAwait(false);
+                resolved.Main,
+                null,
+                isDependency: false,
+                resolved.Warnings,
+                resolved.Dependencies.Select(dependency => dependency.ModId).ToArray(),
+                ct).ConfigureAwait(false);
         }
         if (!Uri.TryCreate(value, UriKind.Absolute, out var uri)
             || uri.Scheme is not ("http" or "https")
@@ -545,6 +725,7 @@ public sealed class DrgMods
         string? requestedName,
         bool isDependency,
         IReadOnlyList<string> extraWarnings,
+        IReadOnlyList<long> dependencies,
         CancellationToken ct)
     {
         if (file.Size > MaxSourceBytes)
@@ -555,6 +736,20 @@ public sealed class DrgMods
         try
         {
             await DownloadAsync(new Uri(file.DownloadUrl), temporary, ct).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(file.Md5))
+            {
+                await using var stream = new FileStream(
+                    temporary, FileMode.Open, FileAccess.Read, FileShare.Read,
+                    81920, FileOptions.Asynchronous | FileOptions.SequentialScan);
+                var actual = Convert.ToHexString(
+                    await MD5.HashDataAsync(stream, ct).ConfigureAwait(false)).ToLowerInvariant();
+                if (!string.Equals(actual, file.Md5, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidDataException(
+                        $"mod.io file '{file.FileName}' failed its MD5 check "
+                        + $"(expected {file.Md5}, got {actual}).");
+                }
+            }
             return await MaterializeAsync(
                 temporary,
                 file.PageUrl,
@@ -562,7 +757,9 @@ public sealed class DrgMods
                 file.FileName,
                 warnings,
                 requestedName ?? file.ProfileName,
-                isDependency).ConfigureAwait(false);
+                isDependency,
+                file,
+                dependencies).ConfigureAwait(false);
         }
         finally
         {
@@ -634,7 +831,9 @@ public sealed class DrgMods
         string? downloadedName = null,
         List<string>? warnings = null,
         string? displayName = null,
-        bool isDependency = false)
+        bool isDependency = false,
+        DrgModIoFile? modIo = null,
+        IReadOnlyList<long>? modIoDependencies = null)
     {
         warnings ??= [];
         Directory.CreateDirectory(_layout.CacheRoot);
@@ -690,7 +889,9 @@ public sealed class DrgMods
                 Path.GetFileNameWithoutExtension(downloadedName ?? path) + ".pak",
                 warnings,
                 displayName,
-                isDependency);
+                isDependency,
+                modIo,
+                modIoDependencies);
         }
         var copy = Path.Combine(_layout.CacheRoot, "source-" + Guid.NewGuid().ToString("n") + ".pak");
         try
@@ -708,7 +909,9 @@ public sealed class DrgMods
             downloadedName ?? Path.GetFileName(path),
             warnings,
             displayName,
-            isDependency);
+            isDependency,
+            modIo,
+            modIoDependencies);
     }
 
     private void StoreInLibrary(string source, string sha256)
@@ -810,7 +1013,9 @@ public sealed class DrgMods
         string name,
         IReadOnlyList<string> warnings,
         string? displayName = null,
-        bool isDependency = false) : IDisposable
+        bool isDependency = false,
+        DrgModIoFile? modIo = null,
+        IReadOnlyList<long>? modIoDependencies = null) : IDisposable
     {
         public string PakPath { get; } = pakPath;
 
@@ -821,6 +1026,10 @@ public sealed class DrgMods
         public string? DisplayName { get; } = displayName;
 
         public bool IsDependency { get; } = isDependency;
+
+        public DrgModIoFile? ModIo { get; } = modIo;
+
+        public IReadOnlyList<long> ModIoDependencies { get; } = modIoDependencies ?? [];
 
         public IReadOnlyList<string> Warnings { get; } = warnings;
 

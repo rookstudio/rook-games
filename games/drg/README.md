@@ -64,6 +64,7 @@ rl drg mods disable <names|all>
 rl drg mods remove <names|all> --yes
 rl drg mods order <names...>
 rl drg mods update <names|all> [--allow-network] [--allow-write]
+rl drg mods outdated [--allow-network]
 rl drg mods apply [--allow-write] [--force]
 rl drg mods backups
 rl drg mods rollback [--to ID] --allow-write
@@ -87,6 +88,8 @@ rl drg profiles delete <name> --yes
   outdated pak versions, empty paks, assets that the base game overrides, and duplicate content.
   `--deep` hashes library files and compares mod assets with the game pak.
 - `mods verify` checks every library blob against its recorded SHA-256 without network or writes.
+- `mods outdated` compares every mod.io-backed entry with the catalogue without downloading the
+  file; `mods update` skips the download when the published file id is unchanged.
 - `mods backups` / `mods rollback` retain the last five Rook-built `mods_P.pak` files and restore one
   with the bundled hook, atomically. A bad update is reversible without rebuilding.
 - `doctor` checks Steam discovery, the install, the main pak, the active profile, pak readability,
@@ -138,6 +141,12 @@ Rook's `-disablemodding` argument; `doctor` and `status` call that out. Launch t
   The latest published file is used unless the link pins one, and the mod's declared dependencies
   are added in the same command. Titles are folded to a profile-safe name (for example
   `Russian Dub for MC/Dwarves` becomes `Russian Dub for MC Dwarves`).
+- Each mod.io entry records its mod id, file id, file version and dependency mod ids. Adding the
+  same mod.io mod twice is refused, an already-present dependency is skipped, and enabling a mod
+  also enables its recorded dependencies. `mods lint` warns when a dependency is missing or
+  disabled.
+- A downloaded mod.io archive is checked against the file's published MD5 before it is unpacked.
+  Catalogue requests retry a rate-limited or failed response with `Retry-After` and backoff.
 - Other mod.io games, workshop URLs and other account-gated listings are not resolved. Supply the
   actual pak/zip file instead.
 - `FSD/Mods` is not used. DRG's local-folder loader is a development path that forces sandbox mode;

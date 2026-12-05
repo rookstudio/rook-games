@@ -25,6 +25,9 @@ public sealed record DrgModsView(
 
     /// <summary>The profile audit when the command read the profile.</summary>
     public DrgAuditReport? Audit { get; init; }
+
+    /// <summary>The mod.io update check when the command asked the catalogue.</summary>
+    public DrgModIoUpdateReport? Updates { get; init; }
 }
 
 /// <summary>The typed payload of an apply or uninstall.</summary>

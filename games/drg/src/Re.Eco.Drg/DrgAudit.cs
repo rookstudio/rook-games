@@ -433,6 +433,41 @@ public static class DrgAudit
                     Fix: "Keep one copy unless the duplicate names are intentional."));
             }
 
+            var modIoById = document.Mods
+                .Where(mod => mod.ModIoModId is not null)
+                .GroupBy(mod => mod.ModIoModId!.Value)
+                .ToDictionary(group => group.Key, group => group.First());
+            foreach (var mod in document.Mods.Where(mod => mod.Enabled && mod.Dependencies.Count > 0))
+            {
+                var missing = mod.Dependencies
+                    .Where(id => !modIoById.ContainsKey(id))
+                    .ToArray();
+                if (missing.Length > 0)
+                {
+                    issues.Add(new DrgIssue(
+                        "drg-modio-dependency-missing",
+                        DrgIssueSeverity.Warning,
+                        $"'{mod.Name}' needs mod.io mod(s) {string.Join(", ", missing)}, which "
+                        + "are not in the profile.",
+                        [mod.Name],
+                        Fix: "Re-add the mod.io link so its dependencies are installed."));
+                }
+                var disabled = mod.Dependencies
+                    .Where(id => modIoById.TryGetValue(id, out var dependency)
+                        && !dependency.Enabled)
+                    .Select(id => modIoById[id].Name)
+                    .ToArray();
+                if (disabled.Length > 0)
+                {
+                    issues.Add(new DrgIssue(
+                        "drg-modio-dependency-disabled",
+                        DrgIssueSeverity.Warning,
+                        $"'{mod.Name}' needs {string.Join(", ", disabled)}, which are disabled.",
+                        [mod.Name, .. disabled],
+                        Fix: $"rl drg mods enable \"{mod.Name}\""));
+                }
+            }
+
             if (enabled.Length == 0)
             {
                 issues.Add(new DrgIssue(

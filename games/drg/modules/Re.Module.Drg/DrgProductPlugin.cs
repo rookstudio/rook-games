@@ -74,6 +74,8 @@ internal sealed class DrgOperations(
                 ("drg.mods.remove", DrgModsRemoveInput value) => Remove(value),
                 ("drg.mods.order", DrgModsOrderInput value) => Order(value),
                 ("drg.mods.update", DrgModsUpdateInput value) => await UpdateAsync(value, ct),
+                ("drg.mods.outdated", DrgModsOutdatedInput value) =>
+                    await OutdatedAsync(value, ct),
                 ("drg.mods.apply", DrgModsApplyInput value) => await ApplyAsync(value, ct),
                 ("drg.mods.uninstall", DrgModsUninstallInput value) => Uninstall(value),
                 ("drg.profiles.list", DrgProfilesListInput) => ListProfiles(),
@@ -765,6 +767,47 @@ internal sealed class DrgOperations(
             fields,
             new DrgModsView(listing.Mods, listing.Profile, listing.Integration) { Add = result });
     }
+
+    private async Task<ProductCommandResult> OutdatedAsync(
+        DrgModsOutdatedInput input,
+        CancellationToken ct)
+    {
+        if (!input.AllowNetwork)
+        {
+            return ProductCommandResult.Refusal(
+                "drg.network-not-allowed",
+                "Checking mod.io updates needs --allow-network.");
+        }
+        var listing = await mods.CheckUpdatesAsync(true, ct).ConfigureAwait(false);
+        var report = listing.Updates ?? new DrgModIoUpdateReport(0, 0, [], []);
+        var fields = new List<ResultField>
+        {
+            new("Profile", listing.Profile),
+            new("Checked", report.Checked.ToString(CultureInfo.InvariantCulture)),
+            new("Updates", report.Updates.ToString(CultureInfo.InvariantCulture)),
+        };
+        foreach (var entry in report.Entries)
+        {
+            fields.Add(new ResultField(
+                entry.UpdateAvailable ? "Update" : "Current",
+                $"{entry.Name}: installed {Describe(entry.InstalledVersion, entry.InstalledFileId)}"
+                + $", latest {Describe(entry.LatestVersion, entry.LatestFileId)}"));
+        }
+        if (report.Updates > 0)
+            fields.Add(new ResultField("Next", "rl drg mods update all --allow-network --allow-write"));
+        foreach (var warning in report.Warnings)
+            fields.Add(new ResultField("Warning", warning));
+        return new ProductCommandResult(
+            true,
+            fields,
+            new DrgModsView(listing.Mods, listing.Profile, listing.Integration)
+            {
+                Updates = report,
+            });
+    }
+
+    private static string Describe(string? version, long? fileId) =>
+        version ?? (fileId is { } id ? $"file {id}" : "unknown");
 
     private async Task<ProductCommandResult> ApplyAsync(
         DrgModsApplyInput input,

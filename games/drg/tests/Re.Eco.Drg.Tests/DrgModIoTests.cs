@@ -1,7 +1,10 @@
 using System.IO.Compression;
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using FluentAssertions;
 using UAssetAPI;
 
@@ -9,48 +12,9 @@ namespace Re.Eco.Drg.Tests;
 
 public sealed class DrgModIoTests
 {
-    private const string MainJson = """
-        {
-          "id": 2500275,
-          "name": "Russian Dub for MC/Dwarves",
-          "name_id": "russian-dub-for-mcdwarves",
-          "dependencies": true,
-          "modfile": {
-            "id": 5435864,
-            "filename": "sf_rudub.zip",
-            "filesize": 269035263,
-            "download": { "binary_url": "https://cdn.test/dub.zip" }
-          }
-        }
-        """;
-
-    private const string DependenciesJson = """
-        {
-          "data": [
-            {
-              "id": 1792770,
-              "name": "Mod Hub",
-              "name_id": "mod-hub",
-              "dependencies": false,
-              "modfile": {
-                "id": 4904179,
-                "filename": "modhub.zip",
-                "filesize": 1761855,
-                "download": { "binary_url": "https://cdn.test/modhub.zip" }
-              }
-            }
-          ]
-        }
-        """;
-
-    private const string PinnedJson = """
-        {
-          "id": 999,
-          "filename": "pinned.zip",
-          "filesize": 100,
-          "download": { "binary_url": "https://cdn.test/pinned.zip" }
-        }
-        """;
+    private const string MainUrl = "https://mod.io/g/drg/m/russian-dub-for-mcdwarves";
+    private const string MainName = "Russian Dub for MC Dwarves";
+    private const string DependencyUrl = "https://cdn.test/modhub.zip";
 
     [Theory]
     [InlineData("https://mod.io/g/drg/m/mod-hub", "mod-hub", null, null,
@@ -95,19 +59,23 @@ public sealed class DrgModIoTests
         var profiles = new DrgProfiles(layout);
         var dub = ZipOfPak(temp.Path, "Dub.pak", "dub.zip");
         var hub = ZipOfPak(temp.Path, "ModHub.pak", "modhub.zip");
-        using var http = new HttpClient(new ModIoHandler(dub, hub));
+        using var http = new HttpClient(new ModIoHandler(dub, hub) { MainMd5 = Md5(dub) });
         var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
         profiles.EnsureDefaultActive();
 
-        var added = await mods.AddAsync(
-            [new DrgModSource("https://mod.io/g/drg/m/russian-dub-for-mcdwarves")],
-            true,
-            CancellationToken.None);
+        var added = await mods.AddAsync([new DrgModSource(MainUrl)], true, CancellationToken.None);
 
-        added.Added.Select(mod => mod.Name)
-            .Should().Equal("Russian Dub for MC Dwarves", "Mod Hub");
-        added.Added[0].Url.Should().Be("https://mod.io/g/drg/m/russian-dub-for-mcdwarves");
-        added.Added[1].Source.Should().Be("https://mod.io/g/drg/m/mod-hub");
+        added.Added.Select(mod => mod.Name).Should().Equal(MainName, "Mod Hub");
+        var mainEntry = added.Added[0];
+        mainEntry.Url.Should().Be(MainUrl);
+        mainEntry.ModIoModId.Should().Be(2500275);
+        mainEntry.ModIoFileId.Should().Be(5435864);
+        mainEntry.ModIoVersion.Should().Be("1.0");
+        mainEntry.Dependencies.Should().Equal(1792770);
+        var dependency = added.Added[1];
+        dependency.ModIoModId.Should().Be(1792770);
+        dependency.Dependencies.Should().BeEmpty();
+        dependency.Source.Should().Be("https://mod.io/g/drg/m/mod-hub");
         added.Added.Should().OnlyContain(mod => mod.Enabled);
         mods.List().Mods.Should().HaveCount(2);
         Directory.EnumerateFileSystemEntries(layout.CacheRoot).Should().BeEmpty();
@@ -129,12 +97,9 @@ public sealed class DrgModIoTests
             false,
             CancellationToken.None);
 
-        var added = await mods.AddAsync(
-            [new DrgModSource("https://mod.io/g/drg/m/russian-dub-for-mcdwarves")],
-            true,
-            CancellationToken.None);
+        var added = await mods.AddAsync([new DrgModSource(MainUrl)], true, CancellationToken.None);
 
-        added.Added.Should().ContainSingle(mod => mod.Name == "Russian Dub for MC Dwarves");
+        added.Added.Should().ContainSingle(mod => mod.Name == MainName);
         added.Warnings.Should().Contain(warning =>
             warning.Contains("already in profile", StringComparison.Ordinal));
         mods.List().Mods.Should().HaveCount(2);
@@ -155,21 +120,21 @@ public sealed class DrgModIoTests
         profiles.EnsureDefaultActive();
 
         var added = await mods.AddAsync(
-            [new DrgModSource(
-                "https://mod.io/g/drg/m/russian-dub-for-mcdwarves#2500275/999")],
+            [new DrgModSource($"{MainUrl}#2500275/999")],
             true,
             CancellationToken.None);
 
         var entry = added.Added[0];
-        entry.Url.Should().Be(
-            "https://mod.io/g/drg/m/russian-dub-for-mcdwarves#2500275/999");
+        entry.Url.Should().Be($"{MainUrl}#2500275/999");
+        entry.ModIoFileId.Should().Be(999);
+        entry.ModIoVersion.Should().Be("0.9");
         entry.Sha256.Should().Be(DrgPak.Inspect(Path.Combine(temp.Path, "Pinned.pak")).Sha256);
         handler.Requests.Should().Contain("https://mod.io/v1/games/@drg/mods/2500275/files/999");
         handler.Requests.Should().NotContain("https://cdn.test/dub.zip");
     }
 
     [Fact]
-    public async Task UpdateResolvesTheStoredModIoLinkAgain()
+    public async Task UpdateDownloadsANewerCatalogueFile()
     {
         using var temp = new TempDirectory();
         var layout = DrgLayout.Create(temp.Path, null);
@@ -180,22 +145,198 @@ public sealed class DrgModIoTests
         {
             var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
             profiles.EnsureDefaultActive();
-            await mods.AddAsync(
-                [new DrgModSource("https://mod.io/g/drg/m/russian-dub-for-mcdwarves")],
-                true,
-                CancellationToken.None);
+            await mods.AddAsync([new DrgModSource(MainUrl)], true, CancellationToken.None);
         }
 
         var replacement = ZipOfPak(temp.Path, "DubV2.pak", "dubv2.zip");
-        using var http2 = new HttpClient(new ModIoHandler(replacement, hub));
+        var handler = new ModIoHandler(replacement, hub)
+        {
+            MainFileId = 6000000,
+            MainVersion = "1.1",
+        };
+        using var http2 = new HttpClient(handler);
         var updating = new DrgMods(layout, profiles, new DrgIntegrator(layout), http2, () => false);
-        var refreshed = await updating.RefreshAsync(
-            ["Russian Dub for MC Dwarves"], true, CancellationToken.None);
+        var refreshed = await updating.RefreshAsync([MainName], true, CancellationToken.None);
 
-        refreshed.Added.Should().ContainSingle(mod => mod.Name == "Russian Dub for MC Dwarves");
-        refreshed.Added[0].Sha256.Should()
-            .Be(DrgPak.Inspect(Path.Combine(temp.Path, "DubV2.pak")).Sha256);
-        updating.List().Mods.Should().HaveCount(2);
+        var entry = refreshed.Added.Should().ContainSingle().Subject;
+        entry.ModIoFileId.Should().Be(6000000);
+        entry.ModIoVersion.Should().Be("1.1");
+        entry.Sha256.Should().Be(DrgPak.Inspect(Path.Combine(temp.Path, "DubV2.pak")).Sha256);
+        handler.Requests.Should().Contain("https://cdn.test/dub.zip");
+    }
+
+    [Fact]
+    public async Task UpdateSkipsTheDownloadWhenTheFileIdIsCurrent()
+    {
+        using var temp = new TempDirectory();
+        var layout = DrgLayout.Create(temp.Path, null);
+        var profiles = new DrgProfiles(layout);
+        var dub = ZipOfPak(temp.Path, "Dub.pak", "dub.zip");
+        var hub = ZipOfPak(temp.Path, "ModHub.pak", "modhub.zip");
+        using (var http = new HttpClient(new ModIoHandler(dub, hub)))
+        {
+            var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+            profiles.EnsureDefaultActive();
+            await mods.AddAsync([new DrgModSource(MainUrl)], true, CancellationToken.None);
+        }
+
+        var handler = new ModIoHandler(dub, hub) { FailDownloads = true };
+        using var http2 = new HttpClient(handler);
+        var updating = new DrgMods(layout, profiles, new DrgIntegrator(layout), http2, () => false);
+        var refreshed = await updating.RefreshAsync([MainName], true, CancellationToken.None);
+
+        refreshed.Added.Should().BeEmpty();
+        refreshed.Unchanged.Should().Contain(MainName);
+        handler.Requests.Should().NotContain("https://cdn.test/dub.zip");
+    }
+
+    [Fact]
+    public async Task OutdatedReportsANewerFileWithoutDownloading()
+    {
+        using var temp = new TempDirectory();
+        var layout = DrgLayout.Create(temp.Path, null);
+        var profiles = new DrgProfiles(layout);
+        var dub = ZipOfPak(temp.Path, "Dub.pak", "dub.zip");
+        var hub = ZipOfPak(temp.Path, "ModHub.pak", "modhub.zip");
+        using (var http = new HttpClient(new ModIoHandler(dub, hub)))
+        {
+            var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+            profiles.EnsureDefaultActive();
+            await mods.AddAsync([new DrgModSource(MainUrl)], true, CancellationToken.None);
+        }
+
+        var handler = new ModIoHandler(dub, hub)
+        {
+            MainFileId = 6000000,
+            MainVersion = "1.1",
+            FailDownloads = true,
+        };
+        using var http2 = new HttpClient(handler);
+        var checking = new DrgMods(layout, profiles, new DrgIntegrator(layout), http2, () => false);
+        var listing = await checking.CheckUpdatesAsync(true, CancellationToken.None);
+
+        listing.Updates.Should().NotBeNull();
+        var report = listing.Updates!;
+        report.Checked.Should().Be(1);
+        report.Updates.Should().Be(1);
+        report.Entries.Should().ContainSingle();
+        report.Entries[0].Name.Should().Be(MainName);
+        report.Entries[0].InstalledFileId.Should().Be(5435864);
+        report.Entries[0].LatestFileId.Should().Be(6000000);
+        report.Entries[0].LatestVersion.Should().Be("1.1");
+        handler.Requests.Should().NotContain("https://cdn.test/dub.zip");
+    }
+
+    [Fact]
+    public async Task OutdatedNeedsNetworkConsent()
+    {
+        using var temp = new TempDirectory();
+        var layout = DrgLayout.Create(temp.Path, null);
+        var profiles = new DrgProfiles(layout);
+        var dub = ZipOfPak(temp.Path, "Dub.pak", "dub.zip");
+        var hub = ZipOfPak(temp.Path, "ModHub.pak", "modhub.zip");
+        using var http = new HttpClient(new ModIoHandler(dub, hub));
+        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+        profiles.EnsureDefaultActive();
+        await mods.AddAsync([new DrgModSource(MainUrl)], true, CancellationToken.None);
+
+        Func<Task> check = () => mods.CheckUpdatesAsync(false, CancellationToken.None);
+
+        await check.Should().ThrowAsync<InvalidOperationException>()
+            .WithMessage("*--allow-network*");
+    }
+
+    [Fact]
+    public async Task Md5MismatchIsRejected()
+    {
+        using var temp = new TempDirectory();
+        var layout = DrgLayout.Create(temp.Path, null);
+        var profiles = new DrgProfiles(layout);
+        var dub = ZipOfPak(temp.Path, "Dub.pak", "dub.zip");
+        var hub = ZipOfPak(temp.Path, "ModHub.pak", "modhub.zip");
+        using var http = new HttpClient(new ModIoHandler(dub, hub)
+        {
+            MainMd5 = new string('0', 32),
+        });
+        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+        profiles.EnsureDefaultActive();
+
+        Func<Task> add = () => mods.AddAsync([new DrgModSource(MainUrl)], true,
+            CancellationToken.None);
+
+        await add.Should().ThrowAsync<InvalidDataException>().WithMessage("*MD5*");
+        mods.List().Mods.Should().BeEmpty();
+        Directory.EnumerateFileSystemEntries(layout.CacheRoot).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task DuplicateModIoModIsRefusedBeforeDownloading()
+    {
+        using var temp = new TempDirectory();
+        var layout = DrgLayout.Create(temp.Path, null);
+        var profiles = new DrgProfiles(layout);
+        var dub = ZipOfPak(temp.Path, "Dub.pak", "dub.zip");
+        var hub = ZipOfPak(temp.Path, "ModHub.pak", "modhub.zip");
+        var handler = new ModIoHandler(dub, hub);
+        using var http = new HttpClient(handler);
+        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+        profiles.EnsureDefaultActive();
+        await mods.AddAsync([new DrgModSource(MainUrl)], true, CancellationToken.None);
+
+        Func<Task> duplicate = () => mods.AddAsync(
+            [new DrgModSource(MainUrl, "Dub Copy")],
+            true,
+            CancellationToken.None);
+
+        await duplicate.Should().ThrowAsync<InvalidOperationException>()
+            .WithMessage("*already in profile*");
+        handler.Requests.Count(url => url == "https://cdn.test/dub.zip").Should().Be(1);
+    }
+
+    [Fact]
+    public async Task EnableCascadesToDependenciesAndAuditReportsDisabled()
+    {
+        using var temp = new TempDirectory();
+        var layout = DrgLayout.Create(temp.Path, null);
+        var profiles = new DrgProfiles(layout);
+        var dub = ZipOfPak(temp.Path, "Dub.pak", "dub.zip");
+        var hub = ZipOfPak(temp.Path, "ModHub.pak", "modhub.zip");
+        using var http = new HttpClient(new ModIoHandler(dub, hub));
+        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+        profiles.EnsureDefaultActive();
+        await mods.AddAsync([new DrgModSource(MainUrl)], true, CancellationToken.None);
+        mods.SetEnabled(["Mod Hub"], false);
+
+        mods.Audit().Issues.Should().Contain(issue =>
+            issue.Code == "drg-modio-dependency-disabled"
+            && issue.Mods.Contains(MainName));
+
+        var enabled = mods.SetEnabled([MainName], true);
+
+        enabled.Mods.Should().OnlyContain(mod => mod.Enabled);
+        mods.Audit().Issues.Should().NotContain(issue =>
+            issue.Code == "drg-modio-dependency-disabled"
+            || issue.Code == "drg-modio-dependency-missing");
+    }
+
+    [Fact]
+    public async Task MetadataRetriesAfterRateLimit()
+    {
+        using var temp = new TempDirectory();
+        var layout = DrgLayout.Create(temp.Path, null);
+        var profiles = new DrgProfiles(layout);
+        var dub = ZipOfPak(temp.Path, "Dub.pak", "dub.zip");
+        var hub = ZipOfPak(temp.Path, "ModHub.pak", "modhub.zip");
+        var handler = new ModIoHandler(dub, hub, metadataFailures: 1);
+        using var http = new HttpClient(handler);
+        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+        profiles.EnsureDefaultActive();
+
+        var added = await mods.AddAsync([new DrgModSource(MainUrl)], true, CancellationToken.None);
+
+        added.Added.Should().HaveCount(2);
+        handler.Requests.Count(url =>
+            url == "https://mod.io/v1/games/@drg/mods/@russian-dub-for-mcdwarves").Should().Be(2);
     }
 
     [Fact]
@@ -236,6 +377,9 @@ public sealed class DrgModIoTests
             .WithMessage("*Deep Rock*");
     }
 
+    private static string Md5(byte[] content) =>
+        Convert.ToHexString(MD5.HashData(content)).ToLowerInvariant();
+
     private static byte[] ZipOfPak(string directory, string pakName, string zipName)
     {
         var path = Path.Combine(directory, pakName);
@@ -255,9 +399,33 @@ public sealed class DrgModIoTests
         return File.ReadAllBytes(zip);
     }
 
-    private sealed class ModIoHandler(byte[] dub, byte[] hub, byte[]? pinned = null)
-        : HttpMessageHandler
+    private sealed class ModIoHandler : HttpMessageHandler
     {
+        private readonly byte[] _dub;
+        private readonly byte[] _hub;
+        private readonly byte[]? _pinned;
+        private int _metadataFailures;
+
+        public ModIoHandler(
+            byte[] dub,
+            byte[] hub,
+            byte[]? pinned = null,
+            int metadataFailures = 0)
+        {
+            _dub = dub;
+            _hub = hub;
+            _pinned = pinned;
+            _metadataFailures = metadataFailures;
+        }
+
+        public long MainFileId { get; init; } = 5435864;
+
+        public string MainVersion { get; init; } = "1.0";
+
+        public string? MainMd5 { get; init; }
+
+        public bool FailDownloads { get; init; }
+
         public List<string> Requests { get; } = [];
 
         protected override Task<HttpResponseMessage> SendAsync(
@@ -266,18 +434,79 @@ public sealed class DrgModIoTests
         {
             var url = request.RequestUri!.ToString();
             Requests.Add(url);
-            return Task.FromResult(url switch
+            switch (url)
             {
-                "https://mod.io/v1/games/@drg/mods/@russian-dub-for-mcdwarves" => Json(MainJson),
-                "https://mod.io/v1/games/@drg/mods/2500275/dependencies?_limit=100" =>
-                    Json(DependenciesJson),
-                "https://mod.io/v1/games/@drg/mods/2500275/files/999" => Json(PinnedJson),
-                "https://cdn.test/dub.zip" => Bytes(dub),
-                "https://cdn.test/modhub.zip" => Bytes(hub),
-                "https://cdn.test/pinned.zip" when pinned is not null => Bytes(pinned),
-                _ => NotFound(),
-            });
+                case "https://mod.io/v1/games/@drg/mods/@russian-dub-for-mcdwarves":
+                    if (_metadataFailures > 0)
+                    {
+                        _metadataFailures--;
+                        var retry = new HttpResponseMessage((HttpStatusCode)429);
+                        retry.Headers.RetryAfter = new RetryConditionHeaderValue(TimeSpan.Zero);
+                        return Task.FromResult(retry);
+                    }
+                    return Task.FromResult(Json(MainJson));
+                case "https://mod.io/v1/games/@drg/mods/2500275/dependencies?_limit=100":
+                    return Task.FromResult(Json(DependenciesJson));
+                case "https://mod.io/v1/games/@drg/mods/2500275/files/999":
+                    return Task.FromResult(Json(PinnedJson));
+                case "https://cdn.test/dub.zip":
+                    return Task.FromResult(FailDownloads ? Error() : Bytes(_dub));
+                case "https://cdn.test/modhub.zip":
+                    return Task.FromResult(Bytes(_hub));
+                case "https://cdn.test/pinned.zip" when _pinned is not null:
+                    return Task.FromResult(Bytes(_pinned));
+                default:
+                    return Task.FromResult(NotFound());
+            }
         }
+
+        private string MainJson => JsonSerializer.Serialize(new
+        {
+            id = 2500275,
+            name = "Russian Dub for MC/Dwarves",
+            name_id = "russian-dub-for-mcdwarves",
+            dependencies = true,
+            modfile = new
+            {
+                id = MainFileId,
+                filename = "sf_rudub.zip",
+                filesize = _dub.Length,
+                version = MainVersion,
+                filehash = MainMd5 is null ? null : new { md5 = MainMd5 },
+                download = new { binary_url = "https://cdn.test/dub.zip" },
+            },
+        });
+
+        private string DependenciesJson => JsonSerializer.Serialize(new
+        {
+            data = new[]
+            {
+                new
+                {
+                    id = 1792770,
+                    name = "Mod Hub",
+                    name_id = "mod-hub",
+                    dependencies = false,
+                    modfile = new
+                    {
+                        id = 4904179,
+                        filename = "modhub.zip",
+                        filesize = _hub.Length,
+                        version = "2.0",
+                        download = new { binary_url = DependencyUrl },
+                    },
+                },
+            },
+        });
+
+        private string PinnedJson => JsonSerializer.Serialize(new
+        {
+            id = 999,
+            filename = "pinned.zip",
+            filesize = _pinned?.Length ?? 0,
+            version = "0.9",
+            download = new { binary_url = "https://cdn.test/pinned.zip" },
+        });
 
         private static HttpResponseMessage Json(string json) => new(HttpStatusCode.OK)
         {
@@ -288,6 +517,9 @@ public sealed class DrgModIoTests
         {
             Content = new ByteArrayContent(content),
         };
+
+        private static HttpResponseMessage Error() =>
+            new(HttpStatusCode.InternalServerError);
 
         private static HttpResponseMessage NotFound() => new(HttpStatusCode.NotFound)
         {

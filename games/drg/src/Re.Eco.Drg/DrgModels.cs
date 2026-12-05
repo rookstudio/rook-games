@@ -65,10 +65,20 @@ public sealed record DrgProfileMod(
     string MountPoint,
     IReadOnlyList<string> InitSpacerig,
     IReadOnlyList<string> InitCave,
-    DateTimeOffset AddedAt)
+    DateTimeOffset AddedAt,
+    long? ModIoModId = null,
+    long? ModIoFileId = null,
+    string? ModIoVersion = null,
+    IReadOnlyList<long>? ModIoDependencies = null)
 {
     /// <summary>The library file name, derived from the content hash.</summary>
     public string FileName => Sha256 + ".pak";
+
+    /// <summary>True when this entry came from a mod.io catalogue link.</summary>
+    public bool IsModIo => ModIoModId is not null;
+
+    /// <summary>Declared mod.io dependencies, never null.</summary>
+    public IReadOnlyList<long> Dependencies => ModIoDependencies ?? [];
 }
 
 /// <summary>The durable document for one named mod profile.</summary>
@@ -145,7 +155,11 @@ public sealed record DrgInstalledMod(
     int Entries,
     int Issues = 0,
     int Conflicts = 0,
-    bool HasAssetRegistry = false);
+    bool HasAssetRegistry = false,
+    long? ModIoModId = null,
+    long? ModIoFileId = null,
+    string? ModIoVersion = null,
+    IReadOnlyList<long>? ModIoDependencies = null);
 
 /// <summary>The result of a listing.</summary>
 public sealed record DrgModsViewResult(
@@ -155,7 +169,27 @@ public sealed record DrgModsViewResult(
 {
     /// <summary>The profile audit when the caller requested one; null for a bare mutation view.</summary>
     public DrgAuditReport? Audit { get; init; }
+
+    /// <summary>The mod.io update check when the caller asked for one.</summary>
+    public DrgModIoUpdateReport? Updates { get; init; }
 }
+
+/// <summary>One mod.io entry's comparison with the catalogue's latest file.</summary>
+public sealed record DrgModIoUpdateEntry(
+    string Name,
+    bool UpdateAvailable,
+    long? InstalledFileId,
+    long LatestFileId,
+    string? InstalledVersion,
+    string? LatestVersion,
+    string Detail);
+
+/// <summary>The result of checking every mod.io-backed entry without downloading content.</summary>
+public sealed record DrgModIoUpdateReport(
+    int Checked,
+    int Updates,
+    IReadOnlyList<DrgModIoUpdateEntry> Entries,
+    IReadOnlyList<string> Warnings);
 
 /// <summary>The result of building and installing the active profile.</summary>
 public sealed record DrgApplyResult(

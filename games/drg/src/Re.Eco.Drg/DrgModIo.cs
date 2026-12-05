@@ -86,7 +86,9 @@ public sealed record DrgModIoFile(
     string FileName,
     long Size,
     string DownloadUrl,
-    string PageUrl)
+    string PageUrl,
+    string? Version = null,
+    string? Md5 = null)
 {
     /// <summary>A profile-safe display name: separators, commas and characters a file stem rejects
     /// are folded to spaces, falling back to the mod.io name id.</summary>
@@ -182,13 +184,7 @@ internal sealed class DrgModIoClient(HttpClient http)
 
     private async Task<T> GetAsync<T>(string url, CancellationToken ct)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Get, url);
-        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-        request.Headers.TryAddWithoutValidation("X-Modio-Key", "web");
-        request.Headers.TryAddWithoutValidation("X-Modio-Origin", "web");
-        request.Headers.UserAgent.Add(new ProductInfoHeaderValue("Rook", "1.0"));
-        using var response = await http.SendAsync(
-            request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        using var response = await SendAsync(url, ct).ConfigureAwait(false);
         if (response.StatusCode == HttpStatusCode.NotFound)
         {
             throw new InvalidOperationException(
@@ -204,6 +200,41 @@ internal sealed class DrgModIoClient(HttpClient http)
         var value = await JsonSerializer.DeserializeAsync<T>(stream, JsonOptions, ct)
             .ConfigureAwait(false);
         return value ?? throw new InvalidDataException($"mod.io returned an empty response for {url}.");
+    }
+
+    private async Task<HttpResponseMessage> SendAsync(string url, CancellationToken ct)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+            request.Headers.TryAddWithoutValidation("X-Modio-Key", "web");
+            request.Headers.TryAddWithoutValidation("X-Modio-Origin", "web");
+            request.Headers.UserAgent.Add(new ProductInfoHeaderValue("Rook", "1.0"));
+            var response = await http.SendAsync(
+                request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            if (attempt < 2
+                && (response.StatusCode == HttpStatusCode.TooManyRequests
+                    || (int)response.StatusCode >= 500))
+            {
+                var delay = RetryDelay(response, attempt);
+                response.Dispose();
+                await Task.Delay(delay, ct).ConfigureAwait(false);
+                continue;
+            }
+            return response;
+        }
+    }
+
+    private static TimeSpan RetryDelay(HttpResponseMessage response, int attempt)
+    {
+        var retryAfter = response.Headers.RetryAfter;
+        var delay = retryAfter?.Delta
+            ?? (retryAfter?.Date is { } date ? date - DateTimeOffset.UtcNow : (TimeSpan?)null)
+            ?? TimeSpan.FromSeconds(1 << attempt);
+        return delay < TimeSpan.Zero
+            ? TimeSpan.Zero
+            : delay > TimeSpan.FromSeconds(10) ? TimeSpan.FromSeconds(10) : delay;
     }
 
     private static DrgModIoFile ToFile(ModDto mod, FileDto file, string? pageUrl)
@@ -222,7 +253,9 @@ internal sealed class DrgModIoClient(HttpClient http)
             string.IsNullOrWhiteSpace(file.FileName) ? $"mod-{file.Id}.zip" : file.FileName,
             file.Size,
             file.Download.BinaryUrl,
-            pageUrl ?? $"https://mod.io/g/drg/m/{mod.NameId}");
+            pageUrl ?? $"https://mod.io/g/drg/m/{mod.NameId}",
+            string.IsNullOrWhiteSpace(file.Version) ? null : file.Version,
+            string.IsNullOrWhiteSpace(file.FileHash?.Md5) ? null : file.FileHash.Md5);
     }
 
     private sealed class ModDto
@@ -246,7 +279,16 @@ internal sealed class DrgModIoClient(HttpClient http)
 
         [JsonPropertyName("filesize")] public long Size { get; init; }
 
+        [JsonPropertyName("version")] public string? Version { get; init; }
+
+        [JsonPropertyName("filehash")] public HashDto? FileHash { get; init; }
+
         [JsonPropertyName("download")] public DownloadDto? Download { get; init; }
+    }
+
+    private sealed class HashDto
+    {
+        [JsonPropertyName("md5")] public string? Md5 { get; init; }
     }
 
     private sealed class DownloadDto

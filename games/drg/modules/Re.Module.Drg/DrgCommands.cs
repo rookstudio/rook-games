@@ -300,6 +300,28 @@ public sealed record DrgModsUpdateInput(
         Effect = ParamEffect.Write)]
     bool AllowWrite = false);
 
+/// <summary>Checks mod.io-backed entries for newer catalogue files.</summary>
+[Command("re.product/drg.mods.outdated", Summary = "Check DRG mod.io mods for updates",
+    PayloadType = "DrgModsView",
+    Execution = CommandExecution.ReadOnly,
+    Description =
+        "Resolves every mod.io-backed profile entry against the catalogue and reports whether a "
+        + "different file is published. Nothing is downloaded or written. A pinned "
+        + "#<mod id>/<file id> link is compared with that pinned file.",
+    Examples = new[]
+    {
+        "rl drg mods outdated --allow-network",
+        "rl drg mods outdated --allow-network --json",
+    })]
+public sealed class DrgModsOutdatedCommand(IDrgOperations service)
+    : ProductCommand<IDrgOperations, DrgModsOutdatedInput>(service, "drg.mods.outdated");
+
+/// <summary>Input for the mod.io update check.</summary>
+public sealed record DrgModsOutdatedInput(
+    [property: Flag("--allow-network", help: "Allow mod.io catalogue requests.",
+        Effect = ParamEffect.Network)]
+    bool AllowNetwork = false);
+
 /// <summary>Builds and installs the active profile as mods_P.pak.</summary>
 [Command("re.product/drg.mods.apply", Summary = "Install the active DRG profile",
     PayloadType = "DrgIntegrationView",
@@ -435,6 +457,7 @@ public static class DrgCommandRegistration
         builder.AddCommand<DrgModsRemoveCommand, DrgModsRemoveInput, ProductCommandResult>();
         builder.AddCommand<DrgModsOrderCommand, DrgModsOrderInput, ProductCommandResult>();
         builder.AddCommand<DrgModsUpdateCommand, DrgModsUpdateInput, ProductCommandResult>();
+        builder.AddCommand<DrgModsOutdatedCommand, DrgModsOutdatedInput, ProductCommandResult>();
         builder.AddCommand<DrgModsApplyCommand, DrgModsApplyInput, ProductCommandResult>();
         builder.AddCommand<DrgModsUninstallCommand, DrgModsUninstallInput, ProductCommandResult>();
         builder.AddCommand<DrgProfilesListCommand, DrgProfilesListInput, ProductCommandResult>();

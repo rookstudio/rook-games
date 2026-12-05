@@ -240,6 +240,16 @@ public sealed class DrgProfiles
                 && (!Uri.TryCreate(mod.Url, UriKind.Absolute, out var uri)
                     || uri.Scheme is not ("http" or "https")))
                 throw new InvalidDataException($"Profile '{name}' has an invalid URL for '{mod.Name}'.");
+            if (mod.ModIoModId is < 0 || mod.ModIoFileId is < 0)
+                throw new InvalidDataException(
+                    $"Profile '{name}' has a negative mod.io id for '{mod.Name}'.");
+            if (mod.ModIoFileId is not null && mod.ModIoModId is null)
+                throw new InvalidDataException(
+                    $"Profile '{name}' has a mod.io file id without a mod id for '{mod.Name}'.");
+            if (mod.ModIoDependencies is { } dependencies
+                && dependencies.Any(id => id <= 0))
+                throw new InvalidDataException(
+                    $"Profile '{name}' has an invalid mod.io dependency id for '{mod.Name}'.");
         }
     }
 
