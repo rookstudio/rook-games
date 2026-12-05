@@ -219,6 +219,32 @@ public sealed class DrgModIoTests
     }
 
     [Fact]
+    public async Task UpdateReinstallsAMissingDependency()
+    {
+        using var temp = new TempDirectory();
+        var layout = DrgLayout.Create(temp.Path, null);
+        var profiles = new DrgProfiles(layout);
+        var dub = ZipOfPak(temp.Path, "Dub.pak", "dub.zip");
+        var hub = ZipOfPak(temp.Path, "ModHub.pak", "modhub.zip");
+        using (var http = new HttpClient(new ModIoHandler(dub, hub)))
+        {
+            var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+            profiles.EnsureDefaultActive();
+            await mods.AddAsync([new DrgModSource(MainUrl)], true, CancellationToken.None);
+            mods.Remove(["Mod Hub"]);
+        }
+
+        var handler = new ModIoHandler(dub, hub);
+        using var http2 = new HttpClient(handler);
+        var updating = new DrgMods(layout, profiles, new DrgIntegrator(layout), http2, () => false);
+        var refreshed = await updating.RefreshAsync([MainName], true, CancellationToken.None);
+
+        refreshed.Added.Should().ContainSingle(mod => mod.Name == "Mod Hub");
+        refreshed.Unchanged.Should().Contain(MainName);
+        profiles.Read("default").Mods.Should().HaveCount(2);
+    }
+
+    [Fact]
     public async Task OutdatedReportsANewerFileWithoutDownloading()
     {
         using var temp = new TempDirectory();

@@ -366,11 +366,63 @@ public sealed class DrgMods
                         "Downloading a mod requires --allow-network.");
                 }
                 resolved = await _modIo.ResolveAsync(link, ct).ConfigureAwait(false);
+                foreach (var dependency in resolved.Dependencies)
+                {
+                    if (working.Any(existing => existing.ModIoModId == dependency.ModId))
+                        continue;
+                    ct.ThrowIfCancellationRequested();
+                    using var depFetched = await FetchModIoAsync(
+                        dependency, null, isDependency: true, [], [], ct).ConfigureAwait(false);
+                    var depInfo = DrgPak.Inspect(depFetched.PakPath);
+                    var depName = NameFor(null, depFetched, depInfo.Sha256);
+                    if (working.Any(existing => existing.Name == depName))
+                    {
+                        warnings.Add(
+                            $"Dependency '{depName}' is already in profile '{active}' under a "
+                            + "local source; skipped.");
+                        continue;
+                    }
+                    StoreInLibrary(depFetched.PakPath, depInfo.Sha256);
+                    var depEntry = new DrgProfileMod(
+                        depName,
+                        true,
+                        depInfo.Sha256,
+                        depInfo.Size,
+                        depFetched.Url ?? dependency.PageUrl,
+                        depFetched.Url,
+                        depInfo.PakVersion,
+                        depInfo.MountPoint,
+                        depInfo.InitSpacerig,
+                        depInfo.InitCave,
+                        DateTimeOffset.UtcNow,
+                        dependency.ModId,
+                        dependency.FileId,
+                        dependency.Version,
+                        []);
+                    working.Add(depEntry);
+                    updated.Add(depEntry);
+                    warnings.Add($"Installed dependency '{depName}'.");
+                }
                 var library = _layout.LibraryFile(mod.Sha256);
                 if (mod.ModIoFileId == resolved.Main.FileId
                     && File.Exists(library)
                     && new FileInfo(library).Length == mod.Size)
                 {
+                    var dependencies = resolved.Dependencies
+                        .Select(dependency => dependency.ModId)
+                        .ToArray();
+                    if (!dependencies.SequenceEqual(mod.Dependencies)
+                        || !string.Equals(mod.ModIoVersion, resolved.Main.Version,
+                            StringComparison.Ordinal))
+                    {
+                        working[index] = mod with
+                        {
+                            ModIoModId = resolved.Main.ModId,
+                            ModIoFileId = resolved.Main.FileId,
+                            ModIoVersion = resolved.Main.Version,
+                            ModIoDependencies = dependencies,
+                        };
+                    }
                     unchanged.Add(mod.Name);
                     continue;
                 }
