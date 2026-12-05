@@ -450,7 +450,7 @@ public static class DrgAudit
                         $"'{mod.Name}' needs mod.io mod(s) {string.Join(", ", missing)}, which "
                         + "are not in the profile.",
                         [mod.Name],
-                        Fix: "Re-add the mod.io link so its dependencies are installed."));
+                        Fix: $"rl drg mods update \"{mod.Name}\" --allow-network --allow-write"));
                 }
                 var disabled = mod.Dependencies
                     .Where(id => modIoById.TryGetValue(id, out var dependency)

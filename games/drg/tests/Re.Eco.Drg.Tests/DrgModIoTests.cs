@@ -374,6 +374,52 @@ public sealed class DrgModIoTests
     }
 
     [Fact]
+    public async Task EnablingAnUnrelatedModLeavesADisabledDependencyOff()
+    {
+        using var temp = new TempDirectory();
+        var layout = DrgLayout.Create(temp.Path, null);
+        var profiles = new DrgProfiles(layout);
+        var dub = ZipOfPak(temp.Path, "Dub.pak", "dub.zip");
+        var hub = ZipOfPak(temp.Path, "ModHub.pak", "modhub.zip");
+        var other = ZipOfPak(temp.Path, "Other.pak", "other.zip");
+        using var http = new HttpClient(new ModIoHandler(dub, hub));
+        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+        profiles.EnsureDefaultActive();
+        await mods.AddAsync(
+            [new DrgModSource(Path.Combine(temp.Path, "Other.pak"), "Other")],
+            false,
+            CancellationToken.None);
+        await mods.AddAsync([new DrgModSource(MainUrl)], true, CancellationToken.None);
+        mods.SetEnabled(["Mod Hub", "Other"], false);
+
+        var enabled = mods.SetEnabled(["Other"], true);
+
+        enabled.Mods.Should().ContainSingle(mod => mod.Name == "Mod Hub" && !mod.Enabled);
+        enabled.Mods.Should().ContainSingle(mod => mod.Name == "Other" && mod.Enabled);
+    }
+
+    [Fact]
+    public async Task AuditReportsAMissingDependency()
+    {
+        using var temp = new TempDirectory();
+        var layout = DrgLayout.Create(temp.Path, null);
+        var profiles = new DrgProfiles(layout);
+        var dub = ZipOfPak(temp.Path, "Dub.pak", "dub.zip");
+        var hub = ZipOfPak(temp.Path, "ModHub.pak", "modhub.zip");
+        using var http = new HttpClient(new ModIoHandler(dub, hub));
+        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+        profiles.EnsureDefaultActive();
+        await mods.AddAsync([new DrgModSource(MainUrl)], true, CancellationToken.None);
+        mods.Remove(["Mod Hub"]);
+
+        var issue = mods.Audit().Issues.Single(issue =>
+            issue.Code == "drg-modio-dependency-missing");
+
+        issue.Mods.Should().Contain(MainName);
+        issue.Fix.Should().Contain("mods update");
+    }
+
+    [Fact]
     public async Task MetadataRetriesAfterRateLimit()
     {
         using var temp = new TempDirectory();

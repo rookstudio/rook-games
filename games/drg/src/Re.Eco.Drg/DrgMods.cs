@@ -264,16 +264,26 @@ public sealed class DrgMods
                 .Where(mod => mod.Enabled)
                 .Select(mod => mod.Name)
                 .ToHashSet(StringComparer.Ordinal);
-            var queue = new Queue<DrgProfileMod>(updated.Where(mod => mod.Enabled));
+            var visited = new HashSet<long>();
+            var seeds = updated
+                .Where(mod => mod.Enabled && wanted.Contains(mod.Name))
+                .ToArray();
+            foreach (var seed in seeds)
+            {
+                if (seed.ModIoModId is { } seedId)
+                    visited.Add(seedId);
+            }
+            var queue = new Queue<DrgProfileMod>(seeds);
             while (queue.Count > 0)
             {
                 foreach (var dependencyId in queue.Dequeue().Dependencies)
                 {
                     if (!byModId.TryGetValue(dependencyId, out var dependency)
-                        || !enabledNames.Add(dependency.Name))
+                        || !visited.Add(dependencyId))
                     {
                         continue;
                     }
+                    enabledNames.Add(dependency.Name);
                     queue.Enqueue(dependency);
                 }
             }
@@ -390,7 +400,7 @@ public sealed class DrgMods
                     StoreInLibrary(depFetched.PakPath, depInfo.Sha256);
                     var depEntry = new DrgProfileMod(
                         depName,
-                        true,
+                        mod.Enabled,
                         depInfo.Sha256,
                         depInfo.Size,
                         depFetched.Url ?? dependency.PageUrl,
@@ -406,6 +416,7 @@ public sealed class DrgMods
                         DirectDependencies(resolved, dependency.ModId));
                     working.Add(depEntry);
                     updated.Add(depEntry);
+                    warnings.AddRange(depFetched.Warnings);
                     warnings.Add($"Installed dependency '{depName}'.");
                 }
                 var library = _layout.LibraryFile(mod.Sha256);
@@ -413,6 +424,7 @@ public sealed class DrgMods
                     && File.Exists(library)
                     && new FileInfo(library).Length == mod.Size)
                 {
+                    warnings.AddRange(resolved.Warnings);
                     var dependencies = DirectDependencies(resolved, resolved.Main.ModId);
                     if (!dependencies.SequenceEqual(mod.Dependencies)
                         || !string.Equals(mod.ModIoVersion, resolved.Main.Version,
@@ -892,11 +904,9 @@ public sealed class DrgMods
             request.Headers.UserAgent.Add(new ProductInfoHeaderValue("Rook", "1.0"));
             var response = await _http.SendAsync(
                 request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-            if (attempt < 2
-                && (response.StatusCode == HttpStatusCode.TooManyRequests
-                    || (int)response.StatusCode >= 500))
+            if (DrgHttpRetry.ShouldRetry(response, attempt))
             {
-                var delay = RetryDelay(response, attempt);
+                var delay = DrgHttpRetry.Delay(response, attempt);
                 response.Dispose();
                 await Task.Delay(delay, ct).ConfigureAwait(false);
                 continue;
@@ -938,17 +948,6 @@ public sealed class DrgMods
                 await output.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
             }
         }
-    }
-
-    private static TimeSpan RetryDelay(HttpResponseMessage response, int attempt)
-    {
-        var retryAfter = response.Headers.RetryAfter;
-        var delay = retryAfter?.Delta
-            ?? (retryAfter?.Date is { } date ? date - DateTimeOffset.UtcNow : (TimeSpan?)null)
-            ?? TimeSpan.FromSeconds(1 << attempt);
-        return delay < TimeSpan.Zero
-            ? TimeSpan.Zero
-            : delay > TimeSpan.FromSeconds(10) ? TimeSpan.FromSeconds(10) : delay;
     }
 
     private async Task<FetchedSource> MaterializeAsync(

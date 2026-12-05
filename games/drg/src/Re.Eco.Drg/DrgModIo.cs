@@ -223,28 +223,15 @@ internal sealed class DrgModIoClient(HttpClient http)
             request.Headers.UserAgent.Add(new ProductInfoHeaderValue("Rook", "1.0"));
             var response = await http.SendAsync(
                 request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-            if (attempt < 2
-                && (response.StatusCode == HttpStatusCode.TooManyRequests
-                    || (int)response.StatusCode >= 500))
+            if (DrgHttpRetry.ShouldRetry(response, attempt))
             {
-                var delay = RetryDelay(response, attempt);
+                var delay = DrgHttpRetry.Delay(response, attempt);
                 response.Dispose();
                 await Task.Delay(delay, ct).ConfigureAwait(false);
                 continue;
             }
             return response;
         }
-    }
-
-    private static TimeSpan RetryDelay(HttpResponseMessage response, int attempt)
-    {
-        var retryAfter = response.Headers.RetryAfter;
-        var delay = retryAfter?.Delta
-            ?? (retryAfter?.Date is { } date ? date - DateTimeOffset.UtcNow : (TimeSpan?)null)
-            ?? TimeSpan.FromSeconds(1 << attempt);
-        return delay < TimeSpan.Zero
-            ? TimeSpan.Zero
-            : delay > TimeSpan.FromSeconds(10) ? TimeSpan.FromSeconds(10) : delay;
     }
 
     private static DrgModIoFile ToFile(ModDto mod, FileDto file, string? pageUrl)
