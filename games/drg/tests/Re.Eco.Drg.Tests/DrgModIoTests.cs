@@ -110,7 +110,7 @@ public sealed class DrgModIoTests
     }
 
     [Fact]
-    public async Task ExistingDependencyIsSkippedWithAWarning()
+    public async Task ExistingLinkBackedDependencyIsSkippedWithAWarning()
     {
         using var temp = new TempDirectory();
         var layout = DrgLayout.Create(temp.Path, null);
@@ -120,16 +120,14 @@ public sealed class DrgModIoTests
         using var http = new HttpClient(new ModIoHandler(dub, hub));
         var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
         profiles.EnsureDefaultActive();
-        await mods.AddAsync(
-            [new DrgModSource(Path.Combine(temp.Path, "ModHub.pak"), "Mod Hub")],
-            false,
-            CancellationToken.None);
+        await mods.AddAsync([new DrgModSource(MainUrl)], true, CancellationToken.None);
+        mods.Remove([MainName]);
 
         var added = await mods.AddAsync([new DrgModSource(MainUrl)], true, CancellationToken.None);
 
         added.Added.Should().ContainSingle(mod => mod.Name == MainName);
         added.Warnings.Should().Contain(warning =>
-            warning.Contains("already in profile", StringComparison.Ordinal));
+            warning.Contains("Dependency 'Mod Hub' is already in profile", StringComparison.Ordinal));
         mods.List().Mods.Should().HaveCount(2);
     }
 
@@ -445,6 +443,88 @@ public sealed class DrgModIoTests
 
         issue.Mods.Should().Contain(MainName);
         issue.Fix.Should().Contain("mods update");
+    }
+
+    [Fact]
+    public async Task MalformedCacheEntryIsTreatedAsAMiss()
+    {
+        using var temp = new TempDirectory();
+        var layout = DrgLayout.Create(temp.Path, null);
+        var profiles = new DrgProfiles(layout);
+        var dub = ZipOfPak(temp.Path, "Dub.pak", "dub.zip");
+        var hub = ZipOfPak(temp.Path, "ModHub.pak", "modhub.zip");
+        Directory.CreateDirectory(layout.CacheRoot);
+        File.WriteAllText(
+            Path.Combine(layout.CacheRoot, "modio-files.json"),
+            """{"2500275/5435864":{"sha256":"deadbeef","size":1}}""");
+        var handler = new ModIoHandler(dub, hub);
+        using var http = new HttpClient(handler);
+        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+        profiles.EnsureDefaultActive();
+
+        var added = await mods.AddAsync([new DrgModSource(MainUrl)], true, CancellationToken.None);
+
+        added.Added.Should().HaveCount(2);
+        handler.Requests.Should().Contain("https://cdn.test/dub.zip");
+    }
+
+    [Fact]
+    public async Task SharedDependencyIsEnabledForAnEnabledParent()
+    {
+        using var temp = new TempDirectory();
+        var layout = DrgLayout.Create(temp.Path, null);
+        var profiles = new DrgProfiles(layout);
+        var dub = ZipOfPak(temp.Path, "Dub.pak", "dub.zip");
+        var hub = ZipOfPak(temp.Path, "ModHub.pak", "modhub.zip");
+        using (var http = new HttpClient(new ModIoHandler(dub, hub)))
+        {
+            var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+            profiles.EnsureDefaultActive();
+            await mods.AddAsync([new DrgModSource(MainUrl)], true, CancellationToken.None);
+        }
+        var document = profiles.Read("default");
+        var main = document.Mods.Single(mod => mod.Name == MainName);
+        profiles.Save(document with
+        {
+            Mods =
+            [
+                main with { Name = "A", Enabled = false },
+                main with { Name = "B", Enabled = true },
+            ],
+        });
+
+        var handler = new ModIoHandler(dub, hub);
+        using var http2 = new HttpClient(handler);
+        var updating = new DrgMods(layout, profiles, new DrgIntegrator(layout), http2, () => false);
+        await updating.RefreshAsync(["A", "B"], true, CancellationToken.None);
+
+        profiles.Read("default").Mods.Should().ContainSingle(mod =>
+            mod.Name == "Mod Hub" && mod.Enabled);
+    }
+
+    [Fact]
+    public async Task DependencyNameCollisionGetsADisambiguatedEntry()
+    {
+        using var temp = new TempDirectory();
+        var layout = DrgLayout.Create(temp.Path, null);
+        var profiles = new DrgProfiles(layout);
+        var dub = ZipOfPak(temp.Path, "Dub.pak", "dub.zip");
+        var hub = ZipOfPak(temp.Path, "ModHub.pak", "modhub.zip");
+        using var http = new HttpClient(new ModIoHandler(dub, hub));
+        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+        profiles.EnsureDefaultActive();
+        await mods.AddAsync(
+            [new DrgModSource(Path.Combine(temp.Path, "ModHub.pak"), "Mod Hub")],
+            false,
+            CancellationToken.None);
+
+        await mods.AddAsync([new DrgModSource(MainUrl)], true, CancellationToken.None);
+
+        var document = profiles.Read("default");
+        document.Mods.Should().ContainSingle(mod => mod.Name == "Mod Hub (mod.io)")
+            .Which.ModIoModId.Should().Be(1792770);
+        mods.Audit().Issues.Should().NotContain(issue =>
+            issue.Code == "drg-modio-dependency-missing");
     }
 
     [Fact]

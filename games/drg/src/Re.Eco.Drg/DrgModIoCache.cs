@@ -37,9 +37,11 @@ internal sealed class DrgModIoCache
         }
     }
 
-    /// <summary>The recorded pak for one mod.io file, or null when it is absent.</summary>
+    /// <summary>The recorded pak for one mod.io file, or null when it is absent or malformed.</summary>
     public Entry? Find(long modId, long fileId) =>
-        _entries.TryGetValue(Key(modId, fileId), out var entry) ? entry : null;
+        _entries.TryGetValue(Key(modId, fileId), out var entry) && IsValid(entry)
+            ? entry
+            : null;
 
     /// <summary>Records the pak a mod.io file produced. A write failure leaves the cache usable
     /// for this process but is not allowed to fail the add or update.</summary>
@@ -56,6 +58,11 @@ internal sealed class DrgModIoCache
             // The downloaded content is already in the library; the cache is an optimization.
         }
     }
+
+    private static bool IsValid(Entry entry) =>
+        entry.Sha256 is { Length: 64 } hash
+        && hash.All(char.IsAsciiHexDigit)
+        && entry.Size > 0;
 
     private static string Key(long modId, long fileId) =>
         modId.ToString(CultureInfo.InvariantCulture) + "/"

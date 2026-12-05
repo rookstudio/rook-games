@@ -79,20 +79,24 @@ public sealed class DrgMods
                     var info = DrgPak.Inspect(fetched.PakPath);
                     var name = NameFor(
                         fetched.IsDependency ? null : source.Name, fetched, info.Sha256);
-                    if (fetched.IsDependency && names.Contains(name))
+                    if (fetched.IsDependency)
                     {
-                        warnings.Add(
-                            $"Dependency '{name}' is already in profile '{active}'; skipped.");
-                        continue;
-                    }
-                    if (fetched.ModIo is { } modIo && modIds.TryGetValue(modIo.ModId, out var existing))
-                    {
-                        if (fetched.IsDependency)
+                        if (fetched.ModIo is { } dependency
+                            && modIds.TryGetValue(dependency.ModId, out var existing))
                         {
                             warnings.Add(
                                 $"Dependency '{existing}' is already in profile '{active}'; skipped.");
                             continue;
                         }
+                        if (names.Contains(name))
+                        {
+                            name = DisambiguateDependencyName(
+                                names, name, fetched, info.Sha256);
+                        }
+                    }
+                    else if (fetched.ModIo is { } modIo
+                        && modIds.TryGetValue(modIo.ModId, out var existing))
+                    {
                         throw new InvalidOperationException(
                             $"mod.io mod '{modIo.Name}' is already in profile '{active}' as "
                             + $"'{existing}'.");
@@ -392,15 +396,20 @@ public sealed class DrgMods
                     var depName = NameFor(null, depFetched, depInfo.Sha256);
                     if (working.Any(existing => existing.Name == depName))
                     {
-                        warnings.Add(
-                            $"Dependency '{depName}' is already in profile '{active}' under a "
-                            + "local source; skipped.");
-                        continue;
+                        depName = DisambiguateDependencyName(
+                            working.Select(existing => existing.Name)
+                                .ToHashSet(StringComparer.Ordinal),
+                            depName,
+                            depFetched,
+                            depInfo.Sha256);
                     }
+                    var shouldEnable = mod.Enabled
+                        || working.Any(existing => existing.Enabled
+                            && existing.Dependencies.Contains(dependency.ModId));
                     StoreInLibrary(depFetched.PakPath, depInfo.Sha256);
                     var depEntry = new DrgProfileMod(
                         depName,
-                        mod.Enabled,
+                        shouldEnable,
                         depInfo.Sha256,
                         depInfo.Size,
                         depFetched.Url ?? dependency.PageUrl,
@@ -1062,6 +1071,24 @@ public sealed class DrgMods
         finally
         {
             TryDelete(temporary);
+        }
+    }
+
+    private static string DisambiguateDependencyName(
+        IReadOnlySet<string> names,
+        string name,
+        FetchedSource fetched,
+        string sha256)
+    {
+        for (var index = 1; ; index++)
+        {
+            var suffix = index == 1 ? " (mod.io)" : $" (mod.io {index})";
+            var stem = name.Length + suffix.Length > 80
+                ? name[..(80 - suffix.Length)].TrimEnd()
+                : name;
+            var candidate = stem + suffix;
+            if (!names.Contains(candidate))
+                return NameFor(candidate, fetched, sha256);
         }
     }
 
