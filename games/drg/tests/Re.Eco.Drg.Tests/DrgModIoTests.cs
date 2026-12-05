@@ -245,6 +245,34 @@ public sealed class DrgModIoTests
     }
 
     [Fact]
+    public async Task RepairedDependencyInheritsTheParentEnabledState()
+    {
+        using var temp = new TempDirectory();
+        var layout = DrgLayout.Create(temp.Path, null);
+        var profiles = new DrgProfiles(layout);
+        var dub = ZipOfPak(temp.Path, "Dub.pak", "dub.zip");
+        var hub = ZipOfPak(temp.Path, "ModHub.pak", "modhub.zip");
+        using (var http = new HttpClient(new ModIoHandler(dub, hub)))
+        {
+            var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+            profiles.EnsureDefaultActive();
+            await mods.AddAsync([new DrgModSource(MainUrl)], true, CancellationToken.None);
+            mods.SetEnabled([MainName], false);
+            mods.Remove(["Mod Hub"]);
+        }
+
+        var handler = new ModIoHandler(dub, hub);
+        using var http2 = new HttpClient(handler);
+        var updating = new DrgMods(layout, profiles, new DrgIntegrator(layout), http2, () => false);
+        await updating.RefreshAsync([MainName], true, CancellationToken.None);
+
+        updating.List().Mods.Should().ContainSingle(mod =>
+            mod.Name == "Mod Hub" && !mod.Enabled);
+        updating.List().Mods.Should().ContainSingle(mod =>
+            mod.Name == MainName && !mod.Enabled);
+    }
+
+    [Fact]
     public async Task OutdatedReportsANewerFileWithoutDownloading()
     {
         using var temp = new TempDirectory();
