@@ -15,4 +15,12 @@ for registry in games/*/registries/*/; do
   test -d "$registry/packages" || { echo "missing packages: $registry/packages" >&2; exit 1; }
 done
 
+# The publisher and the release registry must sign the same canonical bytes. The workspace
+# keeps one builder; compare it when the sibling registry checkout is present.
+if [ -f ../rook-registry/scripts/build-registry.py ] && \
+   ! cmp -s scripts/build-registry.py ../rook-registry/scripts/build-registry.py; then
+    echo "registry builder differs from ../rook-registry/scripts/build-registry.py" >&2
+    exit 1
+fi
+
 echo "GAMES GATE GREEN"

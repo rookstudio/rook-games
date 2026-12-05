@@ -48,5 +48,8 @@ for game in "${games[@]}"; do
   test -d "games/$game" || { echo "unknown game: $game" >&2; exit 1; }
   echo "» packaging $game"
   bash "games/$game/scripts/package-module.sh"
-  python3 "scripts/build-registry.py" --dir "games/$game/registries/$game"
+  name=$(jq -r '.displayName // empty' "games/$game/registries/$game/source.json")
+  [ -n "$name" ] || name="$game"
+  python3 "scripts/build-registry.py" --dir "games/$game/registries/$game" \
+    --name "$name module registry"
 done

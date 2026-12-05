@@ -20,9 +20,9 @@
     <RookRoot Condition="'$(RookRoot)' == ''">$(MSBuildThisFileDirectory)..\rook</RookRoot>
     <CoreRoot Condition="'$(CoreRoot)' == ''">$(MSBuildThisFileDirectory)..\rook-core</CoreRoot>
     <ReLibRoot Condition="'$(ReLibRoot)' == ''">$(MSBuildThisFileDirectory)..\libs\ReLib</ReLibRoot>
-    <ReLibMetaSourcesRoot Condition="'$(ReLibMetaSourcesRoot)' == ''">$(MSBuildThisFileDirectory)..\libs\ReLib.Meta.Sources</ReLibMetaSourcesRoot>
-    <ReLibModsRoot Condition="'$(ReLibModsRoot)' == ''">$(MSBuildThisFileDirectory)..\libs\ReLib.Mods</ReLibModsRoot>
-    <ReLibModrinthRoot Condition="'$(ReLibModrinthRoot)' == ''">$(MSBuildThisFileDirectory)..\libs\ReLib.Mods.Providers.Modrinth</ReLibModrinthRoot>
-    <ReLibModsImportRoot Condition="'$(ReLibModsImportRoot)' == ''">$(MSBuildThisFileDirectory)..\libs\ReLib.Mods.Import</ReLibModsImportRoot>
+    <ReLibMetaSourcesRoot Condition="'$(ReLibMetaSourcesRoot)' == ''">$(MSBuildThisFileDirectory)..\libs\ReLib</ReLibMetaSourcesRoot>
+    <ReLibModsRoot Condition="'$(ReLibModsRoot)' == ''">$(MSBuildThisFileDirectory)..\libs\ReLib</ReLibModsRoot>
+    <ReLibModrinthRoot Condition="'$(ReLibModrinthRoot)' == ''">$(MSBuildThisFileDirectory)..\libs\ReLib</ReLibModrinthRoot>
+    <ReLibModsImportRoot Condition="'$(ReLibModsImportRoot)' == ''">$(MSBuildThisFileDirectory)..\libs\ReLib</ReLibModsImportRoot>
   </PropertyGroup>
 </Project>

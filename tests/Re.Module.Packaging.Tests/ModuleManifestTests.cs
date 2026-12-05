@@ -1,75 +1,232 @@
 using System.Reflection;
 using System.Text.Json;
 using FluentAssertions;
+using Re.Abi;
+using Re.Application.Launching;
+using Re.Application.Operations;
+using Re.Application.Reconciliation;
+using Re.Host;
+using Re.Kernel;
 using Re.Module.Sdk;
+using Re.Module.Testing;
+using Re.Platform;
+using Re.Platform.Local;
+using Re.Testing;
 
 namespace Re.Module.Packaging.Tests;
 
-/// <summary>Checks the package-facing metadata every official game module ships. These tests do not
-/// start a module or a game; they catch an id/entry/contract/registry mismatch before a package is
-/// published.</summary>
+/// <summary>Checks the package-facing metadata every official game module ships. The roster is
+/// discovered from <c>games/*/modules/*/module.json</c>, so adding a game never requires editing
+/// this test. Each discovered module is loaded, its manifest id/kind/distribution/version/entry and
+/// host-contract stamp are checked, its child registry entry is compared, and registration runs
+/// through <see cref="ModuleConformance"/> as a game module. No game is started.</summary>
 public sealed class ModuleManifestTests
 {
-    private static readonly string[] Games = ["drg", "minecraft", "rimworld", "sunrise", "terraria", "valheim"];
-
     [Fact]
-    public void EveryGameManifestMatchesItsAssemblyAndRegistryEntry()
+    public void EveryGameManifestMatchesItsAssemblyRegistryEntryAndConformance()
     {
         var root = RepositoryRoot();
+        var modules = DiscoverModules(root);
+        modules.Should().NotBeEmpty("at least one game module must be packaged");
+        modules.Select(module => module.Game).Should().OnlyHaveUniqueItems(
+            "each game owns exactly one module manifest");
+        modules.Select(module => module.Game).Should().Contain("hytale")
+            .And.Contain("ss14", "both late additions must stay covered by the shared packager");
+
         var ids = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var game in Games)
+        var temp = Path.Combine(
+            Path.GetTempPath(), "re-module-packaging", Guid.NewGuid().ToString("n"));
+        try
         {
-            var moduleDirectory = Path.Combine(root, "games", game, "modules");
-            var manifests = Directory.GetDirectories(moduleDirectory)
-                .Select(directory => Path.Combine(directory, "module.json"))
-                .Where(File.Exists)
-                .ToArray();
-            manifests.Should().ContainSingle($"{game} should own one module manifest");
-            using var manifest = JsonDocument.Parse(File.ReadAllText(manifests[0]));
-            var value = manifest.RootElement;
-            var id = value.GetProperty("id").GetString();
-            id.Should().Be(game);
-            ids.Add(id!).Should().BeTrue($"module id '{id}' must be unique");
-            value.GetProperty("kind").GetString().Should().Be("game");
-            value.GetProperty("distribution").GetString().Should().Be("registry");
-            value.GetProperty("minHostApi").GetInt32().Should().Be(ModuleContract.Version);
-            value.TryGetProperty("version", out var version).Should().BeTrue();
-            version.GetString().Should().NotBeNullOrWhiteSpace();
-
-            var entry = value.GetProperty("entry").GetString();
-            entry.Should().NotBeNullOrWhiteSpace();
-            var assemblyName = value.GetProperty("assembly").GetString()
-                ?? throw new InvalidOperationException($"{game} manifest has no assembly");
-            var assembly = Assembly.Load(Path.GetFileNameWithoutExtension(assemblyName));
-            var type = assembly.GetType(entry!, throwOnError: false);
-            type.Should().NotBeNull($"manifest entry '{entry}' must exist in {assemblyName}");
-            typeof(ILauncherModule).IsAssignableFrom(type).Should().BeTrue();
-            assembly.GetCustomAttribute<LauncherModuleContractAttribute>()!.Version
-                .Should().Be(ModuleContract.Version);
-
-            var registryEntry = Path.Combine(root, "games", game, "registries", game, "modules", $"{game}.json");
-            File.Exists(registryEntry).Should().BeTrue($"{game} needs a child registry entry");
-            using var registry = JsonDocument.Parse(File.ReadAllText(registryEntry));
-            registry.RootElement.GetProperty("minHostApi").GetInt32()
-                .Should().Be(ModuleContract.Version);
-            registry.RootElement.GetProperty("version").GetString().Should().Be(version.GetString());
-            var after = value.TryGetProperty("after", out var afterElement)
-                ? afterElement.EnumerateArray().Select(item => item.GetString()).Where(item => item is not null)
-                    .ToArray()
-                : [];
-            var dependencies = registry.RootElement.GetProperty("dependencies").EnumerateArray()
-                .Select(item => item.GetProperty("id").GetString())
-                .Where(item => item is not null)
-                .ToArray();
-            foreach (var dependency in after.OfType<string>())
+            foreach (var module in modules)
             {
-                if (dependency == "accounts")
+                var game = module.Game;
+                using var manifest = JsonDocument.Parse(File.ReadAllText(module.ManifestPath));
+                var value = manifest.RootElement;
+
+                var id = value.GetProperty("id").GetString();
+                id.Should().Be(game, "the manifest id names the game directory");
+                ids.Add(id!).Should().BeTrue($"module id '{id}' must be unique");
+                value.GetProperty("kind").GetString().Should().Be("game");
+                value.GetProperty("distribution").GetString().Should().Be("registry");
+                value.GetProperty("minHostApi").GetInt32().Should().Be(ModuleContract.Version);
+                value.TryGetProperty("version", out var version).Should().BeTrue();
+                var versionText = version.GetString();
+                versionText.Should().NotBeNullOrWhiteSpace();
+
+                var entry = value.GetProperty("entry").GetString();
+                entry.Should().NotBeNullOrWhiteSpace();
+                var assemblyFile = value.GetProperty("assembly").GetString()
+                    ?? throw new InvalidOperationException($"{game} manifest has no assembly");
+                var assembly = LoadModuleAssembly(module.Directory, assemblyFile);
+                var type = assembly.GetType(entry!, throwOnError: false);
+                type.Should().NotBeNull($"manifest entry '{entry}' must exist in {assemblyFile}");
+                typeof(ILauncherModule).IsAssignableFrom(type).Should().BeTrue();
+                var contract = assembly.GetCustomAttribute<LauncherModuleContractAttribute>();
+                contract.Should().NotBeNull($"{game} must stamp the host contract");
+                contract!.Version.Should().Be(ModuleContract.Version);
+
+                var registryEntry = Path.Combine(
+                    root, "games", game, "registries", game, "modules", $"{game}.json");
+                File.Exists(registryEntry).Should().BeTrue($"{game} needs a child registry entry");
+                using var registry = JsonDocument.Parse(File.ReadAllText(registryEntry));
+                var registryValue = registry.RootElement;
+                registryValue.GetProperty("id").GetString().Should().Be(id!);
+                registryValue.GetProperty("kind").GetString().Should().Be("game");
+                registryValue.GetProperty("minHostApi").GetInt32()
+                    .Should().Be(ModuleContract.Version);
+                registryValue.GetProperty("version").GetString().Should().Be(versionText!);
+                var dependencies = registryValue.GetProperty("dependencies").EnumerateArray()
+                    .Select(item => item.GetProperty("id").GetString())
+                    .Where(dependency => dependency is not null)
+                    .ToArray();
+                var after = value.TryGetProperty("after", out var afterElement)
+                    ? afterElement.EnumerateArray()
+                        .Select(item => item.GetString())
+                        .Where(dependency => dependency is not null)
+                        .ToArray()
+                    : [];
+                foreach (var dependency in after.OfType<string>())
                 {
-                    dependencies.Should().Contain("accounts",
+                    dependencies.Should().Contain(dependency,
                         $"the manifest's hard 'after' edge for {game} must be visible to the registry");
+                }
+
+                var settings = value.TryGetProperty("settings", out var settingsElement)
+                    ? settingsElement.EnumerateArray()
+                        .Select(item => item.GetString())
+                        .OfType<string>()
+                        .ToArray()
+                    : [];
+                var moduleRoot = Path.Combine(temp, game);
+                Directory.CreateDirectory(moduleRoot);
+                var services = Services(moduleRoot, settings);
+                var instance = Activator.CreateInstance(type!);
+                instance.Should().BeAssignableTo<ILauncherModule>();
+                var launcherModule = (ILauncherModule)instance!;
+                launcherModule.Id.Should().Be(id!);
+
+                var report = ModuleConformance.Inspect(launcherModule, services, ModuleKind.Game);
+                report.IsValid.Should().BeTrue(
+                    $"{game}: " + string.Join("; ", report.Issues.Select(issue => issue.Message)));
+                report.ModuleId.Should().Be(id!);
+                report.Commands.Should().NotBeEmpty($"{game} must declare its product commands");
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(temp))
+                Directory.Delete(temp, recursive: true);
+        }
+    }
+
+    /// <summary>Builds the shared service bag a module resolves during registration. The superset is
+    /// harmless: a module only reads the services it requires. Settings are scoped to the manifest
+    /// declaration, so an undeclared read fails exactly as it would in production. Every path is
+    /// under <paramref name="root"/>, including the SS14 root its registration creates.</summary>
+    private static ModuleServices Services(string root, IReadOnlyList<string> settings)
+    {
+        var paths = new ProductPaths(
+            Path.Combine(root, "data"),
+            Path.Combine(root, "config"),
+            Path.Combine(root, "cache"),
+            Path.Combine(root, "run"));
+        var store = new InMemoryStore();
+        var events = new InMemoryEvents();
+        var jobs = new InMemoryJobs();
+        var secrets = new InMemorySecretVault();
+        var services = new ModuleServices();
+        services.Provide<IStore>(store);
+        services.Provide<IEvents>(events);
+        services.Provide<IJobs>(jobs);
+        services.Provide<ISecretVault>(secrets);
+        services.Provide(paths);
+        services.Provide(new HttpClient(new TestHttpHandler()));
+        services.Provide(new ModuleOptions(
+            false,
+            null,
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["RELIB_STEAM_ROOT"] = Path.Combine(root, "absent-steam-root"),
+                ["RL_STEAM_ROOT"] = Path.Combine(root, "absent-steam-root"),
+                ["RL_HYTALE_ROOT"] = Path.Combine(root, "hytale"),
+                ["RL_HYTALE_GAME_DIR"] = Path.Combine(root, "absent-hytale-game"),
+                ["RL_HYTALE_USER_DATA"] = Path.Combine(root, "hytale-user-data"),
+                ["RL_HYTALE_JAVA"] = Path.Combine(root, "absent-java"),
+                ["RL_RIMWORLD_DIR"] = Path.Combine(root, "absent-rimworld"),
+                ["RL_RIMWORLD_CONFIG"] = Path.Combine(root, "absent-rimworld-config"),
+                ["RL_SS14_ROOT"] = Path.Combine(root, "ss14"),
+                ["RL_SS14_NO_DEFAULT_HUBS"] = "1",
+            })
+            .WithSettings(settings));
+        services.Provide<IPlatformEnvironment>(new TestPlatformEnvironment());
+        services.Provide<IJavaRuntimeProbe>(new TestJavaRuntimeProbe());
+        var workspace = new KernelWorkspace(paths.KernelWorkspace);
+        services.Provide(workspace);
+        var host = new PluginHost(store, events, jobs, secrets);
+        var reconciliation = new ReconciliationWorkflow(host, workspace);
+        services.Provide(reconciliation);
+        services.Provide(new LaunchWorkflow(host, workspace, reconciliation));
+        services.Provide(new DaemonGateway(
+            Path.Combine(root, "daemon.sock"),
+            Path.Combine(root, "daemon.pid"),
+            new UnlaunchedDaemon()));
+        new TestAccounts().ProvideTo(services);
+        return services;
+    }
+
+    private static Assembly LoadModuleAssembly(string moduleDirectory, string assemblyFile)
+    {
+        try
+        {
+            return Assembly.Load(Path.GetFileNameWithoutExtension(assemblyFile)!);
+        }
+        catch (FileNotFoundException)
+        {
+            foreach (var candidate in new[]
+                     {
+                         Path.Combine(moduleDirectory, assemblyFile),
+                         Path.Combine(AppContext.BaseDirectory, assemblyFile),
+                     })
+            {
+                if (File.Exists(candidate))
+                    return Assembly.LoadFrom(candidate);
+            }
+
+            throw new InvalidOperationException(
+                $"Could not load module assembly '{assemblyFile}' for {moduleDirectory}.");
+        }
+    }
+
+    private static DiscoveredModule[] DiscoverModules(string root)
+    {
+        var gamesRoot = Path.Combine(root, "games");
+        var discovered = new List<DiscoveredModule>();
+        foreach (var gameDirectory in Directory.EnumerateDirectories(gamesRoot)
+                     .OrderBy(path => path, StringComparer.Ordinal))
+        {
+            var modulesDirectory = Path.Combine(gameDirectory, "modules");
+            if (!Directory.Exists(modulesDirectory))
+                continue;
+            foreach (var moduleDirectory in Directory.EnumerateDirectories(modulesDirectory)
+                         .OrderBy(path => path, StringComparer.Ordinal))
+            {
+                var manifestPath = Path.Combine(moduleDirectory, "module.json");
+                if (File.Exists(manifestPath))
+                {
+                    discovered.Add(new DiscoveredModule(
+                        Path.GetFileName(gameDirectory)!, moduleDirectory, manifestPath));
+                }
+                else if (Directory.EnumerateFiles(moduleDirectory, "*.csproj").Any())
+                {
+                    throw new InvalidOperationException(
+                        $"{moduleDirectory} has a module project but no module.json; it would "
+                        + "never be packaged or discovered by the gate.");
                 }
             }
         }
+
+        return [.. discovered];
     }
 
     private static string RepositoryRoot()
@@ -82,5 +239,12 @@ public sealed class ModuleManifestTests
             directory = directory.Parent;
         }
         throw new InvalidOperationException("Could not find rook-games.slnx above the test output.");
+    }
+
+    private sealed record DiscoveredModule(string Game, string Directory, string ManifestPath);
+
+    private sealed class UnlaunchedDaemon : IDaemonLauncher
+    {
+        public Task<int?> StartAsync(CancellationToken ct) => Task.FromResult<int?>(null);
     }
 }

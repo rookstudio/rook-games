@@ -42,13 +42,13 @@ jobs:
         with:
           repository: rookstudio/rook
           path: rook
-          ref: 5dac8e1af04c006a473d36cf77c5570a75dddef2
+          ref: 926ec3a75b80b5a5004d53d881b572ef48edf292
 
       - uses: actions/checkout@v4
         with:
           repository: rookstudio/rook-core
           path: rook-core
-          ref: 94345a317f4e1d76f47667f862a73986137b30f6
+          ref: 37f4dc85ca714cdb938c689eb85c8501532de042
 
       - uses: actions/checkout@v4
         with:
@@ -101,8 +101,8 @@ jobs:
             -p:MinVerVersionOverride=0.1.0-preview.1 --nologo
           dotnet pack libs/relib-mods/src/ReLib.Mods.Abstractions/ReLib.Mods.Abstractions.csproj \
             -c Release -o libs/_release/local-feed \
-            -p:PackageVersion=0.2.0 \
-            -p:MinVerVersionOverride=0.2.0 --nologo
+            -p:PackageVersion=0.1.0-preview.1 \
+            -p:MinVerVersionOverride=0.1.0-preview.1 --nologo
 
       - name: Gate and package games
         shell: bash

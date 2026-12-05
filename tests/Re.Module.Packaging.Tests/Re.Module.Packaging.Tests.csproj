@@ -10,12 +10,15 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\games\drg\modules\Re.Module.Drg\Re.Module.Drg.csproj" />
+    <ProjectReference Include="..\..\games\hytale\modules\Re.Module.Hytale\Re.Module.Hytale.csproj" />
     <ProjectReference Include="..\..\games\minecraft\modules\Re.Module.Minecraft\Re.Module.Minecraft.csproj" />
     <ProjectReference Include="..\..\games\rimworld\modules\Re.Module.RimWorld\Re.Module.RimWorld.csproj" />
+    <ProjectReference Include="..\..\games\ss14\modules\Re.Module.SS14\Re.Module.SS14.csproj" />
     <ProjectReference Include="..\..\games\sunrise\modules\Re.Module.Sunrise\Re.Module.Sunrise.csproj" />
     <ProjectReference Include="..\..\games\terraria\modules\Re.Module.Terraria\Re.Module.Terraria.csproj" />
     <ProjectReference Include="..\..\games\valheim\modules\Re.Module.Valheim\Re.Module.Valheim.csproj" />
     <ProjectReference Include="$(RookRoot)\src\Re.Module.Sdk\Re.Module.Sdk.csproj" />
+    <ProjectReference Include="$(RookRoot)\src\Re.Module.Testing\Re.Module.Testing.csproj" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="xunit" />

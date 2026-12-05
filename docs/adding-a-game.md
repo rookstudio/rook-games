@@ -120,18 +120,26 @@ For the DRG page this is `DrgLogo.Art`; other shipped pages use `HytaleLogo.Art`
 
 ## 6. Package, registry, tests
 
+- Add the game's module, ecosystem and test projects to `rook-games.slnx`. The solution is the
+  build graph; a project left out of it is not built or tested by the gate.
 - Add the game's `source.json` and `modules/<id>.json`.
 - Add `scripts/package-module.sh` delegating to `scripts/package-game-module.sh <id> <csproj>`.
 - Add ecosystem tests for parsing, state and refusal paths; module tests for the command root and
   the logo canvas.
+- The shared packaging/conformance test discovers `games/*/modules/*/module.json` automatically and
+  loads every discovered module as a game. Never add the game to a hardcoded game array in a test:
+  the manifest is the registration point.
+- Package the child registry with `scripts/package-all.sh <id>` before running the gate.
 - Run `./gate.sh` from `rook-games`; it must print `GAMES GATE GREEN`.
 - If the module changes shared launcher behaviour, run the owning `rook` gate too.
 
 ## Release checklist
 
+- [ ] Every module, ecosystem and test project is listed in `rook-games.slnx`.
 - [ ] `module.json` is `kind: "game"`, `minHostApi: 2`, and matches the registry version.
 - [ ] `builder.AddGame(...)` is present and the game card is read-only.
 - [ ] `rl <id> status` returns fields plus a `FetchView`.
 - [ ] The page supplies a real 32×32 `FetchArt` logo, with provenance recorded.
 - [ ] No game name leaked into shared launcher code.
+- [ ] `scripts/package-all.sh <id>` rebuilt the child registry before the gate ran.
 - [ ] Tests and `rook-games/gate.sh` are green.
