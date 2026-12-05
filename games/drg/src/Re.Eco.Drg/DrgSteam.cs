@@ -24,7 +24,8 @@ public static class DrgSteam
     /// <summary>The patch pak the integrator writes next to the main pak.</summary>
     public const string ModsPak = "FSD/Content/Paks/mods_P.pak";
 
-    /// <summary>The proxy DLL Mint installs; Rook never writes it, but reports it as foreign.</summary>
+    /// <summary>The proxy DLL Mint installs. Rook installs its bundled build here, replaces a
+    /// foreign copy only with <c>--force</c>, and removes only a byte-identical copy.</summary>
     public const string MintHookDll = "FSD/Binaries/Win64/x3daudio1_7.dll";
 
     /// <summary>The game's own local-mod testing folder; it is deliberately not used by Rook.</summary>

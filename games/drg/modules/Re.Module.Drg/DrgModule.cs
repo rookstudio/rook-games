@@ -52,7 +52,10 @@ public sealed class DrgModule : ILauncherModule
             ? DrgProcess.IsRunning
             : () => ProcessProbe.IsRunning(processes, DrgSteam.ProcessNames);
         var profiles = new DrgProfiles(layout);
-        var integrator = new DrgIntegrator(layout, running);
+        var integrator = new DrgIntegrator(
+            layout,
+            running,
+            () => environment?.FindApp(DrgSteam.AppId)?.BuildId);
         var mods = new DrgMods(layout, profiles, integrator, http, running);
         var game = new DrgGame(layout, environment, discovery, profiles, integrator, running);
         var steam = environment is null ? null : new SteamClient(environment);

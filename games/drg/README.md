@@ -9,6 +9,9 @@ launcher-side replacement for the in-game mod.io flow, not a mod.io client: dire
 The game has no native Linux build. On Linux Steam runs it through Proton, so Steam handoff is the
 only launch path Rook uses.
 
+The status page uses a 32×32 sprite sampled from the supplied golden dwarf emblem for
+Deep Rock Galactic by Ghost Ship Games.
+
 ## What the loader does
 
 - Reads the game's current `FSD-WindowsNoEditor.pak` and the active profile.
@@ -30,11 +33,13 @@ only launch path Rook uses.
   assets call.
 - Writes `Rook/integration.json` so a later `rl drg status` can identify the pak, its profile and
   whether it is stale.
+- Builds the pak before touching the game directory, then commits the pak and hook as one file set.
+  If the commit fails, both previous files are restored.
 
 The hook is the native counterpart of the asset patches; without it the integration assets show
 `MINT HOOK FAILED TO LOAD`. Rook installs the hook it ships, leaves an identical copy alone, and
-replaces a different copy only with `--force`. `mods uninstall` removes only a hook whose bytes
-match Rook's; a foreign Mint hook is reported and left in place.
+replaces a different copy only with `--force`. `mods uninstall` removes Rook's integration pak and
+Rook's bundled hook; a hook whose bytes do not match Rook's is reported and left in place.
 
 ## Commands
 
@@ -67,17 +72,20 @@ rl drg profiles delete <name> --yes
 ## Launch and profile rules
 
 - `mods apply` refuses while a DRG process is visible. It builds into the launcher build directory,
-  then atomically replaces `mods_P.pak`; a failed build never leaves a partial pak.
+  then commits `mods_P.pak` and the bundled hook together; a failed build or commit never leaves
+  only one of them changed.
 - `play` asks Steam to launch the game. When a Rook integration is installed it adds
   `-disablemodding` so the in-game mod manager does not fight the external pak. Rook never edits
   Steam's launch options or saves.
-- A foreign or stale `mods_P.pak` is refused. A stale pak is one built for another profile or for a
-  different enabled-mod set; rebuild with `rl drg mods apply --allow-write`.
+- A foreign or stale `mods_P.pak` is refused. A stale pak is one built for another profile, a
+  different enabled-mod set, or a different game build (the Steam build id and main pak identity are
+  part of the integration digest); rebuild with `rl drg mods apply --allow-write`.
 - `profiles use` only changes the active profile. The installed pak stays in place and is reported
   stale until the next apply.
-- `mods uninstall` removes only the Rook integration pak. It does not remove the library, profiles,
-  Mint's DLL or game files. The storage boundary declares only `FSD/Content/Paks` writable inside
-  the Steam install; the game pak, `FSD/Binaries` and `FSD/Saved` are sealed.
+- `mods uninstall` removes the Rook integration pak and Rook's bundled hook. It does not remove the
+  library, profiles, a foreign Mint DLL or game files. The storage boundary declares the launcher
+  root and two game subtrees (`FSD/Content/Paks`, `FSD/Binaries/Win64`) writable; the main pak, the
+  game executable and `FSD/Saved` are sealed.
 
 ## Sources and limits
 

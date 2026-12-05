@@ -3,9 +3,10 @@ using Re.Vocab.Core;
 
 namespace Re.Eco.Drg;
 
-/// <summary>Declares the two trees DRG writes: launcher-owned profile state and the game's
-/// <c>FSD/Content/Paks</c> directory for the single integration pak. Steam owns everything else in
-/// the install; the main pak, binaries and <c>FSD/Saved</c> are sealed.</summary>
+/// <summary>Declares the three trees DRG writes: launcher-owned profile state, the game's
+/// <c>FSD/Content/Paks</c> directory for the integration pak, and <c>FSD/Binaries/Win64</c> for the
+/// proxy hook. The game executable, main pak and <c>FSD/Saved</c> are sealed; Steam owns the rest of
+/// the install.</summary>
 public sealed class DrgStorageBoundaryProvider : IStorageBoundaryProvider
 {
     private readonly DrgLayout _layout;
@@ -35,6 +36,8 @@ public sealed class DrgStorageBoundaryProvider : IStorageBoundaryProvider
             var root = Path.GetFullPath(gameRoot);
             roots.Add(new WritableRootDeclaration(
                 "fs", Path.Combine(root, "Content", "Paks"), Custody.Owned));
+            roots.Add(new WritableRootDeclaration(
+                "fs", Path.Combine(root, "Binaries", "Win64"), Custody.Owned));
             sealedSubtrees.Add(new SealedSubtreeDeclaration(
                 "fs", Path.Combine(root, "Saved"), "drg-user-saves", Custody.Foreign));
             sealedSubtrees.Add(new SealedSubtreeDeclaration(
@@ -43,7 +46,10 @@ public sealed class DrgStorageBoundaryProvider : IStorageBoundaryProvider
                 "drg-game-pak",
                 Custody.Foreign));
             sealedSubtrees.Add(new SealedSubtreeDeclaration(
-                "fs", Path.Combine(root, "Binaries"), "drg-game-binaries", Custody.Foreign));
+                "fs",
+                Path.Combine(root, "Binaries", "Win64", Path.GetFileName(DrgSteam.Executable)),
+                "drg-game-executable",
+                Custody.Foreign));
         }
         return Task.FromResult(new StorageBoundaryDeclaration(roots, sealedSubtrees));
     }

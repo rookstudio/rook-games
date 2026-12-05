@@ -21,9 +21,14 @@ public sealed class DrgStorageBoundaryTests
         [
             Path.GetFullPath(layout.LauncherRoot),
             Path.Combine(Path.GetFullPath(game), "FSD", "Content", "Paks"),
+            Path.Combine(Path.GetFullPath(game), "FSD", "Binaries", "Win64"),
         ]);
         boundary.SealedSubtrees.Select(subtree => subtree.Reason).Should().BeEquivalentTo(
-            ["drg-user-saves", "drg-game-pak", "drg-game-binaries"]);
+            ["drg-user-saves", "drg-game-pak", "drg-game-executable"]);
+        boundary.WritableRoots.Select(root => root.Target)
+            .Should().Contain(Path.GetDirectoryName(layout.MintHook!));
+        boundary.SealedSubtrees.Should().Contain(subtree =>
+            subtree.Prefix == layout.Executable && subtree.Reason == "drg-game-executable");
     }
 
     [Fact]

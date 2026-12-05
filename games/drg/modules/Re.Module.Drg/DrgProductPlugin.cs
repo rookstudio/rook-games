@@ -208,7 +208,8 @@ internal sealed class DrgOperations(
                 persona is { Length: > 0 } ? $"{persona} @ Deep Rock Galactic" : "Deep Rock Galactic",
                 new FetchEmblem("Deep Rock Galactic", "drg"),
                 sections,
-                status.Next),
+                status.Next,
+                DrgLogo.Art),
             new DrgStatusView(status, status.Warnings));
     }
 

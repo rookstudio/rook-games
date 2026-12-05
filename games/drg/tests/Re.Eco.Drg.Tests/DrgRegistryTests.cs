@@ -36,6 +36,52 @@ public sealed class DrgRegistryTests
         result.Error.Should().Contain("not installed");
     }
 
+    [Fact]
+    public void DigestChangesWithTheBasePakAndSteamBuild()
+    {
+        using var temp = new TempDirectory();
+        var game = Path.Combine(temp.Path, "game");
+        var layout = DrgLayout.Create(Path.Combine(temp.Path, "state"), game);
+        var profiles = new DrgProfiles(layout);
+        profiles.Create(DrgProfiles.DefaultName);
+        var mainPak = layout.MainPak!;
+        Directory.CreateDirectory(Path.GetDirectoryName(mainPak)!);
+        File.WriteAllBytes(mainPak, [1, 2, 3]);
+        var build = "100";
+        var integrator = new DrgIntegrator(layout, () => false, () => build);
+
+        var first = integrator.Digest(DrgProfiles.DefaultName);
+        File.WriteAllBytes(mainPak, [1, 2, 3, 4]);
+        var afterPak = integrator.Digest(DrgProfiles.DefaultName);
+        afterPak.Should().NotBe(first);
+
+        build = "101";
+        integrator.Digest(DrgProfiles.DefaultName).Should().NotBe(afterPak);
+    }
+
+    [Fact]
+    public async Task FailedBuildDoesNotInstallTheHook()
+    {
+        using var temp = new TempDirectory();
+        var game = Path.Combine(temp.Path, "game");
+        var layout = DrgLayout.Create(Path.Combine(temp.Path, "state"), game);
+        var profiles = new DrgProfiles(layout);
+        profiles.Create(DrgProfiles.DefaultName);
+        var mainPak = layout.MainPak!;
+        Directory.CreateDirectory(Path.GetDirectoryName(mainPak)!);
+        await File.WriteAllBytesAsync(mainPak, [1, 2, 3]);
+        var integrator = new DrgIntegrator(layout, () => false);
+
+        Func<Task> apply = () => integrator.ApplyAsync(
+            DrgProfiles.DefaultName,
+            [],
+            force: false,
+            CancellationToken.None);
+
+        await apply.Should().ThrowAsync<DrgPakException>();
+        File.Exists(layout.MintHook).Should().BeFalse();
+    }
+
     private static byte[] MinimalRegistry()
     {
         using var stream = new MemoryStream();

@@ -16,6 +16,14 @@ public sealed class DrgModuleTests
     }
 
     [Fact]
+    public void LogoFillsTheFetchCanvasWithoutExceedingIt()
+    {
+        DrgLogo.Art.Lines.Should().NotBeEmpty();
+        DrgLogo.Art.Lines.Should().OnlyContain(line =>
+            line.Runs.Sum(run => run.Text.Length) <= 32);
+    }
+
+    [Fact]
     public void EveryCommandUsesTheDrgProductNamespace()
     {
         var commands = typeof(DrgModule).Assembly.GetTypes()

@@ -5,6 +5,21 @@ namespace Re.Eco.Drg.Tests;
 public sealed class DrgMintHookTests
 {
     [Fact]
+    public void PlanningTheHookDoesNotWriteIt()
+    {
+        using var temp = new TempDirectory();
+        var layout = DrgLayout.Create(Path.Combine(temp.Path, "state"), Path.Combine(temp.Path, "game"));
+
+        var install = DrgMintHook.Plan(layout, force: false);
+        install.Install.Should().BeTrue();
+        File.Exists(layout.MintHook).Should().BeFalse();
+
+        var remove = DrgMintHook.PlanRemove(layout);
+        remove.Remove.Should().BeFalse();
+        remove.Foreign.Should().BeFalse();
+    }
+
+    [Fact]
     public void BundledHookIsInstalledOnceAndRemoved()
     {
         using var temp = new TempDirectory();

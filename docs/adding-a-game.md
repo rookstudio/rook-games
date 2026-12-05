@@ -1,0 +1,137 @@
+# Adding an official game
+
+A game is a self-contained corner under `games/<id>/`. The launcher stays game-free: it discovers
+the module, reads `module.json`, and calls the contracts below. This guide is the release checklist,
+not a suggestion.
+
+## 1. Own one corner
+
+```text
+games/<id>/
+  src/Re.Eco.<Game>/             ecosystem, plans, discovery, durable state
+  modules/Re.Module.<Game>/      startup module, IGameStatus, product surface
+  tests/                         ecosystem and module tests
+  registries/<id>/               source.json + modules/<id>.json
+  scripts/package-module.sh      calls the shared package pipeline
+```
+
+Do not put a game name, game package, adapter or branch in `rook/`, `rook-core/` or `Re.Module.Sdk`.
+If another game needs the same primitive, move the primitive to the SDK or a shared module first.
+
+## 2. Make the module real
+
+The module project must:
+
+- target the repository's `net10.0` settings and set `<ModuleProject>true</ModuleProject>`;
+- reference `Re.Module.Sdk`, `Re.Product` and only the shared services it actually uses;
+- declare `[assembly: LauncherModuleContract(ModuleContract.Version)]`;
+- implement `ILauncherModule` with a stable `Id`, one `ModuleCommandGroup`, and command classes using
+  `re.product/<id>.…`;
+- call `builder.AddGame(new <Game>GameStatus(...))` for a game;
+- register a separate product plugin for the `rl <id>` surface.
+
+`module.json` is part of the contract:
+
+```json
+{
+  "schemaVersion": 1,
+  "kind": "game",
+  "distribution": "registry",
+  "version": "1.0.0",
+  "id": "<id>",
+  "assembly": "Re.Module.<Game>.dll",
+  "entry": "Re.Module.<Game>.<Game>Module",
+  "minHostApi": 2,
+  "settings": [],
+  "capabilities": []
+}
+```
+
+`version` drives the assembly version and archive name. The registry source entry must name the same
+version and package file, or packaging fails.
+
+## 3. Implement `IGameStatus`
+
+`IGameStatus` is the launcher's game card. It must be local and read-only:
+
+- `Id` is `eco:<id>`; `DisplayName` is the game's public name.
+- Report readiness as ordered `ReadinessStep`s with a concrete next command for each failure.
+- Report `InstallState`, `InstallDetail` and `InstallEvidence` from a real source
+  (`steam-appmanifest`, a verified manifest, a local discovery result), never a guess.
+- Select the subject the product surface should open (`SelectedSubject`).
+- Put stable machine facts in `Facts`; do not put presentation in them.
+- Never install, download, launch or write during inspection.
+
+## 4. Build the `rl <id> status` page
+
+Return the flat `ResultField` list (the plain and `--json` truth) and one `FetchView`:
+
+```csharp
+ProductPresentation.Fetch(
+    heading,
+    new FetchEmblem("<Game>", "<id>"),
+    sections,
+    next,
+    <Game>Logo.Art);
+```
+
+Rules:
+
+- Use the shared `FetchIcon` values; do not add a renderer or glyph language per game.
+- The heading is the game plus the selected account/profile, when one exists.
+- Facts are grouped by source (Steam, install, mods, account), not by visual preference.
+- `--json` must remain usable without art; art is presentation only.
+- `Next` is exactly one command that moves the setup forward.
+
+## 5. Logo policy
+
+Every official game page ships the game's own logo. A status page without art draws no emblem at
+all — the renderer never invents block letters or a name abbreviation.
+
+A logo is acceptable only when:
+
+- it is real game artwork — an official wordmark, icon or logo supplied by the game or its publisher;
+- it was not generated from the game name, invented to fill a gap, or produced by an image model;
+- it is stored as a 32 by 32 indexed sprite in `modules/Re.Module.<Game>/<Game>Logo.cs` and built
+  with `FetchArt.FromPixels`;
+- each row is exactly 32 characters, `.` is transparent, letters `A`–`Z` index the palette, and the
+  palette contains at most 26 colours;
+- the game README records the artwork source and attribution/licence; the module never downloads
+  the logo at runtime;
+- a test asserts every rendered line is at most 32 cells wide (and the expected line count).
+
+Reference implementation:
+
+```csharp
+internal static class <Game>Logo
+{
+    internal static readonly FetchArt Art = FetchArt.FromPixels(
+        ["#…", "#…"],
+        [
+            "................................",
+            // exactly 32 rows, 32 cells each
+        ]);
+}
+```
+
+For the DRG page this is `DrgLogo.Art`; other shipped pages use `HytaleLogo.Art`,
+`MinecraftLogo.Art`, `RimWorldLogo.Art`, `SunriseLogo.Art`, `TerrariaLogo.Art` and
+`ValheimLogo.Art`.
+
+## 6. Package, registry, tests
+
+- Add the game's `source.json` and `modules/<id>.json`.
+- Add `scripts/package-module.sh` delegating to `scripts/package-game-module.sh <id> <csproj>`.
+- Add ecosystem tests for parsing, state and refusal paths; module tests for the command root and
+  the logo canvas.
+- Run `./gate.sh` from `rook-games`; it must print `GAMES GATE GREEN`.
+- If the module changes shared launcher behaviour, run the owning `rook` gate too.
+
+## Release checklist
+
+- [ ] `module.json` is `kind: "game"`, `minHostApi: 2`, and matches the registry version.
+- [ ] `builder.AddGame(...)` is present and the game card is read-only.
+- [ ] `rl <id> status` returns fields plus a `FetchView`.
+- [ ] The page supplies a real 32×32 `FetchArt` logo, with provenance recorded.
+- [ ] No game name leaked into shared launcher code.
+- [ ] Tests and `rook-games/gate.sh` are green.

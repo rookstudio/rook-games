@@ -49,12 +49,17 @@ public sealed class DrgIntegrator
 
     private readonly DrgLayout _layout;
     private readonly Func<bool> _isGameRunning;
+    private readonly Func<string?>? _baseVersion;
 
     /// <summary>Creates the integrator over one layout.</summary>
-    public DrgIntegrator(DrgLayout layout, Func<bool>? isGameRunning = null)
+    public DrgIntegrator(
+        DrgLayout layout,
+        Func<bool>? isGameRunning = null,
+        Func<string?>? baseVersion = null)
     {
         _layout = layout ?? throw new ArgumentNullException(nameof(layout));
         _isGameRunning = isGameRunning ?? DrgProcess.IsRunning;
+        _baseVersion = baseVersion;
     }
 
     /// <summary>Reads the installed pak's marker and compares it with the active profile.</summary>
@@ -118,8 +123,8 @@ public sealed class DrgIntegrator
                 marker.Mods.Select(mod => mod.Name).ToArray(),
                 marker.CreatedAt,
                 kind == DrgIntegrationKind.Current
-                    ? "The installed pak matches the active profile."
-                    : "The installed pak was built for a different profile or set of mods.");
+                    ? "The installed pak matches the active profile and game build."
+                    : "The installed pak was built for a different profile, mod set, or game build.");
         }
         catch (Exception exception) when (exception is DrgPakException
             or IOException
@@ -169,22 +174,26 @@ public sealed class DrgIntegrator
         }
         var stopwatch = Stopwatch.StartNew();
         var warnings = new List<string>();
-        var hook = DrgMintHook.Install(_layout, force);
-        if (hook.Installed)
-        {
-            warnings.Add(hook.ReplacedForeign
-                ? "Replaced a foreign Mint hook with Rook's bundled hook."
-                : "Installed Rook's bundled Mint hook.");
-        }
-        var artifact = await BuildAsync(profile, mods, warnings, ct).ConfigureAwait(false);
+        var hook = DrgMintHook.Plan(_layout, force);
+        var digest = Digest(profile);
+        var artifact = await BuildAsync(profile, mods, digest, warnings, ct).ConfigureAwait(false);
         try
         {
-            var bytes = await File.ReadAllBytesAsync(artifact.Path, ct).ConfigureAwait(false);
-            AtomicFile.Write(destination, bytes);
+            using var files = new AtomicFileSet();
+            await files.CopyFromAsync(destination, artifact.Path, ct: ct).ConfigureAwait(false);
+            if (hook.Install)
+                await files.WriteAsync(hook.Path, hook.Payload, ct: ct).ConfigureAwait(false);
+            files.Commit();
         }
         finally
         {
             TryDelete(artifact.Path);
+        }
+        if (hook.Install)
+        {
+            warnings.Add(hook.ReplaceForeign
+                ? "Replaced a foreign Mint hook with Rook's bundled hook."
+                : "Installed Rook's bundled Mint hook.");
         }
         return new DrgApplyResult(
             true,
@@ -197,7 +206,8 @@ public sealed class DrgIntegrator
             warnings);
     }
 
-    /// <summary>Removes the integration pak. A foreign pak is removed only with <paramref name="force"/>.</summary>
+    /// <summary>Removes the integration pak and Rook's bundled hook. A foreign pak is removed only
+    /// with <paramref name="force"/>; a foreign hook is always preserved.</summary>
     public DrgUninstallResult Uninstall(bool force)
     {
         if (_isGameRunning())
@@ -206,45 +216,51 @@ public sealed class DrgIntegrator
                 "Deep Rock Galactic is running. Close it before removing mods.");
         }
         var path = _layout.ModsPak;
-        if (path is null || !File.Exists(path))
+        var pakExists = path is not null && File.Exists(path);
+        if (pakExists)
         {
-            var removedHook = DrgMintHook.Remove(_layout, out var hasForeignHook);
-            return new DrgUninstallResult(
-                removedHook,
-                path,
-                removedHook
-                    ? "No integration pak was installed; removed Rook's bundled Mint hook."
-                    : "No integration pak is installed.",
-                hasForeignHook
-                    ? ["A foreign Mint hook remains in FSD/Binaries/Win64; Rook did not create it."]
-                    : []);
+            var state = Inspect(_layout.ActiveProfileName() ?? "default");
+            if ((state.Kind is DrgIntegrationKind.Foreign or DrgIntegrationKind.Invalid) && !force)
+            {
+                throw new InvalidOperationException(
+                    state.Detail + " Pass --force to remove it.");
+            }
         }
-        var state = Inspect(_layout.ActiveProfileName() ?? "default");
-        if ((state.Kind is DrgIntegrationKind.Foreign or DrgIntegrationKind.Invalid) && !force)
-        {
-            throw new InvalidOperationException(
-                state.Detail + " Pass --force to remove it.");
-        }
-        File.Delete(path);
+        var hook = DrgMintHook.PlanRemove(_layout);
         var warnings = new List<string>();
-        var hookRemoved = DrgMintHook.Remove(_layout, out var foreignHook);
-        if (foreignHook)
+        if (hook.Foreign)
         {
             warnings.Add(
                 "A foreign Mint hook remains in FSD/Binaries/Win64; Rook did not create it.");
         }
-        return new DrgUninstallResult(
-            true,
-            path,
-            hookRemoved
-                ? "Removed the integration pak and Rook's bundled Mint hook."
-                : "Removed the integration pak.",
-            warnings);
+        if (!pakExists && !hook.Remove)
+        {
+            return new DrgUninstallResult(
+                false,
+                path,
+                "No integration pak is installed.",
+                warnings);
+        }
+        using (var files = new AtomicFileSet())
+        {
+            if (pakExists)
+                files.Remove(path!);
+            if (hook.Remove)
+                files.Remove(hook.Path!);
+            files.Commit();
+        }
+        var detail = pakExists && hook.Remove
+            ? "Removed the integration pak and Rook's bundled Mint hook."
+            : pakExists
+                ? "Removed the integration pak."
+                : "No integration pak was installed; removed Rook's bundled Mint hook.";
+        return new DrgUninstallResult(true, path, detail, warnings);
     }
 
     private async Task<DrgBuildArtifact> BuildAsync(
         string profile,
         IReadOnlyList<DrgProfileMod> mods,
+        string digest,
         List<string> warnings,
         CancellationToken ct)
     {
@@ -253,7 +269,7 @@ public sealed class DrgIntegrator
         Directory.CreateDirectory(_layout.CacheRoot);
         var scratch = Path.Combine(_layout.CacheRoot, "build-" + Guid.NewGuid().ToString("n"));
         Directory.CreateDirectory(scratch);
-        var finalPath = _layout.BuildFile(profile, Digest(profile));
+        var finalPath = _layout.BuildFile(profile, digest);
         var temporary = finalPath + ".tmp-" + Guid.NewGuid().ToString("n");
         try
         {
@@ -389,7 +405,7 @@ public sealed class DrgIntegrator
                 "rook",
                 IntegrationVersion,
                 profile,
-                Digest(profile),
+                digest,
                 DateTimeOffset.UtcNow,
                 mods.Select(mod => new DrgMarkerMod(
                     mod.Name, mod.Sha256, mod.Enabled, mod.PakVersion)).ToArray());
@@ -415,7 +431,7 @@ public sealed class DrgIntegrator
         }
     }
 
-    private string Digest(string profile)
+    internal string Digest(string profile)
     {
         var document = File.Exists(_layout.ProfileFile(profile))
             ? JsonSerializer.Deserialize<DrgProfileDocument>(
@@ -425,8 +441,35 @@ public sealed class DrgIntegrator
             .Where(mod => mod.Enabled)
             .Select(mod => new { mod.Name, mod.Sha256, mod.PakVersion })
             .ToArray() ?? [];
+        var basePak = _layout.MainPak is { } mainPak
+            ? FileIdentity(mainPak)
+            : "missing";
         return AtomicFile.Sha256(JsonSerializer.SerializeToUtf8Bytes(
-            new { Profile = profile, Mods = enabled }, Json));
+            new
+            {
+                Profile = profile,
+                Mods = enabled,
+                BasePak = basePak,
+                BaseBuild = _baseVersion?.Invoke() ?? string.Empty,
+            },
+            Json));
+    }
+
+    private static string FileIdentity(string path)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            return info.Exists
+                ? $"{info.Length:x}:{info.LastWriteTimeUtc.Ticks:x}"
+                : "missing";
+        }
+        catch (Exception exception) when (exception is IOException
+            or UnauthorizedAccessException
+            or NotSupportedException)
+        {
+            return "unreadable";
+        }
     }
 
     private static long FileLength(string path)

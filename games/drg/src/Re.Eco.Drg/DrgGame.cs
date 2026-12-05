@@ -59,7 +59,9 @@ public sealed class DrgGame(
         if (integration.Kind == DrgIntegrationKind.Foreign)
             warnings.Add(integration.Detail ?? "The installed pak is not managed by Rook.");
         else if (integration.Kind == DrgIntegrationKind.Stale)
-            warnings.Add("The installed pak is stale; run: rl drg mods apply --allow-write");
+            warnings.Add(
+                "The installed pak is stale for the active profile, mod set, or game build; "
+                + "run: rl drg mods apply --allow-write");
         else if (integration.Kind == DrgIntegrationKind.Invalid)
             warnings.Add(integration.Detail ?? "The installed pak cannot be inspected.");
         var next = Next(app, summary, enabled, integration, running, hookPresent);

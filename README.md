@@ -34,6 +34,12 @@ Each directory is self-contained enough to be moved to its own repository later 
 the launcher. The shared `Directory.Build.props` only points at sibling launcher/SDK/ReLib
 checkouts and can be overridden in CI.
 
+## Adding a game
+
+Follow [`docs/adding-a-game.md`](docs/adding-a-game.md): contract, `IGameStatus`, the product fetch
+page, packaging, registry entries, tests and the real-logo policy. A game page must ship its own
+32 by 32 logo; the renderer never invents block letters from the game name.
+
 ## Build
 
 Prerequisites: the sibling `rook`, `rook-core`, `Respect.CommandLine` and ReLib checkouts,
@@ -71,6 +77,7 @@ so rebuilding a game is part of a host contract bump, not an optional cleanup.
 | `games/rimworld` | `rimworld` | RimWorld |
 | `games/ss14` | `ss14` | Space Station 14 |
 | `games/valheim` | `valheim` | Valheim |
+| `games/drg` | `drg` | Deep Rock Galactic |
 
 ## Registries and signing
 
