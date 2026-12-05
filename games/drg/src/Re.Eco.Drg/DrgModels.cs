@@ -195,6 +195,30 @@ public sealed record DrgModIoUpdateReport(
     IReadOnlyList<DrgModIoUpdateEntry> Entries,
     IReadOnlyList<string> Warnings);
 
+/// <summary>One mod download's progress, in bytes. Reported by the source fetcher and mapped by
+/// the module onto the host's game-neutral progress sink.</summary>
+public sealed record DrgTransferProgress(
+    string Stage,
+    string Item,
+    long CompletedBytes,
+    long TotalBytes);
+
+/// <summary>One library pak examined by garbage collection.</summary>
+public sealed record DrgGcFile(
+    string Sha256,
+    long Size,
+    IReadOnlyList<string> Profiles);
+
+/// <summary>The result of removing library paks that no profile references.</summary>
+public sealed record DrgGcReport(
+    int Files,
+    int Referenced,
+    int Orphaned,
+    long OrphanedBytes,
+    bool DryRun,
+    IReadOnlyList<DrgGcFile> Removed,
+    IReadOnlyList<string> Warnings);
+
 /// <summary>The result of building and installing the active profile.</summary>
 public sealed record DrgApplyResult(
     bool Installed,

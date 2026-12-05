@@ -2,14 +2,15 @@
   "schemaVersion": 1,
   "kind": "game",
   "distribution": "registry",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "id": "drg",
   "assembly": "Re.Module.Drg.dll",
   "entry": "Re.Module.Drg.DrgModule",
   "minHostApi": 2,
   "settings": [
     "RELIB_STEAM_ROOT",
-    "RL_STEAM_ROOT"
+    "RL_STEAM_ROOT",
+    "RL_MODIO_TOKEN"
   ],
   "capabilities": [
     "drg:profiles",

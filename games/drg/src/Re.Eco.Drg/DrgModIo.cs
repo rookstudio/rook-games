@@ -123,10 +123,15 @@ public sealed record DrgModIoResolution(
 /// <summary>Resolves mod.io Deep Rock Galactic catalogue links through the public web API the
 /// mod.io site itself uses. No account, token or API key is involved; the signed download URL is
 /// valid for a short window and is fetched immediately.</summary>
-internal sealed class DrgModIoClient(HttpClient http)
+internal sealed class DrgModIoClient(HttpClient http, string? token = null)
 {
-    private const string ApiRoot = "https://mod.io/v1/games/@drg/mods/";
+    private const string PublicApiRoot = "https://mod.io/v1/games/@drg/mods/";
+    private const string OfficialApiRoot = "https://api.mod.io/v1/games/2475/mods/";
     private const int MaxDependencyDepth = 8;
+
+    private readonly string? _token = string.IsNullOrWhiteSpace(token) ? null : token.Trim();
+
+    private string ApiRoot => _token is null ? PublicApiRoot : OfficialApiRoot;
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -137,8 +142,10 @@ internal sealed class DrgModIoClient(HttpClient http)
         CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(link);
-        var mod = await GetAsync<ModDto>(ApiRoot + "@" + Uri.EscapeDataString(link.NameId), ct)
-            .ConfigureAwait(false);
+        var mod = _token is null
+            ? await GetAsync<ModDto>(ApiRoot + "@" + Uri.EscapeDataString(link.NameId), ct)
+                .ConfigureAwait(false)
+            : await ResolveBySlugAsync(link.NameId, ct).ConfigureAwait(false);
         var file = link.FileId is { } pinned
             ? await GetAsync<FileDto>(
                 ApiRoot + mod.Id.ToString(System.Globalization.CultureInfo.InvariantCulture)
@@ -192,6 +199,19 @@ internal sealed class DrgModIoClient(HttpClient http)
         return new DrgModIoResolution(main, dependencies, graph, warnings);
     }
 
+    private async Task<ModDto> ResolveBySlugAsync(string nameId, CancellationToken ct)
+    {
+        var found = await GetAsync<ListDto<ModDto>>(
+            ApiRoot.TrimEnd('/') + "?name_id=" + Uri.EscapeDataString(nameId) + "&_limit=10",
+            ct).ConfigureAwait(false);
+        var summary = found.Data.FirstOrDefault(mod =>
+            string.Equals(mod.NameId, nameId, StringComparison.Ordinal))
+            ?? throw new InvalidOperationException($"mod.io has no mod '{nameId}'.");
+        return await GetAsync<ModDto>(
+            ApiRoot + summary.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            ct).ConfigureAwait(false);
+    }
+
     private async Task<T> GetAsync<T>(string url, CancellationToken ct)
     {
         using var response = await SendAsync(url, ct).ConfigureAwait(false);
@@ -203,8 +223,11 @@ internal sealed class DrgModIoClient(HttpClient http)
         }
         if (!response.IsSuccessStatusCode)
         {
+            var hint = _token is not null && response.StatusCode == HttpStatusCode.Unauthorized
+                ? " The RL_MODIO_TOKEN was rejected; unset it to use the public catalogue."
+                : "";
             throw new HttpRequestException(
-                $"HTTP {(int)response.StatusCode} {response.ReasonPhrase} from {url}.");
+                $"HTTP {(int)response.StatusCode} {response.ReasonPhrase} from {url}.{hint}");
         }
         await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
         var value = await JsonSerializer.DeserializeAsync<T>(stream, JsonOptions, ct)
@@ -218,8 +241,16 @@ internal sealed class DrgModIoClient(HttpClient http)
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, url);
             request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-            request.Headers.TryAddWithoutValidation("X-Modio-Key", "web");
-            request.Headers.TryAddWithoutValidation("X-Modio-Origin", "web");
+            if (_token is null)
+            {
+                request.Headers.TryAddWithoutValidation("X-Modio-Key", "web");
+                request.Headers.TryAddWithoutValidation("X-Modio-Origin", "web");
+            }
+            else
+            {
+                request.Headers.Authorization =
+                    new AuthenticationHeaderValue("Bearer", _token);
+            }
             request.Headers.UserAgent.Add(new ProductInfoHeaderValue("Rook", "1.0"));
             var response = await http.SendAsync(
                 request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);

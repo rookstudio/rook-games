@@ -48,6 +48,25 @@ internal sealed class DrgModIoCache
     public void Record(DrgModIoFile file, string sha256, long size)
     {
         _entries[Key(file.ModId, file.FileId)] = new Entry(sha256, size, file.Md5);
+        Save();
+    }
+
+    /// <summary>Drops entries whose pak is no longer in the library. Returns the removed count.</summary>
+    public int Prune(IReadOnlySet<string> liveShas)
+    {
+        var stale = _entries
+            .Where(pair => !IsValid(pair.Value) || !liveShas.Contains(pair.Value.Sha256))
+            .Select(pair => pair.Key)
+            .ToArray();
+        foreach (var key in stale)
+            _entries.Remove(key);
+        if (stale.Length > 0)
+            Save();
+        return stale.Length;
+    }
+
+    private void Save()
+    {
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_path)!);

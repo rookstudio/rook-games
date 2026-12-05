@@ -59,6 +59,7 @@ rl drg mods install <source...> [--name NAME] [--allow-network] [--allow-write]
 rl drg mods list
 rl drg mods lint [--deep] [--base]
 rl drg mods verify
+rl drg mods gc [--dry-run] [--allow-write --yes]
 rl drg mods enable <names|all>
 rl drg mods disable <names|all>
 rl drg mods remove <names|all> --yes
@@ -88,6 +89,9 @@ rl drg profiles delete <name> --yes
   outdated pak versions, empty paks, assets that the base game overrides, and duplicate content.
   `--deep` hashes library files and compares mod assets with the game pak.
 - `mods verify` checks every library blob against its recorded SHA-256 without network or writes.
+- `mods gc` deletes library paks that no profile references and prunes stale mod.io cache entries;
+  `--dry-run` lists them. A profile that cannot be read aborts the pass rather than risking a
+  referenced blob.
 - `mods outdated` compares every mod.io-backed entry with the catalogue without downloading the
   file; `mods update` skips the download when the published file id is unchanged.
 - `mods backups` / `mods rollback` retain the last five Rook-built `mods_P.pak` files and restore one
@@ -150,6 +154,9 @@ Rook's `-disablemodding` argument; `doctor` and `status` call that out. Launch t
   Catalogue requests retry a rate-limited or failed response with `Retry-After` and backoff.
 - A mod.io file already present in the content-addressed library is reused from a per-file cache,
   so removing and re-adding the same pinned mod does not download it again.
+- Set `RL_MODIO_TOKEN` to a mod.io OAuth token to use the official `api.mod.io` path, which can
+  reach files the anonymous catalogue hides. Without it the public web catalogue is used. A
+  rejected token reports a clear error, and unsetting it restores the public path.
 - Other mod.io games, workshop URLs and other account-gated listings are not resolved. Supply the
   actual pak/zip file instead.
 - `FSD/Mods` is not used. DRG's local-folder loader is a development path that forces sandbox mode;
@@ -189,6 +196,13 @@ Steam discovery follows `RELIB_STEAM_ROOT` / `RL_STEAM_ROOT` and the normal Stea
 module only reads the app manifest and the install; it does not patch Steam or the game executable.
 
 ## Verification
+
+An opt-in live contract check resolves a known mod against the real mod.io API and follows its
+signed download URL:
+
+```bash
+RL_DRG_LIVE=1 dotnet test tests/Re.Eco.Drg.Tests --filter LiveModIoContract
+```
 
 The unit suites cover pak inspection, the content-addressed library, profiles, profile locking,
 malformed-profile refusal, registry merging, the bytecode offset remapper, the lint set, hook-log

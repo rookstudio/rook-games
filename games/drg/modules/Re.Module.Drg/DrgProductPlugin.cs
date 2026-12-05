@@ -60,6 +60,7 @@ internal sealed class DrgOperations(
                 ("drg.doctor", DrgDoctorInput) => await DoctorAsync(ct),
                 ("drg.mods.lint", DrgModsLintInput value) => Lint(value),
                 ("drg.mods.verify", DrgModsVerifyInput) => Verify(),
+                ("drg.mods.gc", DrgModsGcInput value) => Gc(value),
                 ("drg.mods.backups", DrgModsBackupsInput) => Backups(),
                 ("drg.mods.rollback", DrgModsRollbackInput value) => await RollbackAsync(value, ct),
                 ("drg.install", DrgInstallInput value) => await InstallAsync(value, ct),
@@ -808,6 +809,34 @@ internal sealed class DrgOperations(
 
     private static string Describe(string? version, long? fileId) =>
         version ?? (fileId is { } id ? $"file {id}" : "unknown");
+
+    private ProductCommandResult Gc(DrgModsGcInput input)
+    {
+        if (!input.DryRun && (!input.AllowWrite || !input.Yes))
+        {
+            return ProductCommandResult.Refusal(
+                "drg.gc-not-allowed",
+                "Deleting unreferenced library files needs --allow-write and --yes; use --dry-run "
+                + "to list them.");
+        }
+        var report = mods.Gc(input.DryRun);
+        var reclaimed = report.Removed.Sum(file => file.Size);
+        var fields = new List<ResultField>
+        {
+            new("Library files", report.Files.ToString(CultureInfo.InvariantCulture)),
+            new("Referenced", report.Referenced.ToString(CultureInfo.InvariantCulture)),
+            new("Orphaned", report.Orphaned.ToString(CultureInfo.InvariantCulture)),
+            new("Orphaned bytes", report.OrphanedBytes.ToString(CultureInfo.InvariantCulture)),
+            new(input.DryRun ? "Would delete" : "Deleted",
+                report.Removed.Count.ToString(CultureInfo.InvariantCulture)),
+            new("Reclaimed", reclaimed.ToString(CultureInfo.InvariantCulture)),
+        };
+        foreach (var file in report.Removed)
+            fields.Add(new ResultField("File", $"{file.Sha256[..12]}… · {file.Size} B"));
+        foreach (var warning in report.Warnings)
+            fields.Add(new ResultField("Warning", warning));
+        return new ProductCommandResult(true, fields, new DrgGcView(report));
+    }
 
     private async Task<ProductCommandResult> ApplyAsync(
         DrgModsApplyInput input,

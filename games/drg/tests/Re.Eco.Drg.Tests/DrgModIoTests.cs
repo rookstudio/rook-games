@@ -503,7 +503,7 @@ public sealed class DrgModIoTests
     }
 
     [Fact]
-    public async Task DependencyNameCollisionGetsADisambiguatedEntry()
+    public async Task ContentIdenticalLocalDependencyIsAdopted()
     {
         using var temp = new TempDirectory();
         var layout = DrgLayout.Create(temp.Path, null);
@@ -515,6 +515,34 @@ public sealed class DrgModIoTests
         profiles.EnsureDefaultActive();
         await mods.AddAsync(
             [new DrgModSource(Path.Combine(temp.Path, "ModHub.pak"), "Mod Hub")],
+            false,
+            CancellationToken.None);
+
+        await mods.AddAsync([new DrgModSource(MainUrl)], true, CancellationToken.None);
+
+        var document = profiles.Read("default");
+        document.Mods.Should().HaveCount(2);
+        var dependency = document.Mods.Single(mod => mod.Name == "Mod Hub");
+        dependency.ModIoModId.Should().Be(1792770);
+        dependency.ModIoFileId.Should().Be(4904179);
+        mods.Audit().Issues.Should().NotContain(issue =>
+            issue.Code == "drg-modio-dependency-missing");
+    }
+
+    [Fact]
+    public async Task DependencyNameCollisionGetsADisambiguatedEntry()
+    {
+        using var temp = new TempDirectory();
+        var layout = DrgLayout.Create(temp.Path, null);
+        var profiles = new DrgProfiles(layout);
+        var dub = ZipOfPak(temp.Path, "Dub.pak", "dub.zip");
+        var hub = ZipOfPak(temp.Path, "ModHub.pak", "modhub.zip");
+        ZipOfPak(temp.Path, "OtherHub.pak", "otherhub.zip");
+        using var http = new HttpClient(new ModIoHandler(dub, hub));
+        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+        profiles.EnsureDefaultActive();
+        await mods.AddAsync(
+            [new DrgModSource(Path.Combine(temp.Path, "OtherHub.pak"), "Mod Hub")],
             false,
             CancellationToken.None);
 
@@ -595,6 +623,94 @@ public sealed class DrgModIoTests
 
         added.Added.Should().HaveCount(2);
         handler.Requests.Count(url => url == "https://cdn.test/dub.zip").Should().Be(2);
+    }
+
+    [Fact]
+    public async Task TokenModeUsesTheOfficialApiAndBearer()
+    {
+        using var temp = new TempDirectory();
+        var layout = DrgLayout.Create(temp.Path, null);
+        var profiles = new DrgProfiles(layout);
+        var hub = ZipOfPak(temp.Path, "ModHub.pak", "modhub.zip");
+        var handler = new TokenHandler(hub);
+        using var http = new HttpClient(handler);
+        var mods = new DrgMods(
+            layout,
+            profiles,
+            new DrgIntegrator(layout),
+            http,
+            () => false,
+            modIoToken: "secret");
+        profiles.EnsureDefaultActive();
+
+        var added = await mods.AddAsync(
+            [new DrgModSource("https://mod.io/g/drg/m/mod-hub")],
+            true,
+            CancellationToken.None);
+
+        added.Added.Should().ContainSingle(mod => mod.Name == "Mod Hub");
+        var apiRequests = handler.Requests
+            .Where(request => request.Url.StartsWith("https://api.mod.io", StringComparison.Ordinal))
+            .ToArray();
+        apiRequests.Should().HaveCount(2);
+        apiRequests.Should().OnlyContain(request =>
+            request.Authorization != null
+            && request.Authorization.Scheme == "Bearer"
+            && request.Authorization.Parameter == "secret");
+        apiRequests.Should().OnlyContain(request => request.ModioKey == null);
+        handler.Requests.Should().Contain(request =>
+            request.Url.StartsWith(
+                "https://api.mod.io/v1/games/2475/mods?name_id=mod-hub",
+                StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task DownloadReportsByteProgress()
+    {
+        using var temp = new TempDirectory();
+        var layout = DrgLayout.Create(temp.Path, null);
+        var profiles = new DrgProfiles(layout);
+        var dub = ZipOfPak(temp.Path, "Dub.pak", "dub.zip");
+        var hub = ZipOfPak(temp.Path, "ModHub.pak", "modhub.zip");
+        var progress = new RecordingProgress<DrgTransferProgress>();
+        using var http = new HttpClient(new ModIoHandler(dub, hub));
+        var mods = new DrgMods(
+            layout,
+            profiles,
+            new DrgIntegrator(layout),
+            http,
+            () => false,
+            progress: progress);
+        profiles.EnsureDefaultActive();
+
+        await mods.AddAsync([new DrgModSource(MainUrl)], true, CancellationToken.None);
+
+        progress.Reports.Should().NotBeEmpty();
+        progress.Reports.Should().Contain(report =>
+            report.Item == MainName
+            && report.CompletedBytes == dub.Length
+            && report.TotalBytes == dub.Length);
+    }
+
+    [Fact]
+    public async Task LiveModIoContract()
+    {
+        if (Environment.GetEnvironmentVariable("RL_DRG_LIVE") != "1")
+            return;
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+        var client = new DrgModIoClient(http);
+        var resolved = await client.ResolveAsync(
+            new DrgModIoLink("mod-hub", null, null), CancellationToken.None);
+
+        resolved.Main.ModId.Should().Be(1792770);
+        resolved.Main.NameId.Should().Be("mod-hub");
+        resolved.Main.FileId.Should().BeGreaterThan(0);
+        resolved.Main.DownloadUrl.Should().StartWith("https://");
+        resolved.Main.Version.Should().NotBeNullOrWhiteSpace();
+        using var request = new HttpRequestMessage(HttpMethod.Head, resolved.Main.DownloadUrl);
+        using var response = await http.SendAsync(
+            request, HttpCompletionOption.ResponseHeadersRead);
+        response.IsSuccessStatusCode.Should().BeTrue();
     }
 
     [Fact]
@@ -851,5 +967,69 @@ public sealed class DrgModIoTests
         {
             Content = new StringContent("{}", Encoding.UTF8, "application/json"),
         };
+    }
+
+    private sealed class RecordingProgress<T> : IProgress<T>
+    {
+        public List<T> Reports { get; } = [];
+
+        public void Report(T value) => Reports.Add(value);
+    }
+
+    private sealed class TokenHandler(byte[] hub) : HttpMessageHandler
+    {
+        public List<(string Url, AuthenticationHeaderValue? Authorization, string? ModioKey)>
+            Requests { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            var url = request.RequestUri!.ToString();
+            var modioKey = request.Headers.TryGetValues("X-Modio-Key", out var values)
+                ? values.FirstOrDefault()
+                : null;
+            Requests.Add((url, request.Headers.Authorization, modioKey));
+            switch (url)
+            {
+                case "https://api.mod.io/v1/games/2475/mods?name_id=mod-hub&_limit=10":
+                    return Task.FromResult(Json(
+                        """{"data":[{"id":1792770,"name":"Mod Hub","name_id":"mod-hub","dependencies":false}]}"""));
+                case "https://api.mod.io/v1/games/2475/mods/1792770":
+                    return Task.FromResult(Json(
+                        $$"""
+                        {
+                          "id": 1792770,
+                          "name": "Mod Hub",
+                          "name_id": "mod-hub",
+                          "dependencies": false,
+                          "modfile": {
+                            "id": 4904179,
+                            "filename": "modhub.zip",
+                            "filesize": {{hub.Length}},
+                            "version": "1.2.5",
+                            "download": { "binary_url": "https://cdn.test/modhub.zip" }
+                          }
+                        }
+                        """));
+                case "https://cdn.test/modhub.zip":
+                    return Task.FromResult(Bytes(hub));
+                default:
+                    return Task.FromResult(NotFound());
+            }
+        }
+
+        private static HttpResponseMessage Json(string json) => new(HttpStatusCode.OK)
+        {
+            Content = new StringContent(json, Encoding.UTF8, "application/json"),
+        };
+
+        private static HttpResponseMessage Bytes(byte[] content) => new(HttpStatusCode.OK)
+        {
+            Content = new ByteArrayContent(content),
+        };
+
+        private static HttpResponseMessage NotFound() =>
+            new(HttpStatusCode.NotFound);
     }
 }

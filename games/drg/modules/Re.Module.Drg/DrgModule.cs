@@ -1,4 +1,5 @@
 using System.Net.Http;
+using Re.Application;
 using Re.Eco.Drg;
 using Re.GameKit;
 using Re.Module.Sdk;
@@ -56,7 +57,26 @@ public sealed class DrgModule : ILauncherModule
             layout,
             running,
             () => environment?.FindApp(DrgSteam.AppId)?.BuildId);
-        var mods = new DrgMods(layout, profiles, integrator, http, running);
+        var transfer = options.GameProgress is null
+            ? null
+            : new DelegateProgress<DrgTransferProgress>(update => options.Report(
+                new GameProgress(
+                    update.Stage,
+                    "Downloading mod",
+                    update.TotalBytes > 0
+                        ? (double)update.CompletedBytes / update.TotalBytes
+                        : 0,
+                    CompletedBytes: update.CompletedBytes,
+                    TotalBytes: update.TotalBytes,
+                    CurrentItem: update.Item)));
+        var mods = new DrgMods(
+            layout,
+            profiles,
+            integrator,
+            http,
+            running,
+            options.Setting("RL_MODIO_TOKEN"),
+            transfer);
         var game = new DrgGame(layout, environment, discovery, profiles, integrator, running);
         var steam = environment is null ? null : new SteamClient(environment);
         var launch = new DrgLaunch(game, steam, running);
@@ -68,5 +88,10 @@ public sealed class DrgModule : ILauncherModule
         builder.AddPlugin(
             DrgProductPlugin.Id,
             new DrgProductPlugin(game, profiles, mods, integrator, launch, steam));
+    }
+
+    private sealed class DelegateProgress<T>(Action<T> report) : IProgress<T>
+    {
+        public void Report(T value) => report(value);
     }
 }

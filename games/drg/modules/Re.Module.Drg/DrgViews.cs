@@ -56,6 +56,9 @@ public sealed record DrgAuditView(DrgAuditReport Report);
 /// <summary>The typed payload of one library verification.</summary>
 public sealed record DrgVerifyView(DrgVerifyReport Report);
 
+/// <summary>The typed payload of a library garbage collection pass.</summary>
+public sealed record DrgGcView(DrgGcReport Report);
+
 /// <summary>The typed payload of a backup listing.</summary>
 public sealed record DrgBackupsView(IReadOnlyList<DrgBackup> Backups);
 

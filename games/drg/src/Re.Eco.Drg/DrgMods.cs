@@ -19,6 +19,7 @@ public sealed class DrgMods
     private readonly DrgIntegrator _integrator;
     private readonly HttpClient _http;
     private readonly DrgModIoClient _modIo;
+    private readonly IProgress<DrgTransferProgress>? _progress;
     private readonly Func<bool> _isGameRunning;
 
     /// <summary>Creates the library over a layout, its profiles, the integrator and an HTTP client.</summary>
@@ -27,13 +28,16 @@ public sealed class DrgMods
         DrgProfiles profiles,
         DrgIntegrator integrator,
         HttpClient http,
-        Func<bool>? isGameRunning = null)
+        Func<bool>? isGameRunning = null,
+        string? modIoToken = null,
+        IProgress<DrgTransferProgress>? progress = null)
     {
         _layout = layout ?? throw new ArgumentNullException(nameof(layout));
         _profiles = profiles ?? throw new ArgumentNullException(nameof(profiles));
         _integrator = integrator ?? throw new ArgumentNullException(nameof(integrator));
         _http = http ?? throw new ArgumentNullException(nameof(http));
-        _modIo = new DrgModIoClient(_http);
+        _modIo = new DrgModIoClient(_http, modIoToken);
+        _progress = progress;
         _isGameRunning = isGameRunning ?? DrgProcess.IsRunning;
     }
 
@@ -62,6 +66,7 @@ public sealed class DrgMods
             .GroupBy(mod => mod.ModIoModId!.Value)
             .ToDictionary(group => group.Key, group => group.First().Name);
         var staged = new List<(DrgProfileMod Entry, FetchedSource Fetched)>();
+        var adoptions = new List<(string Name, DrgProfileMod Entry)>();
         var fetchedSources = new List<FetchedSource>();
         try
         {
@@ -90,6 +95,30 @@ public sealed class DrgMods
                         }
                         if (names.Contains(name))
                         {
+                            var existingEntry = document.Mods.FirstOrDefault(mod =>
+                                string.Equals(mod.Name, name, StringComparison.Ordinal));
+                            if (existingEntry is not null
+                                && existingEntry.ModIoModId is null
+                                && string.Equals(existingEntry.Sha256, info.Sha256,
+                                    StringComparison.Ordinal))
+                            {
+                                var adopted = existingEntry with
+                                {
+                                    Enabled = true,
+                                    Source = fetched.Url ?? existingEntry.Source,
+                                    Url = fetched.Url ?? existingEntry.Url,
+                                    ModIoModId = fetched.ModIo?.ModId,
+                                    ModIoFileId = fetched.ModIo?.FileId,
+                                    ModIoVersion = fetched.ModIo?.Version,
+                                    ModIoDependencies = fetched.ModIoDependencies,
+                                };
+                                adoptions.Add((existingEntry.Name, adopted));
+                                if (fetched.ModIo is { } adoptedIdentity)
+                                    modIds[adoptedIdentity.ModId] = existingEntry.Name;
+                                warnings.Add(
+                                    $"Adopted existing pak '{existingEntry.Name}' as the mod.io dependency.");
+                                continue;
+                            }
                             name = DisambiguateDependencyName(
                                 names, name, fetched, info.Sha256);
                         }
@@ -132,6 +161,13 @@ public sealed class DrgMods
             }
 
             var working = document.Mods.ToList();
+            foreach (var (existingName, adopted) in adoptions)
+            {
+                var index = working.FindIndex(mod =>
+                    string.Equals(mod.Name, existingName, StringComparison.Ordinal));
+                if (index >= 0)
+                    working[index] = adopted;
+            }
             foreach (var (entry, fetched) in staged)
             {
                 StoreInLibrary(fetched.PakPath, entry.Sha256);
@@ -562,6 +598,100 @@ public sealed class DrgMods
         };
     }
 
+    /// <summary>Removes library paks that no profile references and prunes the mod.io file cache.
+    /// A profile that cannot be read aborts the pass: deleting a blob a malformed profile still
+    /// references would be unrecoverable.</summary>
+    public DrgGcReport Gc(bool dryRun)
+    {
+        using var mutation = _profiles.Lock();
+        var references = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        foreach (var summary in _profiles.List())
+        {
+            DrgProfileDocument document;
+            try
+            {
+                document = _profiles.Read(summary.Name);
+            }
+            catch (Exception exception) when (exception is IOException
+                or UnauthorizedAccessException
+                or InvalidDataException
+                or System.Text.Json.JsonException)
+            {
+                throw new InvalidOperationException(
+                    $"Profile '{summary.Name}' cannot be read; refusing to delete library files. "
+                    + exception.Message);
+            }
+            foreach (var mod in document.Mods)
+            {
+                if (!references.TryGetValue(mod.Sha256, out var profiles))
+                    references[mod.Sha256] = profiles = [];
+                profiles.Add(summary.Name);
+            }
+        }
+
+        var files = new List<DrgGcFile>();
+        var removed = new List<DrgGcFile>();
+        var warnings = new List<string>();
+        var orphanedBytes = 0L;
+        if (Directory.Exists(_layout.LibraryRoot))
+        {
+            foreach (var path in Directory.EnumerateFiles(_layout.LibraryRoot, "*.pak")
+                .OrderBy(path => path, StringComparer.Ordinal))
+            {
+                var sha256 = Path.GetFileNameWithoutExtension(path);
+                if (sha256.Length != 64 || !sha256.All(char.IsAsciiHexDigit))
+                {
+                    warnings.Add($"Skipped unrecognized library file '{path}'.");
+                    continue;
+                }
+                var size = new FileInfo(path).Length;
+                var profiles = references.TryGetValue(sha256, out var owners)
+                    ? owners
+                    : [];
+                var entry = new DrgGcFile(sha256, size, profiles);
+                files.Add(entry);
+                if (profiles.Count > 0)
+                    continue;
+                orphanedBytes += size;
+                if (dryRun)
+                {
+                    removed.Add(entry);
+                    continue;
+                }
+                try
+                {
+                    File.Delete(path);
+                    removed.Add(entry);
+                }
+                catch (Exception exception) when (exception is IOException
+                    or UnauthorizedAccessException)
+                {
+                    warnings.Add($"Could not delete '{path}': {exception.Message}");
+                }
+            }
+        }
+
+        if (!dryRun)
+        {
+            var live = references.Keys.ToHashSet(StringComparer.Ordinal);
+            var pruned = DrgModIoCache
+                .Load(Path.Combine(_layout.CacheRoot, "modio-files.json"))
+                .Prune(live);
+            if (pruned > 0)
+                warnings.Add($"Pruned {pruned} stale mod.io cache entry/entries.");
+        }
+
+        var orphaned = files.Count(file => file.Profiles.Count == 0);
+        return new DrgGcReport(
+            files.Count,
+            files.Count - orphaned,
+            orphaned,
+            orphanedBytes,
+            dryRun,
+            removed,
+            warnings);
+    }
+
     /// <summary>Builds and installs the active profile as <c>mods_P.pak</c>.</summary>
     public async Task<DrgApplyResult> ApplyAsync(bool force, CancellationToken ct)
     {
@@ -834,7 +964,8 @@ public sealed class DrgMods
         }
         try
         {
-            await DownloadAsync(new Uri(file.DownloadUrl), temporary, ct).ConfigureAwait(false);
+            await DownloadAsync(
+                new Uri(file.DownloadUrl), temporary, file.ProfileName, ct).ConfigureAwait(false);
             if (!string.IsNullOrWhiteSpace(file.Md5))
             {
                 await using var stream = new FileStream(
@@ -891,7 +1022,8 @@ public sealed class DrgMods
         var warnings = new List<string>();
         try
         {
-            await DownloadAsync(uri, temporary, ct).ConfigureAwait(false);
+            await DownloadAsync(uri, temporary, Path.GetFileName(uri.LocalPath), ct)
+                .ConfigureAwait(false);
             return await MaterializeAsync(
                 temporary,
                 uri.ToString(),
@@ -905,7 +1037,11 @@ public sealed class DrgMods
         }
     }
 
-    private async Task DownloadAsync(Uri uri, string destination, CancellationToken ct)
+    private async Task DownloadAsync(
+        Uri uri,
+        string destination,
+        string item,
+        CancellationToken ct)
     {
         for (var attempt = 0; ; attempt++)
         {
@@ -922,16 +1058,18 @@ public sealed class DrgMods
             }
             using (response)
             {
-                await WriteDownloadAsync(response, uri, destination, ct).ConfigureAwait(false);
+                await WriteDownloadAsync(response, uri, destination, item, ct)
+                    .ConfigureAwait(false);
             }
             return;
         }
     }
 
-    private static async Task WriteDownloadAsync(
+    private async Task WriteDownloadAsync(
         HttpResponseMessage response,
         Uri uri,
         string destination,
+        string item,
         CancellationToken ct)
     {
         if (!response.IsSuccessStatusCode)
@@ -941,13 +1079,16 @@ public sealed class DrgMods
         }
         if (response.Content.Headers.ContentLength is > MaxSourceBytes)
             throw new InvalidOperationException($"'{uri}' is larger than 2 GiB.");
+        var expected = response.Content.Headers.ContentLength ?? 0;
+        long reported = 0;
+        _progress?.Report(new DrgTransferProgress("drg.mod.download", item, 0, expected));
+        long total = 0;
         await using (var input = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false))
         await using (var output = new FileStream(
             destination, FileMode.CreateNew, FileAccess.Write, FileShare.None,
             81920, FileOptions.Asynchronous))
         {
             var buffer = new byte[81920];
-            long total = 0;
             int read;
             while ((read = await input.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
             {
@@ -955,8 +1096,16 @@ public sealed class DrgMods
                 if (total > MaxSourceBytes)
                     throw new InvalidOperationException($"'{uri}' is larger than 2 GiB.");
                 await output.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+                if (_progress is not null
+                    && (total - reported >= 1024 * 1024 || (expected > 0 && total >= expected)))
+                {
+                    _progress.Report(new DrgTransferProgress(
+                        "drg.mod.download", item, total, expected));
+                    reported = total;
+                }
             }
         }
+        _progress?.Report(new DrgTransferProgress("drg.mod.download", item, total, expected));
     }
 
     private async Task<FetchedSource> MaterializeAsync(

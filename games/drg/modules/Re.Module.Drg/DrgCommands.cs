@@ -63,6 +63,33 @@ public sealed class DrgModsVerifyCommand(IDrgOperations service)
 /// <summary>Input for library verification.</summary>
 public sealed record DrgModsVerifyInput();
 
+/// <summary>Deletes library paks that no profile references.</summary>
+[Command("re.product/drg.mods.gc", Summary = "Remove unreferenced DRG library files",
+    PayloadType = "DrgGcView",
+    Execution = CommandExecution.LongRunning,
+    Description =
+        "Deletes content-addressed library paks that no profile references and prunes stale mod.io "
+        + "cache entries. --dry-run lists what would go. Deleting needs --allow-write and --yes. A "
+        + "profile that cannot be read aborts the pass instead of risking referenced content.",
+    Examples = new[]
+    {
+        "rl drg mods gc --dry-run",
+        "rl drg mods gc --allow-write --yes",
+    })]
+public sealed class DrgModsGcCommand(IDrgOperations service)
+    : ProductCommand<IDrgOperations, DrgModsGcInput>(service, "drg.mods.gc");
+
+/// <summary>Input for library garbage collection.</summary>
+public sealed record DrgModsGcInput(
+    [property: Flag("--dry-run", help: "List what would be removed; change nothing.")]
+    bool DryRun = false,
+    [property: Flag("--allow-write", help: "Allow deleting library files.",
+        Effect = ParamEffect.Write)]
+    bool AllowWrite = false,
+    [property: Flag("--yes", help: "Confirm deleting unreferenced library files.",
+        Effect = ParamEffect.Delete)]
+    bool Yes = false);
+
 /// <summary>Lists retained integration backups.</summary>
 [Command("re.product/drg.mods.backups", Summary = "List DRG integration backups",
     PayloadType = "DrgBackupsView",
@@ -445,6 +472,7 @@ public static class DrgCommandRegistration
         builder.AddCommand<DrgDoctorCommand, DrgDoctorInput, ProductCommandResult>();
         builder.AddCommand<DrgModsLintCommand, DrgModsLintInput, ProductCommandResult>();
         builder.AddCommand<DrgModsVerifyCommand, DrgModsVerifyInput, ProductCommandResult>();
+        builder.AddCommand<DrgModsGcCommand, DrgModsGcInput, ProductCommandResult>();
         builder.AddCommand<DrgModsBackupsCommand, DrgModsBackupsInput, ProductCommandResult>();
         builder.AddCommand<DrgModsRollbackCommand, DrgModsRollbackInput, ProductCommandResult>();
         builder.AddCommand<DrgInstallCommand, DrgInstallInput, ProductCommandResult>();
