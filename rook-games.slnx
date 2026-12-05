@@ -1,5 +1,16 @@
 <Solution>
   <Folder Name="/games/" />
+  <Folder Name="/games/drg/" />
+  <Folder Name="/games/drg/modules/">
+    <Project Path="games/drg/modules/Re.Module.Drg/Re.Module.Drg.csproj" />
+  </Folder>
+  <Folder Name="/games/drg/src/">
+    <Project Path="games/drg/src/Re.Eco.Drg/Re.Eco.Drg.csproj" />
+  </Folder>
+  <Folder Name="/games/drg/tests/">
+    <Project Path="games/drg/tests/Re.Eco.Drg.Tests/Re.Eco.Drg.Tests.csproj" />
+    <Project Path="games/drg/tests/Re.Module.Drg.Tests/Re.Module.Drg.Tests.csproj" />
+  </Folder>
   <Folder Name="/games/hytale/" />
   <Folder Name="/games/hytale/modules/">
     <Project Path="games/hytale/modules/Re.Module.Hytale/Re.Module.Hytale.csproj" />

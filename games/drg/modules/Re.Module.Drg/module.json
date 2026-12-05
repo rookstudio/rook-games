@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "kind": "game",
+  "distribution": "registry",
+  "version": "1.0.0",
+  "id": "drg",
+  "assembly": "Re.Module.Drg.dll",
+  "entry": "Re.Module.Drg.DrgModule",
+  "minHostApi": 2,
+  "settings": [
+    "RELIB_STEAM_ROOT",
+    "RL_STEAM_ROOT"
+  ],
+  "capabilities": [
+    "drg:profiles",
+    "drg:mods",
+    "drg:integration",
+    "drg:launch"
+  ]
+}

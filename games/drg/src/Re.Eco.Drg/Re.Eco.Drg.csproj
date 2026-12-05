@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <AssemblyName>Re.Eco.Drg</AssemblyName>
+    <RootNamespace>Re.Eco.Drg</RootNamespace>
+    <!-- CityHash.Net is a .NET Framework assembly. It runs on modern .NET and is used only for the
+         AssetRegistry name hash, which this package computes correctly for every name length. -->
+    <NoWarn>$(NoWarn);NU1701</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Re.Eco.Drg.Tests" />
+    <InternalsVisibleTo Include="Re.Module.Drg.Tests" />
+    <InternalsVisibleTo Include="Re.Module.Drg" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(RookRoot)\src\Re.GameKit\Re.GameKit.csproj" />
+    <ProjectReference Include="$(RookRoot)\src\Re.Steam\Re.Steam.csproj" />
+    <ProjectReference Include="$(CoreRoot)\src\Re.Abi\Re.Abi.csproj" />
+    <ProjectReference Include="$(CoreRoot)\src\Re.Kernel.Contracts\Re.Kernel.Contracts.csproj" />
+    <ProjectReference Include="$(CoreRoot)\src\Re.Vocab.Core\Re.Vocab.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="UAssetAPI" />
+    <PackageReference Include="CityHash.Net" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Integration/integration.zip"
+                      LogicalName="Re.Eco.Drg.integration.zip" />
+    <EmbeddedResource Include="MintHook/x3daudio1_7.dll"
+                      LogicalName="Re.Eco.Drg.x3daudio1_7.dll" />
+  </ItemGroup>
+</Project>

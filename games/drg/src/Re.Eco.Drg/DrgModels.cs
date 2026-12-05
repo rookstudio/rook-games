@@ -1,0 +1,194 @@
+using Re.Steam;
+
+namespace Re.Eco.Drg;
+
+/// <summary>The Steam app and local pak as the status surface reads them.</summary>
+public sealed record DrgAppState(
+    bool Installed,
+    string? InstallDirectory,
+    string? Executable,
+    string? MainPak,
+    bool MainPakPresent,
+    string Runtime,
+    string InstallState,
+    string? BuildId,
+    DateTimeOffset? UpdatedAt,
+    int StateFlags);
+
+/// <summary>How the installed <c>mods_P.pak</c> relates to the active profile.</summary>
+public enum DrgIntegrationKind
+{
+    /// <summary>No <c>mods_P.pak</c> is present.</summary>
+    None,
+
+    /// <summary>A Rook-built pak matches the active profile and its enabled mods.</summary>
+    Current,
+
+    /// <summary>A Rook-built pak exists but the active profile or its mods changed.</summary>
+    Stale,
+
+    /// <summary>A pak exists without a Rook marker; Mint or another integrator owns it.</summary>
+    Foreign,
+
+    /// <summary>A Rook marker exists but the pak cannot be read.</summary>
+    Invalid,
+}
+
+/// <summary>The integration marker plus the local file facts around it.</summary>
+public sealed record DrgIntegrationState(
+    DrgIntegrationKind Kind,
+    string? Path,
+    long? Size,
+    string? Sha256,
+    string? Profile,
+    int ModCount,
+    IReadOnlyList<string> Mods,
+    DateTimeOffset? CreatedAt,
+    string? Detail)
+{
+    /// <summary>Whether a pak is installed at all.</summary>
+    public bool Installed => Kind is not DrgIntegrationKind.None;
+
+    /// <summary>Whether the installed pak is the one the active profile would build now.</summary>
+    public bool IsCurrent => Kind is DrgIntegrationKind.Current;
+}
+
+/// <summary>One installed profile entry.</summary>
+public sealed record DrgProfileMod(
+    string Name,
+    bool Enabled,
+    string Sha256,
+    long Size,
+    string Source,
+    string? Url,
+    string PakVersion,
+    string MountPoint,
+    IReadOnlyList<string> InitSpacerig,
+    IReadOnlyList<string> InitCave,
+    DateTimeOffset AddedAt)
+{
+    /// <summary>The library file name, derived from the content hash.</summary>
+    public string FileName => Sha256 + ".pak";
+}
+
+/// <summary>The durable document for one named mod profile.</summary>
+public sealed record DrgProfileDocument(
+    string Name,
+    int SchemaVersion,
+    DateTimeOffset CreatedAt,
+    List<DrgProfileMod> Mods)
+{
+    /// <summary>The current document schema.</summary>
+    public const int CurrentSchema = 1;
+}
+
+/// <summary>A profile as listed to a person.</summary>
+public sealed record DrgProfileSummary(
+    string Name,
+    bool Active,
+    int Mods,
+    int Enabled,
+    string Root);
+
+/// <summary>One profile operation's result.</summary>
+public sealed record DrgProfileResult(
+    DrgProfileSummary Profile,
+    string? Previous,
+    IReadOnlyList<string> Warnings);
+
+/// <summary>The typed pak facts read without mounting it.</summary>
+public sealed record DrgPakInfo(
+    string Sha256,
+    long Size,
+    string PakVersion,
+    string MountPoint,
+    IReadOnlyList<string> Files,
+    IReadOnlyList<string> InitSpacerig,
+    IReadOnlyList<string> InitCave,
+    bool HasAssetRegistry)
+{
+    /// <summary>The number of entries in the pak.</summary>
+    public int Entries => Files.Count;
+
+    /// <summary>True when the pak contributes at least one game asset.</summary>
+    public bool HasAssets => Files.Any(file =>
+        file.EndsWith(".uasset", StringComparison.OrdinalIgnoreCase)
+        || file.EndsWith(".umap", StringComparison.OrdinalIgnoreCase));
+}
+
+/// <summary>The result of adding one or more mod sources.</summary>
+public sealed record DrgModAddResult(
+    IReadOnlyList<DrgProfileMod> Added,
+    IReadOnlyList<string> Warnings);
+
+/// <summary>One mod line in a listing.</summary>
+public sealed record DrgInstalledMod(
+    string Name,
+    bool Enabled,
+    int Order,
+    long Size,
+    string Sha256,
+    string Source,
+    string? Url,
+    string PakVersion,
+    int Entries);
+
+/// <summary>The result of a listing.</summary>
+public sealed record DrgModsViewResult(
+    IReadOnlyList<DrgInstalledMod> Mods,
+    string Profile,
+    DrgIntegrationState Integration);
+
+/// <summary>The result of building and installing the active profile.</summary>
+public sealed record DrgApplyResult(
+    bool Installed,
+    string Profile,
+    int Mods,
+    string PakPath,
+    long Size,
+    string Sha256,
+    TimeSpan Duration,
+    IReadOnlyList<string> Warnings);
+
+/// <summary>The result of removing the integration pak.</summary>
+public sealed record DrgUninstallResult(
+    bool Removed,
+    string? PakPath,
+    string Detail,
+    IReadOnlyList<string> Warnings);
+
+/// <summary>The result of a Steam launch request.</summary>
+public sealed record DrgLaunchResult(
+    bool Accepted,
+    bool Preview,
+    string Action,
+    string? Command,
+    string? Error,
+    string? Next,
+    IReadOnlyList<string> Arguments,
+    string? Warning,
+    DrgIntegrationState Integration);
+
+/// <summary>A full local snapshot: Steam, the install, the active profile and the integration pak.
+/// No network request and no launch is involved.</summary>
+public sealed record DrgStatus(
+    bool SteamFound,
+    string? SteamRoot,
+    SteamClientState SteamClient,
+    SteamSessionState SteamSession,
+    SteamOwnershipState SteamOwnership,
+    SteamDiscoveryReport? Discovery,
+    DrgAppState App,
+    DrgProfileSummary? ActiveProfile,
+    int EnabledMods,
+    bool Running,
+    DrgIntegrationState Integration,
+    bool MintHookPresent,
+    bool MintHookBundled,
+    string Next,
+    IReadOnlyList<string> Warnings);
+
+/// <summary>A request to add one source. <see cref="Name"/> is the profile-local display name.</summary>
+public sealed record DrgModSource(
+    string Value,
+    string? Name = null);

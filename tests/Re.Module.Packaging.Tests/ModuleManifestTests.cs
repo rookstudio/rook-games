@@ -10,7 +10,7 @@ namespace Re.Module.Packaging.Tests;
 /// published.</summary>
 public sealed class ModuleManifestTests
 {
-    private static readonly string[] Games = ["minecraft", "rimworld", "sunrise", "terraria", "valheim"];
+    private static readonly string[] Games = ["drg", "minecraft", "rimworld", "sunrise", "terraria", "valheim"];
 
     [Fact]
     public void EveryGameManifestMatchesItsAssemblyAndRegistryEntry()

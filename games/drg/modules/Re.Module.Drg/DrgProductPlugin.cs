@@ -1,0 +1,608 @@
+using System.Globalization;
+using Re.Abi;
+using Re.Application;
+using Re.Eco.Drg;
+using Re.GameKit;
+using Re.Product;
+using Re.Steam;
+using Re.Vocab.Core;
+
+namespace Re.Module.Drg;
+
+/// <summary>Registers the DRG operations and command declarations. No terminal code lives here:
+/// every use case returns the shared flat fields plus a typed payload.</summary>
+internal sealed class DrgProductPlugin(
+    DrgGame game,
+    DrgProfiles profiles,
+    DrgMods mods,
+    DrgIntegrator integrator,
+    DrgLaunch launch,
+    SteamClient? steam) : IPlugin
+{
+    internal static readonly PluginId Id = new("re.product.drg");
+
+    public void Configure(IPluginBuilder builder)
+    {
+        builder.Export<IDrgOperations>(_ => new DrgOperations(
+            game, profiles, mods, integrator, launch, steam));
+        builder.AddDrgCommands();
+    }
+
+    public Task ActivateAsync(IActivationContext context, CancellationToken ct) =>
+        Task.CompletedTask;
+
+    public Task DeactivateAsync(CancellationToken ct) =>
+        Task.CompletedTask;
+}
+
+/// <summary>Turns local DRG facts, Steam requests and profile changes into the shared product
+/// result shape.</summary>
+internal sealed class DrgOperations(
+    DrgGame game,
+    DrgProfiles profiles,
+    DrgMods mods,
+    DrgIntegrator integrator,
+    DrgLaunch launch,
+    SteamClient? steam) : IDrgOperations
+{
+    /// <inheritdoc />
+    public async Task<ProductCommandResult> ExecuteAsync(
+        string operation,
+        object input,
+        IExecutionContext context,
+        CancellationToken ct)
+    {
+        try
+        {
+            return (operation, input) switch
+            {
+                ("drg.status", DrgStatusInput) => await StatusAsync(ct),
+                ("drg.install", DrgInstallInput value) => await InstallAsync(value, ct),
+                ("drg.play", DrgPlayInput value) => await PlayAsync(value, ct),
+                ("drg.mods.add", DrgModsAddInput value) => await AddAsync(value, ct),
+                ("drg.mods.install", DrgModsInstallInput value) => await InstallModsAsync(value, ct),
+                ("drg.mods.list", DrgModsListInput) => ListMods(),
+                ("drg.mods.enable", DrgModsEnableInput value) =>
+                    Toggle(value.Mods, true),
+                ("drg.mods.disable", DrgModsDisableInput value) =>
+                    Toggle(value.Mods, false),
+                ("drg.mods.remove", DrgModsRemoveInput value) => Remove(value),
+                ("drg.mods.order", DrgModsOrderInput value) => Order(value),
+                ("drg.mods.update", DrgModsUpdateInput value) => await UpdateAsync(value, ct),
+                ("drg.mods.apply", DrgModsApplyInput value) => await ApplyAsync(value, ct),
+                ("drg.mods.uninstall", DrgModsUninstallInput value) => Uninstall(value),
+                ("drg.profiles.list", DrgProfilesListInput) => ListProfiles(),
+                ("drg.profiles.create", DrgProfilesCreateInput value) => CreateProfile(value),
+                ("drg.profiles.use", DrgProfilesUseInput value) => UseProfile(value),
+                ("drg.profiles.delete", DrgProfilesDeleteInput value) => DeleteProfile(value),
+                _ => ProductCommandResult.Failure(
+                    $"DRG operation '{operation}' is not available in this build."),
+            };
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            return ProductCommandResult.Failure(exception.Message);
+        }
+    }
+
+    private async Task<ProductCommandResult> StatusAsync(CancellationToken ct)
+    {
+        var status = await game.StatusAsync(ct).ConfigureAwait(false);
+        var app = status.App;
+        var integration = status.Integration;
+        var fields = new List<ResultField>
+        {
+            new("Steam", status.SteamFound ? status.SteamRoot ?? "found" : "not found"),
+            new("Steam client", status.SteamClient.Detail),
+            new("Steam session", status.SteamSession.Detail),
+            new("Game", app.Installed ? app.InstallDirectory ?? "installed" : "not installed"),
+            new("Game state", app.InstallState),
+            new("Runtime", app.Runtime),
+            new("Main pak", app.MainPakPresent ? app.MainPak ?? "present" : "missing"),
+            new("Build", app.BuildId ?? "—"),
+            new("Profile", status.ActiveProfile is { } profile
+                ? $"{profile.Name} · {profile.Enabled}/{profile.Mods} enabled"
+                : "—"),
+            new("Mods enabled", status.EnabledMods.ToString(CultureInfo.InvariantCulture)),
+            new("Integration", Integration(integration)),
+            new("Pak profile", integration.Profile ?? "—"),
+            new("Running", status.Running ? "yes" : "no"),
+            new("Mint hook", status.MintHookBundled
+                ? "present (Rook)"
+                : status.MintHookPresent ? "present (foreign)" : "absent"),
+            new("Next", status.Next),
+        };
+        foreach (var warning in status.Warnings)
+            fields.Add(new ResultField("Warning", warning));
+        var sections = new List<FetchSection>
+        {
+            new(
+                "Steam",
+                [
+                    ProductPresentation.Fact(
+                        FetchIcon.Steam,
+                        "Root",
+                        DisplayText.Home(status.SteamRoot) ?? "not found",
+                        status.SteamFound ? Emphasis.Neutral : Emphasis.Negative),
+                    ProductPresentation.Fact(
+                        FetchIcon.State,
+                        "Client",
+                        status.SteamClient.Detail,
+                        status.SteamClient.Running ? Emphasis.Neutral : Emphasis.Muted),
+                    ProductPresentation.Fact(
+                        FetchIcon.Key,
+                        "Account",
+                        status.SteamSession.Detail,
+                        status.SteamSession.Known ? Emphasis.Neutral : Emphasis.Muted),
+                ]),
+            new(
+                "Deep Rock Galactic",
+                [
+                    ProductPresentation.Fact(
+                        FetchIcon.Path,
+                        "Game dir",
+                        DisplayText.Home(app.InstallDirectory) ?? "not installed"),
+                    ProductPresentation.Fact(
+                        FetchIcon.Package,
+                        "Game",
+                        app.Installed
+                            ? string.IsNullOrWhiteSpace(app.BuildId)
+                                ? "installed"
+                                : "installed · build " + app.BuildId
+                            : "not installed",
+                        app.Installed ? Emphasis.Positive : Emphasis.Negative),
+                    ProductPresentation.Fact(
+                        FetchIcon.Target,
+                        "Runtime",
+                        app.Runtime,
+                        app.Installed ? Emphasis.Neutral : Emphasis.Muted),
+                    ProductPresentation.Fact(
+                        FetchIcon.Shield,
+                        "Main pak",
+                        app.MainPakPresent ? "present" : "missing",
+                        app.MainPakPresent ? Emphasis.Positive : Emphasis.Negative),
+                ]),
+            new(
+                "External mods",
+                [
+                    ProductPresentation.Fact(
+                        FetchIcon.Instance,
+                        "Profile",
+                        status.ActiveProfile is { } activeView
+                            ? $"{activeView.Name} · {activeView.Enabled}/{activeView.Mods} enabled"
+                            : "—",
+                        status.ActiveProfile is null ? Emphasis.Muted : Emphasis.Neutral),
+                    ProductPresentation.Fact(
+                        FetchIcon.Mods,
+                        "Enabled",
+                        status.EnabledMods.ToString(CultureInfo.InvariantCulture)),
+                    ProductPresentation.Fact(
+                        FetchIcon.Loader,
+                        "Integration",
+                        Integration(integration),
+                        integration.Kind switch
+                        {
+                            DrgIntegrationKind.Current => Emphasis.Positive,
+                            DrgIntegrationKind.None => Emphasis.Muted,
+                            DrgIntegrationKind.Stale => Emphasis.Warning,
+                            _ => Emphasis.Negative,
+                        }),
+                    ProductPresentation.Fact(
+                        FetchIcon.Warning,
+                        "Mint hook",
+                        status.MintHookBundled
+                            ? "present (Rook)"
+                            : status.MintHookPresent ? "present (foreign)" : "absent",
+                        status.MintHookBundled
+                            ? Emphasis.Positive
+                            : status.MintHookPresent ? Emphasis.Warning : Emphasis.Muted),
+                ]),
+        };
+        var persona = status.SteamSession.PersonaName is { Length: > 0 } name
+            ? name
+            : status.SteamSession.AccountName;
+        return new FetchProductResult(
+            true,
+            fields,
+            ProductPresentation.Fetch(
+                persona is { Length: > 0 } ? $"{persona} @ Deep Rock Galactic" : "Deep Rock Galactic",
+                new FetchEmblem("Deep Rock Galactic", "drg"),
+                sections,
+                status.Next),
+            new DrgStatusView(status, status.Warnings));
+    }
+
+    private async Task<ProductCommandResult> InstallAsync(
+        DrgInstallInput input,
+        CancellationToken ct)
+    {
+        var status = await game.StatusAsync(ct).ConfigureAwait(false);
+        if (status.App.Installed && status.App.MainPakPresent)
+        {
+            return new ProductCommandResult(
+                true,
+                [new ResultField("Game", "already installed")]);
+        }
+        if (steam is null)
+        {
+            return ProductCommandResult.Refusal(
+                "drg.steam-missing",
+                "Steam was not found. Deep Rock Galactic is supported only through Steam.");
+        }
+        var spec = steam.InstallSpec(DrgSteam.AppId);
+        var command = Display(spec.Program, spec.Arguments);
+        if (!input.AllowLaunch)
+        {
+            return new ProductCommandResult(
+                true,
+                [new ResultField("Action", "preview"), new ResultField("Command", command)]);
+        }
+        var result = await steam.InstallAsync(DrgSteam.AppId, ct).ConfigureAwait(false);
+        return new ProductCommandResult(
+            result.AwaitingSteam,
+            [
+                new ResultField("Action", result.AwaitingSteam ? "external-handoff" : "refused"),
+                new ResultField("Command", command),
+                new ResultField("Detail", result.AwaitingSteam
+                    ? "Steam opened its install flow."
+                    : result.Error),
+            ]);
+    }
+
+    private async Task<ProductCommandResult> PlayAsync(DrgPlayInput input, CancellationToken ct)
+    {
+        var arguments = string.IsNullOrWhiteSpace(input.Args)
+            ? []
+            : input.Args.Split(
+                ' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var result = await launch.LaunchAsync(input.AllowLaunch, arguments, ct)
+            .ConfigureAwait(false);
+        var fields = new List<ResultField>
+        {
+            new("Action", result.Action),
+            new("Command", result.Command ?? "—"),
+            new("Profile", result.Integration.Profile ?? "—"),
+            new("Integration", Integration(result.Integration)),
+        };
+        if (result.Error is { } error)
+            fields.Add(new ResultField("Error", error));
+        if (result.Warning is { } warning)
+            fields.Add(new ResultField("Warning", warning));
+        if (result.Next is { } next)
+            fields.Add(new ResultField("Next", next));
+        return new ProductCommandResult(
+            result.Accepted,
+            fields,
+            new DrgPlayView(
+                result.Accepted,
+                result.Preview,
+                result.Action,
+                result.Command,
+                result.Error,
+                result.Next,
+                result.Warning,
+                result.Arguments,
+                result.Integration));
+    }
+
+    private async Task<ProductCommandResult> AddAsync(DrgModsAddInput input, CancellationToken ct)
+    {
+        if (!input.AllowWrite)
+        {
+            return ProductCommandResult.Refusal(
+                "drg.write-not-allowed",
+                "Adding a mod writes the launcher library; pass --allow-write.");
+        }
+        var sources = Sources(input.Sources, input.Name);
+        var result = await mods.AddAsync(sources, input.AllowNetwork, ct).ConfigureAwait(false);
+        var listing = mods.List();
+        var fields = new List<ResultField>
+        {
+            new("Profile", listing.Profile),
+            new("Added", string.Join(", ", result.Added.Select(mod => mod.Name))),
+            new("Integration", Integration(listing.Integration)),
+            new("Next", "rl drg mods apply --allow-write"),
+        };
+        foreach (var warning in result.Warnings)
+            fields.Add(new ResultField("Warning", warning));
+        return new ProductCommandResult(
+            true,
+            fields,
+            new DrgModsView(listing.Mods, listing.Profile, listing.Integration) { Add = result });
+    }
+
+    private async Task<ProductCommandResult> InstallModsAsync(
+        DrgModsInstallInput input,
+        CancellationToken ct)
+    {
+        if (!input.AllowWrite)
+        {
+            return ProductCommandResult.Refusal(
+                "drg.write-not-allowed",
+                "Installing writes the library and mods_P.pak; pass --allow-write.");
+        }
+        var sources = Sources(input.Sources, input.Name);
+        var added = await mods.AddAsync(sources, input.AllowNetwork, ct).ConfigureAwait(false);
+        var apply = await mods.ApplyAsync(force: false, ct).ConfigureAwait(false);
+        var state = integrator.Inspect(apply.Profile);
+        var fields = new List<ResultField>
+        {
+            new("Profile", apply.Profile),
+            new("Added", string.Join(", ", added.Added.Select(mod => mod.Name))),
+            new("Mods", apply.Mods.ToString(CultureInfo.InvariantCulture)),
+            new("Pak", apply.PakPath),
+            new("Size", apply.Size.ToString(CultureInfo.InvariantCulture)),
+            new("Sha256", apply.Sha256),
+            new("Integration", Integration(state)),
+        };
+        foreach (var warning in apply.Warnings)
+            fields.Add(new ResultField("Warning", warning));
+        return new ProductCommandResult(true, fields, new DrgIntegrationView(apply, null, state));
+    }
+
+    private ProductCommandResult ListMods()
+    {
+        var listing = mods.List();
+        var fields = new List<ResultField>
+        {
+            new("Profile", listing.Profile),
+            new("Integration", Integration(listing.Integration)),
+            new("Mods", listing.Mods.Count.ToString(CultureInfo.InvariantCulture)),
+        };
+        foreach (var mod in listing.Mods)
+        {
+            fields.Add(new ResultField(
+                mod.Name,
+                $"{(mod.Enabled ? "enabled" : "disabled")} · {mod.PakVersion} · "
+                + $"{mod.Entries} entries · order {mod.Order}"));
+        }
+        return new ProductCommandResult(
+            true,
+            fields,
+            new DrgModsView(listing.Mods, listing.Profile, listing.Integration));
+    }
+
+    private ProductCommandResult Toggle(string names, bool enabled)
+    {
+        var listing = mods.SetEnabled(Names(names), enabled);
+        return new ProductCommandResult(
+            true,
+            [
+                new ResultField("Profile", listing.Profile),
+                new ResultField("Integration", Integration(listing.Integration)),
+                new ResultField(
+                    enabled ? "Enabled" : "Disabled",
+                    string.Join(", ", listing.Mods.Where(mod => mod.Enabled == enabled)
+                        .Select(mod => mod.Name))),
+                new ResultField("Next", "rl drg mods apply --allow-write"),
+            ],
+            new DrgModsView(listing.Mods, listing.Profile, listing.Integration));
+    }
+
+    private ProductCommandResult Remove(DrgModsRemoveInput input)
+    {
+        if (!input.Yes)
+        {
+            return ProductCommandResult.Refusal(
+                "drg.confirmation-required",
+                "Removing profile entries needs --yes.");
+        }
+        var listing = mods.Remove(Names(input.Mods));
+        return new ProductCommandResult(
+            true,
+            [
+                new ResultField("Profile", listing.Profile),
+                new ResultField("Integration", Integration(listing.Integration)),
+                new ResultField("Next", "rl drg mods apply --allow-write"),
+            ],
+            new DrgModsView(listing.Mods, listing.Profile, listing.Integration));
+    }
+
+    private ProductCommandResult Order(DrgModsOrderInput input)
+    {
+        var listing = mods.MoveToFront(Names(input.Mods));
+        return new ProductCommandResult(
+            true,
+            [
+                new ResultField("Profile", listing.Profile),
+                new ResultField(
+                    "Order",
+                    string.Join(" > ", listing.Mods.Where(mod => mod.Enabled)
+                        .Select(mod => mod.Name))),
+                new ResultField("Next", "rl drg mods apply --allow-write"),
+            ],
+            new DrgModsView(listing.Mods, listing.Profile, listing.Integration));
+    }
+
+    private async Task<ProductCommandResult> UpdateAsync(
+        DrgModsUpdateInput input,
+        CancellationToken ct)
+    {
+        if (!input.AllowNetwork || !input.AllowWrite)
+        {
+            return ProductCommandResult.Refusal(
+                "drg.update-not-allowed",
+                "Updating URL-backed mods needs --allow-network and --allow-write.");
+        }
+        var result = await mods.RefreshAsync(Names(input.Mods), input.AllowNetwork, ct)
+            .ConfigureAwait(false);
+        var listing = mods.List();
+        var fields = new List<ResultField>
+        {
+            new("Profile", listing.Profile),
+            new("Updated", string.Join(", ", result.Added.Select(mod => mod.Name))),
+            new("Integration", Integration(listing.Integration)),
+            new("Next", "rl drg mods apply --allow-write"),
+        };
+        foreach (var warning in result.Warnings)
+            fields.Add(new ResultField("Warning", warning));
+        return new ProductCommandResult(
+            true,
+            fields,
+            new DrgModsView(listing.Mods, listing.Profile, listing.Integration) { Add = result });
+    }
+
+    private async Task<ProductCommandResult> ApplyAsync(
+        DrgModsApplyInput input,
+        CancellationToken ct)
+    {
+        if (!input.AllowWrite)
+        {
+            return ProductCommandResult.Refusal(
+                "drg.write-not-allowed",
+                "Applying a profile writes mods_P.pak; pass --allow-write.");
+        }
+        var apply = await mods.ApplyAsync(input.Force, ct).ConfigureAwait(false);
+        var state = integrator.Inspect(apply.Profile);
+        var fields = new List<ResultField>
+        {
+            new("Profile", apply.Profile),
+            new("Mods", apply.Mods.ToString(CultureInfo.InvariantCulture)),
+            new("Pak", apply.PakPath),
+            new("Size", apply.Size.ToString(CultureInfo.InvariantCulture)),
+            new("Sha256", apply.Sha256),
+            new("Duration", apply.Duration.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture)
+                + " s"),
+            new("Integration", Integration(state)),
+        };
+        foreach (var warning in apply.Warnings)
+            fields.Add(new ResultField("Warning", warning));
+        return new ProductCommandResult(true, fields, new DrgIntegrationView(apply, null, state));
+    }
+
+    private ProductCommandResult Uninstall(DrgModsUninstallInput input)
+    {
+        if (!input.Yes)
+        {
+            return ProductCommandResult.Refusal(
+                "drg.confirmation-required",
+                "Removing mods_P.pak needs --yes.");
+        }
+        var result = mods.Uninstall(input.Force);
+        var state = integrator.Inspect(profiles.EnsureDefaultActive());
+        var fields = new List<ResultField>
+        {
+            new("Removed", result.Removed ? "yes" : "no"),
+            new("Pak", result.PakPath ?? "—"),
+            new("Detail", result.Detail),
+            new("Integration", Integration(state)),
+        };
+        foreach (var warning in result.Warnings)
+            fields.Add(new ResultField("Warning", warning));
+        return new ProductCommandResult(true, fields, new DrgIntegrationView(null, result, state));
+    }
+
+    private ProductCommandResult ListProfiles()
+    {
+        var list = profiles.List();
+        var active = profiles.ActiveName;
+        var fields = new List<ResultField>
+        {
+            new("Active", active ?? "—"),
+            new("Profiles", list.Count.ToString(CultureInfo.InvariantCulture)),
+        };
+        foreach (var profile in list)
+        {
+            fields.Add(new ResultField(
+                profile.Name,
+                $"{profile.Enabled}/{profile.Mods} enabled"
+                + (profile.Active ? " · active" : string.Empty)));
+        }
+        return new ProductCommandResult(true, fields, new DrgProfilesView(list, active));
+    }
+
+    private ProductCommandResult CreateProfile(DrgProfilesCreateInput input)
+    {
+        var profile = profiles.Create(input.Name);
+        return new ProductCommandResult(
+            true,
+            [
+                new ResultField("Profile", profile.Name),
+                new ResultField("Next", "rl drg profiles use " + profile.Name + " --yes"),
+            ],
+            new DrgProfileView(profile, profiles.ActiveName, []));
+    }
+
+    private ProductCommandResult UseProfile(DrgProfilesUseInput input)
+    {
+        if (!input.Yes)
+        {
+            return ProductCommandResult.Refusal(
+                "drg.confirmation-required",
+                "Switching the active profile needs --yes.");
+        }
+        var result = profiles.Use(input.Name);
+        var integration = integrator.Inspect(input.Name);
+        var warnings = new List<string>();
+        if (integration.Installed)
+        {
+            warnings.Add(
+                "The installed mods_P.pak still belongs to the previous profile; run: "
+                + "rl drg mods apply --allow-write");
+        }
+        return new ProductCommandResult(
+            true,
+            [
+                new ResultField("Profile", result.Profile.Name),
+                new ResultField("Previous", result.Previous ?? "—"),
+                new ResultField("Integration", Integration(integration)),
+                new ResultField("Next", "rl drg mods apply --allow-write"),
+            ],
+            new DrgProfileView(result.Profile, result.Previous, warnings));
+    }
+
+    private ProductCommandResult DeleteProfile(DrgProfilesDeleteInput input)
+    {
+        if (!input.Yes)
+        {
+            return ProductCommandResult.Refusal(
+                "drg.confirmation-required",
+                "Deleting a profile needs --yes.");
+        }
+        var active = profiles.ActiveName;
+        profiles.Delete(input.Name);
+        return new ProductCommandResult(
+            true,
+            [
+                new ResultField("Deleted", input.Name),
+                new ResultField("Active", active ?? "—"),
+            ],
+            new DrgProfileView(
+                new DrgProfileSummary(input.Name, false, 0, 0, profiles.Layout.ProfileRoot(input.Name)),
+                active,
+                []));
+    }
+
+    private static IReadOnlyList<DrgModSource> Sources(string sources, string? name)
+    {
+        var values = sources.Split(
+            ',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (values.Length == 0)
+            throw new ArgumentException("At least one mod source is required.", nameof(sources));
+        if (values.Length > 1 && !string.IsNullOrWhiteSpace(name))
+        {
+            throw new ArgumentException(
+                "--name can only be used when adding one source at a time.", nameof(name));
+        }
+        return values.Select(value => new DrgModSource(value, name)).ToArray();
+    }
+
+    private static IReadOnlyList<string> Names(string values) =>
+        values.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+    private static string Integration(DrgIntegrationState state) => state.Kind switch
+    {
+        DrgIntegrationKind.None => "not installed",
+        DrgIntegrationKind.Current => "installed · current",
+        DrgIntegrationKind.Stale => "installed · stale",
+        DrgIntegrationKind.Foreign => "foreign (Mint or another integrator)",
+        DrgIntegrationKind.Invalid => "invalid",
+        _ => state.Kind.ToString(),
+    };
+
+    private static string Display(string program, IReadOnlyList<string> arguments) =>
+        string.Join(' ', new[] { Quote(program) }.Concat(arguments.Select(Quote)));
+
+    private static string Quote(string value) =>
+        value.Contains(' ', StringComparison.Ordinal) ? $"\"{value}\"" : value;
+}
