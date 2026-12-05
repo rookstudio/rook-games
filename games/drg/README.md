@@ -142,9 +142,10 @@ Rook's `-disablemodding` argument; `doctor` and `status` call that out. Launch t
   are added in the same command. Titles are folded to a profile-safe name (for example
   `Russian Dub for MC/Dwarves` becomes `Russian Dub for MC Dwarves`).
 - Each mod.io entry records its mod id, file id, file version and dependency mod ids. Adding the
-  same mod.io mod twice is refused, an already-present dependency is skipped, and enabling a mod
-  also enables its recorded dependencies. `mods lint` warns when a dependency is missing or
-  disabled.
+  same mod.io mod twice is refused, an already-present dependency is skipped by mod id, and a
+  dependency whose preferred name is taken by a local entry is installed as `<name> (mod.io)` so
+  lint can still match it. Enabling a mod enables its recorded dependency chain; `mods lint` warns
+  when a dependency is missing or disabled.
 - A downloaded mod.io archive is checked against the file's published MD5 before it is unpacked.
   Catalogue requests retry a rate-limited or failed response with `Retry-After` and backoff.
 - A mod.io file already present in the content-addressed library is reused from a per-file cache,
