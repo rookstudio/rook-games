@@ -105,7 +105,8 @@ public sealed record DrgPakInfo(
     IReadOnlyList<string> Files,
     IReadOnlyList<string> InitSpacerig,
     IReadOnlyList<string> InitCave,
-    bool HasAssetRegistry)
+    bool HasAssetRegistry,
+    IReadOnlyList<string>? Warnings = null)
 {
     /// <summary>The number of entries in the pak.</summary>
     public int Entries => Files.Count;
@@ -116,10 +117,20 @@ public sealed record DrgPakInfo(
         || file.EndsWith(".umap", StringComparison.OrdinalIgnoreCase));
 }
 
+/// <summary>One library-file integrity result.</summary>
+public sealed record DrgVerifyEntry(string Name, bool Ok, string Detail);
+
+/// <summary>The result of checking every profile entry against the content-addressed library.</summary>
+public sealed record DrgVerifyReport(int Checked, int Failed, IReadOnlyList<DrgVerifyEntry> Entries);
+
 /// <summary>The result of adding one or more mod sources.</summary>
 public sealed record DrgModAddResult(
     IReadOnlyList<DrgProfileMod> Added,
-    IReadOnlyList<string> Warnings);
+    IReadOnlyList<string> Warnings)
+{
+    /// <summary>Selected entries whose source content was already current.</summary>
+    public IReadOnlyList<string> Unchanged { get; init; } = [];
+}
 
 /// <summary>One mod line in a listing.</summary>
 public sealed record DrgInstalledMod(
@@ -131,13 +142,20 @@ public sealed record DrgInstalledMod(
     string Source,
     string? Url,
     string PakVersion,
-    int Entries);
+    int Entries,
+    int Issues = 0,
+    int Conflicts = 0,
+    bool HasAssetRegistry = false);
 
 /// <summary>The result of a listing.</summary>
 public sealed record DrgModsViewResult(
     IReadOnlyList<DrgInstalledMod> Mods,
     string Profile,
-    DrgIntegrationState Integration);
+    DrgIntegrationState Integration)
+{
+    /// <summary>The profile audit when the caller requested one; null for a bare mutation view.</summary>
+    public DrgAuditReport? Audit { get; init; }
+}
 
 /// <summary>The result of building and installing the active profile.</summary>
 public sealed record DrgApplyResult(
@@ -186,7 +204,9 @@ public sealed record DrgStatus(
     bool MintHookPresent,
     bool MintHookBundled,
     string Next,
-    IReadOnlyList<string> Warnings);
+    IReadOnlyList<string> Warnings,
+    DrgAuditReport? Audit = null,
+    SteamLaunchConfiguration? Launch = null);
 
 /// <summary>A request to add one source. <see cref="Name"/> is the profile-local display name.</summary>
 public sealed record DrgModSource(

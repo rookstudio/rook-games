@@ -38,6 +38,11 @@ public sealed record DrgLayout(string LauncherRoot, string? GameDirectory)
         ? null
         : Path.Combine(GameDirectory, DrgSteam.MintHookDll);
 
+    /// <summary>The Mint hook log next to the proxy DLL, or null when the game is absent.</summary>
+    public string? MintHookLog => GameDirectory is null
+        ? null
+        : Path.Combine(GameDirectory, DrgSteam.MintHookLog);
+
     /// <summary>The game's development local-mod folder.</summary>
     public string? LocalModsDirectory => GameDirectory is null
         ? null
@@ -76,9 +81,18 @@ public sealed record DrgLayout(string LauncherRoot, string? GameDirectory)
     public string ProfileFile(string name) =>
         Path.Combine(ProfileRoot(name), "profile.json");
 
-    /// <summary>The library path for a content hash.</summary>
-    public string LibraryFile(string sha256) =>
-        Path.Combine(LibraryRoot, sha256.ToLowerInvariant() + ".pak");
+    /// <summary>The library path for a content hash. A hand-edited profile cannot point outside
+    /// the content-addressed library.</summary>
+    public string LibraryFile(string sha256)
+    {
+        if (sha256 is null || sha256.Length != 64
+            || !sha256.All(character => char.IsAsciiHexDigit(character)))
+            throw new InvalidDataException("A mod content hash must be 64 hexadecimal characters.");
+        var path = Path.Combine(LibraryRoot, sha256.ToLowerInvariant() + ".pak");
+        if (!PathSafety.IsWithin(LibraryRoot, path))
+            throw new InvalidDataException("The mod content hash escapes the library root.");
+        return path;
+    }
 
     /// <summary>The build output path for one profile and integration digest.</summary>
     public string BuildFile(string profile, string digest) =>

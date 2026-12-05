@@ -29,6 +29,9 @@ internal sealed class DrgGameStatus(DrgGame game) : IGameStatus
         var app = status.App;
         var profile = status.ActiveProfile;
         var integration = status.Integration;
+        var integrationReady = status.EnabledMods == 0
+            ? integration.Kind == DrgIntegrationKind.None
+            : integration.IsCurrent;
         var steps = new List<ReadinessStep>
         {
             new("Steam detected", status.SteamFound, null),
@@ -38,14 +41,17 @@ internal sealed class DrgGameStatus(DrgGame game) : IGameStatus
                 app.MainPakPresent ? null : "rl drg status"),
             new("Profile active", profile is not null,
                 profile is not null ? null : "rl drg profiles use default --yes"),
-            new("Mod integration current",
-                status.EnabledMods == 0 || integration.IsCurrent,
-                status.EnabledMods == 0 ? null : "rl drg mods apply --allow-write"),
+            new("Mod integration current", integrationReady,
+                integrationReady
+                    ? null
+                    : status.EnabledMods == 0
+                        ? "rl drg mods uninstall --yes"
+                        : "rl drg mods apply --allow-write"),
         };
         var ready = app.Installed
             && app.MainPakPresent
             && profile is not null
-            && (status.EnabledMods == 0 || integration.IsCurrent);
+            && integrationReady;
         var summary = !status.SteamFound
             ? "Steam was not found; Deep Rock Galactic is installed and launched through Steam."
             : !app.Installed
@@ -62,6 +68,9 @@ internal sealed class DrgGameStatus(DrgGame game) : IGameStatus
                             DrgIntegrationKind.None =>
                                 $"Vanilla; '{profile.Name}' has {status.EnabledMods} mod(s) ready"
                                 + (status.Running ? " (game running)" : string.Empty),
+                            DrgIntegrationKind.Stale when status.EnabledMods == 0 =>
+                                "No mods are enabled, but a stale mod pak is still installed; "
+                                + "uninstall it for vanilla play",
                             DrgIntegrationKind.Stale =>
                                 $"'{profile.Name}' is installed but stale; apply it again",
                             DrgIntegrationKind.Foreign =>

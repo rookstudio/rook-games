@@ -56,6 +56,66 @@ public sealed class DrgProfilesTests
         read.Mods[0].Sha256.Should().Be(new string('a', 64));
     }
 
+
+
+    [Fact]
+    public void CloneCopiesTheProfileDocumentWithoutActivatingIt()
+    {
+        using var temp = new TempDirectory();
+        var layout = DrgLayout.Create(temp.Path, null);
+        var profiles = new DrgProfiles(layout);
+        profiles.Create("default");
+        var clone = profiles.Clone("default", "testing");
+
+        clone.Name.Should().Be("testing");
+        clone.Mods.Should().Be(0);
+        profiles.List().Should().HaveCount(2);
+        profiles.ActiveName.Should().BeNull();
+    }
+
+
+    [Fact]
+    public async Task StatusDoesNotCreateAProfileOrMutateState()
+    {
+        using var temp = new TempDirectory();
+        var layout = DrgLayout.Create(temp.Path, null);
+        var profiles = new DrgProfiles(layout);
+        var integrator = new DrgIntegrator(layout, () => false);
+        var game = new DrgGame(layout, null, null, profiles, integrator, () => false);
+
+        var status = await game.StatusAsync(CancellationToken.None);
+
+        status.ActiveProfile.Should().BeNull();
+        status.Audit.Should().BeNull();
+        File.Exists(layout.ActiveProfileFile).Should().BeFalse();
+        Directory.Exists(layout.ProfilesRoot).Should().BeFalse();
+    }
+
+    [Fact]
+    public void MalformedProfileIsRejectedInsteadOfCrashingStatus()
+    {
+        using var temp = new TempDirectory();
+        var layout = DrgLayout.Create(temp.Path, null);
+        var profiles = new DrgProfiles(layout);
+        profiles.Create("default");
+        File.WriteAllText(
+            layout.ProfileFile("default"),
+            "{\"name\":\"default\",\"schemaVersion\":1,\"createdAt\":\"2026-01-01T00:00:00Z\",\"mods\":null}");
+
+        profiles.Invoking(store => store.Read("default"))
+            .Should().Throw<InvalidDataException>().WithMessage("*mod list*");
+        profiles.TryRead("default").Should().BeNull();
+    }
+
+    [Fact]
+    public void LibraryPathNeverEscapesTheContentRoot()
+    {
+        using var temp = new TempDirectory();
+        var layout = DrgLayout.Create(temp.Path, null);
+        layout.Invoking(value => value.LibraryFile("../escape"))
+            .Should().Throw<InvalidDataException>();
+    }
+
     [Fact]
     public void UnsafeProfileNameIsRefused()
     {

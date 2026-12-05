@@ -17,6 +17,85 @@ public sealed class DrgStatusCommand(IDrgOperations service)
 /// <summary>Input for the status read.</summary>
 public sealed record DrgStatusInput();
 
+/// <summary>Checks Steam, the install, the profile, the hook and its log without changing anything.</summary>
+[Command("re.product/drg.doctor", Summary = "Diagnose Deep Rock Galactic readiness",
+    PayloadType = "DrgDoctorView",
+    Execution = CommandExecution.ReadOnly,
+    Examples = new[] { "rl drg doctor" })]
+public sealed class DrgDoctorCommand(IDrgOperations service)
+    : ProductCommand<IDrgOperations, DrgDoctorInput>(service, "drg.doctor");
+
+/// <summary>Input for the local doctor.</summary>
+public sealed record DrgDoctorInput();
+
+/// <summary>Audits the active profile for conflicts, bad paks and unsafe files.</summary>
+[Command("re.product/drg.mods.lint", Summary = "Audit DRG mods and conflicts",
+    PayloadType = "DrgAuditView",
+    Execution = CommandExecution.ReadOnly,
+    Description =
+        "Reads every profile pak and reports path conflicts, shader files, split asset pairs, "
+        + "non-asset files, outdated pak versions and missing library content. --deep also "
+        + "hashes library files and compares mod assets with the game pak.",
+    Examples = new[]
+    {
+        "rl drg mods lint",
+        "rl drg mods lint --deep",
+        "rl drg mods lint --base",
+    })]
+public sealed class DrgModsLintCommand(IDrgOperations service)
+    : ProductCommand<IDrgOperations, DrgModsLintInput>(service, "drg.mods.lint");
+
+/// <summary>Input for the profile audit.</summary>
+public sealed record DrgModsLintInput(
+    [property: Flag("--deep", help: "Hash library files and compare base-game assets.")]
+    bool Deep = false,
+    [property: Flag("--base", help: "Report mod paths that the base game overrides.")]
+    bool Base = false);
+
+/// <summary>Verifies every library file against its recorded content hash.</summary>
+[Command("re.product/drg.mods.verify", Summary = "Verify the DRG mod library",
+    PayloadType = "DrgVerifyView",
+    Execution = CommandExecution.ReadOnly,
+    Examples = new[] { "rl drg mods verify" })]
+public sealed class DrgModsVerifyCommand(IDrgOperations service)
+    : ProductCommand<IDrgOperations, DrgModsVerifyInput>(service, "drg.mods.verify");
+
+/// <summary>Input for library verification.</summary>
+public sealed record DrgModsVerifyInput();
+
+/// <summary>Lists retained integration backups.</summary>
+[Command("re.product/drg.mods.backups", Summary = "List DRG integration backups",
+    PayloadType = "DrgBackupsView",
+    Execution = CommandExecution.ReadOnly,
+    Examples = new[] { "rl drg mods backups" })]
+public sealed class DrgModsBackupsCommand(IDrgOperations service)
+    : ProductCommand<IDrgOperations, DrgModsBackupsInput>(service, "drg.mods.backups");
+
+/// <summary>Input for listing backups.</summary>
+public sealed record DrgModsBackupsInput();
+
+/// <summary>Restores a previous integration pak.</summary>
+[Command("re.product/drg.mods.rollback", Summary = "Restore a DRG integration backup",
+    PayloadType = "DrgRollbackView",
+    Execution = CommandExecution.LongRunning,
+    Description =
+        "Restores the newest retained mods_P.pak, or the one named by --to. The game must be closed.",
+    Examples = new[]
+    {
+        "rl drg mods rollback --allow-write",
+        "rl drg mods rollback --to 20261205T140000000-ab12cd34 --allow-write",
+    })]
+public sealed class DrgModsRollbackCommand(IDrgOperations service)
+    : ProductCommand<IDrgOperations, DrgModsRollbackInput>(service, "drg.mods.rollback");
+
+/// <summary>Input for restoring a backup.</summary>
+public sealed record DrgModsRollbackInput(
+    [property: Option("--to", help: "Backup id from: rl drg mods backups; defaults to newest.")]
+    string? To = null,
+    [property: Flag("--allow-write", help: "Write the backup into the game.",
+        Effect = ParamEffect.Write)]
+    bool AllowWrite = false);
+
 /// <summary>Opens Steam's install flow for the game.</summary>
 [Command("re.product/drg.install", Summary = "Install Deep Rock Galactic through Steam",
     Execution = CommandExecution.ExternalHandoff,
@@ -41,12 +120,14 @@ public sealed record DrgInstallInput(
     Description =
         "Asks the running Steam client to launch app 548430. When a Rook integration is "
         + "installed, the request carries -disablemodding so the built-in mod manager does not "
-        + "fight the external pak. Steam owns the process and its Proton mapping.",
+        + "fight the external pak. Steam owns the process and its Proton mapping. --apply rebuilds "
+        + "a stale profile first (and needs --allow-write).",
     Examples = new[]
     {
         "rl drg play",
         "rl drg play --allow-launch",
         "rl drg play --allow-launch --args \"-log\"",
+        "rl drg play --allow-launch --apply --allow-write",
     })]
 public sealed class DrgPlayCommand(IDrgOperations service)
     : ProductCommand<IDrgOperations, DrgPlayInput>(service, "drg.play");
@@ -59,7 +140,13 @@ public sealed record DrgPlayInput(
     bool AllowLaunch = false,
     [property: Option("--args", help:
         "Extra game arguments, space-separated. Quote the whole value.")]
-    string? Args = null);
+    string? Args = null,
+    [property: Flag("--apply", help:
+        "Rebuild the active profile before launch when it is stale; needs --allow-write.")]
+    bool Apply = false,
+    [property: Flag("--allow-write", help: "Allow --apply to write mods_P.pak.",
+        Effect = ParamEffect.Write)]
+    bool AllowWrite = false);
 
 /// <summary>Adds local paks/zips or direct URLs to the active profile.</summary>
 [Command("re.product/drg.mods.add", Summary = "Add DRG mods to the active profile",
@@ -273,6 +360,20 @@ public sealed record DrgProfilesCreateInput(
     [property: Argument("name", help: "Profile name, up to 64 safe characters.")]
     string Name);
 
+/// <summary>Copies a profile's mod list and enabled states under a new name.</summary>
+[Command("re.product/drg.profiles.clone", Summary = "Clone a DRG profile",
+    PayloadType = "DrgProfileView",
+    Examples = new[] { "rl drg profiles clone default testing" })]
+public sealed class DrgProfilesCloneCommand(IDrgOperations service)
+    : ProductCommand<IDrgOperations, DrgProfilesCloneInput>(service, "drg.profiles.clone");
+
+/// <summary>Input for cloning a profile.</summary>
+public sealed record DrgProfilesCloneInput(
+    [property: Argument("source", help: "Profile to copy.")]
+    string Source,
+    [property: Argument("target", help: "New profile name.")]
+    string Target);
+
 /// <summary>Switches the active profile.</summary>
 [Command("re.product/drg.profiles.use", Summary = "Switch the active DRG profile",
     PayloadType = "DrgProfileView",
@@ -313,6 +414,11 @@ public static class DrgCommandRegistration
     public static void AddDrgCommands(this IPluginBuilder builder)
     {
         builder.AddCommand<DrgStatusCommand, DrgStatusInput, ProductCommandResult>();
+        builder.AddCommand<DrgDoctorCommand, DrgDoctorInput, ProductCommandResult>();
+        builder.AddCommand<DrgModsLintCommand, DrgModsLintInput, ProductCommandResult>();
+        builder.AddCommand<DrgModsVerifyCommand, DrgModsVerifyInput, ProductCommandResult>();
+        builder.AddCommand<DrgModsBackupsCommand, DrgModsBackupsInput, ProductCommandResult>();
+        builder.AddCommand<DrgModsRollbackCommand, DrgModsRollbackInput, ProductCommandResult>();
         builder.AddCommand<DrgInstallCommand, DrgInstallInput, ProductCommandResult>();
         builder.AddCommand<DrgPlayCommand, DrgPlayInput, ProductCommandResult>();
         builder.AddCommand<DrgModsAddCommand, DrgModsAddInput, ProductCommandResult>();
@@ -327,6 +433,7 @@ public static class DrgCommandRegistration
         builder.AddCommand<DrgModsUninstallCommand, DrgModsUninstallInput, ProductCommandResult>();
         builder.AddCommand<DrgProfilesListCommand, DrgProfilesListInput, ProductCommandResult>();
         builder.AddCommand<DrgProfilesCreateCommand, DrgProfilesCreateInput, ProductCommandResult>();
+        builder.AddCommand<DrgProfilesCloneCommand, DrgProfilesCloneInput, ProductCommandResult>();
         builder.AddCommand<DrgProfilesUseCommand, DrgProfilesUseInput, ProductCommandResult>();
         builder.AddCommand<DrgProfilesDeleteCommand, DrgProfilesDeleteInput, ProductCommandResult>();
     }

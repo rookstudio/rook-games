@@ -37,7 +37,9 @@ public sealed class DrgMods
     /// <summary>The layout these mods belong to.</summary>
     public DrgLayout Layout => _layout;
 
-    /// <summary>Adds sources to the active profile. Pak bytes are stored once by SHA-256.</summary>
+    /// <summary>Adds sources to the active profile. Pak bytes are stored once by SHA-256; every
+    /// source is validated before any library blob is written, so a bad second source cannot leave
+    /// a half-added profile.</summary>
     public async Task<DrgModAddResult> AddAsync(
         IReadOnlyList<DrgModSource> sources,
         bool allowNetwork,
@@ -46,69 +48,168 @@ public sealed class DrgMods
         ArgumentNullException.ThrowIfNull(sources);
         if (sources.Count == 0)
             throw new ArgumentException("At least one mod source is required.", nameof(sources));
+        using var mutation = _profiles.Lock();
         var active = _profiles.EnsureDefaultActive();
         var document = _profiles.Read(active);
         var added = new List<DrgProfileMod>();
         var warnings = new List<string>();
         var names = document.Mods.Select(mod => mod.Name).ToHashSet(StringComparer.Ordinal);
-        var working = document.Mods.ToList();
-        foreach (var source in sources)
+        var staged = new List<(DrgProfileMod Entry, FetchedSource Fetched)>();
+        try
         {
-            ct.ThrowIfCancellationRequested();
-            using var fetched = await FetchAsync(source, allowNetwork, ct).ConfigureAwait(false);
-            var info = DrgPak.Inspect(fetched.PakPath);
-            var name = NameFor(source, fetched, info.Sha256);
-            if (!names.Add(name))
+            foreach (var source in sources)
             {
-                throw new InvalidOperationException(
-                    $"A mod named '{name}' is already in profile '{active}'. Pass --name to add "
-                    + "a second copy under a different name.");
+                ct.ThrowIfCancellationRequested();
+                var fetched = await FetchAsync(source, allowNetwork, ct).ConfigureAwait(false);
+                try
+                {
+                    var info = DrgPak.Inspect(fetched.PakPath);
+                    var name = NameFor(source, fetched, info.Sha256);
+                    if (!names.Add(name))
+                    {
+                        throw new InvalidOperationException(
+                            $"A mod named '{name}' is already in profile '{active}'. Pass --name to add "
+                            + "a second copy under a different name.");
+                    }
+                    var entry = new DrgProfileMod(
+                        name,
+                        true,
+                        info.Sha256,
+                        info.Size,
+                        source.Value,
+                        fetched.Url,
+                        info.PakVersion,
+                        info.MountPoint,
+                        info.InitSpacerig,
+                        info.InitCave,
+                        DateTimeOffset.UtcNow);
+                    staged.Add((entry, fetched));
+                    warnings.AddRange(fetched.Warnings);
+                    warnings.AddRange(info.Warnings ?? []);
+                }
+                catch
+                {
+                    fetched.Dispose();
+                    throw;
+                }
             }
-            var entry = new DrgProfileMod(
-                name,
-                true,
-                info.Sha256,
-                info.Size,
-                source.Value,
-                fetched.Url,
-                info.PakVersion,
-                info.MountPoint,
-                info.InitSpacerig,
-                info.InitCave,
-                DateTimeOffset.UtcNow);
-            StoreInLibrary(fetched.PakPath, info.Sha256);
-            working.Add(entry);
-            added.Add(entry);
-            warnings.AddRange(fetched.Warnings);
+
+            var working = document.Mods.ToList();
+            foreach (var (entry, fetched) in staged)
+            {
+                StoreInLibrary(fetched.PakPath, entry.Sha256);
+                working.Add(entry);
+                added.Add(entry);
+            }
+            _profiles.Save(document with { Mods = working });
+            return new DrgModAddResult(added, warnings);
         }
-        _profiles.Save(document with { Mods = working });
-        return new DrgModAddResult(added, warnings);
+        finally
+        {
+            foreach (var (_, fetched) in staged)
+                fetched.Dispose();
+        }
     }
 
-    /// <summary>Lists the active profile's entries.</summary>
+    /// <summary>Lists the active profile's entries and a fast audit. Read-only: an absent
+    /// active-profile pointer is reported, not created.</summary>
     public DrgModsViewResult List()
     {
-        var active = _profiles.EnsureDefaultActive();
-        var document = _profiles.Read(active);
+        var (active, document) = ActiveReadOnly();
+        return Listing(active, document);
+    }
+
+    /// <summary>Checks every profile entry against its recorded SHA-256. Read-only.</summary>
+    public DrgVerifyReport Verify()
+    {
+        var (_, document) = ActiveReadOnly();
+        var entries = new List<DrgVerifyEntry>();
+        if (document is null)
+            return new DrgVerifyReport(0, 0, entries);
+        foreach (var mod in document.Mods)
+        {
+            var path = _layout.LibraryFile(mod.Sha256);
+            if (!File.Exists(path))
+            {
+                entries.Add(new DrgVerifyEntry(mod.Name, false, "library file is missing"));
+                continue;
+            }
+            try
+            {
+                var actual = AtomicFile.Sha256File(path);
+                entries.Add(string.Equals(actual, mod.Sha256, StringComparison.Ordinal)
+                    ? new DrgVerifyEntry(mod.Name, true, "ok")
+                    : new DrgVerifyEntry(
+                        mod.Name, false, $"SHA-256 is {actual[..12]}…, expected {mod.Sha256[..12]}…"));
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                entries.Add(new DrgVerifyEntry(mod.Name, false, exception.Message));
+            }
+        }
+        return new DrgVerifyReport(entries.Count, entries.Count(entry => !entry.Ok), entries);
+    }
+
+    /// <summary>Audits the active profile without changing it.</summary>
+    public DrgAuditReport Audit(bool includeBase = false, bool deep = false, CancellationToken ct = default)
+    {
+        var (active, document) = ActiveReadOnly();
+        if (document is null)
+        {
+            return new DrgAuditReport(active, [], [], [new DrgIssue(
+                "drg-profile-missing",
+                DrgIssueSeverity.Info,
+                $"No profile named '{active}' exists yet.",
+                [],
+                Fix: "rl drg profiles create default")]);
+        }
+        return DrgAudit.Analyze(_layout, document, includeBase, deep, ct);
+    }
+
+    private (string Active, DrgProfileDocument? Document) ActiveReadOnly()
+    {
+        var active = _profiles.ActiveName ?? DrgProfiles.DefaultName;
+        return (active, _profiles.TryRead(active));
+    }
+
+    private DrgModsViewResult Listing(string active, DrgProfileDocument? document)
+    {
+        if (document is null)
+        {
+            return new DrgModsViewResult([], active, _integrator.Inspect(active));
+        }
+        var audit = DrgAudit.Analyze(_layout, document);
+        var byName = audit.Mods.ToDictionary(mod => mod.Name, StringComparer.Ordinal);
         var mods = document.Mods
-            .Select((mod, index) => new DrgInstalledMod(
-                mod.Name,
-                mod.Enabled,
-                index,
-                mod.Size,
-                mod.Sha256,
-                mod.Source,
-                mod.Url,
-                mod.PakVersion,
-                InspectEntry(mod)?.Entries ?? 0))
+            .Select((mod, index) =>
+            {
+                byName.TryGetValue(mod.Name, out var found);
+                return new DrgInstalledMod(
+                    mod.Name,
+                    mod.Enabled,
+                    index,
+                    mod.Size,
+                    mod.Sha256,
+                    mod.Source,
+                    mod.Url,
+                    mod.PakVersion,
+                    found?.Entries ?? 0,
+                    found?.Issues ?? 0,
+                    found?.Conflicts ?? 0,
+                    found?.HasAssetRegistry ?? false);
+            })
             .ToArray();
-        return new DrgModsViewResult(mods, active, _integrator.Inspect(active));
+        return new DrgModsViewResult(mods, active, _integrator.Inspect(active))
+        {
+            Audit = audit,
+        };
     }
 
     /// <summary>Enables or disables entries by name.</summary>
     public DrgModsViewResult SetEnabled(IReadOnlyCollection<string> names, bool enabled)
     {
         ArgumentNullException.ThrowIfNull(names);
+        using var mutation = _profiles.Lock();
         var active = _profiles.EnsureDefaultActive();
         var document = _profiles.Read(active);
         var wanted = Expand(document, names);
@@ -123,6 +224,7 @@ public sealed class DrgMods
     public DrgModsViewResult Remove(IReadOnlyCollection<string> names)
     {
         ArgumentNullException.ThrowIfNull(names);
+        using var mutation = _profiles.Lock();
         var active = _profiles.EnsureDefaultActive();
         var document = _profiles.Read(active);
         var wanted = Expand(document, names);
@@ -137,6 +239,11 @@ public sealed class DrgMods
     public DrgModsViewResult MoveToFront(IReadOnlyList<string> names)
     {
         ArgumentNullException.ThrowIfNull(names);
+        if (names.Count == 0)
+            throw new InvalidOperationException("No mods were named.");
+        if (names.Any(name => string.Equals(name, "all", StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidOperationException("'all' is not a load order; name the mods explicitly.");
+        using var mutation = _profiles.Lock();
         var active = _profiles.EnsureDefaultActive();
         var document = _profiles.Read(active);
         var wanted = Expand(document, names);
@@ -160,17 +267,25 @@ public sealed class DrgMods
         CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(names);
+        using var mutation = _profiles.Lock();
         var active = _profiles.EnsureDefaultActive();
         var document = _profiles.Read(active);
         var wanted = Expand(document, names);
         var updated = new List<DrgProfileMod>();
+        var unchanged = new List<string>();
         var warnings = new List<string>();
         var working = document.Mods.ToList();
         for (var index = 0; index < working.Count; index++)
         {
             var mod = working[index];
-            if (!wanted.Contains(mod.Name) || string.IsNullOrWhiteSpace(mod.Url))
+            if (!wanted.Contains(mod.Name))
                 continue;
+            if (string.IsNullOrWhiteSpace(mod.Url))
+            {
+                warnings.Add($"'{mod.Name}' is a local pak and has no URL to update.");
+                unchanged.Add(mod.Name);
+                continue;
+            }
             if (!Uri.TryCreate(mod.Url, UriKind.Absolute, out var uri)
                 || uri.Scheme is not ("http" or "https"))
             {
@@ -179,6 +294,13 @@ public sealed class DrgMods
             }
             using var fetched = await FetchUrlAsync(uri, allowNetwork, ct).ConfigureAwait(false);
             var info = DrgPak.Inspect(fetched.PakPath);
+            warnings.AddRange(fetched.Warnings);
+            warnings.AddRange(info.Warnings ?? []);
+            if (string.Equals(info.Sha256, mod.Sha256, StringComparison.Ordinal))
+            {
+                unchanged.Add(mod.Name);
+                continue;
+            }
             StoreInLibrary(fetched.PakPath, info.Sha256);
             var replacement = mod with
             {
@@ -192,10 +314,9 @@ public sealed class DrgMods
             };
             working[index] = replacement;
             updated.Add(replacement);
-            warnings.AddRange(fetched.Warnings);
         }
         _profiles.Save(document with { Mods = working });
-        return new DrgModAddResult(updated, warnings);
+        return new DrgModAddResult(updated, warnings) { Unchanged = unchanged };
     }
 
     /// <summary>Builds and installs the active profile as <c>mods_P.pak</c>.</summary>
@@ -213,6 +334,16 @@ public sealed class DrgMods
             throw new InvalidOperationException(
                 $"Profile '{active}' has no enabled mods. Enable at least one, or use "
                 + "'rl drg mods uninstall' to remove the integration.");
+        var audit = DrgAudit.Analyze(_layout, document);
+        if (audit.ErrorCount > 0)
+        {
+            throw new InvalidOperationException(
+                $"Profile '{active}' has {audit.ErrorCount} audit error(s): "
+                + string.Join("; ", audit.Issues
+                    .Where(issue => issue.Severity == DrgIssueSeverity.Error)
+                    .Select(issue => issue.Message))
+                + " Run: rl drg mods lint");
+        }
         foreach (var mod in enabled)
         {
             if (!File.Exists(_layout.LibraryFile(mod.Sha256)))
@@ -222,7 +353,50 @@ public sealed class DrgMods
                     + "'rl drg mods update --allow-network'.");
             }
         }
-        return await _integrator.ApplyAsync(active, enabled, force, ct).ConfigureAwait(false);
+        var applied = await _integrator.ApplyAsync(active, enabled, force, ct).ConfigureAwait(false);
+        var warnings = audit.Issues
+            .Where(issue => issue.Severity == DrgIssueSeverity.Warning)
+            .Select(issue => issue.Message)
+            .Concat(applied.Warnings)
+            .ToArray();
+        return applied with { Warnings = warnings };
+    }
+
+    /// <summary>Lists retained integration backups newest first.</summary>
+    public IReadOnlyList<DrgBackup> Backups() => DrgBackups.List(_layout);
+
+    /// <summary>Restores the newest backup, or the one named by id, with Rook's bundled hook.</summary>
+    public async Task<DrgRollbackResult> RollbackAsync(string? id, CancellationToken ct)
+    {
+        if (_isGameRunning())
+        {
+            throw new InvalidOperationException(
+                "Deep Rock Galactic is running. Close it before restoring a backup.");
+        }
+        using var mutation = _profiles.Lock();
+        var backup = DrgBackups.Find(_layout, id)
+            ?? throw new InvalidOperationException(
+                id is null ? "No integration backups are available." : $"No backup '{id}' exists.");
+        var destination = _layout.ModsPak
+            ?? throw new InvalidOperationException("Deep Rock Galactic is not installed.");
+        var actual = AtomicFile.Sha256File(backup.Path);
+        if (!string.Equals(actual, backup.Sha256, StringComparison.Ordinal))
+            throw new InvalidDataException($"Backup '{backup.Id}' is corrupt.");
+        var hook = DrgMintHook.Plan(_layout, force: false);
+        using (var files = new AtomicFileSet())
+        {
+            await files.CopyFromAsync(destination, backup.Path, ct: ct).ConfigureAwait(false);
+            if (hook.Install)
+                await files.WriteAsync(hook.Path, hook.Payload, ct: ct).ConfigureAwait(false);
+            files.Commit();
+        }
+        var active = _profiles.ActiveName ?? DrgProfiles.DefaultName;
+        return new DrgRollbackResult(
+            true,
+            backup.Id,
+            backup.Profile,
+            _integrator.Inspect(active),
+            $"Restored backup '{backup.Id}' from {backup.CreatedAt:u}.");
     }
 
     /// <summary>Removes the Rook-built integration pak.</summary>
@@ -255,25 +429,12 @@ public sealed class DrgMods
             .ToArray();
     }
 
-    private DrgPakInfo? InspectEntry(DrgProfileMod mod)
-    {
-        var path = _layout.LibraryFile(mod.Sha256);
-        if (!File.Exists(path))
-            return null;
-        try
-        {
-            return DrgPak.Inspect(path, mod.Sha256);
-        }
-        catch (DrgPakException)
-        {
-            return null;
-        }
-    }
-
     private static HashSet<string> Expand(
         DrgProfileDocument document,
         IReadOnlyCollection<string> names)
     {
+        if (names.Count == 0)
+            throw new InvalidOperationException("No mods were named.");
         var all = document.Mods.Select(mod => mod.Name).ToArray();
         var wanted = new HashSet<string>(StringComparer.Ordinal);
         foreach (var name in names)
@@ -485,6 +646,11 @@ public sealed class DrgMods
         name = name.Trim();
         if (!PathSafety.TryFileStem(name, 80, out var reason))
             throw new InvalidOperationException($"Invalid mod name '{name}': {reason}");
+        if (name.Contains(',', StringComparison.Ordinal))
+            throw new InvalidOperationException(
+                "A mod name cannot contain a comma; the command grammar uses it as a separator.");
+        if (string.Equals(name, "all", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("'all' is reserved for profile commands.");
         return name;
     }
 

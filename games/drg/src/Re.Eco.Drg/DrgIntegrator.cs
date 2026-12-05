@@ -92,6 +92,8 @@ public sealed class DrgIntegrator
             }
             var marker = JsonSerializer.Deserialize<DrgIntegrationMarker>(markerBytes, Json)
                 ?? throw new InvalidDataException("The Rook marker is empty.");
+            if (marker.Mods is null || marker.Schema <= 0)
+                throw new InvalidDataException("The Rook marker is incomplete.");
             if (!string.Equals(marker.Tool, "rook", StringComparison.Ordinal))
             {
                 return new DrgIntegrationState(
@@ -174,8 +176,9 @@ public sealed class DrgIntegrator
         }
         var stopwatch = Stopwatch.StartNew();
         var warnings = new List<string>();
+        DrgBackups.Capture(_layout, current);
         var hook = DrgMintHook.Plan(_layout, force);
-        var digest = Digest(profile);
+        var digest = Digest(profile, mods);
         var artifact = await BuildAsync(profile, mods, digest, warnings, ct).ConfigureAwait(false);
         try
         {
@@ -183,6 +186,11 @@ public sealed class DrgIntegrator
             await files.CopyFromAsync(destination, artifact.Path, ct: ct).ConfigureAwait(false);
             if (hook.Install)
                 await files.WriteAsync(hook.Path, hook.Payload, ct: ct).ConfigureAwait(false);
+            if (_isGameRunning())
+            {
+                throw new InvalidOperationException(
+                    "Deep Rock Galactic started while the pak was being built; close it and retry.");
+            }
             files.Commit();
         }
         finally
@@ -194,6 +202,12 @@ public sealed class DrgIntegrator
             warnings.Add(hook.ReplaceForeign
                 ? "Replaced a foreign Mint hook with Rook's bundled hook."
                 : "Installed Rook's bundled Mint hook.");
+        }
+        if (hook.Install)
+        {
+            // The hook appends to this log. Replacing the DLL starts a fresh native attempt, so a
+            // previous pattern-scan failure must not block the next launch forever.
+            TryDelete(_layout.MintHookLog ?? string.Empty);
         }
         return new DrgApplyResult(
             true,
@@ -437,10 +451,18 @@ public sealed class DrgIntegrator
             ? JsonSerializer.Deserialize<DrgProfileDocument>(
                 File.ReadAllText(_layout.ProfileFile(profile)), Json)
             : null;
-        var enabled = document?.Mods
+        var mods = document?.Mods?.Where(mod => mod.Enabled).ToArray() ?? [];
+        return Digest(profile, mods);
+    }
+
+    /// <summary>Hashes the exact mod set a caller is about to build, so a concurrent profile edit
+    /// cannot produce a pak whose marker names a different set.</summary>
+    internal string Digest(string profile, IReadOnlyList<DrgProfileMod> mods)
+    {
+        var enabled = mods
             .Where(mod => mod.Enabled)
             .Select(mod => new { mod.Name, mod.Sha256, mod.PakVersion })
-            .ToArray() ?? [];
+            .ToArray();
         var basePak = _layout.MainPak is { } mainPak
             ? FileIdentity(mainPak)
             : "missing";

@@ -22,6 +22,9 @@ public sealed record DrgModsView(
 {
     /// <summary>The add result when the command added sources.</summary>
     public DrgModAddResult? Add { get; init; }
+
+    /// <summary>The profile audit when the command read the profile.</summary>
+    public DrgAuditReport? Audit { get; init; }
 }
 
 /// <summary>The typed payload of an apply or uninstall.</summary>
@@ -43,3 +46,18 @@ public sealed record DrgProfileView(
 
 /// <summary>The status payload adds the warnings the flat field list does not spell out.</summary>
 public sealed record DrgStatusView(DrgStatus Status, IReadOnlyList<string> Warnings);
+
+/// <summary>The typed payload of one profile audit.</summary>
+public sealed record DrgAuditView(DrgAuditReport Report);
+
+/// <summary>The typed payload of one library verification.</summary>
+public sealed record DrgVerifyView(DrgVerifyReport Report);
+
+/// <summary>The typed payload of a backup listing.</summary>
+public sealed record DrgBackupsView(IReadOnlyList<DrgBackup> Backups);
+
+/// <summary>The typed payload of a rollback.</summary>
+public sealed record DrgRollbackView(DrgRollbackResult Result);
+
+/// <summary>The typed payload of one doctor run.</summary>
+public sealed record DrgDoctorView(DrgDoctorReport Report);

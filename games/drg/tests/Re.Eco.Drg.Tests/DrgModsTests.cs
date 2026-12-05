@@ -44,6 +44,136 @@ public sealed class DrgModsTests
         await duplicate.Should().ThrowAsync<InvalidOperationException>();
     }
 
+
+    [Fact]
+    public async Task OrderAllIsRefusedWithoutChangingTheProfile()
+    {
+        using var temp = new TempDirectory();
+        var layout = DrgLayout.Create(temp.Path, null);
+        var profiles = new DrgProfiles(layout);
+        var mods = new DrgMods(
+            layout, profiles, new DrgIntegrator(layout), new HttpClient(), () => false);
+        profiles.EnsureDefaultActive();
+        await mods.AddAsync([new DrgModSource(CreatePak(temp.Path, "Test.pak"))], false,
+            CancellationToken.None);
+
+        Action order = () => mods.MoveToFront(["all"]);
+        order.Should().Throw<InvalidOperationException>().WithMessage("*all*");
+        mods.List().Mods.Should().ContainSingle(mod => mod.Name == "Test");
+    }
+
+    [Fact]
+    public async Task AddValidatesEverySourceBeforeStoringAny()
+    {
+        using var temp = new TempDirectory();
+        var layout = DrgLayout.Create(temp.Path, null);
+        var profiles = new DrgProfiles(layout);
+        var mods = new DrgMods(
+            layout, profiles, new DrgIntegrator(layout), new HttpClient(), () => false);
+        profiles.EnsureDefaultActive();
+        var first = CreatePak(temp.Path, "First.pak");
+        var second = CreatePak(temp.Path, "Second.pak");
+        Func<Task> add = () => mods.AddAsync(
+            [new DrgModSource(first), new DrgModSource(second, "First")], false,
+            CancellationToken.None);
+
+        await add.Should().ThrowAsync<InvalidOperationException>();
+        mods.List().Mods.Should().BeEmpty();
+        Directory.Exists(layout.LibraryRoot).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task AuditReportsConflictsAndUnsafeFiles()
+    {
+        using var temp = new TempDirectory();
+        var layout = DrgLayout.Create(temp.Path, null);
+        var profiles = new DrgProfiles(layout);
+        var mods = new DrgMods(
+            layout, profiles, new DrgIntegrator(layout), new HttpClient(), () => false);
+        profiles.EnsureDefaultActive();
+        var first = CreatePak(temp.Path, "First.pak", "FSD/Content/Shared/Base.uasset");
+        var second = CreatePak(temp.Path, "Second.pak", "FSD/Content/Shared/Base.uasset");
+        await mods.AddAsync([new DrgModSource(first, "First")], false, CancellationToken.None);
+        await mods.AddAsync([new DrgModSource(second, "Second")], false, CancellationToken.None);
+
+        var audit = mods.Audit();
+        audit.Conflicts.Should().Contain(conflict =>
+            conflict.Path == "FSD/Content/Shared/Base.uasset" && conflict.Winner == "First");
+        audit.Issues.Should().Contain(issue => issue.Code == "drg-path-conflict");
+    }
+
+
+    [Fact]
+    public async Task AuditCoversTheMintLintSet()
+    {
+        using var temp = new TempDirectory();
+        var layout = DrgLayout.Create(temp.Path, null);
+        var profiles = new DrgProfiles(layout);
+        var mods = new DrgMods(
+            layout, profiles, new DrgIntegrator(layout), new HttpClient(), () => false);
+        profiles.EnsureDefaultActive();
+        var path = Path.Combine(temp.Path, "Unsafe.pak");
+        using (var stream = File.Create(path))
+        {
+            var writer = new PakBuilder()
+                .Compression([PakCompression.Zlib])
+                .Writer(stream, PakVersion.V11, "../../../");
+            writer.WriteFile("FSD/Content/Test/Only.uasset", [1]);
+            writer.WriteFile("FSD/Content/Test/Effect.ushaderbytecode", [2]);
+            writer.WriteFile("FSD/Content/Test/readme.txt", [3]);
+            writer.WriteFile("FSD/Content/Test/AssetRegistry.bin", [4]);
+            writer.WriteIndex();
+        }
+        await mods.AddAsync([new DrgModSource(path, "Unsafe")], false, CancellationToken.None);
+
+        var codes = mods.Audit().Issues.Select(issue => issue.Code).ToArray();
+        codes.Should().Contain("drg-split-asset-pair");
+        codes.Should().Contain("drg-shader-file");
+        codes.Should().Contain("drg-non-asset-file");
+    }
+
+    [Fact]
+    public async Task VerifyDetectsMissingAndCorruptLibraryFiles()
+    {
+        using var temp = new TempDirectory();
+        var layout = DrgLayout.Create(temp.Path, null);
+        var profiles = new DrgProfiles(layout);
+        var mods = new DrgMods(
+            layout, profiles, new DrgIntegrator(layout), new HttpClient(), () => false);
+        profiles.EnsureDefaultActive();
+        var added = await mods.AddAsync(
+            [new DrgModSource(CreatePak(temp.Path, "Test.pak"))], false, CancellationToken.None);
+        var sha = added.Added[0].Sha256;
+
+        mods.Verify().Failed.Should().Be(0);
+        File.WriteAllBytes(layout.LibraryFile(sha), [1, 2, 3]);
+        var report = mods.Verify();
+        report.Failed.Should().Be(1);
+        report.Entries.Single().Ok.Should().BeFalse();
+    }
+
+
+    [Fact]
+    public async Task ConcurrentAddsDoNotLoseProfileEntries()
+    {
+        using var temp = new TempDirectory();
+        var layout = DrgLayout.Create(temp.Path, null);
+        var profiles = new DrgProfiles(layout);
+        profiles.EnsureDefaultActive();
+        var first = new DrgMods(
+            layout, profiles, new DrgIntegrator(layout), new HttpClient(), () => false);
+        var second = new DrgMods(
+            layout, profiles, new DrgIntegrator(layout), new HttpClient(), () => false);
+        var a = CreatePak(temp.Path, "A.pak");
+        var b = CreatePak(temp.Path, "B.pak");
+
+        await Task.WhenAll(
+            first.AddAsync([new DrgModSource(a, "A")], false, CancellationToken.None),
+            second.AddAsync([new DrgModSource(b, "B")], false, CancellationToken.None));
+
+        first.List().Mods.Select(mod => mod.Name).Should().BeEquivalentTo(["A", "B"]);
+    }
+
     [Fact]
     public async Task ApplyRefusesWhenTheGameIsRunning()
     {
@@ -95,14 +225,16 @@ public sealed class DrgModsTests
             });
     }
 
-    private static string CreatePak(string directory, string name)
+    private static string CreatePak(string directory, string name, string entry =
+        "FSD/Content/Test/Test.uasset")
     {
         var path = Path.Combine(directory, name);
         using var stream = File.Create(path);
         var writer = new PakBuilder()
             .Compression([PakCompression.Zlib])
             .Writer(stream, PakVersion.V11, "../../../");
-        writer.WriteFile("FSD/Content/Test/Test.uasset", [1, 2, 3]);
+        writer.WriteFile(entry, [1, 2, 3]);
+        writer.WriteFile(entry[..^7] + ".uexp", [4, 5]);
         writer.WriteIndex();
         return path;
     }

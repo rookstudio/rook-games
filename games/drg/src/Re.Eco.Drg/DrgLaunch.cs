@@ -67,6 +67,14 @@ public sealed class DrgLaunch(
                 arguments,
                 status.Integration);
         }
+        if (status.Audit is { ErrorCount: > 0 })
+        {
+            return Refused(
+                $"The active profile has {status.Audit.ErrorCount} audit error(s). Run: "
+                + "rl drg mods lint",
+                arguments,
+                status.Integration);
+        }
         if (status.Integration.Installed && !status.MintHookPresent)
         {
             return Refused(
@@ -74,6 +82,26 @@ public sealed class DrgLaunch(
                 + "rl drg mods apply --allow-write",
                 arguments,
                 status.Integration);
+        }
+        if (status.Integration.Installed && !status.MintHookBundled)
+        {
+            return Refused(
+                "The installed Mint hook is not the build Rook ships. Run: "
+                + "rl drg mods apply --allow-write --force",
+                arguments,
+                status.Integration);
+        }
+        if (status.Integration.Installed)
+        {
+            var hookLog = DrgHookLog.Inspect(_game.Layout.MintHookLog, true);
+            if (hookLog.Status == DrgCheckStatus.Fail)
+            {
+                return Refused(
+                    "The native hook failed on the previous launch: " + hookLog.Detail
+                    + " Run: rl drg mods apply --allow-write",
+                    arguments,
+                    status.Integration);
+            }
         }
         var client = _steam;
         if (client is null)
@@ -95,6 +123,11 @@ public sealed class DrgLaunch(
                 + "Keep -disablemodding in this launch request, not only in Steam's options."
             : "No Rook integration is installed; the game launches without -disablemodding and "
                 + "the built-in mod manager remains authoritative.";
+        if (status.MintHookPresent && !status.MintHookBundled)
+        {
+            warning += " The installed Mint hook is not the build Rook ships; replace it with "
+                + "rl drg mods apply --allow-write --force.";
+        }
         if (!allowLaunch)
         {
             return new DrgLaunchResult(

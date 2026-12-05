@@ -36,31 +36,40 @@ Deep Rock Galactic by Ghost Ship Games.
 - Builds the pak before touching the game directory, then commits the pak and hook as one file set.
   If the commit fails, both previous files are restored.
 
-The hook is the native counterpart of the asset patches; without it the integration assets show
-`MINT HOOK FAILED TO LOAD`. Rook installs the hook it ships, leaves an identical copy alone, and
-replaces a different copy only with `--force`. `mods uninstall` removes Rook's integration pak and
-Rook's bundled hook; a hook whose bytes do not match Rook's is reported and left in place.
+The hook is the native counterpart of the asset patches; without it Mint's integration UI shows a
+slide-in titled `MINT HOOK FAILED` / `MINT WILL NOT FUNCTION CORRECTLY` (the body text says
+`The MINT hook was not sucessfully installed.`). Rook installs the hook it ships, leaves an
+identical copy alone, and replaces a different copy only with `--force`. `mods uninstall` removes
+Rook's integration pak and Rook's bundled hook; a hook whose bytes do not match Rook's is reported
+and left in place. `play` refuses a foreign hook and a hook log that records a previous pattern-scan
+failure, so the failed-hook slide-in is not presented silently.
 
 ## Commands
 
 ```text
 rl drg status
+rl drg doctor
 rl drg install --allow-launch
-rl drg play [--allow-launch] [--args "..."] 
+rl drg play [--allow-launch] [--args "..."] [--apply --allow-write]
 
 rl drg mods add <source...> [--name NAME] [--allow-network] [--allow-write]
 rl drg mods install <source...> [--name NAME] [--allow-network] [--allow-write]
 rl drg mods list
+rl drg mods lint [--deep] [--base]
+rl drg mods verify
 rl drg mods enable <names|all>
 rl drg mods disable <names|all>
 rl drg mods remove <names|all> --yes
 rl drg mods order <names...>
 rl drg mods update <names|all> [--allow-network] [--allow-write]
 rl drg mods apply [--allow-write] [--force]
+rl drg mods backups
+rl drg mods rollback [--to ID] --allow-write
 rl drg mods uninstall [--yes] [--force]
 
 rl drg profiles list
 rl drg profiles create <name>
+rl drg profiles clone <source> <target>
 rl drg profiles use <name> --yes
 rl drg profiles delete <name> --yes
 ```
@@ -69,19 +78,50 @@ rl drg profiles delete <name> --yes
 `--allow-launch` gates the Steam install/launch handoff. `--force` is required to replace a
 `mods_P.pak` that Rook did not build.
 
+## Manager beyond Mint
+
+- A real profile health pass: `mods lint` reports path conflicts with the winner and losers,
+  case-only path collisions, lone `.uasset`/`.uexp` halves, shader bytecode, non-asset files,
+  outdated pak versions, empty paks, assets that the base game overrides, and duplicate content.
+  `--deep` hashes library files and compares mod assets with the game pak.
+- `mods verify` checks every library blob against its recorded SHA-256 without network or writes.
+- `mods backups` / `mods rollback` retain the last five Rook-built `mods_P.pak` files and restore one
+  with the bundled hook, atomically. A bad update is reversible without rebuilding.
+- `doctor` checks Steam discovery, the install, the main pak, the active profile, pak readability,
+  integration freshness, hook identity, the hook log, Steam's own launch-option string, and whether
+  the game is running. The same findings are exposed to the launcher-wide `rl doctor`.
+- `status` includes the profile audit, conflicts, hook-log state and Steam launch-option state, so a
+  failed hook is visible before launch rather than as the in-game MINT slide-in.
+- `mods list` and `profiles list` are rich tables; additions are validated before any library blob is
+  written, and every profile mutation is serialized by a launcher-root lock.
+- Profile cloning, multi-line URL lists, and `play --apply` (rebuild a stale profile immediately
+  before handing off to Steam) remove the common multi-step workflows.
+
+Rook never writes Steam's launch options. A game started directly from Steam therefore does not get
+Rook's `-disablemodding` argument; `doctor` and `status` call that out. Launch through
+`rl drg play --allow-launch` for the integrated path. If Steam's own launch options already contain
+`-disablemodding`, direct Steam launches get the same disabled built-in modding UI.
+
 ## Launch and profile rules
 
-- `mods apply` refuses while a DRG process is visible. It builds into the launcher build directory,
-  then commits `mods_P.pak` and the bundled hook together; a failed build or commit never leaves
-  only one of them changed.
+- `mods apply` refuses while a DRG process is visible. It audits the profile, retains the previous
+  Rook pak as a backup, builds into the launcher build directory, then commits `mods_P.pak` and the
+  bundled hook together; a failed build or commit never leaves only one of them changed. The game
+  process is checked again immediately before the commit.
 - `play` asks Steam to launch the game. When a Rook integration is installed it adds
   `-disablemodding` so the in-game mod manager does not fight the external pak. Rook never edits
-  Steam's launch options or saves.
+  Steam's launch options or saves. `play --apply --allow-write` applies a stale profile first.
+- `play` refuses a foreign hook, a missing hook, or a hook log that records a previous resolver
+  failure. This keeps the `MINT HOOK FAILED` slide-in from being the first symptom.
 - A foreign or stale `mods_P.pak` is refused. A stale pak is one built for another profile, a
   different enabled-mod set, or a different game build (the Steam build id and main pak identity are
   part of the integration digest); rebuild with `rl drg mods apply --allow-write`.
+- With zero enabled mods and a pak still installed, the next action is
+  `rl drg mods uninstall --yes`, not an impossible apply.
 - `profiles use` only changes the active profile. The installed pak stays in place and is reported
-  stale until the next apply.
+  stale until the next apply. Switching back to the profile the pak was built for does not warn.
+- A malformed profile is rejected as data, not allowed to crash status; a hand-edited SHA cannot
+  escape the content-addressed library.
 - `mods uninstall` removes the Rook integration pak and Rook's bundled hook. It does not remove the
   library, profiles, a foreign Mint DLL or game files. The storage boundary declares the launcher
   root and two game subtrees (`FSD/Content/Paks`, `FSD/Binaries/Win64`) writable; the main pak, the
@@ -110,7 +150,10 @@ Launcher state (per user):
   profiles/<name>/profile.json
   library/<sha256>.pak
   build/<profile>-<digest>.pak
+  backups/<id>.pak
+  backups/<id>.json
   cache/
+  profiles.lock
 ```
 
 Game state:
@@ -127,12 +170,15 @@ module only reads the app manifest and the install; it does not patch Steam or t
 
 ## Verification
 
-The unit suites cover pak inspection, the content-addressed library, profiles, registry merging and
-the bytecode offset remapper. For the reference `OptionsAudioFix_P` profile, the ten patched assets
-and `FSD/AssetRegistry.bin` are byte-identical to Mint's output; the only intentional pak
-differences are Rook's marker entry and the `meta` blob.
+The unit suites cover pak inspection, the content-addressed library, profiles, profile locking,
+malformed-profile refusal, registry merging, the bytecode offset remapper, the lint set, hook-log
+health, backups/rollback and the doctor. For the reference `OptionsAudioFix_P` profile, the ten
+patched assets and `FSD/AssetRegistry.bin` are byte-identical to Mint's output; the only intentional
+pak differences are Rook's marker entry and the `meta` blob.
 
 The rebuilt pak and the bundled hook have passed a live launch: `rl drg play --allow-launch`
 started the game with `-disablemodding`, `mods_P.pak` was held open, and
 `FSD/Binaries/Win64/mint_hook.log` contains `hook initialized` with no pattern-resolution errors.
 No new crash directory appeared, and the MINT menu no longer shows the hook-failure blocker.
+`rl drg doctor` is the pre-launch check for that path; it reports the exact hook-log line instead
+of leaving the in-game slide-in as the first symptom.

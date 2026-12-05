@@ -57,6 +57,11 @@ internal sealed class DrgOperations(
             return (operation, input) switch
             {
                 ("drg.status", DrgStatusInput) => await StatusAsync(ct),
+                ("drg.doctor", DrgDoctorInput) => await DoctorAsync(ct),
+                ("drg.mods.lint", DrgModsLintInput value) => Lint(value),
+                ("drg.mods.verify", DrgModsVerifyInput) => Verify(),
+                ("drg.mods.backups", DrgModsBackupsInput) => Backups(),
+                ("drg.mods.rollback", DrgModsRollbackInput value) => await RollbackAsync(value, ct),
                 ("drg.install", DrgInstallInput value) => await InstallAsync(value, ct),
                 ("drg.play", DrgPlayInput value) => await PlayAsync(value, ct),
                 ("drg.mods.add", DrgModsAddInput value) => await AddAsync(value, ct),
@@ -73,6 +78,7 @@ internal sealed class DrgOperations(
                 ("drg.mods.uninstall", DrgModsUninstallInput value) => Uninstall(value),
                 ("drg.profiles.list", DrgProfilesListInput) => ListProfiles(),
                 ("drg.profiles.create", DrgProfilesCreateInput value) => CreateProfile(value),
+                ("drg.profiles.clone", DrgProfilesCloneInput value) => CloneProfile(value),
                 ("drg.profiles.use", DrgProfilesUseInput value) => UseProfile(value),
                 ("drg.profiles.delete", DrgProfilesDeleteInput value) => DeleteProfile(value),
                 _ => ProductCommandResult.Failure(
@@ -90,6 +96,8 @@ internal sealed class DrgOperations(
         var status = await game.StatusAsync(ct).ConfigureAwait(false);
         var app = status.App;
         var integration = status.Integration;
+        var hookLog = DrgHookLog.Inspect(
+            game.Layout.MintHookLog, status.Integration.Installed);
         var fields = new List<ResultField>
         {
             new("Steam", status.SteamFound ? status.SteamRoot ?? "found" : "not found"),
@@ -110,6 +118,16 @@ internal sealed class DrgOperations(
             new("Mint hook", status.MintHookBundled
                 ? "present (Rook)"
                 : status.MintHookPresent ? "present (foreign)" : "absent"),
+            new("Audit", status.Audit is null
+                ? "no profile"
+                : $"{status.Audit.ErrorCount} error(s), {status.Audit.WarningCount} warning(s)"),
+            new("Conflicts", status.Audit?.Conflicts.Count.ToString(CultureInfo.InvariantCulture) ?? "—"),
+            new("Hook log", hookLog.Status switch
+            {
+                DrgCheckStatus.Pass => "ok",
+                DrgCheckStatus.Warning => "not run yet",
+                _ => "failed",
+            }),
             new("Next", status.Next),
         };
         foreach (var warning in status.Warnings)
@@ -134,6 +152,17 @@ internal sealed class DrgOperations(
                         "Account",
                         status.SteamSession.Detail,
                         status.SteamSession.Known ? Emphasis.Neutral : Emphasis.Muted),
+                    ProductPresentation.Fact(
+                        FetchIcon.Play,
+                        "Launch options",
+                        string.IsNullOrWhiteSpace(status.Launch?.LaunchOptions)
+                            ? "none"
+                            : status.Launch!.LaunchOptions,
+                        status.Integration.Installed
+                            && !(status.Launch?.LaunchOptions ?? string.Empty)
+                                .Contains("-disablemodding", StringComparison.OrdinalIgnoreCase)
+                            ? Emphasis.Warning
+                            : Emphasis.Muted),
                 ]),
             new(
                 "Deep Rock Galactic",
@@ -161,6 +190,38 @@ internal sealed class DrgOperations(
                         "Main pak",
                         app.MainPakPresent ? "present" : "missing",
                         app.MainPakPresent ? Emphasis.Positive : Emphasis.Negative),
+                ]),
+            new(
+                "Profile health",
+                [
+                    ProductPresentation.Fact(
+                        FetchIcon.Warning,
+                        "Audit",
+                        status.Audit is null
+                            ? "no profile"
+                            : status.Audit.ErrorCount > 0
+                                ? $"{status.Audit.ErrorCount} error(s), {status.Audit.WarningCount} warning(s)"
+                                : status.Audit.WarningCount > 0
+                                    ? $"{status.Audit.WarningCount} warning(s)"
+                                    : "clean",
+                        status.Audit is null || status.Audit.Clean
+                            ? Emphasis.Muted
+                            : status.Audit.Healthy ? Emphasis.Warning : Emphasis.Negative),
+                    ProductPresentation.Fact(
+                        FetchIcon.Mods,
+                        "Conflicts",
+                        status.Audit?.Conflicts.Count.ToString(CultureInfo.InvariantCulture) ?? "—",
+                        status.Audit is { Conflicts.Count: > 0 }
+                            ? Emphasis.Warning
+                            : Emphasis.Muted),
+                    ProductPresentation.Fact(
+                        FetchIcon.State,
+                        "Installed",
+                        status.Audit is null
+                            ? "—"
+                            : $"{status.Audit.Mods.Count(mod => mod.Entries > 0)} readable, "
+                                + $"{status.Audit.Mods.Count(mod => mod.Entries == 0)} unreadable",
+                        Emphasis.Muted),
                 ]),
             new(
                 "External mods",
@@ -196,6 +257,21 @@ internal sealed class DrgOperations(
                         status.MintHookBundled
                             ? Emphasis.Positive
                             : status.MintHookPresent ? Emphasis.Warning : Emphasis.Muted),
+                    ProductPresentation.Fact(
+                        FetchIcon.Shield,
+                        "Hook log",
+                        hookLog.Status switch
+                        {
+                            DrgCheckStatus.Pass => "ok",
+                            DrgCheckStatus.Warning => "not run yet",
+                            _ => "failed",
+                        },
+                        hookLog.Status switch
+                        {
+                            DrgCheckStatus.Pass => Emphasis.Positive,
+                            DrgCheckStatus.Warning => Emphasis.Warning,
+                            _ => Emphasis.Negative,
+                        }),
                 ]),
         };
         var persona = status.SteamSession.PersonaName is { Length: > 0 } name
@@ -252,19 +328,43 @@ internal sealed class DrgOperations(
 
     private async Task<ProductCommandResult> PlayAsync(DrgPlayInput input, CancellationToken ct)
     {
+        ProductCommandResult? applied = null;
+        if (input.Apply)
+        {
+            if (!input.AllowWrite)
+            {
+                return ProductCommandResult.Refusal(
+                    "drg.write-not-allowed",
+                    "Rebuilding before launch needs --allow-write.");
+            }
+            try
+            {
+                var apply = await mods.ApplyAsync(force: false, ct).ConfigureAwait(false);
+                applied = new ProductCommandResult(
+                    true,
+                    [new ResultField("Applied", $"{apply.Mods} mod(s) · {apply.Size} bytes")]);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                return ProductCommandResult.Failure(exception.Message);
+            }
+        }
         var arguments = string.IsNullOrWhiteSpace(input.Args)
             ? []
             : input.Args.Split(
                 ' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var result = await launch.LaunchAsync(input.AllowLaunch, arguments, ct)
             .ConfigureAwait(false);
-        var fields = new List<ResultField>
+        var fields = new List<ResultField>();
+        if (applied is not null)
+            fields.AddRange(applied.Fields);
+        fields.Add(new ResultField("Action", result.Action));
+        fields.AddRange(new ResultField[]
         {
-            new("Action", result.Action),
             new("Command", result.Command ?? "—"),
             new("Profile", result.Integration.Profile ?? "—"),
             new("Integration", Integration(result.Integration)),
-        };
+        });
         if (result.Error is { } error)
             fields.Add(new ResultField("Error", error));
         if (result.Warning is { } warning)
@@ -272,7 +372,7 @@ internal sealed class DrgOperations(
         if (result.Next is { } next)
             fields.Add(new ResultField("Next", next));
         return new ProductCommandResult(
-            result.Accepted,
+            result.Accepted || result.Preview,
             fields,
             new DrgPlayView(
                 result.Accepted,
@@ -336,7 +436,7 @@ internal sealed class DrgOperations(
             new("Sha256", apply.Sha256),
             new("Integration", Integration(state)),
         };
-        foreach (var warning in apply.Warnings)
+        foreach (var warning in added.Warnings.Concat(apply.Warnings).Distinct(StringComparer.Ordinal))
             fields.Add(new ResultField("Warning", warning));
         return new ProductCommandResult(true, fields, new DrgIntegrationView(apply, null, state));
     }
@@ -350,6 +450,13 @@ internal sealed class DrgOperations(
             new("Integration", Integration(listing.Integration)),
             new("Mods", listing.Mods.Count.ToString(CultureInfo.InvariantCulture)),
         };
+        if (listing.Audit is { } audit)
+        {
+            fields.Add(new ResultField(
+                "Audit",
+                $"{audit.ErrorCount} error(s), {audit.WarningCount} warning(s), "
+                + $"{audit.Conflicts.Count} conflict(s)"));
+        }
         foreach (var mod in listing.Mods)
         {
             fields.Add(new ResultField(
@@ -357,11 +464,226 @@ internal sealed class DrgOperations(
                 $"{(mod.Enabled ? "enabled" : "disabled")} · {mod.PakVersion} · "
                 + $"{mod.Entries} entries · order {mod.Order}"));
         }
-        return new ProductCommandResult(
+        var table = listing.Mods.Count == 0
+            ? ProductPresentation.Panel("DRG mods", fields)
+            : ProductPresentation.Table(
+                "DRG mods · " + listing.Profile,
+                [" ", "Mod", "Version", "Entries", "Issues", "Source"],
+                listing.Mods.Select(mod => new[]
+                {
+                    ProductPresentation.Cell(
+                        mod.Enabled ? "●" : "○",
+                        mod.Enabled ? Emphasis.Accent : Emphasis.Muted),
+                    ProductPresentation.Cell(
+                        mod.Name,
+                        mod.Issues > 0 ? Emphasis.Warning : Emphasis.Neutral),
+                    ProductPresentation.Cell(mod.PakVersion, Emphasis.Muted),
+                    ProductPresentation.Cell(
+                        mod.Entries.ToString(CultureInfo.InvariantCulture),
+                        mod.Entries == 0 ? Emphasis.Negative : Emphasis.Muted),
+                    ProductPresentation.Cell(
+                        mod.Issues == 0 && mod.Conflicts == 0
+                            ? "ok"
+                            : $"{mod.Issues} issue(s) · {mod.Conflicts} conflict(s)",
+                        mod.Issues > 0 ? Emphasis.Warning : Emphasis.Muted),
+                    ProductPresentation.Cell(SourceLabel(mod), Emphasis.Muted),
+                }));
+        return new RichProductResult(
             true,
             fields,
-            new DrgModsView(listing.Mods, listing.Profile, listing.Integration));
+            table,
+            new DrgModsView(listing.Mods, listing.Profile, listing.Integration)
+            {
+                Audit = listing.Audit,
+            });
     }
+
+    private async Task<ProductCommandResult> DoctorAsync(CancellationToken ct)
+    {
+        var report = await DrgDoctor.InspectAsync(game, ct).ConfigureAwait(false);
+        var fields = new List<ResultField>
+        {
+            new("Health", report.Healthy ? "healthy" : "unhealthy"),
+            new("Checks", report.Checks.Count.ToString(CultureInfo.InvariantCulture)),
+            new("Warnings", report.Warnings.ToString(CultureInfo.InvariantCulture)),
+        };
+        foreach (var check in report.Checks)
+            fields.Add(new ResultField(check.Label, $"{Token(check.Status)}: {check.Detail}"));
+        var rows = report.Checks.Select(check => new[]
+        {
+            ProductPresentation.Cell(
+                check.Status == DrgCheckStatus.Pass
+                    ? "✓"
+                    : check.Status == DrgCheckStatus.Warning ? "!" : "✖",
+                check.Status == DrgCheckStatus.Pass
+                    ? Emphasis.Positive
+                    : check.Status == DrgCheckStatus.Warning ? Emphasis.Warning : Emphasis.Negative),
+            ProductPresentation.Cell(check.Label, Emphasis.Neutral),
+            ProductPresentation.Cell(Token(check.Status), check.Status == DrgCheckStatus.Pass
+                ? Emphasis.Positive
+                : check.Status == DrgCheckStatus.Warning ? Emphasis.Warning : Emphasis.Negative),
+            ProductPresentation.Cell(
+                check.Detail + (check.Fix is null ? string.Empty : " · " + check.Fix),
+                check.Status == DrgCheckStatus.Pass ? Emphasis.Muted : Emphasis.Neutral),
+        }).ToArray();
+        var view = new PresentationView(
+        [
+            new FieldsSection([
+                new PresentedField("Health", new PresentedValue(
+                    report.Healthy ? "healthy" : "unhealthy",
+                    report.Healthy ? Emphasis.Positive : Emphasis.Negative)),
+                new PresentedField("Warnings", new PresentedValue(
+                    report.Warnings.ToString(CultureInfo.InvariantCulture), Emphasis.Muted)),
+            ]) { Title = "Health check" },
+            new TableSection([" ", "Check", "Status", "Detail"], rows) { Title = "Checks" },
+        ]);
+        return new RichProductResult(true, fields, view, new DrgDoctorView(report));
+    }
+
+    private ProductCommandResult Lint(DrgModsLintInput input)
+    {
+        var report = mods.Audit(input.Base, input.Deep);
+        var fields = new List<ResultField>
+        {
+            new("Profile", report.Profile),
+            new("Errors", report.ErrorCount.ToString(CultureInfo.InvariantCulture)),
+            new("Warnings", report.WarningCount.ToString(CultureInfo.InvariantCulture)),
+            new("Notes", report.InfoCount.ToString(CultureInfo.InvariantCulture)),
+            new("Conflicts", report.Conflicts.Count.ToString(CultureInfo.InvariantCulture)),
+        };
+        foreach (var issue in report.Issues)
+            fields.Add(new ResultField(issue.Code, issue.Message));
+        var rows = report.Issues
+            .OrderByDescending(issue => issue.Severity)
+            .Select(issue => new[]
+            {
+                ProductPresentation.Cell(
+                    issue.Severity == DrgIssueSeverity.Error
+                        ? "✖"
+                        : issue.Severity == DrgIssueSeverity.Warning ? "!" : "i",
+                    issue.Severity == DrgIssueSeverity.Error
+                        ? Emphasis.Negative
+                        : issue.Severity == DrgIssueSeverity.Warning
+                            ? Emphasis.Warning
+                            : Emphasis.Muted),
+                ProductPresentation.Cell(issue.Code, Emphasis.Muted),
+                ProductPresentation.Cell(issue.Message, Emphasis.Neutral),
+                ProductPresentation.Cell(string.Join(", ", issue.Mods), Emphasis.Muted),
+                ProductPresentation.Cell(issue.Path ?? "—", Emphasis.Muted),
+            }).ToArray();
+        var view = report.Issues.Count == 0
+            ? ProductPresentation.Panel("Profile audit", fields)
+            : new PresentationView(
+            [
+                new FieldsSection(fields
+                    .Where(field => field.Label is "Errors" or "Warnings" or "Notes" or "Conflicts")
+                    .Select(field => new PresentedField(
+                        field.Label, new PresentedValue(
+                            field.Value,
+                            field.Label == "Errors" && field.Value != "0"
+                                ? Emphasis.Negative
+                                : Emphasis.Muted)))
+                    .ToArray()) { Title = "Profile audit" },
+                new TableSection(
+                    [" ", "Finding", "Detail", "Mods", "Path"], rows) { Title = "Findings" },
+            ]);
+        return new RichProductResult(true, fields, view, new DrgAuditView(report));
+    }
+
+
+
+    private ProductCommandResult Backups()
+    {
+        var backups = mods.Backups();
+        var fields = new List<ResultField>
+        {
+            new("Backups", backups.Count.ToString(CultureInfo.InvariantCulture)),
+        };
+        foreach (var backup in backups)
+            fields.Add(new ResultField(
+                backup.Id,
+                $"{backup.Profile} · {backup.Size} bytes · {backup.CreatedAt:u}"));
+        var rows = backups.Select(backup => new[]
+        {
+            ProductPresentation.Cell(backup.Id, Emphasis.Accent),
+            ProductPresentation.Cell(backup.Profile, Emphasis.Neutral),
+            ProductPresentation.Cell(backup.Size.ToString(CultureInfo.InvariantCulture), Emphasis.Muted),
+            ProductPresentation.Cell(backup.CreatedAt.ToString("u"), Emphasis.Muted),
+        }).ToArray();
+        var view = backups.Count == 0
+            ? ProductPresentation.Panel("Integration backups", fields)
+            : new PresentationView(
+            [
+                new TableSection(["Backup", "Profile", "Size", "Created"], rows)
+                {
+                    Title = "Integration backups",
+                },
+            ]);
+        return new RichProductResult(true, fields, view, new DrgBackupsView(backups));
+    }
+
+    private async Task<ProductCommandResult> RollbackAsync(
+        DrgModsRollbackInput input,
+        CancellationToken ct)
+    {
+        if (!input.AllowWrite)
+        {
+            return ProductCommandResult.Refusal(
+                "drg.write-not-allowed",
+                "Restoring a backup writes mods_P.pak; pass --allow-write.");
+        }
+        var result = await mods.RollbackAsync(input.To, ct).ConfigureAwait(false);
+        var fields = new List<ResultField>
+        {
+            new("Backup", result.Id),
+            new("Profile", result.Profile),
+            new("Integration", Integration(result.State)),
+            new("Detail", result.Detail),
+        };
+        return new ProductCommandResult(true, fields, new DrgRollbackView(result));
+    }
+
+    private ProductCommandResult Verify()
+    {
+        var report = mods.Verify();
+        var fields = new List<ResultField>
+        {
+            new("Checked", report.Checked.ToString(CultureInfo.InvariantCulture)),
+            new("Failed", report.Failed.ToString(CultureInfo.InvariantCulture)),
+        };
+        foreach (var entry in report.Entries)
+            fields.Add(new ResultField(entry.Name, entry.Ok ? "ok" : entry.Detail));
+        var rows = report.Entries.Select(entry => new[]
+        {
+            ProductPresentation.Cell(
+                entry.Ok ? "✓" : "✖", entry.Ok ? Emphasis.Positive : Emphasis.Negative),
+            ProductPresentation.Cell(entry.Name, Emphasis.Neutral),
+            ProductPresentation.Cell(entry.Detail, entry.Ok ? Emphasis.Muted : Emphasis.Negative),
+        }).ToArray();
+        var view = report.Entries.Count == 0
+            ? ProductPresentation.Panel("Library verification", fields)
+            : new PresentationView(
+            [
+                new TableSection([" ", "Mod", "Detail"], rows) { Title = "Library verification" },
+            ]);
+        return new RichProductResult(true, fields, view, new DrgVerifyView(report));
+    }
+
+    private static string SourceLabel(DrgInstalledMod mod)
+    {
+        if (mod.Url is { Length: > 0 } url
+            && Uri.TryCreate(url, UriKind.Absolute, out var uri))
+            return uri.Host;
+        var name = Path.GetFileName(mod.Source);
+        return name.Length == 0 ? "local" : name;
+    }
+
+    private static string Token(DrgCheckStatus status) => status switch
+    {
+        DrgCheckStatus.Pass => "pass",
+        DrgCheckStatus.Warning => "warning",
+        _ => "fail",
+    };
 
     private ProductCommandResult Toggle(string names, bool enabled)
     {
@@ -432,6 +754,7 @@ internal sealed class DrgOperations(
         {
             new("Profile", listing.Profile),
             new("Updated", string.Join(", ", result.Added.Select(mod => mod.Name))),
+            new("Unchanged", string.Join(", ", result.Unchanged)),
             new("Integration", Integration(listing.Integration)),
             new("Next", "rl drg mods apply --allow-write"),
         };
@@ -509,7 +832,26 @@ internal sealed class DrgOperations(
                 $"{profile.Enabled}/{profile.Mods} enabled"
                 + (profile.Active ? " · active" : string.Empty)));
         }
-        return new ProductCommandResult(true, fields, new DrgProfilesView(list, active));
+        var rows = list.Select(profile => new[]
+        {
+            ProductPresentation.Cell(
+                profile.Active ? "●" : "○",
+                profile.Active ? Emphasis.Accent : Emphasis.Muted),
+            ProductPresentation.Cell(profile.Name, Emphasis.Neutral),
+            ProductPresentation.Cell(
+                $"{profile.Enabled}/{profile.Mods}", Emphasis.Muted),
+            ProductPresentation.Cell(profile.Root, Emphasis.Muted),
+        }).ToArray();
+        var view = list.Count == 0
+            ? ProductPresentation.Panel("DRG profiles", fields)
+            : new PresentationView(
+            [
+                new TableSection([" ", "Profile", "Enabled", "Root"], rows)
+                {
+                    Title = "DRG profiles",
+                },
+            ]);
+        return new RichProductResult(true, fields, view, new DrgProfilesView(list, active));
     }
 
     private ProductCommandResult CreateProfile(DrgProfilesCreateInput input)
@@ -520,6 +862,19 @@ internal sealed class DrgOperations(
             [
                 new ResultField("Profile", profile.Name),
                 new ResultField("Next", "rl drg profiles use " + profile.Name + " --yes"),
+            ],
+            new DrgProfileView(profile, profiles.ActiveName, []));
+    }
+
+    private ProductCommandResult CloneProfile(DrgProfilesCloneInput input)
+    {
+        var profile = profiles.Clone(input.Source, input.Target);
+        return new ProductCommandResult(
+            true,
+            [
+                new ResultField("Profile", profile.Name),
+                new ResultField("Source", input.Source),
+                new ResultField("Mods", profile.Mods.ToString(CultureInfo.InvariantCulture)),
             ],
             new DrgProfileView(profile, profiles.ActiveName, []));
     }
@@ -535,10 +890,10 @@ internal sealed class DrgOperations(
         var result = profiles.Use(input.Name);
         var integration = integrator.Inspect(input.Name);
         var warnings = new List<string>();
-        if (integration.Installed)
+        if (integration.Installed && !integration.IsCurrent)
         {
             warnings.Add(
-                "The installed mods_P.pak still belongs to the previous profile; run: "
+                "The installed mods_P.pak does not match this profile; run: "
                 + "rl drg mods apply --allow-write");
         }
         return new ProductCommandResult(
@@ -577,7 +932,7 @@ internal sealed class DrgOperations(
     private static IReadOnlyList<DrgModSource> Sources(string sources, string? name)
     {
         var values = sources.Split(
-            ',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            [',', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (values.Length == 0)
             throw new ArgumentException("At least one mod source is required.", nameof(sources));
         if (values.Length > 1 && !string.IsNullOrWhiteSpace(name))
@@ -589,7 +944,8 @@ internal sealed class DrgOperations(
     }
 
     private static IReadOnlyList<string> Names(string values) =>
-        values.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        values.Split(
+            [',', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
     private static string Integration(DrgIntegrationState state) => state.Kind switch
     {

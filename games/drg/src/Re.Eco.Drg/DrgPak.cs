@@ -127,31 +127,57 @@ public sealed class DrgPak : IDisposable
     /// <summary>Inspects a pak without keeping it open.</summary>
     public static DrgPakInfo Inspect(string path, string? sha256 = null)
     {
-        var hash = sha256 ?? AtomicFile.Sha256File(path);
-        var size = new FileInfo(path).Length;
-        using var pak = Open(path);
-        var files = pak.Files();
-        var spacerig = new List<string>();
-        var cave = new List<string>();
-        foreach (var raw in files)
+        try
         {
-            var normalized = pak.Normalize(raw);
-            var name = System.IO.Path.GetFileName(normalized);
-            if (name.Equals("InitSpacerig.uasset", StringComparison.OrdinalIgnoreCase))
-                spacerig.Add(normalized);
-            else if (name.Equals("InitCave.uasset", StringComparison.OrdinalIgnoreCase))
-                cave.Add(normalized);
+            var hash = sha256 ?? AtomicFile.Sha256File(path);
+            var size = new FileInfo(path).Length;
+            using var pak = Open(path);
+            var files = pak.Files();
+            var spacerig = new List<string>();
+            var cave = new List<string>();
+            var warnings = new List<string>();
+            foreach (var raw in files)
+            {
+                string normalized;
+                try
+                {
+                    normalized = pak.Normalize(raw);
+                }
+                catch (DrgPakException exception)
+                {
+                    warnings.Add(exception.Message);
+                    continue;
+                }
+                var name = System.IO.Path.GetFileName(normalized);
+                if (name.Equals("InitSpacerig.uasset", StringComparison.OrdinalIgnoreCase))
+                    spacerig.Add(normalized);
+                else if (name.Equals("InitCave.uasset", StringComparison.OrdinalIgnoreCase))
+                    cave.Add(normalized);
+            }
+            return new DrgPakInfo(
+                hash,
+                size,
+                pak.Version.ToString(),
+                pak.MountPoint,
+                files,
+                spacerig,
+                cave,
+                files.Any(file => System.IO.Path.GetFileName(file)
+                    .Equals("AssetRegistry.bin", StringComparison.OrdinalIgnoreCase)),
+                warnings);
         }
-        return new DrgPakInfo(
-            hash,
-            size,
-            pak.Version.ToString(),
-            pak.MountPoint,
-            files,
-            spacerig,
-            cave,
-            files.Any(file => System.IO.Path.GetFileName(file)
-                .Equals("AssetRegistry.bin", StringComparison.OrdinalIgnoreCase)));
+        catch (DrgPakException)
+        {
+            throw;
+        }
+        catch (Exception exception) when (exception is IOException
+            or UnauthorizedAccessException
+            or NotSupportedException)
+        {
+            throw new DrgPakException(
+                $"'{path}' changed or disappeared while it was inspected: {exception.Message}",
+                exception);
+        }
     }
 
     /// <inheritdoc />

@@ -28,14 +28,28 @@ public sealed class DrgGame(
     {
         ct.ThrowIfCancellationRequested();
         var app = AppState();
-        var activeName = profiles.EnsureDefaultActive();
+        var activeName = profiles.ActiveName ?? DrgProfiles.DefaultName;
         var document = profiles.TryRead(activeName);
         var summary = profiles.List().FirstOrDefault(profile => string.Equals(
             profile.Name, activeName, StringComparison.Ordinal));
         var integration = integrator.Inspect(activeName);
+        var launch = Environment?.Root is { Length: > 0 } root
+            ? SteamLaunchConfigurationProbe.Inspect(root, DrgSteam.AppId, Environment.Libraries)
+            : null;
         var running = _isGameRunning();
         var enabled = document?.Mods.Count(mod => mod.Enabled) ?? 0;
+        var audit = document is null ? null : DrgAudit.Analyze(Layout, document);
         var warnings = new List<string>();
+        if (audit is { ErrorCount: > 0 })
+        {
+            warnings.Add(
+                $"The active profile has {audit.ErrorCount} error(s); run: rl drg mods lint");
+        }
+        else if (audit is { WarningCount: > 0 })
+        {
+            warnings.Add(
+                $"The active profile has {audit.WarningCount} warning(s); run: rl drg mods lint");
+        }
         var hookPath = Layout.MintHook;
         var hookPresent = hookPath is { } && File.Exists(hookPath);
         var hookBundled = hookPresent && DrgMintHook.IsBundled(hookPath!);
@@ -48,6 +62,15 @@ public sealed class DrgGame(
             warnings.Add(
                 "The integration pak is installed without its Mint hook; run: "
                 + "rl drg mods apply --allow-write");
+        }
+        if (integration.Installed && launch is not null
+            && !(launch.LaunchOptions ?? string.Empty)
+                .Contains("-disablemodding", StringComparison.OrdinalIgnoreCase))
+        {
+            warnings.Add(
+                "Steam's own launch options do not include -disablemodding; launching DRG "
+                + "directly from Steam opens the built-in modding UI. Launch through: "
+                + "rl drg play --allow-launch");
         }
         if (Layout.LocalModsDirectory is { } local && Directory.Exists(local)
             && Directory.EnumerateFileSystemEntries(local).Any())
@@ -64,7 +87,7 @@ public sealed class DrgGame(
                 + "run: rl drg mods apply --allow-write");
         else if (integration.Kind == DrgIntegrationKind.Invalid)
             warnings.Add(integration.Detail ?? "The installed pak cannot be inspected.");
-        var next = Next(app, summary, enabled, integration, running, hookPresent);
+        var next = Next(app, summary, enabled, integration, running, hookPresent, audit);
         return Task.FromResult(new DrgStatus(
             Environment is not null,
             Environment?.Root,
@@ -80,7 +103,9 @@ public sealed class DrgGame(
             hookPresent,
             hookBundled,
             next,
-            warnings));
+            warnings,
+            audit,
+            launch));
     }
 
     /// <summary>The Steam app's install and the required main pak.</summary>
@@ -123,7 +148,8 @@ public sealed class DrgGame(
         int enabled,
         DrgIntegrationState integration,
         bool running,
-        bool hookPresent)
+        bool hookPresent,
+        DrgAuditReport? audit)
     {
         if (running)
             return "Close Deep Rock Galactic before changing mods or launching another session.";
@@ -140,6 +166,10 @@ public sealed class DrgGame(
                 + "rl drg mods apply --allow-write";
         if (enabled == 0 && integration.Kind == DrgIntegrationKind.None)
             return "rl drg mods add <path-or-url>, then: rl drg mods apply --allow-write";
+        if (audit is { ErrorCount: > 0 })
+            return "rl drg mods lint";
+        if (enabled == 0 && integration.Installed)
+            return "rl drg mods uninstall --yes";
         if (integration.Kind is DrgIntegrationKind.None or DrgIntegrationKind.Stale)
             return "rl drg mods apply --allow-write";
         if (profile is null)

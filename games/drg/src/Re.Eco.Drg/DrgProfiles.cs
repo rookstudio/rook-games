@@ -25,6 +25,29 @@ public sealed class DrgProfiles
     /// <summary>The layout this store writes.</summary>
     public DrgLayout Layout => _layout;
 
+    /// <summary>Serializes profile mutations across commands and launcher processes. The returned
+    /// handle owns a launcher-root lock file; disposal releases it.</summary>
+    public IDisposable Lock()
+    {
+        Directory.CreateDirectory(_layout.LauncherRoot);
+        var path = Path.Combine(_layout.LauncherRoot, "profiles.lock");
+        for (var attempt = 0; attempt < 200; attempt++)
+        {
+            try
+            {
+                return new FileStream(
+                    path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None,
+                    1, FileOptions.None);
+            }
+            catch (IOException) when (attempt < 199)
+            {
+                Thread.Sleep(25);
+            }
+        }
+        throw new IOException(
+            "Another launcher operation is changing the DRG profile library; try again.");
+    }
+
     /// <summary>The active profile name, or null when none is recorded.</summary>
     public string? ActiveName
     {
@@ -105,12 +128,7 @@ public sealed class DrgProfiles
             throw new FileNotFoundException($"Profile '{name}' does not exist.", path);
         var document = AtomicFile.ReadJson<DrgProfileDocument>(path, Json)
             ?? throw new InvalidDataException($"Profile '{name}' is not readable JSON.");
-        if (document.SchemaVersion > DrgProfileDocument.CurrentSchema)
-        {
-            throw new InvalidDataException(
-                $"Profile '{name}' uses schema {document.SchemaVersion}; this launcher supports "
-                + $"{DrgProfileDocument.CurrentSchema}.");
-        }
+        Validate(name, document);
         return document with { Name = name };
     }
 
@@ -121,6 +139,27 @@ public sealed class DrgProfiles
         DrgLayout.ValidateProfileName(document.Name);
         Directory.CreateDirectory(_layout.ProfileRoot(document.Name));
         AtomicFile.WriteJson(_layout.ProfileFile(document.Name), document, Json);
+    }
+
+    /// <summary>Copies one profile's document and enabled states under a new name.</summary>
+    public DrgProfileSummary Clone(string source, string target)
+    {
+        DrgLayout.ValidateProfileName(source);
+        DrgLayout.ValidateProfileName(target);
+        using var mutation = Lock();
+        var document = Read(source);
+        var created = Create(target);
+        Save(document with
+        {
+            Name = target,
+            CreatedAt = DateTimeOffset.UtcNow,
+            Mods = document.Mods.ToList(),
+        });
+        return created with
+        {
+            Mods = document.Mods.Count,
+            Enabled = document.Mods.Count(mod => mod.Enabled),
+        };
     }
 
     /// <summary>Switches the active profile. The installed pak is not rebuilt here.</summary>
@@ -168,6 +207,39 @@ public sealed class DrgProfiles
             or UnauthorizedAccessException)
         {
             return null;
+        }
+    }
+
+    private static void Validate(string name, DrgProfileDocument document)
+    {
+        if (document.SchemaVersion > DrgProfileDocument.CurrentSchema)
+        {
+            throw new InvalidDataException(
+                $"Profile '{name}' uses schema {document.SchemaVersion}; this launcher supports "
+                + $"{DrgProfileDocument.CurrentSchema}.");
+        }
+        if (document.Mods is null)
+            throw new InvalidDataException($"Profile '{name}' has no mod list.");
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var mod in document.Mods)
+        {
+            if (mod is null)
+                throw new InvalidDataException($"Profile '{name}' contains a null mod entry.");
+            if (!PathSafety.TryFileStem(mod.Name, 80, out var reason))
+                throw new InvalidDataException($"Profile '{name}' has an invalid mod name: {reason}");
+            if (!names.Add(mod.Name))
+                throw new InvalidDataException($"Profile '{name}' contains duplicate mod '{mod.Name}'.");
+            if (mod.Sha256 is null || mod.Sha256.Length != 64
+                || !mod.Sha256.All(character => char.IsAsciiHexDigit(character)))
+                throw new InvalidDataException($"Profile '{name}' has an invalid SHA-256 for '{mod.Name}'.");
+            if (mod.Size < 0)
+                throw new InvalidDataException($"Profile '{name}' has a negative size for '{mod.Name}'.");
+            if (string.IsNullOrWhiteSpace(mod.Source))
+                throw new InvalidDataException($"Profile '{name}' has no source for '{mod.Name}'.");
+            if (!string.IsNullOrWhiteSpace(mod.Url)
+                && (!Uri.TryCreate(mod.Url, UriKind.Absolute, out var uri)
+                    || uri.Scheme is not ("http" or "https")))
+                throw new InvalidDataException($"Profile '{name}' has an invalid URL for '{mod.Name}'.");
         }
     }
 
