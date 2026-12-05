@@ -118,7 +118,12 @@ public sealed record DrgModIoResolution(
     DrgModIoFile Main,
     IReadOnlyList<DrgModIoFile> Dependencies,
     IReadOnlyDictionary<long, IReadOnlyList<long>> DependencyGraph,
-    IReadOnlyList<string> Warnings);
+    IReadOnlyList<string> Warnings)
+{
+    /// <summary>The direct dependencies of one resolved mod.</summary>
+    public IReadOnlyList<long> DependenciesOf(long modId) =>
+        DependencyGraph.TryGetValue(modId, out var direct) ? direct : [];
+}
 
 /// <summary>Resolves mod.io Deep Rock Galactic catalogue links through the public web API the
 /// mod.io site itself uses. No account, token or API key is involved; the signed download URL is
