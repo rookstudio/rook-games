@@ -453,7 +453,35 @@ public sealed class LaunchTests
         arguments.Should().ContainInOrder("--width", "1280");
         arguments.Should().ContainInOrder("--height", "720");
         arguments.Should().Contain("--fullscreen");
+
+        // 1.20.1 is a Quick Play client: it reads one host:port argument, not the pair 1.20 removed.
+        arguments.Should().ContainInOrder("--quickPlayMultiplayer", "mc.example.net:25566");
+        arguments.Should().NotContain("--server");
+        arguments.Should().NotContain("--port");
+    }
+
+    [Fact]
+    public async Task PreQuickPlayVersionsKeepTheLegacyServerAndPortFlags()
+    {
+        // --server/--port were removed in 1.20 (23w14a). A 1.19.4 client still reads them, and the
+        // modern flag on it would be ignored, so the join flag shape must follow the game version.
+        var version = new Fake();
+        var old = version.Component() with { Version = "1.19.4" };
+        await using var eco = await Ecosystem.StartAsync([old], version);
+        var instance = await eco.CreateInstanceAsync(new CreateMinecraftInstance(
+            "legacy", "Legacy", "1.19.4",
+            Launch: new MinecraftLaunchSettings(
+                ServerAddress: "mc.example.net",
+                ServerPort: 25566)));
+        var starter = new RecordingStarter();
+
+        var outcome = await eco.LaunchInstanceAsync(
+            instance.Id, starter, new LaunchRequest(LaunchIdentity.Named("Test_Player")));
+
+        outcome.Successful.Should().BeTrue();
+        var arguments = starter.Request!.Arguments;
         arguments.Should().ContainInOrder("--server", "mc.example.net", "--port", "25566");
+        arguments.Should().NotContain("--quickPlayMultiplayer");
     }
 
     [Fact]

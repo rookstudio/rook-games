@@ -75,7 +75,7 @@ internal sealed class MinecraftLaunch : ILaunchable
                 profile, explicitJavaPath: null, ct).ConfigureAwait(false)).JavaPath;
         }
         var mods = await ActiveModsAsync(instance, ct);
-        var launchOptions = LaunchOptionsFor(instance.Launch);
+        var launchOptions = LaunchOptionsFor(instance.GameVersion, instance.Launch);
         var launch = await client.DescribeLaunchAsync(
             profile,
             Context(
@@ -224,7 +224,7 @@ internal sealed class MinecraftLaunch : ILaunchable
         // below the kernel. They are surfaced instead through LaunchDescription.PreLaunch/PostExit,
         // which the platform runs as declared, journalled, capability-granted kernel steps around
         // this one — see DescribeAsync and docs/known-gaps.md.
-        var launchOptions = LaunchOptionsFor(instance.Launch);
+        var launchOptions = LaunchOptionsFor(instance.GameVersion, instance.Launch);
         var context = Context(
             instance.GameVersion, profile, identity, approved.Executable,
             instance.Loader?.Uid, mods, launchOptions, instance.Launch.ExtraJvmArguments);
@@ -369,10 +369,15 @@ internal sealed class MinecraftLaunch : ILaunchable
 
     /// <summary>The instance's launch settings as ReLib per-call options: memory becomes the heap
     /// bounds (<c>-Xms</c>/<c>-Xmx</c>, in MiB), and the window size, fullscreen and auto-join
-    /// address become the game's own flags. The caller folds the resulting arguments into the launch
-    /// context instead of passing these options to the executor, so no directory is created and no
+    /// address become the game's own flags. The join flag shape follows the game version: 1.20
+    /// (23w14a) removed the legacy <c>--server</c>/<c>--port</c> pair in favour of
+    /// <c>--quickPlayMultiplayer</c>, so a modern client gets the flag it reads and an older one
+    /// keeps the pair it reads. The caller folds the resulting arguments into the launch context
+    /// instead of passing these options to the executor, so no directory is created and no
     /// options.txt is written on this kernel-materialized path.</summary>
-    private static LaunchOptions LaunchOptionsFor(MinecraftLaunchSettings launch) => new()
+    private static LaunchOptions LaunchOptionsFor(
+        string gameVersion,
+        MinecraftLaunchSettings launch) => new()
     {
         InitialMemory = $"{launch.MinimumMemoryMiB}M",
         MaxMemory = $"{launch.MaximumMemoryMiB}M",
@@ -381,6 +386,7 @@ internal sealed class MinecraftLaunch : ILaunchable
         Fullscreen = launch.Fullscreen ? true : null,
         ServerAddress = launch.ServerAddress,
         ServerPort = launch.ServerPort,
+        QuickPlayServer = MinecraftQuickPlay.Supports(gameVersion),
     };
 
     /// <summary>The extra JVM arguments a launch contributes: a knot loader's addMods property (when
