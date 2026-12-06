@@ -68,7 +68,7 @@ internal static class PackInspectionAdapter
         }
     }
 
-    private static InspectedPack Map(ModpackInspection inspection, string formatName)
+    internal static InspectedPack Map(ModpackInspection inspection, string formatName)
     {
         if (inspection.Files.Count + inspection.Overrides.Count > PackArchiveGuard.MaxEntries)
             throw new PackResolutionException(
@@ -99,7 +99,13 @@ internal static class PackInspectionAdapter
             if (hashes.Count == 0)
                 throw new PackResolutionException(
                     $"Pack file '{file.Path}' publishes no supported digest.");
-            downloads.Add(new PackDownload(file.Path, mirrors, hashes, file.Size));
+            downloads.Add(new PackDownload(
+                file.Path,
+                mirrors,
+                hashes,
+                file.Size,
+                file.ProviderProjectId,
+                file.ProviderVersionId));
         }
 
         var overrides = new List<PackOverride>(inspection.Overrides.Count);

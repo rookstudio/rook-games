@@ -116,6 +116,8 @@ internal sealed record PendingModRevision(
 internal class ModResolutionException : InvalidOperationException
 {
     public ModResolutionException(string message) : base(message) { }
+
+    public ModResolutionException(string message, Exception inner) : base(message, inner) { }
 }
 
 /// <summary>Publisher metadata cannot prove a safe, exact artifact plan.</summary>

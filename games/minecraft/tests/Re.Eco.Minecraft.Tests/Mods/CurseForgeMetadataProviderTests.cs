@@ -120,13 +120,22 @@ public sealed class CurseForgeMetadataProviderTests
     private static string Dependency(int modId, int relationType) =>
         $$"""{ "modId": {{modId}}, "relationType": {{relationType}} }""";
 
-    private sealed class CannedHandler(string json) : HttpMessageHandler
+    private sealed class CannedHandler(string filesJson) : HttpMessageHandler
     {
+        private const string ProjectJson =
+            """{"data":{"id":9,"name":"Project","slug":"project","summary":"","classId":6}}""";
+
         protected override Task<HttpResponseMessage> SendAsync(
-            HttpRequestMessage request, CancellationToken cancellationToken) =>
-            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var path = request.RequestUri?.AbsolutePath ?? "";
+            var json = path.EndsWith("/files", StringComparison.Ordinal)
+                ? filesJson
+                : ProjectJson;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent(json, Encoding.UTF8, "application/json"),
             });
+        }
     }
 }

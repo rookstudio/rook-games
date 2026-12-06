@@ -67,7 +67,7 @@ public sealed class CurseForgePackArchiveTests
     }
 
     [Fact]
-    public async Task AFileTheAuthorOptedOutOfIsAConflictNotASilentDrop()
+    public async Task AFileTheAuthorOptedOutOfIsRefusedNotSilentlyDropped()
     {
         var resolver = new FakeResolver();
         resolver.Add(238222, 111, File("sodium.jar", classId: 6));
@@ -75,11 +75,10 @@ public sealed class CurseForgePackArchiveTests
         // does for a file whose author withheld the third-party download URL.
         var archive = Build(Manifest("1.20.1", [("fabric", "0.15.11")], (238222, 111), (500000, 444)));
 
-        var pack = await new CurseForgePackArchive(resolver).InspectAsync(archive);
+        var act = () => new CurseForgePackArchive(resolver).InspectAsync(archive);
 
-        pack.Downloads.Should().ContainSingle().Which.Target.Should().Be("mods/sodium.jar");
-        pack.Conflicts.Should().Contain(conflict =>
-            conflict.Contains("500000/444") && conflict.Contains("opted out"));
+        await act.Should().ThrowAsync<PackResolutionException>()
+            .WithMessage("*500000/444*opted out*");
     }
 
     [Fact]
@@ -91,10 +90,10 @@ public sealed class CurseForgePackArchiveTests
             new Dictionary<string, string>(), 1024, ClassId: 6));
         var archive = Build(Manifest("1.20.1", [("fabric", "0.15.11")], (238222, 111)));
 
-        var pack = await new CurseForgePackArchive(resolver).InspectAsync(archive);
+        var act = () => new CurseForgePackArchive(resolver).InspectAsync(archive);
 
-        pack.Downloads.Should().BeEmpty("a file with no published digest cannot be fetched on trust");
-        pack.Conflicts.Should().Contain(conflict => conflict.Contains("no digest"));
+        await act.Should().ThrowAsync<PackResolutionException>()
+            .WithMessage("*supported digest*");
     }
 
     [Fact]
@@ -132,7 +131,8 @@ public sealed class CurseForgePackArchiveTests
     public async Task AManifestThatIsNotAModpackIsRefused()
     {
         var archive = Build("""
-        { "manifestType": "something-else", "minecraft": { "version": "1.20.1" } }
+        { "manifestType": "something-else", "name": "x", "version": "1",
+          "minecraft": { "version": "1.20.1" }, "files": [] }
         """);
 
         var inspect = () => new CurseForgePackArchive(new FakeResolver()).InspectAsync(archive);
@@ -142,15 +142,17 @@ public sealed class CurseForgePackArchiveTests
     }
 
     [Fact]
-    public async Task NoMinecraftVersionIsAConflict()
+    public async Task NoMinecraftVersionIsRefused()
     {
         var archive = Build("""
-        { "manifestType": "minecraftModpack", "minecraft": { "modLoaders": [] }, "files": [] }
+        { "manifestType": "minecraftModpack", "name": "x", "version": "1",
+          "minecraft": { "version": "", "modLoaders": [] }, "files": [] }
         """);
 
-        var pack = await new CurseForgePackArchive(new FakeResolver()).InspectAsync(archive);
+        var inspect = () => new CurseForgePackArchive(new FakeResolver()).InspectAsync(archive);
 
-        pack.Conflicts.Should().Contain(conflict => conflict.Contains("Minecraft version"));
+        await inspect.Should().ThrowAsync<PackResolutionException>()
+            .WithMessage("*no Minecraft version*");
     }
 
     [Fact]
