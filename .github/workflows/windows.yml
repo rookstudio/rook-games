@@ -19,6 +19,11 @@ jobs:
       RespectRoot: ${{ github.workspace }}\respect
       ReLibAuthMicrosoftRoot: ${{ github.workspace }}\libs\relib
       ReLibAuthElyByRoot: ${{ github.workspace }}\libs\relib
+      ReLibRoot: ${{ github.workspace }}\libs\relib
+      ReLibMetaSourcesRoot: ${{ github.workspace }}\libs\relib
+      ReLibModsRoot: ${{ github.workspace }}\libs\relib
+      ReLibModrinthRoot: ${{ github.workspace }}\libs\relib
+      ReLibModsImportRoot: ${{ github.workspace }}\libs\relib
     steps:
       - uses: actions/checkout@v4
 
