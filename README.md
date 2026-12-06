@@ -62,7 +62,7 @@ portable package. The archive name and the module assembly version come from the
 packaging fails if the registry source entry declares a different version or package filename.
 
 Every game module builds against module contract 2 (`Re.Module.Contracts` / `Re.Module.Sdk`
-`2.1.0`) and declares `"minHostApi": 2`. The loader reads the assembly's `Re.Module.Contracts` PE
+`1.0.0`) and declares `"minHostApi": 2`. The loader reads the assembly's `Re.Module.Contracts` PE
 reference before load and checks the stamp after load; a contract-1 binary is refused at admission,
 so rebuilding a game is part of a host contract bump, not an optional cleanup.
 
