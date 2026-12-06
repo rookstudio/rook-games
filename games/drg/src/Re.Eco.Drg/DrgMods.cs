@@ -36,6 +36,9 @@ public sealed class DrgMods
     /// <summary>The layout these mods belong to.</summary>
     public DrgLayout Layout => _layout;
 
+    /// <summary>True when a DRG client is visible, so <c>mods_P.pak</c> cannot be rebuilt.</summary>
+    public bool IsGameRunning => _isGameRunning();
+
     /// <summary>Adds sources to the active profile. Pak bytes are stored once by SHA-256; every
     /// source is validated before any library blob is written, so a bad second source cannot leave
     /// a half-added profile.</summary>
@@ -690,7 +693,7 @@ public sealed class DrgMods
     {
         if (_isGameRunning())
         {
-            throw new InvalidOperationException(
+            throw new DrgGameRunningException(
                 "Deep Rock Galactic is running. Close it before installing mods.");
         }
         var active = _profiles.EnsureDefaultActive();
@@ -736,7 +739,7 @@ public sealed class DrgMods
     {
         if (_isGameRunning())
         {
-            throw new InvalidOperationException(
+            throw new DrgGameRunningException(
                 "Deep Rock Galactic is running. Close it before restoring a backup.");
         }
         using var mutation = _profiles.Lock();
@@ -770,7 +773,7 @@ public sealed class DrgMods
     {
         if (_isGameRunning())
         {
-            throw new InvalidOperationException(
+            throw new DrgGameRunningException(
                 "Deep Rock Galactic is running. Close it before removing mods.");
         }
         return _integrator.Uninstall(force);

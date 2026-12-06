@@ -16,14 +16,17 @@ public sealed class DrgLaunch(
     private readonly SteamClient? _steam = steam;
     private readonly Func<bool> _isGameRunning = isGameRunning ?? DrgProcess.IsRunning;
 
-    /// <summary>Builds the exact Steam request and optionally asks the client to start it.</summary>
+    /// <summary>Builds the exact Steam request and optionally asks the client to start it. A caller
+    /// that already read <paramref name="status"/> passes it in instead of paying for a second
+    /// profile and pak inspection.</summary>
     public async Task<DrgLaunchResult> LaunchAsync(
         bool allowLaunch,
         IReadOnlyList<string> arguments,
-        CancellationToken ct)
+        CancellationToken ct,
+        DrgStatus? status = null)
     {
         ArgumentNullException.ThrowIfNull(arguments);
-        var status = await _game.StatusAsync(ct).ConfigureAwait(false);
+        status ??= await _game.StatusAsync(ct).ConfigureAwait(false);
         if (_isGameRunning())
         {
             return Refused(
@@ -56,7 +59,7 @@ public sealed class DrgLaunch(
         if (status.Integration.Kind == DrgIntegrationKind.Stale)
         {
             return Refused(
-                "The installed mod pak is stale. Run: rl drg mods apply --allow-write",
+                "The installed mod pak is stale. Run: rl drg play --allow-launch --allow-write",
                 arguments,
                 status.Integration);
         }

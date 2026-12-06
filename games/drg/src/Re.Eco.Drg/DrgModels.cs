@@ -203,6 +203,14 @@ public sealed record DrgTransferProgress(
     long CompletedBytes,
     long TotalBytes);
 
+/// <summary>One item of a pak rebuild. Reported by the integrator as it copies mod files and
+/// patches game assets, so a long build is visible on the host's progress line.</summary>
+public sealed record DrgBuildProgress(
+    string Stage,
+    string Item,
+    long Completed,
+    long Total);
+
 /// <summary>One library pak examined by garbage collection.</summary>
 public sealed record DrgGcFile(
     string Sha256,

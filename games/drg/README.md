@@ -52,7 +52,7 @@ failure, so the failed-hook slide-in is not presented silently.
 rl drg status
 rl drg doctor
 rl drg install --allow-launch
-rl drg play [--allow-launch] [--args "..."] [--apply --allow-write]
+rl drg play [--allow-launch] [--args "..."] [--allow-write]
 
 rl drg mods add <source...> [--name NAME] [--allow-network] [--allow-write]
 rl drg mods install <source...> [--name NAME] [--allow-network] [--allow-write]
@@ -103,8 +103,8 @@ rl drg profiles delete <name> --yes
   failed hook is visible before launch rather than as the in-game MINT slide-in.
 - `mods list` and `profiles list` are rich tables; additions are validated before any library blob is
   written, and every profile mutation is serialized by a launcher-root lock.
-- Profile cloning, multi-line URL lists, and `play --apply` (rebuild a stale profile immediately
-  before handing off to Steam) remove the common multi-step workflows.
+- Profile cloning, multi-line URL lists, and `play --allow-write` (rebuild a stale profile
+  immediately before handing off to Steam) remove the common multi-step workflows.
 
 Rook never writes Steam's launch options. A game started directly from Steam therefore does not get
 Rook's `-disablemodding` argument; `doctor` and `status` call that out. Launch through
@@ -119,7 +119,12 @@ Rook's `-disablemodding` argument; `doctor` and `status` call that out. Launch t
   process is checked again immediately before the commit.
 - `play` asks Steam to launch the game. When a Rook integration is installed it adds
   `-disablemodding` so the in-game mod manager does not fight the external pak. Rook never edits
-  Steam's launch options or saves. `play --apply --allow-write` applies a stale profile first.
+  Steam's launch options or saves. `play --allow-write` rebuilds a stale pak before the handoff;
+  without it a stale pak is refused with the exact command to run.
+- `mods install` never downloads and then fails because the game is running: the sources are added
+  to the profile and library, and the result says the rebuild is pending. Close the game, then run
+  `rl drg play --allow-launch --allow-write` so the pak is rebuilt before the next launch;
+  `rl drg mods apply --allow-write` remains the standalone rebuild.
 - `play` refuses a foreign hook, a missing hook, or a hook log that records a previous resolver
   failure. This keeps the `MINT HOOK FAILED` slide-in from being the first symptom.
 - A foreign or stale `mods_P.pak` is refused. A stale pak is one built for another profile, a

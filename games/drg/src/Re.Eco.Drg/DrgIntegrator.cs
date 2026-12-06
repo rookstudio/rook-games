@@ -50,16 +50,19 @@ public sealed class DrgIntegrator
     private readonly DrgLayout _layout;
     private readonly Func<bool> _isGameRunning;
     private readonly Func<string?>? _baseVersion;
+    private readonly IProgress<DrgBuildProgress>? _progress;
 
     /// <summary>Creates the integrator over one layout.</summary>
     public DrgIntegrator(
         DrgLayout layout,
         Func<bool>? isGameRunning = null,
-        Func<string?>? baseVersion = null)
+        Func<string?>? baseVersion = null,
+        IProgress<DrgBuildProgress>? progress = null)
     {
         _layout = layout ?? throw new ArgumentNullException(nameof(layout));
         _isGameRunning = isGameRunning ?? DrgProcess.IsRunning;
         _baseVersion = baseVersion;
+        _progress = progress;
     }
 
     /// <summary>Reads the installed pak's marker and compares it with the active profile.</summary>
@@ -158,7 +161,7 @@ public sealed class DrgIntegrator
         ArgumentNullException.ThrowIfNull(mods);
         if (_isGameRunning())
         {
-            throw new InvalidOperationException(
+            throw new DrgGameRunningException(
                 "Deep Rock Galactic is running. Close it before installing mods.");
         }
         var destination = _layout.ModsPak
@@ -183,15 +186,17 @@ public sealed class DrgIntegrator
         try
         {
             using var files = new AtomicFileSet();
+            _progress?.Report(new DrgBuildProgress("Installing mods pak", "mods_P.pak", 0, 1));
             await files.CopyFromAsync(destination, artifact.Path, ct: ct).ConfigureAwait(false);
             if (hook.Install)
                 await files.WriteAsync(hook.Path, hook.Payload, ct: ct).ConfigureAwait(false);
             if (_isGameRunning())
             {
-                throw new InvalidOperationException(
+                throw new DrgGameRunningException(
                     "Deep Rock Galactic started while the pak was being built; close it and retry.");
             }
             files.Commit();
+            _progress?.Report(new DrgBuildProgress("Installing mods pak", "mods_P.pak", 1, 1));
         }
         finally
         {
@@ -226,7 +231,7 @@ public sealed class DrgIntegrator
     {
         if (_isGameRunning())
         {
-            throw new InvalidOperationException(
+            throw new DrgGameRunningException(
                 "Deep Rock Galactic is running. Close it before removing mods.");
         }
         var path = _layout.ModsPak;
@@ -287,6 +292,18 @@ public sealed class DrgIntegrator
         var temporary = finalPath + ".tmp-" + Guid.NewGuid().ToString("n");
         try
         {
+            var modFileTotal = 0L;
+            foreach (var mod in mods)
+            {
+                var path = _layout.LibraryFile(mod.Sha256);
+                if (!File.Exists(path))
+                {
+                    throw new InvalidDataException(
+                        $"The library file for '{mod.Name}' is missing ({path}).");
+                }
+                using var pak = DrgPak.Open(path);
+                modFileTotal += pak.Files().Count;
+            }
             await using var output = new FileStream(
                 temporary, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None,
                 81920, FileOptions.Asynchronous);
@@ -303,6 +320,9 @@ public sealed class DrgIntegrator
                 StringComparer.OrdinalIgnoreCase);
             var added = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var assetCounter = 0;
+            var processed = 0L;
+            _progress?.Report(new DrgBuildProgress(
+                "Building mods pak", "reading the game pak", 0, modFileTotal));
 
             foreach (var mod in mods)
             {
@@ -319,6 +339,11 @@ public sealed class DrgIntegrator
                 foreach (var raw in rawFiles)
                 {
                     ct.ThrowIfCancellationRequested();
+                    if (++processed % 256 == 0)
+                    {
+                        _progress?.Report(new DrgBuildProgress(
+                            "Building mods pak", mod.Name, processed, modFileTotal));
+                    }
                     string normalized;
                     try
                     {
@@ -370,11 +395,14 @@ public sealed class DrgIntegrator
                     }
                     writer.WriteFile(normalized, bytes);
                 }
+                _progress?.Report(new DrgBuildProgress(
+                    "Building mods pak", mod.Name, processed, modFileTotal));
             }
 
             var baseCounter = 0;
-            foreach (var patch in Patches)
+            for (var patchIndex = 0; patchIndex < Patches.Length; patchIndex++)
             {
+                var patch = Patches[patchIndex];
                 ct.ThrowIfCancellationRequested();
                 var assetPath = patch.Path;
                 var header = game.Read(assetPath + ".uasset");
@@ -404,6 +432,9 @@ public sealed class DrgIntegrator
                 }
                 writer.WriteFile(assetPath + ".uasset", File.ReadAllBytes(assetFile));
                 writer.WriteFile(assetPath + ".uexp", File.ReadAllBytes(stem + ".uexp"));
+                _progress?.Report(new DrgBuildProgress(
+                    "Patching game assets", Path.GetFileName(assetPath),
+                    patchIndex + 1, Patches.Length));
             }
 
             foreach (var (path, bytes) in DrgIntegrationAssets.ReadAll())
@@ -429,6 +460,8 @@ public sealed class DrgIntegrator
             output.Flush(flushToDisk: true);
             await output.DisposeAsync().ConfigureAwait(false);
 
+            _progress?.Report(new DrgBuildProgress(
+                "Finalizing mods pak", "computing sha256", 0, 1));
             var size = new FileInfo(temporary).Length;
             var hash = AtomicFile.Sha256File(temporary);
             File.Move(temporary, finalPath, overwrite: true);

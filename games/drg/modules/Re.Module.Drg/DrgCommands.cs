@@ -147,14 +147,14 @@ public sealed record DrgInstallInput(
     Description =
         "Asks the running Steam client to launch app 548430. When a Rook integration is "
         + "installed, the request carries -disablemodding so the built-in mod manager does not "
-        + "fight the external pak. Steam owns the process and its Proton mapping. --apply rebuilds "
-        + "a stale profile first (and needs --allow-write).",
+        + "fight the external pak. Steam owns the process and its Proton mapping. A stale profile "
+        + "is rebuilt before the handoff when --allow-write is passed.",
     Examples = new[]
     {
         "rl drg play",
         "rl drg play --allow-launch",
         "rl drg play --allow-launch --args \"-log\"",
-        "rl drg play --allow-launch --apply --allow-write",
+        "rl drg play --allow-launch --allow-write",
     })]
 public sealed class DrgPlayCommand(IDrgOperations service)
     : ProductCommand<IDrgOperations, DrgPlayInput>(service, "drg.play");
@@ -168,10 +168,8 @@ public sealed record DrgPlayInput(
     [property: Option("--args", help:
         "Extra game arguments, space-separated. Quote the whole value.")]
     string? Args = null,
-    [property: Flag("--apply", help:
-        "Rebuild the active profile before launch when it is stale; needs --allow-write.")]
-    bool Apply = false,
-    [property: Flag("--allow-write", help: "Allow --apply to write mods_P.pak.",
+    [property: Flag("--allow-write", help:
+        "Rebuild a stale mods_P.pak before the launch handoff.",
         Effect = ParamEffect.Write)]
     bool AllowWrite = false);
 
@@ -216,8 +214,9 @@ public sealed record DrgModsAddInput(
     Execution = CommandExecution.LongRunning,
     Description =
         "Adds the sources to the active profile and immediately builds and installs mods_P.pak. "
-        + "mod.io catalogue links resolve with their dependencies. The game must be closed for "
-        + "the install half.",
+        + "mod.io catalogue links resolve with their dependencies. When the game is running, the "
+        + "sources are still added and the rebuild is reported as pending; the next "
+        + "rl drg play --allow-launch --allow-write rebuilds and installs it.",
     Examples = new[]
     {
         "rl drg mods install ./MyMod.pak --allow-write",

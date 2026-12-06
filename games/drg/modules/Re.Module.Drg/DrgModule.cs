@@ -53,10 +53,21 @@ public sealed class DrgModule : ILauncherModule
             ? DrgProcess.IsRunning
             : () => ProcessProbe.IsRunning(processes, DrgSteam.ProcessNames);
         var profiles = new DrgProfiles(layout);
+        var build = options.GameProgress is null
+            ? null
+            : new DelegateProgress<DrgBuildProgress>(update => options.Report(
+                new GameProgress(
+                    "drg.mod.build",
+                    update.Stage,
+                    update.Total > 0 ? (double)update.Completed / update.Total : 0,
+                    CompletedItems: update.Completed,
+                    TotalItems: update.Total,
+                    CurrentItem: update.Item)));
         var integrator = new DrgIntegrator(
             layout,
             running,
-            () => environment?.FindApp(DrgSteam.AppId)?.BuildId);
+            () => environment?.FindApp(DrgSteam.AppId)?.BuildId,
+            build);
         var transfer = options.GameProgress is null
             ? null
             : new DelegateProgress<DrgTransferProgress>(update => options.Report(

@@ -3,6 +3,9 @@ using System.Diagnostics;
 
 namespace Re.Eco.Drg;
 
+/// <summary>A write into the game install was refused because a DRG client is visible.</summary>
+public sealed class DrgGameRunningException(string message) : InvalidOperationException(message);
+
 /// <summary>Whether a DRG client is running. Every write into the install refuses while it is.</summary>
 public static class DrgProcess
 {

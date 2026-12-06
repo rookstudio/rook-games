@@ -332,13 +332,15 @@ internal sealed class DrgOperations(
     private async Task<ProductCommandResult> PlayAsync(DrgPlayInput input, CancellationToken ct)
     {
         ProductCommandResult? applied = null;
-        if (input.Apply)
+        DrgStatus? status = await game.StatusAsync(ct).ConfigureAwait(false);
+        if (status.Integration.Kind == DrgIntegrationKind.Stale)
         {
             if (!input.AllowWrite)
             {
-                return ProductCommandResult.Refusal(
-                    "drg.write-not-allowed",
-                    "Rebuilding before launch needs --allow-write.");
+                return ProductCommandResult.Failed(new ProductError(
+                    "drg.pak-stale",
+                    "The active profile changed since mods_P.pak was built.",
+                    Next: "rl drg play --allow-launch --allow-write"));
             }
             try
             {
@@ -346,6 +348,7 @@ internal sealed class DrgOperations(
                 applied = new ProductCommandResult(
                     true,
                     [new ResultField("Applied", $"{apply.Mods} mod(s) · {apply.Size} bytes")]);
+                status = null;
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
@@ -356,7 +359,7 @@ internal sealed class DrgOperations(
             ? []
             : input.Args.Split(
                 ' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        var result = await launch.LaunchAsync(input.AllowLaunch, arguments, ct)
+        var result = await launch.LaunchAsync(input.AllowLaunch, arguments, ct, status)
             .ConfigureAwait(false);
         var fields = new List<ResultField>();
         if (applied is not null)
@@ -427,18 +430,58 @@ internal sealed class DrgOperations(
         }
         var sources = Sources(input.Sources, input.Name);
         var added = await mods.AddAsync(sources, input.AllowNetwork, ct).ConfigureAwait(false);
-        var apply = await mods.ApplyAsync(force: false, ct).ConfigureAwait(false);
-        var state = integrator.Inspect(apply.Profile);
+        DrgApplyResult? apply = null;
+        if (!mods.IsGameRunning)
+        {
+            try
+            {
+                apply = await mods.ApplyAsync(force: false, ct).ConfigureAwait(false);
+            }
+            catch (DrgGameRunningException)
+            {
+                // The game started between the check and the rebuild. The sources are already in
+                // the profile and library; report the pak as pending instead of a failed install.
+            }
+        }
+        if (apply is null)
+        {
+            var pendingListing = mods.List();
+            var pendingFields = new List<ResultField>
+            {
+                new("Profile", pendingListing.Profile),
+                new("Added", string.Join(", ", added.Added.Select(mod => mod.Name))),
+                new("Mods", pendingListing.Mods.Count.ToString(CultureInfo.InvariantCulture)),
+                new("Integration", Integration(pendingListing.Integration)),
+                new("Pending",
+                    "The game is running, so mods_P.pak was not rebuilt. Close the game, then "
+                    + "launch through Rook to rebuild it before the game starts."),
+                new("Next", "rl drg play --allow-launch --allow-write"),
+            };
+            foreach (var warning in added.Warnings)
+                pendingFields.Add(new ResultField("Warning", warning));
+            if (pendingListing.Audit is { ErrorCount: > 0 } audit)
+            {
+                pendingFields.Add(new ResultField(
+                    "Warning",
+                    $"{audit.ErrorCount} audit error(s) will block the rebuild; run: rl drg mods lint"));
+            }
+            return new ProductCommandResult(
+                true,
+                pendingFields,
+                new DrgIntegrationView(null, null, pendingListing.Integration));
+        }
         var fields = new List<ResultField>
         {
             new("Profile", apply.Profile),
             new("Added", string.Join(", ", added.Added.Select(mod => mod.Name))),
-            new("Mods", apply.Mods.ToString(CultureInfo.InvariantCulture)),
-            new("Pak", apply.PakPath),
-            new("Size", apply.Size.ToString(CultureInfo.InvariantCulture)),
-            new("Sha256", apply.Sha256),
-            new("Integration", Integration(state)),
         };
+        var state = integrator.Inspect(apply.Profile);
+        fields.Add(new ResultField(
+            "Mods", apply.Mods.ToString(CultureInfo.InvariantCulture)));
+        fields.Add(new ResultField("Pak", apply.PakPath));
+        fields.Add(new ResultField("Size", apply.Size.ToString(CultureInfo.InvariantCulture)));
+        fields.Add(new ResultField("Sha256", apply.Sha256));
+        fields.Add(new ResultField("Integration", Integration(state)));
         foreach (var warning in added.Warnings.Concat(apply.Warnings).Distinct(StringComparer.Ordinal))
             fields.Add(new ResultField("Warning", warning));
         return new ProductCommandResult(true, fields, new DrgIntegrationView(apply, null, state));
