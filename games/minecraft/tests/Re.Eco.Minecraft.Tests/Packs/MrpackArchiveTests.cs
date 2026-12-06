@@ -87,15 +87,15 @@ public sealed class MrpackArchiveTests
     }
 
     [Fact]
-    public async Task ATraversalPathInTheManifestIsRefusedAsAConflict()
+    public async Task ATraversalPathInTheManifestIsRefused()
     {
         var mrpack = Build(Index(files:
             [File("../escape.jar", "https://cdn.modrinth.com/data/e.jar", 10)]));
 
-        var pack = await MrpackArchive.InspectAsync(mrpack);
+        var act = () => MrpackArchive.InspectAsync(mrpack);
 
-        pack.Downloads.Should().BeEmpty();
-        pack.Conflicts.Should().Contain(conflict => conflict.Contains("unsafe path"));
+        await act.Should().ThrowAsync<PackResolutionException>()
+            .WithMessage("*Unsafe manifest file path*");
     }
 
     [Fact]
@@ -124,28 +124,29 @@ public sealed class MrpackArchiveTests
     }
 
     [Fact]
-    public async Task AFileWithoutAnHttpsDownloadIsRecordedAsAConflict()
+    public async Task AFileWithoutAnHttpsDownloadIsRefused()
     {
         var mrpack = Build(Index(files:
             [File("mods/x.jar", "http://insecure.example/x.jar", 10)]));
 
-        var pack = await MrpackArchive.InspectAsync(mrpack);
+        var act = () => MrpackArchive.InspectAsync(mrpack);
 
-        pack.Downloads.Should().BeEmpty();
-        pack.Conflicts.Should().Contain(conflict => conflict.Contains("no usable HTTPS"));
+        await act.Should().ThrowAsync<PackResolutionException>()
+            .WithMessage("*HTTPS*");
     }
 
     [Fact]
-    public async Task AnOverrideThatCollidesWithADownloadIsAConflict()
+    public async Task AnOverrideThatCollidesWithADownloadIsRefused()
     {
         var mrpack = Build(
             Index(files:
                 [File("mods/same.jar", "https://cdn.modrinth.com/data/same.jar", 10)]),
             ("overrides/mods/same.jar", Encoding.UTF8.GetBytes("dup")));
 
-        var pack = await MrpackArchive.InspectAsync(mrpack);
+        var act = () => MrpackArchive.InspectAsync(mrpack);
 
-        pack.Conflicts.Should().Contain(conflict => conflict.Contains("collides"));
+        await act.Should().ThrowAsync<PackResolutionException>()
+            .WithMessage("*colliding target*");
     }
 
     [Fact]
@@ -155,10 +156,10 @@ public sealed class MrpackArchiveTests
             RawEntry.Regular("modrinth.index.json", Encoding.UTF8.GetBytes(Index())),
             new RawEntry("overrides/link.cfg", Encoding.UTF8.GetBytes("target"), 6, 0xA1FF));
 
-        var pack = await MrpackArchive.InspectAsync(mrpack);
+        var act = () => MrpackArchive.InspectAsync(mrpack);
 
-        pack.Overrides.Should().BeEmpty("a symlink is not a file this platform can stage");
-        pack.Conflicts.Should().Contain(conflict => conflict.Contains("not a regular file"));
+        await act.Should().ThrowAsync<PackResolutionException>()
+            .WithMessage("*symbolic link*");
     }
 
     [Fact]
@@ -168,10 +169,10 @@ public sealed class MrpackArchiveTests
             RawEntry.Regular("modrinth.index.json", Encoding.UTF8.GetBytes(Index())),
             RawEntry.Declaring("overrides/big.bin", 300L << 20));
 
-        var pack = await MrpackArchive.InspectAsync(mrpack);
+        var act = () => MrpackArchive.InspectAsync(mrpack);
 
-        pack.Overrides.Should().BeEmpty();
-        pack.Conflicts.Should().Contain(conflict => conflict.Contains("exceeds its size limit"));
+        await act.Should().ThrowAsync<PackResolutionException>()
+            .WithMessage("*byte limit*");
     }
 
     [Fact]
@@ -182,7 +183,7 @@ public sealed class MrpackArchiveTests
         var act = async () => await MrpackArchive.InspectAsync(mrpack);
 
         await act.Should().ThrowAsync<PackResolutionException>()
-            .WithMessage("*larger than*");
+            .WithMessage("*exceeds*limit*");
     }
 
     [Fact]
@@ -207,21 +208,21 @@ public sealed class MrpackArchiveTests
             ("overrides/config/A.cfg", Encoding.UTF8.GetBytes("upper")),
             ("overrides/config/a.cfg", Encoding.UTF8.GetBytes("lower")));
 
-        var pack = await MrpackArchive.InspectAsync(mrpack);
+        var act = () => MrpackArchive.InspectAsync(mrpack);
 
-        pack.Overrides.Should().ContainSingle();
-        pack.Conflicts.Should().Contain(conflict => conflict.Contains("duplicate override target"));
+        await act.Should().ThrowAsync<PackResolutionException>()
+            .WithMessage("*case-colliding*");
     }
 
     [Fact]
-    public async Task AnOverridePathThatEscapesTheInstanceIsAConflict()
+    public async Task AnOverridePathThatEscapesTheInstanceIsRefused()
     {
         var mrpack = Build(Index(), ("overrides/../escape.cfg", Encoding.UTF8.GetBytes("escape")));
 
-        var pack = await MrpackArchive.InspectAsync(mrpack);
+        var act = () => MrpackArchive.InspectAsync(mrpack);
 
-        pack.Overrides.Should().BeEmpty();
-        pack.Conflicts.Should().Contain(conflict => conflict.Contains("unsafe path"));
+        await act.Should().ThrowAsync<PackResolutionException>()
+            .WithMessage("*unsafe path*");
     }
 
     // ── Hand-built archive helpers ──────────────────────────────────────────────

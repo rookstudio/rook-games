@@ -100,15 +100,16 @@ public sealed class PrismInstanceArchiveTests
     }
 
     [Fact]
-    public async Task NoMinecraftComponentIsRecordedAsAConflict()
+    public async Task NoMinecraftComponentIsRefused()
     {
         var prism = Build(
             Pack(("net.fabricmc.fabric-loader", "0.15.11")),
             name: "No Game");
 
-        var pack = await PrismInstanceArchive.InspectAsync(prism);
+        var act = () => PrismInstanceArchive.InspectAsync(prism);
 
-        pack.Conflicts.Should().Contain(conflict => conflict.Contains("Minecraft version"));
+        await act.Should().ThrowAsync<PackResolutionException>()
+            .WithMessage("*Minecraft version*");
     }
 
     [Fact]

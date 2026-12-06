@@ -101,6 +101,8 @@ internal sealed record PendingPackRevision(
 internal sealed class PackResolutionException : InvalidOperationException
 {
     public PackResolutionException(string message) : base(message) { }
+
+    public PackResolutionException(string message, Exception inner) : base(message, inner) { }
 }
 
 /// <summary>A desired-state refusal raised when confirming a pending pack revision that no longer

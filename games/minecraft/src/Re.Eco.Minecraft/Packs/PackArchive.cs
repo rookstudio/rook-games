@@ -1,4 +1,5 @@
-using System.IO.Compression;
+using ReLib.Mods.Abstractions.Models;
+using ReLib.Mods.Import.Importers;
 
 namespace Re.Eco.Minecraft.Packs;
 
@@ -62,15 +63,12 @@ internal static class PackArchive
     public static Format DetectFormat(string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        using var archive = ZipFile.OpenRead(path);
-        bool Has(string name) => archive.GetEntry(name) is not null;
-
-        if (Has("modrinth.index.json"))
-            return Format.Mrpack;
-        if (Has(PrismInstanceArchive.ComponentIndex))
-            return Format.Prism;
-        if (Has("manifest.json"))
-            return Format.CurseForge;
-        return Format.Unknown;
+        return ImportDetector.Detect(path) switch
+        {
+            ImportPackFormat.MrPack => Format.Mrpack,
+            ImportPackFormat.MultiMc => Format.Prism,
+            ImportPackFormat.CurseForge => Format.CurseForge,
+            _ => Format.Unknown,
+        };
     }
 }

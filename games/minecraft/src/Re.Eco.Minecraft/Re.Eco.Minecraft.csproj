@@ -29,6 +29,7 @@
     <ProjectReference Include="$(ReLibRoot)\src\ReLib.Meta.Abstractions\ReLib.Meta.Abstractions.csproj" />
     <ProjectReference Include="$(ReLibMetaSourcesRoot)\src\ReLib.Meta.Sources.MetaLauncher\ReLib.Meta.Sources.MetaLauncher.csproj" />
     <ProjectReference Include="$(ReLibModsRoot)\src\ReLib.Mods.Abstractions\ReLib.Mods.Abstractions.csproj" />
+    <ProjectReference Include="$(ReLibModsImportRoot)\src\ReLib.Mods.Import\ReLib.Mods.Import.csproj" />
     <ProjectReference Include="$(ReLibModrinthRoot)\src\ReLib.Mods.Providers.Modrinth\ReLib.Mods.Providers.Modrinth.csproj" />
     <ProjectReference Include="$(RookRoot)\src\Re.GameKit\Re.GameKit.csproj" />
   </ItemGroup>
