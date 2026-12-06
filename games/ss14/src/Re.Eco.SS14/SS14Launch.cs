@@ -79,7 +79,8 @@ public sealed class SS14Launch(SS14Game game) : ILaunchable
                 "Space Station 14",
                 subject.Id,
                 subject.Id,
-                request.Identity?.Id))
+                request.Identity?.Id,
+                NativeRichPresence: true))
         {
             Environment = plan.Environment,
         };
