@@ -77,7 +77,15 @@ public sealed class HytaleLaunch : ILaunchable
             new Dictionary<string, string>(StringComparer.Ordinal),
             new Dictionary<string, SecretRef>(StringComparer.Ordinal),
             ProcessOwnership.Platform,
-            OfflineCaveat)
+            OfflineCaveat,
+            Play: new PlayDescriptor(
+                "eco:hytale",
+                "Hytale",
+                resolved.InstanceId,
+                resolved.InstanceName,
+                resolved.ProfileId,
+                resolved.Build,
+                resolved.Branch))
         {
             Environment = DescribeEnvironment(resolved.WorkingArea),
         };
@@ -217,7 +225,12 @@ public sealed class HytaleLaunch : ILaunchable
             arguments,
             instance.GameDirectory,
             instance.UserDataDirectory,
-            java);
+            java,
+            instance.Id,
+            instance.Name,
+            instance.Branch,
+            instance.Build,
+            profile.Id);
     }
 }
 
@@ -228,4 +241,9 @@ public sealed record HytaleLocalLaunch(
     IReadOnlyList<string> Arguments,
     string WorkingArea,
     string UserDataDirectory,
-    string JavaExecutable);
+    string JavaExecutable,
+    string? InstanceId = null,
+    string? InstanceName = null,
+    string? Branch = null,
+    string? Build = null,
+    string? ProfileId = null);

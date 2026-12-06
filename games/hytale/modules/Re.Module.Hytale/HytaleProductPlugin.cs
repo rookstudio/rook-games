@@ -2,6 +2,7 @@ using Re.Abi;
 using Re.Application.Launching;
 using Re.Contracts.Commands;
 using Re.Eco.Hytale;
+using Re.Product;
 
 namespace Re.Module.Hytale;
 
@@ -15,14 +16,15 @@ internal sealed class HytaleProductPlugin(
     HytaleMirrors mirrors,
     LaunchWorkflow? launchWorkflow,
     bool machineReadable = false,
-    IProgress<Re.Application.OperationProgress>? progress = null) : IPlugin
+    IProgress<Re.Application.OperationProgress>? progress = null,
+    IPlayStats? stats = null) : IPlugin
 {
     internal static readonly PluginId Id = new("re.product.hytale");
 
     public void Configure(IPluginBuilder builder)
     {
         builder.Export<IHytaleOperations>(_ => new HytaleOperations(
-            game, launch, installer, mirrors, launchWorkflow, machineReadable, progress));
+            game, launch, installer, mirrors, launchWorkflow, machineReadable, progress, stats));
         builder.Export<IHytaleInstanceListing>(_ => new HytaleInstanceListing(game));
         builder.Export<IHytaleProfileListing>(_ => new HytaleProfileListing(game));
         builder.AddHytaleCommands();

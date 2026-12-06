@@ -74,7 +74,14 @@ public sealed class RimWorldLaunch : ILaunchable
             new Dictionary<string, string>(StringComparer.Ordinal),
             new Dictionary<string, SecretRef>(StringComparer.Ordinal),
             ProcessOwnership.Detached,
-            Caveat: null));
+            Caveat: null,
+            Play: new PlayDescriptor(
+                "eco:rimworld",
+                "RimWorld",
+                subject.Id,
+                subject.Id,
+                request.Identity?.Id,
+                Tracking: PlayTracking.Detached)));
     }
 
     /// <inheritdoc />

@@ -121,7 +121,14 @@ public sealed class ValheimLaunch : ILaunchable
             new Dictionary<string, string>(StringComparer.Ordinal),
             new Dictionary<string, SecretRef>(StringComparer.Ordinal),
             ProcessOwnership.Platform,
-            local.Warning)
+            local.Warning,
+            Play: new PlayDescriptor(
+                "eco:valheim",
+                "Valheim",
+                subject.Id,
+                subject.Id,
+                request.Identity?.Id,
+                Loader: local.Loader.Version))
         {
             // The description carries the Steam identity the direct start needs, so a preview and
             // an approved launch show and use the same environment.

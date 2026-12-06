@@ -73,7 +73,13 @@ public sealed class SS14Launch(SS14Game game) : ILaunchable
             new Dictionary<string, string>(StringComparer.Ordinal),
             plan.Secrets,
             ProcessOwnership.Platform,
-            plan.Caveat)
+            plan.Caveat,
+            Play: new PlayDescriptor(
+                "eco:ss14",
+                "Space Station 14",
+                subject.Id,
+                subject.Id,
+                request.Identity?.Id))
         {
             Environment = plan.Environment,
         };

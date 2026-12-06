@@ -1,6 +1,7 @@
 using Re.Abi;
 using Re.Application.Launching;
 using Re.Eco.Hytale;
+using Re.Product;
 using Re.GameKit;
 using Re.Platform;
 using Re.Module.Sdk;
@@ -50,7 +51,7 @@ public sealed class HytaleModule : ILauncherModule
         var mirrors = new HytaleMirrors(store);
         var ecosystem = new HytalePlugin(game);
 
-        builder.AddGame(new HytaleGameStatus(game));
+        builder.AddGame(new HytaleGameStatus(game, services.Find<IPlayStats>()));
         builder.AddPlugin(HytalePlugin.Id, ecosystem);
         builder.AddPlugin(
             HytaleProductPlugin.Id,
@@ -61,7 +62,8 @@ public sealed class HytaleModule : ILauncherModule
                 mirrors,
                 launch,
                 options.MachineReadable,
-                options.Progress));
+                options.Progress,
+                services.Find<IPlayStats>()));
         builder.AddDoctorProbe(new HytaleDoctorProbe(game));
     }
 }

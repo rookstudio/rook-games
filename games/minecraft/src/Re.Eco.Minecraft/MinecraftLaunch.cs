@@ -114,7 +114,15 @@ internal sealed class MinecraftLaunch : ILaunchable
             Ownership: ProcessOwnership.Platform,
             Caveat: caveat,
             PreLaunch: pre,
-            PostExit: post)
+            PostExit: post,
+            Play: new PlayDescriptor(
+                "eco:minecraft",
+                "Minecraft",
+                instance.Id,
+                instance.DisplayName,
+                request.Identity?.Id,
+                instance.GameVersion,
+                instance.Loader?.Uid))
         {
             // The approved description is the one source of the game's environment. StartAsync
             // recomputes the instance's environment only to prove it still matches; the process is

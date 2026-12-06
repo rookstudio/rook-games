@@ -31,7 +31,14 @@ internal sealed class SunriseLaunch(
             Ownership: ProcessOwnership.Platform,
             Caveat: request.Offline
                 ? SunrisePlugin.OfflineLaunchCaveat
-                : SunrisePlugin.LaunchCaveat)
+                : SunrisePlugin.LaunchCaveat,
+            Play: new PlayDescriptor(
+                "eco:sunrise",
+                "Sunrise",
+                resolved.Instance.Id,
+                resolved.Instance.Name,
+                request.Identity?.Id,
+                resolved.Instance.SunriseVersion))
         {
             Environment = EnvironmentFor(resolved, request),
         };

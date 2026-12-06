@@ -1,4 +1,5 @@
 using Re.Eco.Hytale;
+using Re.Product;
 
 namespace Re.Module.Hytale;
 
@@ -61,7 +62,8 @@ public sealed record HytaleInstanceView(
         HytaleInstance instance,
         HytaleStateDocument document,
         int mods = 0,
-        int worlds = 0) => new(
+        int worlds = 0,
+        PlayInstanceStats? stats = null) => new(
         instance.Id,
         instance.Name,
         instance.Kind,
@@ -77,8 +79,8 @@ public sealed record HytaleInstanceView(
         File.Exists(HytaleLayout.ClientExecutable(instance.GameDirectory)),
         mods,
         worlds,
-        instance.PlayedSeconds,
-        instance.LastPlayed);
+        stats?.TotalSeconds ?? instance.PlayedSeconds,
+        stats?.LastPlayedAt ?? instance.LastPlayed);
 }
 
 /// <summary>The instance listing's typed read.</summary>

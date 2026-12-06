@@ -8,7 +8,7 @@ namespace Re.Module.Hytale;
 /// <summary>Hytale's one game contribution: first-run steps, install evidence and the module-owned
 /// instances from a single local read. The module installs into the official layout without the
 /// launcher, while updates remain an explicit reinstall or launcher action.</summary>
-internal sealed class HytaleGameStatus(HytaleGame game) : IGameStatus
+internal sealed class HytaleGameStatus(HytaleGame game, IPlayStats? stats = null) : IGameStatus
 {
     internal const string EcosystemId = "eco:hytale";
 
@@ -38,6 +38,18 @@ internal sealed class HytaleGameStatus(HytaleGame game) : IGameStatus
     {
         var status = await game.StatusAsync(ct).ConfigureAwait(false);
         var snapshot = Snapshot(status);
+        Re.Product.GameStats? play = null;
+        if (stats is not null)
+        {
+            try
+            {
+                play = await stats.GetGameAsync(EcosystemId, ct).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                // Play-time is display evidence; a broken ledger must not hide the game.
+            }
+        }
         return new GameStatus(
             EcosystemId,
             DisplayName,
@@ -47,7 +59,11 @@ internal sealed class HytaleGameStatus(HytaleGame game) : IGameStatus
             status.Next)
         {
             Instances = status.Instances
-                .Select(instance => Instance(instance, status))
+                .Select(instance => Instance(
+                    instance,
+                    status,
+                    play?.Instances.FirstOrDefault(item =>
+                        string.Equals(item.InstanceId, instance.Id, StringComparison.Ordinal))))
                 .ToArray(),
             SelectedInstanceId = status.SelectedInstanceId,
             SelectedAccountId = status.SelectedProfileId,
@@ -60,7 +76,10 @@ internal sealed class HytaleGameStatus(HytaleGame game) : IGameStatus
         };
     }
 
-    private LauncherInstanceView Instance(HytaleInstance instance, HytaleStatus status) =>
+    private LauncherInstanceView Instance(
+        HytaleInstance instance,
+        HytaleStatus status,
+        PlayInstanceStats? stats) =>
         new(
             instance.Id,
             instance.Name,
@@ -79,7 +98,9 @@ internal sealed class HytaleGameStatus(HytaleGame game) : IGameStatus
                 ["kind"] = instance.Kind,
                 ["mods"] = _mods.List(instance).Count.ToString(CultureInfo.InvariantCulture),
                 ["worlds"] = _worlds.List(instance).Count.ToString(CultureInfo.InvariantCulture),
-                ["playtime"] = Played(instance.PlayedSeconds),
+                ["playtime"] = stats is null
+                    ? Played(instance.PlayedSeconds)
+                    : DisplayText.Playtime(stats.TotalSeconds),
                 ["java"] = instance.JavaExecutable ?? "not found",
             },
         };

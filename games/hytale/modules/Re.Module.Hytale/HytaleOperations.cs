@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Globalization;
 using Re.GameKit;
 using Re.Abi;
@@ -20,7 +19,8 @@ internal sealed class HytaleOperations(
     HytaleMirrors mirrors,
     LaunchWorkflow? launchWorkflow,
     bool machineReadable = false,
-    IProgress<OperationProgress>? progress = null) : IHytaleOperations
+    IProgress<OperationProgress>? progress = null,
+    IPlayStats? stats = null) : IHytaleOperations
 {
     private readonly HytaleMods _mods = new(game);
     private readonly HytaleWorlds _worlds = new(game);
@@ -508,28 +508,13 @@ internal sealed class HytaleOperations(
         launch.SetOverrides(HytaleArguments.Split(input.Args), javaOverride);
         try
         {
-            ApplicationLaunchResult result;
-            var stopwatch = Stopwatch.StartNew();
-            try
-            {
-                result = await launchWorkflow.LaunchAsync(
-                    new ApplicationLaunchRequest(
-                        new LaunchTarget(instance.Id, HytalePlugin.Kind),
-                        Identity: LaunchIdentity.Named(profile.Id),
-                        AllowLaunch: input.AllowLaunch,
-                        Offline: true),
-                    ct).ConfigureAwait(false);
-            }
-            finally
-            {
-                stopwatch.Stop();
-            }
-
-            if (result.Started)
-            {
-                await game.State.RecordPlayAsync(instance.Id, stopwatch.Elapsed, ct)
-                    .ConfigureAwait(false);
-            }
+            var result = await launchWorkflow.LaunchAsync(
+                new ApplicationLaunchRequest(
+                    new LaunchTarget(instance.Id, HytalePlugin.Kind),
+                    Identity: LaunchIdentity.Named(profile.Id),
+                    AllowLaunch: input.AllowLaunch,
+                    Offline: true),
+                ct).ConfigureAwait(false);
 
             var description = result.Preview?.Description;
             var command = description is null ? "not described" : Command(description);
@@ -1087,7 +1072,7 @@ internal sealed class HytaleOperations(
         return [.. views];
     }
 
-    private Task<HytaleInstanceView> ViewAsync(
+    private async Task<HytaleInstanceView> ViewAsync(
         HytaleInstance instance,
         HytaleStateDocument document,
         CancellationToken ct)
@@ -1095,8 +1080,23 @@ internal sealed class HytaleOperations(
         ct.ThrowIfCancellationRequested();
         var mods = _mods.List(instance);
         var worlds = _worlds.List(instance);
-        return Task.FromResult(
-            HytaleInstanceView.From(instance, document, mods.Count, worlds.Count));
+        Re.Product.GameStats? play = null;
+        if (stats is not null)
+        {
+            try
+            {
+                play = await stats.GetGameAsync(HytaleGameStatus.EcosystemId, ct)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                // A broken play-time ledger falls back to the legacy instance counter.
+            }
+        }
+        var instanceStats = play?.Instances.FirstOrDefault(item =>
+            string.Equals(item.InstanceId, instance.Id, StringComparison.Ordinal));
+        return HytaleInstanceView.From(
+            instance, document, mods.Count, worlds.Count, instanceStats);
     }
 
     private static HytaleDiscoveryView DiscoveryView(HytaleDiscoveryReport report) =>
