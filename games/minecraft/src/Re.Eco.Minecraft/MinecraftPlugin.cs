@@ -14,6 +14,8 @@ using ReLib.Engine.Abstractions.Java;
 using ReLib.Meta.Abstractions.Sourcing;
 using ReLib.Meta.Sources.MetaLauncher;
 using ReLib.Meta.Sources.MetaLauncher.Client;
+using ReLib.Meta.Sources.Upstream.Mojang;
+using ReLib.Meta.Sources.Upstream.Mojang.Client;
 
 namespace Re.Eco.Minecraft;
 
@@ -88,7 +90,7 @@ public sealed class MinecraftPlugin : IPlugin
         _http = http ?? new HttpClient();
         _metadata = metadata ?? new MergedMetaSource(
         [
-            new MojangMetaSource(_http),
+            new MojangUpstreamSource(new PistonMetaClient(_http, Layout.Declared)),
             new MetaLauncherSource(new MetaLauncherHttpClient(_http)),
         ]);
         _metadataCache = metadataCache ?? DefaultMetadataCache();

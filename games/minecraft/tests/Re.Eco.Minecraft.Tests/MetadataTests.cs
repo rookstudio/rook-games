@@ -199,8 +199,8 @@ public sealed class MetadataTests
     [Fact]
     public async Task MetadataLargerThanThePolicyCeilingIsRefusedBeforeParsing()
     {
-        var oversized = new byte[MojangMetaSource.MaxMetadataBytes + 1];
-        var transport = new CannedHttp().Serve(MojangMetaSource.ManifestUrl, oversized);
+        var oversized = new byte[MojangUpstreamSource.MaxMetadataBytes + 1];
+        var transport = new CannedHttp().Serve(MojangUpstreamSource.ManifestUrl, oversized);
 
         var refusal = await Assert.ThrowsAsync<MalformedResponseException>(
             () => Source(transport).GetIndexAsync());
@@ -226,7 +226,7 @@ public sealed class MetadataTests
     public async Task AManifestListingNoAddressableVersionIsRefused()
     {
         var transport = new CannedHttp().Serve(
-            MojangMetaSource.ManifestUrl, Encoding.UTF8.GetBytes("""{"versions":[]}"""));
+            MojangUpstreamSource.ManifestUrl, Encoding.UTF8.GetBytes("""{"versions":[]}"""));
 
         await Assert.ThrowsAsync<MalformedResponseException>(
             () => Source(transport).GetIndexAsync());
@@ -236,7 +236,7 @@ public sealed class MetadataTests
     public async Task ManifestBytesThatAreNotTheShapeExpectedAreRefused()
     {
         var transport = new CannedHttp().Serve(
-            MojangMetaSource.ManifestUrl, Encoding.UTF8.GetBytes("not json at all"));
+            MojangUpstreamSource.ManifestUrl, Encoding.UTF8.GetBytes("not json at all"));
 
         var refusal = await Assert.ThrowsAsync<MalformedResponseException>(
             () => Source(transport).GetIndexAsync());
@@ -283,7 +283,7 @@ public sealed class MetadataTests
         var version = Encoding.UTF8.GetBytes(Complete);
         var elsewhere = "https://cdn.example.invalid/1.20.1.json";
         var transport = new CannedHttp()
-            .Serve(MojangMetaSource.ManifestUrl, Manifest(elsewhere, Sha1Of(version), "release"))
+            .Serve(MojangUpstreamSource.ManifestUrl, Manifest(elsewhere, Sha1Of(version), "release"))
             .Serve(elsewhere, version);
 
         var refusal = await Assert.ThrowsAsync<InvalidOperationException>(
@@ -295,7 +295,7 @@ public sealed class MetadataTests
         transport.Requested.Should().NotContain(elsewhere);
     }
 
-    private static MojangMetaSource Source(CannedHttp transport) =>
+    private static MojangUpstreamSource Source(CannedHttp transport) =>
         new(new HttpClient(transport));
 
     /// <summary>A transport publishing one version, with the manifest's digest for it computed
@@ -306,7 +306,7 @@ public sealed class MetadataTests
 
         return new CannedHttp()
             .Serve(
-                MojangMetaSource.ManifestUrl,
+                MojangUpstreamSource.ManifestUrl,
                 Manifest(VersionUrl, sha1 ?? Sha1Of(version), type ?? "release"))
             .Serve(VersionUrl, version);
     }
