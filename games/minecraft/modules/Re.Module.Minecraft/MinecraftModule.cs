@@ -71,23 +71,23 @@ public sealed class MinecraftModule : ILauncherModule
         var instanceRegistry = new MinecraftInstanceRegistry(store);
         var readiness = new MinecraftReadiness(accounts, instanceRegistry);
         builder.AddGame(readiness);
-        builder.AddPlugin(
-            MinecraftProductPlugin.Id,
-            new MinecraftProductPlugin(
-                accounts,
-                accountSessions,
-                reconciliation,
-                launch,
-                java: storeArg => minecraft.JavaRuntimeFacade(storeArg),
-                progress: options.Progress,
-                icons: icons,
-                daemon: daemon,
-                machineReadable: options.MachineReadable,
-                promptBridge: options.PromptBridge,
-                deleteStorage: (instance, ct) =>
-                    InstanceStorageDeletion.DeleteAsync(workspace, instance, ct),
-                offlineIdentities: offlineIdentities,
-                versionCatalog: minecraft.CreateVersionCatalog));
+        var product = new MinecraftProductPlugin(
+            accounts,
+            accountSessions,
+            reconciliation,
+            launch,
+            java: storeArg => minecraft.JavaRuntimeFacade(storeArg),
+            progress: options.Progress,
+            icons: icons,
+            daemon: daemon,
+            machineReadable: options.MachineReadable,
+            promptBridge: options.PromptBridge,
+            deleteStorage: (instance, ct) =>
+                InstanceStorageDeletion.DeleteAsync(workspace, instance, ct),
+            offlineIdentities: offlineIdentities,
+            versionCatalog: minecraft.CreateVersionCatalog);
+        builder.AddPlugin(MinecraftProductPlugin.Id, product);
+        services.Require<NetplayGameRegistry>().Register(new MinecraftNetplayGame(product));
         builder.AddPlugin(
             ModProductPlugin.Id,
             new ModProductPlugin(

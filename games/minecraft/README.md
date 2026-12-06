@@ -76,6 +76,17 @@ rl minecraft store collect [--apply]
 rl minecraft play [NAME] --yes
 ```
 
+With the optional `netplay` provider installed, Minecraft contributes a LAN adapter:
+
+```text
+rl party host --game minecraft --yes
+rl party join RLPARTY1:... --launch --yes [--instance NAME]
+```
+
+`host` reads the in-game LAN beacon and forwards the discovered port; `join --launch` starts the
+selected instance with the local proxy address, so no manual address entry is needed.
+```
+
 See [`docs/parity.md`](docs/parity.md) for the capability matrix against Prism and the deliberately
 missing pieces. `--allow-launch` is the explicit consent boundary for starting a game process; without it the
 command describes the process and stops. Networked installs, Modrinth pack search/install and Java

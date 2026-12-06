@@ -461,6 +461,31 @@ public sealed class LaunchTests
     }
 
     [Fact]
+    public async Task PerLaunchJoinAddressOverridesInstanceSettings()
+    {
+        // Netplay supplies the proxy address per launch. It must win over the instance's own
+        // auto-join setting without rewriting that durable setting.
+        await using var eco = await Ecosystem.StartAsync(new Fake());
+        var instance = await eco.CreateInstanceAsync(new CreateMinecraftInstance(
+            "party", "Party", Fake.Version,
+            Launch: new MinecraftLaunchSettings(ServerAddress: "old.example.net", ServerPort: 25566)));
+        var starter = new RecordingStarter();
+
+        var outcome = await eco.LaunchInstanceAsync(
+            instance.Id,
+            starter,
+            new LaunchRequest(
+                LaunchIdentity.Named("Test_Player"),
+                ServerAddress: "127.0.0.1",
+                ServerPort: 54321));
+
+        outcome.Successful.Should().BeTrue();
+        var arguments = starter.Request!.Arguments;
+        arguments.Should().ContainInOrder("--quickPlayMultiplayer", "127.0.0.1:54321");
+        arguments.Should().NotContain("old.example.net:25566");
+    }
+
+    [Fact]
     public async Task PreQuickPlayVersionsKeepTheLegacyServerAndPortFlags()
     {
         // --server/--port were removed in 1.20 (23w14a). A 1.19.4 client still reads them, and the

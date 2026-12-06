@@ -6,6 +6,7 @@ using Re.Application.Launching;
 using Re.Application.Operations;
 using Re.Application.Reconciliation;
 using Re.Module.Minecraft;
+using Re.Module.Sdk;
 using Re.Eco.Minecraft;
 using Re.Eco.Minecraft.Catalog;
 using Re.Eco.Minecraft.Instances;
@@ -33,35 +34,13 @@ internal sealed class MinecraftProductPlugin(
 {
     private IStore? _store;
     private IJobs? _jobs;
+    private IInstanceOperations? _instanceOperations;
 
     internal static readonly PluginId Id = new("re.product.minecraft");
 
     public void Configure(IPluginBuilder builder)
     {
-        builder.Export<IInstanceOperations>(_ =>
-            new InstanceOperationsAdapter(
-                new MinecraftInstanceRegistry(_store ?? throw new InvalidOperationException(
-                    "The product instance registry is not active.")),
-                accounts,
-                accountSessions,
-                reconciliation,
-                reconciliation is null || _jobs is null
-                    ? null
-                    : new ReconciliationOperationWorkflow(
-                        new OperationOrchestrator(_jobs, progress: progress), reconciliation),
-                launch is null || _jobs is null
-                    ? null
-                    : new LaunchOperationWorkflow(
-                        new OperationOrchestrator(_jobs, progress: progress), launch),
-                icons,
-                daemon,
-                machineReadable,
-                promptBridge,
-                deleteStorage,
-                offlineIdentities,
-                versionCatalog,
-                _store,
-                progress));
+        builder.Export<IInstanceOperations>(_ => InstanceOperations());
         builder.Export<Re.Module.Minecraft.IInstanceListing>(_ =>
             new MinecraftInstanceListing(new MinecraftInstanceRegistry(
                 _store ?? throw new InvalidOperationException(
@@ -99,7 +78,71 @@ internal sealed class MinecraftProductPlugin(
     }
 
     public Task DeactivateAsync(CancellationToken ct) => Task.CompletedTask;
+
+    private IInstanceOperations InstanceOperations() =>
+        _instanceOperations ??= new InstanceOperationsAdapter(
+            new MinecraftInstanceRegistry(_store ?? throw new InvalidOperationException(
+                "The product instance registry is not active.")),
+            accounts,
+            accountSessions,
+            reconciliation,
+            reconciliation is null || _jobs is null
+                ? null
+                : new ReconciliationOperationWorkflow(
+                    new OperationOrchestrator(_jobs, progress: progress), reconciliation),
+            launch is null || _jobs is null
+                ? null
+                : new LaunchOperationWorkflow(
+                    new OperationOrchestrator(_jobs, progress: progress), launch),
+            icons,
+            daemon,
+            machineReadable,
+            promptBridge,
+            deleteStorage,
+            offlineIdentities,
+            versionCatalog,
+            _store,
+            progress);
+
+    /// <summary>Launches an instance selected for a netplay guest through the same product launch
+    /// path as <c>minecraft instance launch</c>. The local proxy address is a per-launch override;
+    /// it is never written into the instance descriptor.</summary>
+    internal async Task<NetplayJoinResult> LaunchJoinAsync(
+        string? instance,
+        string host,
+        int port,
+        IExecutionContext context,
+        CancellationToken ct)
+    {
+        var operations = InstanceOperations();
+        var registry = new MinecraftInstanceRegistry(_store
+            ?? throw new InvalidOperationException("The Minecraft instance registry is not active."));
+        var instanceId = instance ?? (await registry.SelectedAsync(ct).ConfigureAwait(false))?.Id;
+        if (string.IsNullOrWhiteSpace(instanceId))
+        {
+            return new NetplayJoinResult(
+                false,
+                "No Minecraft instance is selected.",
+                "rl minecraft instance use NAME");
+        }
+
+        var result = await operations.ExecuteAsync(
+            "instance.launch.join",
+            new InstanceJoinLaunchInput(instanceId, host, port),
+            context,
+            ct).ConfigureAwait(false);
+        return result.Succeeded
+            ? new NetplayJoinResult(true)
+            : new NetplayJoinResult(
+                false,
+                result.Error?.Message ?? "Minecraft launch failed.",
+                result.Error?.Next);
+    }
 }
+
+/// <summary>Internal join launch request; not a CLI command because the address is always supplied
+/// by the netplay provider's local proxy.</summary>
+internal sealed record InstanceJoinLaunchInput(string Instance, string ServerAddress, int ServerPort);
 
 internal sealed class JavaOperationsAdapter(
     MinecraftJavaRuntimeFacade java,
@@ -434,6 +477,13 @@ internal sealed class InstanceOperationsAdapter(
                 ("instance.repair", InstanceRepairInput value)
                     when reconciliationOperations is not null =>
                     await ApplyAsync(value.Instance, value.AllowSources, repair: true, ct),
+                ("instance.launch.join", InstanceJoinLaunchInput value)
+                    when launchOperations is not null =>
+                    await LaunchAsync(
+                        new InstanceLaunchInput(value.Instance, AllowLaunch: true),
+                        ct,
+                        value.ServerAddress,
+                        (ushort)value.ServerPort),
                 ("instance.launch", InstanceLaunchInput value) when launchOperations is not null =>
                     await LaunchAsync(value, ct),
                 _ => ProductCommandResult.Failure(
@@ -477,7 +527,9 @@ internal sealed class InstanceOperationsAdapter(
 
     private async Task<ProductCommandResult> LaunchAsync(
         InstanceLaunchInput input,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? serverAddress = null,
+        ushort? serverPort = null)
     {
         var instance = await instances.GetAsync(input.Instance, ct)
             ?? throw new MinecraftInstanceNotFoundException(input.Instance);
@@ -518,7 +570,9 @@ internal sealed class InstanceOperationsAdapter(
             Executable: instance.Java.Mode == MinecraftJavaMode.Explicit
                 ? instance.Java.Target
                 : null,
-            AllowLaunch: input.AllowLaunch);
+            AllowLaunch: input.AllowLaunch,
+            ServerAddress: serverAddress,
+            ServerPort: serverPort);
         var operationId = StableOperationId("launch", instance.Id);
         OperationResult<ApplicationLaunchResult> operationResult;
         if (account.IsOffline || !input.AllowLaunch)

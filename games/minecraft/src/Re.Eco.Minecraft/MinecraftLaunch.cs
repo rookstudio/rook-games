@@ -75,7 +75,7 @@ internal sealed class MinecraftLaunch : ILaunchable
                 profile, explicitJavaPath: null, ct).ConfigureAwait(false)).JavaPath;
         }
         var mods = await ActiveModsAsync(instance, ct);
-        var launchOptions = LaunchOptionsFor(instance.GameVersion, instance.Launch);
+        var launchOptions = LaunchOptionsFor(instance.GameVersion, instance.Launch, request);
         var launch = await client.DescribeLaunchAsync(
             profile,
             Context(
@@ -224,7 +224,7 @@ internal sealed class MinecraftLaunch : ILaunchable
         // below the kernel. They are surfaced instead through LaunchDescription.PreLaunch/PostExit,
         // which the platform runs as declared, journalled, capability-granted kernel steps around
         // this one — see DescribeAsync and docs/known-gaps.md.
-        var launchOptions = LaunchOptionsFor(instance.GameVersion, instance.Launch);
+        var launchOptions = LaunchOptionsFor(instance.GameVersion, instance.Launch, request);
         var context = Context(
             instance.GameVersion, profile, identity, approved.Executable,
             instance.Loader?.Uid, mods, launchOptions, instance.Launch.ExtraJvmArguments);
@@ -377,15 +377,18 @@ internal sealed class MinecraftLaunch : ILaunchable
     /// options.txt is written on this kernel-materialized path.</summary>
     private static LaunchOptions LaunchOptionsFor(
         string gameVersion,
-        MinecraftLaunchSettings launch) => new()
+        MinecraftLaunchSettings launch,
+        LaunchRequest request) => new()
     {
         InitialMemory = $"{launch.MinimumMemoryMiB}M",
         MaxMemory = $"{launch.MaximumMemoryMiB}M",
         WindowWidth = launch.Width,
         WindowHeight = launch.Height,
         Fullscreen = launch.Fullscreen ? true : null,
-        ServerAddress = launch.ServerAddress,
-        ServerPort = launch.ServerPort,
+        // A netplay join is a per-launch selection; it must not rewrite the instance's own
+        // auto-join setting. The instance value remains the fallback for a normal play.
+        ServerAddress = request.ServerAddress ?? launch.ServerAddress,
+        ServerPort = request.ServerPort ?? launch.ServerPort,
         QuickPlayServer = MinecraftQuickPlay.Supports(gameVersion),
     };
 
