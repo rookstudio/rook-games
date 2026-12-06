@@ -130,6 +130,8 @@ public sealed class DrgModsTests
         codes.Should().Contain("drg-split-asset-pair");
         codes.Should().Contain("drg-shader-file");
         codes.Should().Contain("drg-non-asset-file");
+        mods.Audit().Issues.Should().Contain(issue =>
+            issue.Code == "drg-non-asset-file" && issue.Severity == DrgIssueSeverity.Info);
     }
 
     [Fact]

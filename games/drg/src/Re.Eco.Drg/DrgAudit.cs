@@ -248,14 +248,13 @@ public static class DrgAudit
                         else if (!AssetExtensions.Contains(extension))
                         {
                             nonAssets++;
-                            modIssues++;
                             issues.Add(new DrgIssue(
                                 "drg-non-asset-file",
-                                DrgIssueSeverity.Warning,
-                                $"{mod.Name} contains a non-asset file that the game will not load.",
+                                DrgIssueSeverity.Info,
+                                $"{mod.Name} ships a file the game does not mount as an asset; it is ignored.",
                                 [mod.Name],
                                 normalized,
-                                "Remove the file from the mod archive."));
+                                "No action needed; remove it only if it was meant to be an asset."));
                         }
                         else if (extension.Equals(".uasset", StringComparison.OrdinalIgnoreCase)
                             || extension.Equals(".uexp", StringComparison.OrdinalIgnoreCase))
