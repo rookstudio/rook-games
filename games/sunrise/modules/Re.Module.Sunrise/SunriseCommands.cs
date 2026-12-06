@@ -33,6 +33,7 @@ public sealed class SunriseInstanceCompleter(ISunriseInstanceListing listing) : 
 
 /// <summary>Shows the local installation, account and selected-instance status.</summary>
 [Command("re.product/sunrise.status", Summary = "Show Sunrise installation status",
+    PayloadType = "SunriseStatusView",
     Examples = new[] { "rl sunrise status" })]
 public sealed class SunriseStatusCommand(ISunriseOperations service)
     : ProductCommand<ISunriseOperations, SunriseStatusInput>(service, "sunrise.status");
@@ -42,6 +43,7 @@ public sealed record SunriseStatusInput();
 
 /// <summary>Lists the instances this launcher manages.</summary>
 [Command("re.product/sunrise.instances", Summary = "List Sunrise instances",
+    PayloadType = "SunriseInstanceList",
     Examples = new[] { "rl sunrise instances" })]
 public sealed class SunriseInstancesCommand(ISunriseOperations service)
     : ProductCommand<ISunriseOperations, SunriseInstancesInput>(service, "sunrise.instances");
@@ -51,6 +53,7 @@ public sealed record SunriseInstancesInput();
 
 /// <summary>Shows one Sunrise instance.</summary>
 [Command("re.product/sunrise.show", Summary = "Show a Sunrise instance",
+    PayloadType = "SunriseInstanceView",
     Examples = new[] { "rl sunrise show MyInstance" })]
 public sealed class SunriseShowCommand(ISunriseOperations service)
     : ProductCommand<ISunriseOperations, SunriseShowInput>(service, "sunrise.show");
@@ -96,14 +99,16 @@ public sealed record SunrisePlayInput(
 
 /// <summary>Downloads and installs a Sunrise build directly from its published archive.</summary>
 [Command("re.product/sunrise.install", Summary = "Install a Sunrise build",
+    PayloadType = "SunriseResultView",
     Execution = CommandExecution.LongRunning,
     Description =
         "Download the newest published Sunrise game build (or --build TAG), verify its SHA-256 "
-        + "and install it without any separate launcher.",
+        + "and install it without any separate launcher. Nothing is fetched or written until "
+        + "--allow-network and --allow-write are both given.",
     Examples = new[]
     {
-        "rl sunrise install",
-        "rl sunrise install --build dev-2026-11-24-f8aa80e",
+        "rl sunrise install --allow-network --allow-write",
+        "rl sunrise install --build dev-2026-11-24-f8aa80e --allow-network --allow-write",
     })]
 public sealed class SunriseInstallCommand(ISunriseOperations service)
     : ProductCommand<ISunriseOperations, SunriseInstallInput>(service, "sunrise.install");
@@ -112,15 +117,30 @@ public sealed class SunriseInstallCommand(ISunriseOperations service)
 public sealed record SunriseInstallInput(
     [property: Option("--build", help:
         "The release tag to install; absent installs the newest published build.")]
-    string? Version = null);
+    string? Version = null,
+    [property: Flag("--allow-network", help:
+        "Allow the GitHub release feed, checksum and archive requests.",
+        Effect = ParamEffect.Network)]
+    bool AllowNetwork = false,
+    [property: Flag("--allow-write", help:
+        "Write the verified build into the launcher's Sunrise root.",
+        Effect = ParamEffect.Write)]
+    bool AllowWrite = false);
 
 /// <summary>Prepares an installed build from Mojang's public files.</summary>
 [Command("re.product/sunrise.prepare", Summary = "Prepare Sunrise resources",
+    PayloadType = "SunriseResultView",
     Execution = CommandExecution.LongRunning,
     Description =
-        "Download Minecraft 26.3 metadata, jars, libraries and assets from Mojang, then run the "
-        + "archive's sunrise-prepare tool. No separate launcher and no owner account are needed.",
-    Examples = new[] { "rl sunrise prepare", "rl sunrise prepare --java-home /path/to/jdk-25" })]
+        "Download an installed build's Minecraft metadata, jars, libraries and assets from Mojang, "
+        + "then run the archive's sunrise-prepare tool. No separate launcher and no owner account "
+        + "are needed. Nothing is fetched or written until --allow-network and --allow-write are "
+        + "both given.",
+    Examples = new[]
+    {
+        "rl sunrise prepare --allow-network --allow-write",
+        "rl sunrise prepare --java-home /path/to/jdk-25 --allow-network --allow-write",
+    })]
 public sealed class SunrisePrepareCommand(ISunriseOperations service)
     : ProductCommand<ISunriseOperations, SunrisePrepareInput>(service, "sunrise.prepare");
 
@@ -131,18 +151,28 @@ public sealed record SunrisePrepareInput(
     string? Version = null,
     [property: Option("--java-home", help:
         "A Java 25+ home for the exporter; absent finds one or downloads a JDK.")]
-    string? JavaHome = null);
+    string? JavaHome = null,
+    [property: Flag("--allow-network", help:
+        "Allow Mojang's metadata, jars, libraries and asset requests (and a JDK download when "
+        + "no Java is found).", Effect = ParamEffect.Network)]
+    bool AllowNetwork = false,
+    [property: Flag("--allow-write", help:
+        "Write the build's cache and prepared resources.",
+        Effect = ParamEffect.Write)]
+    bool AllowWrite = false);
 
 /// <summary>Installs a build and prepares its resources in one step.</summary>
 [Command("re.product/sunrise.setup", Summary = "Install and prepare Sunrise",
+    PayloadType = "SunriseResultView",
     Execution = CommandExecution.LongRunning,
     Description =
         "Download and verify the newest published Sunrise build (or --build TAG), then prepare "
-        + "its resources from Mojang's public files. This is the shortest first-run path.",
+        + "its resources from Mojang's public files. This is the shortest first-run path. Nothing "
+        + "is fetched or written until --allow-network and --allow-write are both given.",
     Examples = new[]
     {
-        "rl sunrise setup",
-        "rl sunrise setup --java-home /path/to/jdk-25",
+        "rl sunrise setup --allow-network --allow-write",
+        "rl sunrise setup --java-home /path/to/jdk-25 --allow-network --allow-write",
     })]
 public sealed class SunriseSetupCommand(ISunriseOperations service)
     : ProductCommand<ISunriseOperations, SunriseSetupInput>(service, "sunrise.setup");
@@ -154,7 +184,15 @@ public sealed record SunriseSetupInput(
     string? Version = null,
     [property: Option("--java-home", help:
         "A Java 25+ home for the exporter; absent finds one or downloads a JDK.")]
-    string? JavaHome = null);
+    string? JavaHome = null,
+    [property: Flag("--allow-network", help:
+        "Allow the GitHub release feed and Mojang's public file requests.",
+        Effect = ParamEffect.Network)]
+    bool AllowNetwork = false,
+    [property: Flag("--allow-write", help:
+        "Write the build and its prepared resources.",
+        Effect = ParamEffect.Write)]
+    bool AllowWrite = false);
 
 /// <summary>Creates a named Sunrise game folder and selects it.</summary>
 [Command("re.product/sunrise.create", Summary = "Create a Sunrise instance",
@@ -169,6 +207,7 @@ public sealed record SunriseCreateInput(
 
 /// <summary>Copies a port/pack game folder into a launcher-owned Sunrise instance.</summary>
 [Command("re.product/sunrise.import", Summary = "Import a ported/pack Sunrise folder",
+    PayloadType = "SunriseImportView",
     Execution = CommandExecution.LongRunning,
     Description =
         "Copy a port or pack game folder into the launcher's own instance root. The source launcher "
@@ -222,18 +261,28 @@ public sealed record SunriseRemoveInput(
 
 /// <summary>Lists installed Sunrise builds, or every published build with <c>--available</c>.</summary>
 [Command("re.product/sunrise.versions", Summary = "List Sunrise versions",
-    Examples = new[] { "rl sunrise versions", "rl sunrise versions --available" })]
+    PayloadType = "SunriseVersionList",
+    Examples = new[]
+    {
+        "rl sunrise versions",
+        "rl sunrise versions --available --allow-network",
+    })]
 public sealed class SunriseVersionsCommand(ISunriseOperations service)
     : ProductCommand<ISunriseOperations, SunriseVersionsInput>(service, "sunrise.versions");
 
 /// <summary>Input for Sunrise version listing.</summary>
 public sealed record SunriseVersionsInput(
     [property: Flag("--available", help:
-        "Also list every published build from Sunrise's release source.")]
-    bool Available = false);
+        "Also list every published build from Sunrise's release source; needs --allow-network.")]
+    bool Available = false,
+    [property: Flag("--allow-network", help:
+        "Allow the GitHub release feed request that --available needs.",
+        Effect = ParamEffect.Network)]
+    bool AllowNetwork = false);
 
 /// <summary>Lists the selected online account and whether a Mojang session is available.</summary>
 [Command("re.product/sunrise.accounts", Summary = "Show the Sunrise Play session",
+    PayloadType = "SunriseAccountView",
     Examples = new[] { "rl sunrise accounts" })]
 public sealed class SunriseAccountsCommand(ISunriseOperations service)
     : ProductCommand<ISunriseOperations, SunriseAccountsInput>(service, "sunrise.accounts");
@@ -243,6 +292,7 @@ public sealed record SunriseAccountsInput();
 
 /// <summary>Lists local pack archives installed in one instance.</summary>
 [Command("re.product/sunrise.packs", Summary = "List Sunrise pack archives",
+    PayloadType = "SunrisePackList",
     Examples = new[] { "rl sunrise packs", "rl sunrise packs MyInstance" })]
 public sealed class SunrisePacksCommand(ISunriseOperations service)
     : ProductCommand<ISunriseOperations, SunrisePacksInput>(service, "sunrise.packs");
@@ -259,6 +309,7 @@ public sealed record SunrisePackView(string Name, string Path, long Bytes);
 
 /// <summary>Lists local content installed in one instance.</summary>
 [Command("re.product/sunrise.mods", Summary = "List Sunrise instance mods",
+    PayloadType = "SunriseModList",
     Examples = new[] { "rl sunrise mods", "rl sunrise mods MyInstance" })]
 public sealed class SunriseModsCommand(ISunriseOperations service)
     : ProductCommand<ISunriseOperations, SunriseModsInput>(service, "sunrise.mods");

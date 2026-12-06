@@ -33,7 +33,6 @@ public sealed class SunriseModule : ILauncherModule
         var services = builder.Services;
         var paths = services.Require<ProductPaths>();
         var http = services.Require<HttpClient>();
-        var store = services.Require<IStore>();
         var environment = services.Require<IPlatformEnvironment>();
         var javaProbe = services.Require<IJavaRuntimeProbe>();
         var launch = services.Require<LaunchWorkflow>();
@@ -42,7 +41,11 @@ public sealed class SunriseModule : ILauncherModule
         var accountSessions = services.Require<IAccountSessionBroker>();
 
         var layout = new SunriseLayout(Path.Combine(paths.Data, "sunrise"));
-        var state = new SunriseState(store, layout);
+        IStore? activeStore = null;
+        var state = new SunriseState(
+            () => activeStore ?? throw new InvalidOperationException(
+                "Sunrise instance state is only available after the Sunrise plugin activates."),
+            layout);
         var installer = new SunriseInstaller(layout, http);
         var preparation = new SunrisePreparation(layout, http, environment, javaProbe);
         var launcher = new SunriseLocalLauncher(layout, state, installer);
@@ -54,7 +57,8 @@ public sealed class SunriseModule : ILauncherModule
             new SunrisePlugin(
                 launcher,
                 new SunriseGameLocator(layout.Root, layout.GameHome),
-                sessions));
+                sessions,
+                store => activeStore = store));
         builder.AddPlugin(
             SunriseProductPlugin.Id,
             new SunriseProductPlugin(
@@ -64,6 +68,7 @@ public sealed class SunriseModule : ILauncherModule
                 installer,
                 preparation,
                 state,
-                options.Progress));
+                options.Progress,
+                store => activeStore = store));
     }
 }

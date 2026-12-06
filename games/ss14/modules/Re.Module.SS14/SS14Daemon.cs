@@ -21,6 +21,14 @@ internal static class SS14Daemon
             return SubmitResolution.Refuse(
                 $"'{request.Target}' is not an ss14:// or ss14s:// address");
         }
+        // The operation downloads an engine and content. A submit without a source grant has not
+        // consented to that, so refuse before resolving the server or touching the network.
+        if (string.IsNullOrWhiteSpace(request.AllowSources))
+        {
+            return SubmitResolution.Refuse(
+                "an SS14 install needs --allow-sources (for example 'all') to download the server's "
+                + "engine and content");
+        }
         SS14ServerInfo info;
         try
         {

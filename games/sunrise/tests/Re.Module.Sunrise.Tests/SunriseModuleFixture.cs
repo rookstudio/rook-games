@@ -1,0 +1,345 @@
+using System.Formats.Tar;
+using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using FluentAssertions;
+using Re.Eco.Sunrise;
+using Re.Module.Sdk;
+using Re.Module.Testing;
+using Re.Platform;
+using Re.Platform.Local;
+
+namespace Re.Module.Sunrise.Tests;
+
+/// <summary>A real module host over a temp data root, canned HTTP and an in-memory account stack.
+/// Every command runs through the shipping parser, dispatcher and adapters; only the external
+/// world (accounts, HTTP, Java probe) is substituted. No test touches the user's home, network,
+/// Java runtime or game files.</summary>
+internal sealed class SunriseModuleFixture : IAsyncDisposable
+{
+    public const string Tag = "v-test.1";
+
+    private readonly string _root;
+
+    private SunriseModuleFixture(
+        string root,
+        ProductPaths paths,
+        TestAccounts accounts,
+        TestHttpHandler http)
+    {
+        _root = root;
+        Paths = paths;
+        Accounts = accounts;
+        Http = http;
+    }
+
+    public ModuleTestHost Host { get; private set; } = null!;
+
+    public ProductPaths Paths { get; }
+
+    public TestAccounts Accounts { get; }
+
+    public TestHttpHandler Http { get; }
+
+    public string SunriseRoot => Path.Combine(Paths.Data, "sunrise");
+
+    public string VersionsRoot => Path.Combine(SunriseRoot, "versions");
+
+    public static async Task<SunriseModuleFixture> StartAsync()
+    {
+        var root = Path.Combine(
+            Path.GetTempPath(), "re-sunrise-module-tests", Guid.NewGuid().ToString("n"));
+        Directory.CreateDirectory(root);
+        var paths = new ProductPaths(
+            Path.Combine(root, "data"),
+            Path.Combine(root, "config"),
+            Path.Combine(root, "cache"),
+            Path.Combine(root, "run"));
+
+        var services = new ModuleServices();
+        services.Provide(paths);
+
+        var http = new TestHttpHandler();
+        services.Provide(http.CreateClient());
+
+        var accounts = new TestAccounts();
+        accounts.ProvideTo(services);
+
+        var environment = new TestPlatformEnvironment()
+            .SetFolder(Environment.SpecialFolder.UserProfile, Path.Combine(root, "home"))
+            .SetVariable("HOME", Path.Combine(root, "home"))
+            .SetVariable("PATH", string.Empty)
+            .SetVariable("JAVA_HOME", null);
+        services.Provide<IPlatformEnvironment>(environment);
+        services.Provide(new TestJavaRuntimeProbe());
+
+        var fixture = new SunriseModuleFixture(root, paths, accounts, http);
+        fixture.Host = await ModuleTestHost.StartAsync(
+            new SunriseModule(),
+            new ModuleTestHostOptions
+            {
+                Services = services,
+                // The machine surface keeps terminal drawing and prompts out of the assertions.
+                MachineReadable = true,
+            });
+        return fixture;
+    }
+
+    /// <summary>Runs one command line and requires it to succeed.</summary>
+    public async Task<ModuleRun> Ok(params string[] args)
+    {
+        var run = await Host.RunAsync(args);
+        run.Succeeded.Should().BeTrue(
+            $"command '{string.Join(' ', args)}' failed: {run.StandardOutput}{run.StandardError}");
+        return run;
+    }
+
+    /// <summary>Runs one command line and requires it to fail.</summary>
+    public async Task<ModuleRun> Fails(params string[] args)
+    {
+        var run = await Host.RunAsync(args);
+        run.Succeeded.Should().BeFalse(
+            $"command '{string.Join(' ', args)}' unexpectedly succeeded: {run.StandardOutput}");
+        return run;
+    }
+
+    /// <summary>The machine <c>data</c> node; typed commands expose the payload under
+    /// <c>payload</c>, flat commands expose their fields directly.</summary>
+    public static JsonElement Data(string output)
+    {
+        using var document = JsonDocument.Parse(output.Trim());
+        return document.RootElement.GetProperty("data").Clone();
+    }
+
+    public static JsonElement Payload(string output)
+    {
+        var data = Data(output);
+        return data.TryGetProperty("payload", out var payload) ? payload : data;
+    }
+
+    public static string? PayloadType(string output)
+    {
+        var data = Data(output);
+        return data.TryGetProperty("payloadType", out var type) ? type.GetString() : null;
+    }
+
+    public static string? Field(string output, string label)
+    {
+        var data = Data(output);
+        foreach (var field in data.GetProperty("fields").EnumerateArray())
+            if (string.Equals(field.GetProperty("label").GetString(), label, StringComparison.Ordinal))
+                return field.GetProperty("value").GetString();
+        return null;
+    }
+
+    public static string? ErrorCode(string output)
+    {
+        var data = Data(output);
+        return data.TryGetProperty("error", out var error)
+            ? error.GetProperty("code").GetString()
+            : null;
+    }
+
+    /// <summary>Writes the version folder an installed+prepared build leaves behind, without any
+    /// install or prepare pipeline. Perfect for Play and status assertions.</summary>
+    public string WriteFakeBuild(
+        bool prepared = true,
+        bool withBinary = true,
+        string clientScript = "#!/bin/sh\nexit 0\n")
+    {
+        var versionDir = Path.Combine(VersionsRoot, Tag);
+        Directory.CreateDirectory(versionDir);
+        File.WriteAllText(Path.Combine(versionDir, ".installed"), string.Empty);
+        File.WriteAllText(
+            Path.Combine(versionDir, "research-lock.json"),
+            """{"minecraft":{"version":"26.3","java_major":25,"accepted_manifest_sha1":[]}}""");
+        if (withBinary)
+            WriteScript(Path.Combine(versionDir, "sunrise-client"), clientScript);
+        if (prepared)
+        {
+            var resources = Path.Combine(
+                versionDir, ".local", "sunrise-client", "26.3");
+            Directory.CreateDirectory(resources);
+            File.WriteAllText(Path.Combine(resources, "sunrise-resources.json"), "{}");
+        }
+        Directory.CreateDirectory(VersionsRoot);
+        File.WriteAllText(Path.Combine(VersionsRoot, "selected"), Tag);
+        return versionDir;
+    }
+
+    /// <summary>Serves a verified install archive for <see cref="Tag"/> and returns its bytes.</summary>
+    public byte[] ServeInstall(
+        string tag = Tag,
+        string minecraft = "26.3",
+        string? acceptedManifestSha1 = null,
+        string? prepareScript = null,
+        string? sumsOverride = null)
+    {
+        var archive = FakeArchive(tag, minecraft, acceptedManifestSha1, prepareScript);
+        var asset = SunriseInstaller.GameAsset();
+        var baseUrl =
+            $"https://github.com/sunrise-org/sunrise/releases/download/{Uri.EscapeDataString(tag)}";
+        var hash = Convert.ToHexStringLower(SHA256.HashData(archive));
+        var sums = sumsOverride ?? $"{hash}  {asset}\n";
+
+        Http.Map(
+            request => request.RequestUri == new Uri($"{baseUrl}/SHA256SUMS"),
+            _ => Text(sums));
+        Http.Map(
+            request => request.RequestUri == new Uri($"{baseUrl}/{asset}"),
+            _ => Bytes(archive));
+        return archive;
+    }
+
+    /// <summary>Serves one GitHub Atom release feed naming <paramref name="tags"/>.</summary>
+    public void ServeReleaseFeed(params string[] tags)
+    {
+        var entries = string.Join(
+            string.Empty,
+            tags.Select(tag => $"""
+                <entry>
+                  <id>tag:github.com,2008:Repository/1/{tag}</id>
+                  <title>{tag}</title>
+                  <updated>2026-11-24T00:00:00Z</updated>
+                </entry>
+                """));
+        Http.Map(
+            "https://github.com/sunrise-org/sunrise/releases.atom",
+            $"""
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <title>Sunrise</title>
+              {entries}
+            </feed>
+            """,
+            contentType: "application/atom+xml");
+    }
+
+    /// <summary>A fake Java 25 home; preparation reads its release file without starting Java.</summary>
+    public string FakeJavaHome()
+    {
+        var home = Path.Combine(_root, "java-25");
+        Directory.CreateDirectory(Path.Combine(home, "bin"));
+        var java = Path.Combine(home, "bin", OperatingSystem.IsWindows() ? "java.exe" : "java");
+        File.WriteAllText(java, string.Empty);
+        File.WriteAllText(Path.Combine(home, "release"), "JAVA_VERSION=\"25\"\n");
+        return home;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await Host.DisposeAsync();
+        try
+        {
+            if (Directory.Exists(_root))
+                Directory.Delete(_root, recursive: true);
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+    }
+
+    public static HttpResponseMessage Text(string content, string? contentType = null)
+    {
+        var response = new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+        {
+            Content = new StringContent(content),
+        };
+        if (contentType is { Length: > 0 })
+            response.Content.Headers.ContentType =
+                System.Net.Http.Headers.MediaTypeHeaderValue.Parse(contentType);
+        return response;
+    }
+
+    public static HttpResponseMessage Bytes(byte[] content) =>
+        new(System.Net.HttpStatusCode.OK) { Content = new ByteArrayContent(content) };
+
+    public static void WriteScript(string path, string content)
+    {
+        File.WriteAllText(path, content);
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(
+                path,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    /// <summary>Builds the published archive shape: one top-level folder with the client, the
+    /// prepare tool and the research lock. The default prepare tool writes the resource manifest
+    /// an installed build is expected to produce.</summary>
+    public static byte[] FakeArchive(
+        string tag,
+        string minecraft = "26.3",
+        string? acceptedManifestSha1 = null,
+        string? prepareScript = null)
+    {
+        var accepted = acceptedManifestSha1 is null
+            ? "[]"
+            : $"[\"{acceptedManifestSha1}\"]";
+        var lockJson =
+            $"{{\"minecraft\":{{\"version\":\"{minecraft}\",\"java_major\":25,"
+            + $"\"accepted_manifest_sha1\":{accepted}}}}}";
+        var script = prepareScript ?? """
+            #!/bin/sh
+            root=""
+            previous=""
+            for argument in "$@"; do
+              if [ "$previous" = "--root" ]; then root="$argument"; fi
+              previous="$argument"
+            done
+            mkdir -p "$root/.local/sunrise-client/26.3"
+            printf '{}' > "$root/.local/sunrise-client/26.3/sunrise-resources.json"
+            exit 0
+            """;
+        var entries = new (string Name, byte[] Data)[]
+        {
+            ("sunrise/sunrise-client", Encoding.UTF8.GetBytes("#!/bin/sh\nexit 0\n")),
+            ("sunrise/sunrise-prepare", Encoding.UTF8.GetBytes(script)),
+            ("sunrise/research-lock.json", Encoding.UTF8.GetBytes(lockJson)),
+        };
+        var asset = SunriseInstaller.GameAsset();
+        return asset.EndsWith(".zip", StringComparison.Ordinal)
+            ? Zip(entries)
+            : TarGz(entries);
+    }
+
+    public static string Sha1(byte[] bytes) =>
+        Convert.ToHexStringLower(SHA1.HashData(bytes));
+
+    private static byte[] TarGz((string Name, byte[] Data)[] entries)
+    {
+        using var output = new MemoryStream();
+        using (var gzip = new GZipStream(output, CompressionLevel.SmallestSize, leaveOpen: true))
+        using (var writer = new TarWriter(gzip, TarEntryFormat.Pax, leaveOpen: true))
+        {
+            foreach (var (name, data) in entries)
+            {
+                var entry = new PaxTarEntry(TarEntryType.RegularFile, name)
+                {
+                    DataStream = new MemoryStream(data),
+                };
+                writer.WriteEntry(entry);
+            }
+        }
+        return output.ToArray();
+    }
+
+    private static byte[] Zip((string Name, byte[] Data)[] entries)
+    {
+        using var output = new MemoryStream();
+        using (var archive = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            foreach (var (name, data) in entries)
+            {
+                var entry = archive.CreateEntry(name);
+                using var stream = entry.Open();
+                stream.Write(data);
+            }
+        }
+        return output.ToArray();
+    }
+}

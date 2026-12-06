@@ -1,0 +1,286 @@
+using System.Net;
+using System.Text;
+using FluentAssertions;
+using Re.Eco.Terraria;
+using Re.Kernel;
+using Re.Module.Sdk;
+using Re.Module.Testing;
+using Re.Platform;
+using Re.Platform.Local;
+
+namespace Re.Module.Terraria.Tests;
+
+/// <summary>A real module host over a temp save root, a fake Steam client tree and a canned HTTP
+/// transport. Every command runs through the shipping parser, dispatcher and product adapters;
+/// only the external world (Steam, catalog HTTP, process table) is substituted.</summary>
+internal sealed class TerrariaModuleFixture : IAsyncDisposable
+{
+    private static readonly string[] SettingNames = ["RELIB_STEAM_ROOT", "RL_STEAM_ROOT"];
+
+    private readonly string _root;
+
+    private TerrariaModuleFixture(
+        string root,
+        ProductPaths paths,
+        TerrariaLayout layout,
+        string steamRoot,
+        FakeTerrariaHttp http)
+    {
+        _root = root;
+        Paths = paths;
+        Layout = layout;
+        SteamRoot = steamRoot;
+        Http = http;
+    }
+
+    public ModuleTestHost Host { get; private set; } = null!;
+
+    public ProductPaths Paths { get; }
+
+    public TerrariaLayout Layout { get; }
+
+    public string SteamRoot { get; }
+
+    public FakeTerrariaHttp Http { get; }
+
+    public TestProcessQuery Processes =>
+        (TestProcessQuery)Host.Services.Find<IProcessQuery>()!;
+
+    public string WorkshopContent =>
+        Path.Combine(SteamRoot, "steamapps", "workshop", "content", "1281930");
+
+    public static async Task<TerrariaModuleFixture> StartAsync(
+        bool withSteam = true,
+        bool appsInstalled = true,
+        bool bootstrapReady = false,
+        bool catalogAvailable = true)
+    {
+        var root = Path.Combine(
+            Path.GetTempPath(), "re-terraria-module-tests", Guid.NewGuid().ToString("n"));
+        var paths = new ProductPaths(
+            Path.Combine(root, "data"),
+            Path.Combine(root, "config"),
+            Path.Combine(root, "cache"),
+            Path.Combine(root, "run"));
+        // The module accepts a host-provided layout, so no test reads or writes the real user's
+        // ~/.local/share/Terraria directory.
+        var layout = TerrariaLayout.FromDataRoot(Path.Combine(root, "save"));
+        var services = new ModuleServices();
+        services.Provide(paths);
+        services.Provide(layout);
+        services.Provide(new KernelWorkspace(Path.Combine(root, "kernel")));
+
+        var http = new FakeTerrariaHttp(catalogAvailable);
+        services.Provide(http.CreateClient());
+
+        var steamRoot = Path.Combine(root, "steam");
+        if (withSteam)
+            WriteSteamClient(steamRoot, appsInstalled, bootstrapReady);
+
+        var configuration = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["RL_STEAM_ROOT"] = withSteam
+                ? steamRoot
+                : Path.Combine(root, "absent-steam"),
+        };
+        var fixture = new TerrariaModuleFixture(root, paths, layout, steamRoot, http);
+        fixture.Host = await ModuleTestHost.StartAsync(
+            new TerrariaModule(),
+            new ModuleTestHostOptions
+            {
+                Services = services,
+                Configuration = configuration,
+                Settings = SettingNames,
+                // The machine surface keeps the run headless and turns prompt availability into an
+                // explicit fact instead of a terminal dependency.
+                MachineReadable = true,
+            });
+        return fixture;
+    }
+
+    /// <summary>Runs one command line and requires it to succeed.</summary>
+    public async Task<ModuleRun> Ok(params string[] args)
+    {
+        var run = await Host.RunAsync(args);
+        run.Succeeded.Should().BeTrue(
+            $"command '{string.Join(' ', args)}' failed: {run.StandardOutput}{run.StandardError}");
+        return run;
+    }
+
+    /// <summary>Runs one command line and requires it to fail.</summary>
+    public async Task<ModuleRun> Fails(params string[] args)
+    {
+        var run = await Host.RunAsync(args);
+        run.Succeeded.Should().BeFalse(
+            $"command '{string.Join(' ', args)}' unexpectedly succeeded: {run.StandardOutput}");
+        return run;
+    }
+
+    /// <summary>Creates a minimal Well-formed Workshop item under the fake library.</summary>
+    public string WriteWorkshopMod(ulong id, string name, string version = "1.0.0")
+    {
+        var directory = Path.Combine(WorkshopContent, id.ToString(), version);
+        Directory.CreateDirectory(directory);
+        var file = Path.Combine(directory, name + ".tmod");
+        File.WriteAllBytes(file, TmodBytes(name));
+        return file;
+    }
+
+    /// <summary>Creates a local (non-Workshop) mod under the tModLoader save root.</summary>
+    public string WriteLocalMod(string name)
+    {
+        Directory.CreateDirectory(Layout.Mods);
+        var file = Path.Combine(Layout.Mods, name + ".tmod");
+        File.WriteAllBytes(file, TmodBytes(name));
+        return file;
+    }
+
+    /// <summary>Writes the exact enabled.json bytes tModLoader reads.</summary>
+    public void WriteEnabled(params string[] names)
+    {
+        Directory.CreateDirectory(Layout.Mods);
+        File.WriteAllBytes(Layout.EnabledFile, TerrariaEnabledFile.Render(names));
+    }
+
+    public static System.Text.Json.JsonElement Payload(string output)
+    {
+        using var document = System.Text.Json.JsonDocument.Parse(output.Trim());
+        var data = document.RootElement.GetProperty("data");
+        return data.TryGetProperty("payload", out var payload)
+            ? payload.Clone()
+            : data.Clone();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await Host.DisposeAsync();
+        try
+        {
+            if (Directory.Exists(_root))
+                Directory.Delete(_root, recursive: true);
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private static byte[] TmodBytes(string name)
+    {
+        var header = new byte[] { (byte)'T', (byte)'M', (byte)'O', (byte)'D', (byte)'\r' };
+        return [.. header, .. Encoding.UTF8.GetBytes(name)];
+    }
+
+    private static void WriteSteamClient(string root, bool appsInstalled, bool bootstrapReady)
+    {
+        var steamApps = Directory.CreateDirectory(Path.Combine(root, "steamapps")).FullName;
+        var wrapper = Path.Combine(root, OperatingSystem.IsWindows() ? "steam.exe" : "steam.sh");
+        File.WriteAllText(wrapper, OperatingSystem.IsWindows() ? string.Empty : "#!/bin/sh\nexit 0\n");
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(
+                wrapper,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
+                | UnixFileMode.GroupRead | UnixFileMode.GroupExecute
+                | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+        }
+
+        // A second library proves discovery reports every root, not just the primary one.
+        var extra = Path.Combine(root, "extra-library");
+        Directory.CreateDirectory(Path.Combine(extra, "steamapps"));
+        File.WriteAllText(
+            Path.Combine(steamApps, "libraryfolders.vdf"),
+            "\"libraryfolders\"\n{\n"
+            + "\t\"1\"\n\t{\n"
+            + "\t\t\"path\"\t\t\"" + extra.Replace("\\", "\\\\", StringComparison.Ordinal) + "\"\n"
+            + "\t}\n}\n");
+
+        if (!appsInstalled)
+            return;
+
+        WriteManifest(steamApps, 105600, "Terraria", "Terraria");
+        var tmodLoader = WriteManifest(steamApps, 1281930, "tModLoader", "tModLoader");
+        if (!bootstrapReady)
+            return;
+
+        Directory.CreateDirectory(Path.Combine(tmodLoader, "dotnet"));
+        var logs = Directory.CreateDirectory(Path.Combine(tmodLoader, "tModLoader-Logs"));
+        File.WriteAllText(Path.Combine(logs.FullName, "client.log"), "started");
+    }
+
+    private static string WriteManifest(
+        string steamApps, uint appId, string name, string installDir)
+    {
+        var install = Directory.CreateDirectory(
+            Path.Combine(steamApps, "common", installDir)).FullName;
+        File.WriteAllText(
+            Path.Combine(steamApps, $"appmanifest_{appId}.acf"),
+            "\"AppState\"\n{\n"
+            + "\t\"appid\"\t\t\"" + appId + "\"\n"
+            + "\t\"name\"\t\t\"" + name + "\"\n"
+            + "\t\"installdir\"\t\t\"" + installDir + "\"\n"
+            + "\t\"StateFlags\"\t\t\"4\"\n"
+            + "\t\"buildid\"\t\t\"999\"\n"
+            + "\t\"LastUpdated\"\t\t\"1700000000\"\n"
+            + "}\n");
+        return install;
+    }
+}
+
+/// <summary>The public tModLoader catalog's HTTP surface, canned. A test that asserts consent
+/// refuses before a request reads <see cref="Requests"/>.</summary>
+internal sealed class FakeTerrariaHttp(bool allowNetwork) : HttpMessageHandler
+{
+    private int _requests;
+
+    public bool AllowNetwork { get; set; } = allowNetwork;
+
+    public int Requests => _requests;
+
+    public IReadOnlyList<string> Paths { get; private set; } = [];
+
+    public HttpStatusCode ListStatus { get; set; } = HttpStatusCode.OK;
+
+    public string ListJson { get; set; } =
+        """
+        [
+          {
+            "mod_id": 2562953970,
+            "internal_name": "CalamityMod",
+            "display_name": "Calamity Mod",
+            "version": "2.0.3",
+            "mod_references": "CalamityModMusic"
+          },
+          {
+            "mod_id": 2562953971,
+            "internal_name": "CalamityModMusic",
+            "display_name": "Calamity Mod Music",
+            "version": "2.0.3"
+          }
+        ]
+        """;
+
+    public HttpClient CreateClient() => new(this);
+
+    protected override Task<HttpResponseMessage> SendAsync(
+        HttpRequestMessage request,
+        CancellationToken cancellationToken)
+    {
+        _requests++;
+        var paths = Paths.ToList();
+        paths.Add(request.RequestUri!.AbsoluteUri);
+        Paths = paths;
+        if (!AllowNetwork)
+            throw new HttpRequestException("The test forbids network access.");
+        if (request.RequestUri!.AbsolutePath.EndsWith("/list", StringComparison.Ordinal))
+        {
+            return Task.FromResult(new HttpResponseMessage(ListStatus)
+            {
+                Content = new StringContent(ListJson, Encoding.UTF8, "application/json"),
+            });
+        }
+        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+    }
+}

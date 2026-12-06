@@ -50,7 +50,7 @@ public sealed class TerrariaModule : ILauncherModule
                 environment.SearchedRoots,
                 environment.Libraries.Select(library => library.Root).ToArray(),
                 environment.DiscoveryDetail);
-        var layout = TerrariaLayout.Discover();
+        var layout = services.Find<TerrariaLayout>() ?? TerrariaLayout.Discover();
         var steam = environment is null ? null : new SteamClient(environment);
         var catalog = new TerrariaModCatalog(
             http, Path.Combine(paths.Cache, "terraria"));

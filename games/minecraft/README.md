@@ -41,6 +41,9 @@ rl minecraft instance launch INSTANCE [--allow-launch]
 rl minecraft instance repair INSTANCE
 rl minecraft instance rename INSTANCE NAME
 rl minecraft instance delete INSTANCE --yes
+rl minecraft version list [--loader fabric|quilt|forge|neoforge|liteloader] [--minecraft VERSION] [--unsupported]
+rl minecraft version show VERSION [--loader LOADER]
+rl minecraft version refresh --allow-sources all
 rl minecraft java list
 rl minecraft java select INSTANCE automatic|managed|/absolute/java
 rl minecraft java install MAJOR [--allow-sources all]
@@ -52,7 +55,7 @@ rl minecraft mod enable|disable|remove INSTANCE MOD
 rl minecraft mod update INSTANCE [--mod MOD]
 rl minecraft pack inspect PATH [--allow-sources all]
 rl minecraft pack import PATH [--instance INSTANCE] [--allow-sources all]
-rl minecraft pack export INSTANCE PATH [--format mrpack|prism|curseforge]
+rl minecraft pack export INSTANCE PATH [--format mrpack|prism|curseforge] [--replace]
 rl minecraft pack search QUERY [--minecraft VERSION] [--loader KIND] --allow-sources all
 rl minecraft pack install PROJECT [--version-id ID] [--instance NAME] --allow-sources all
 rl minecraft world list [--instance INSTANCE]
@@ -89,7 +92,9 @@ listeners. `join --launch` starts the selected instance at the local proxy addre
 address entry is needed.
 
 See [`docs/parity.md`](docs/parity.md) for the capability matrix against Prism and the deliberately
-missing pieces. `--allow-launch` is the explicit consent boundary for starting a game process; without it the
+missing pieces. The repository gate runs the ecosystem suite and the module suite
+(`Re.Module.Minecraft.Tests`), which drives the command surface, daemon registrations, sharing and
+netplay seams through the real host. `--allow-launch` is the explicit consent boundary for starting a game process; without it the
 command describes the process and stops. Networked installs, Modrinth pack search/install and Java
 installs also require `--allow-sources`. Run `rl minecraft <command> --help` for the full option set.
 

@@ -50,8 +50,12 @@ public sealed class SS14Plugin : IPlugin
     }
 
     /// <inheritdoc />
-    public Task ActivateAsync(IActivationContext context, CancellationToken ct) =>
-        Task.CompletedTask;
+    public Task ActivateAsync(IActivationContext context, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        _game.BindStore(context.Store);
+        return Task.CompletedTask;
+    }
 
     /// <inheritdoc />
     public Task DeactivateAsync(CancellationToken ct) => Task.CompletedTask;

@@ -62,7 +62,8 @@ public sealed class SunrisePreparation
         var versionDir = Path.Combine(_layout.Versions, tag);
         if (!File.Exists(Path.Combine(versionDir, ".installed")))
             throw new SunriseGameException(
-                $"Sunrise {tag} is not installed. Run: rl sunrise install");
+                $"Sunrise {tag} is not installed. Run: rl sunrise install "
+                + "--allow-network --allow-write");
 
         var (minecraft, javaMajor) = SunriseInstaller.ReadLock(versionDir);
         var cache = Path.Combine(_layout.Cache, "minecraft", minecraft);
@@ -95,7 +96,8 @@ public sealed class SunrisePreparation
             OperatingSystem.IsWindows() ? "sunrise-prepare.exe" : "sunrise-prepare");
         if (!File.Exists(prepare))
             throw new SunriseGameException(
-                $"Sunrise {tag} has no sunrise-prepare tool. Reinstall it: rl sunrise install");
+                $"Sunrise {tag} has no sunrise-prepare tool. Reinstall it: rl sunrise install "
+                + "--allow-network --allow-write");
         progress?.Report(new("Preparing Sunrise resources", 0.86));
         var output = await RunPrepareAsync(
             prepare, versionDir, versionJsonPath, client, server, libraries, assets, java,
@@ -194,15 +196,20 @@ public sealed class SunrisePreparation
                     : default)
             .Where(item => item.Path is not null)
             .ToArray();
+        // Remote version-JSON input may not name a file outside the cache's libraries folder;
+        // check every path before any parallel request starts.
+        var paths = artifacts
+            .Select(artifact => Within(libraries, artifact.Path, "Minecraft library path"))
+            .ToArray();
         var done = 0;
         await Parallel.ForEachAsync(
-            artifacts,
+            Enumerable.Range(0, artifacts.Length),
             new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct },
-            async (artifact, token) =>
+            async (index, token) =>
             {
-                var path = Path.Combine(libraries, artifact.Path);
+                var artifact = artifacts[index];
                 await DownloadAsync(
-                    artifact.Url, path, artifact.Sha1, null, "library",
+                    artifact.Url, paths[index], artifact.Sha1, null, "library",
                     0.20, 0.28, token).ConfigureAwait(false);
                 var current = Interlocked.Increment(ref done);
                 progress?.Report(new(
@@ -235,16 +242,22 @@ public sealed class SunrisePreparation
             .GroupBy(item => item.Hash, StringComparer.Ordinal)
             .Select(group => group.First())
             .ToArray();
+        // The object hash is remote input and becomes two path segments; keep every file below
+        // the assets folder before any parallel request starts.
+        var paths = objects
+            .Select(item => Within(
+                assets, $"objects/{item.Hash[..2]}/{item.Hash}", "Minecraft asset path"))
+            .ToArray();
         var done = 0;
         await Parallel.ForEachAsync(
-            objects,
+            Enumerable.Range(0, objects.Length),
             new ParallelOptions { MaxDegreeOfParallelism = 16, CancellationToken = ct },
-            async (item, token) =>
+            async (index, token) =>
             {
+                var item = objects[index];
                 var prefix = item.Hash[..2];
-                var path = Path.Combine(assets, "objects", prefix, item.Hash);
                 await DownloadAsync(
-                    $"{Resources}/{prefix}/{item.Hash}", path, item.Hash, null, "asset",
+                    $"{Resources}/{prefix}/{item.Hash}", paths[index], item.Hash, null, "asset",
                     0.30, 0.84, token).ConfigureAwait(false);
                 var current = Interlocked.Increment(ref done);
                 if (current % 64 == 0 || current == objects.Length)
@@ -254,6 +267,19 @@ public sealed class SunrisePreparation
                         0.30 + (0.54 * current / Math.Max(1, objects.Length))));
                 }
             }).ConfigureAwait(false);
+    }
+
+    private static string Within(string root, string relative, string subject)
+    {
+        try
+        {
+            return PathSafety.CombineWithin(root, relative);
+        }
+        catch (PathSafetyException exception)
+        {
+            throw new SunriseGameException(
+                $"{subject} '{relative}' is not safe: {exception.Message}");
+        }
     }
 
     private async Task<string> EnsureJavaAsync(
@@ -384,36 +410,53 @@ public sealed class SunrisePreparation
                     errors.AppendLine(line);
             }
         }, ct);
-        while (await process.StandardOutput.ReadLineAsync(ct).ConfigureAwait(false) is { } line)
+        try
         {
+            while (await process.StandardOutput.ReadLineAsync(ct).ConfigureAwait(false) is { } line)
+            {
+                try
+                {
+                    using var progressLine = JsonDocument.Parse(line);
+                    var root = progressLine.RootElement;
+                    if (root.TryGetProperty("message", out var message)
+                        && message.GetString() is { Length: > 0 } said)
+                    {
+                        progress?.Report(new(said, 0.86));
+                    }
+                    else if (root.TryGetProperty("fraction", out var fraction))
+                    {
+                        progress?.Report(new(
+                            "Preparing Sunrise resources",
+                            0.86 + (0.14 * fraction.GetDouble())));
+                    }
+                    else if (root.TryGetProperty("error", out var error))
+                    {
+                        errors.AppendLine(error.GetString());
+                    }
+                }
+                catch (JsonException)
+                {
+                    // A tool that writes a plain line still says something useful to a human.
+                    if (line.Length > 0)
+                        progress?.Report(new(line, 0.86));
+                }
+            }
+            await process.WaitForExitAsync(ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // A cancelled preparation must not leave sunrise-prepare (or its Java child) running.
+            TryKill(process);
             try
             {
-                using var progressLine = JsonDocument.Parse(line);
-                var root = progressLine.RootElement;
-                if (root.TryGetProperty("message", out var message)
-                    && message.GetString() is { Length: > 0 } said)
-                {
-                    progress?.Report(new(said, 0.86));
-                }
-                else if (root.TryGetProperty("fraction", out var fraction))
-                {
-                    progress?.Report(new(
-                        "Preparing Sunrise resources",
-                        0.86 + (0.14 * fraction.GetDouble())));
-                }
-                else if (root.TryGetProperty("error", out var error))
-                {
-                    errors.AppendLine(error.GetString());
-                }
+                await stderr.ConfigureAwait(false);
             }
-            catch (JsonException)
+            catch (Exception exception) when (exception is OperationCanceledException
+                or IOException or ObjectDisposedException)
             {
-                // A tool that writes a plain line still says something useful to a human.
-                if (line.Length > 0)
-                    progress?.Report(new(line, 0.86));
             }
+            throw;
         }
-        await process.WaitForExitAsync(ct).ConfigureAwait(false);
         await stderr.ConfigureAwait(false);
         if (process.ExitCode != 0)
         {
@@ -424,6 +467,21 @@ public sealed class SunrisePreparation
         }
         return Path.Combine(versionDir, ".local", "sunrise-client",
             SunriseInstaller.ReadLock(versionDir).Minecraft);
+    }
+
+    private static void TryKill(Process process)
+    {
+        try
+        {
+            if (!process.HasExited)
+                process.Kill(entireProcessTree: true);
+        }
+        catch (Exception exception) when (exception is InvalidOperationException
+            or NotSupportedException or System.ComponentModel.Win32Exception or IOException)
+        {
+            // The process already exited or the platform refused the kill; the original
+            // cancellation is still the result the caller must see.
+        }
     }
 
     private async Task DownloadAsync(

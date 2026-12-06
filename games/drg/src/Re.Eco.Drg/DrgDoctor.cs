@@ -77,25 +77,33 @@ public static class DrgDoctor
         checks.Add(Check(
             "drg.profile",
             "Active profile",
-            status.ActiveProfile is not null,
-            status.ActiveProfile is { } profile
-                ? $"{profile.Name} · {profile.Enabled}/{profile.Mods} enabled"
-                : "No active profile.",
-            "rl drg profiles use default --yes"));
+            status.ActiveProfile is { Readable: true },
+            status.ActiveProfile switch
+            {
+                null => "No active profile.",
+                { Readable: true } profile => $"{profile.Name} · {profile.Enabled}/{profile.Mods} enabled",
+                { } profile => $"Profile '{profile.Name}' cannot be read.",
+            },
+            status.ActiveProfile is null
+                ? "rl drg profiles use default --yes"
+                : "Repair the profile document, or delete that profile and create a new one."));
 
         var audit = status.Audit;
         var auditErrors = audit?.Issues
             .Where(issue => issue.Severity == DrgIssueSeverity.Error)
             .ToArray() ?? [];
+        var auditReadable = status.ActiveProfile is not { Readable: false };
         checks.Add(Check(
             "drg.profile-audit",
             "Profile audit",
-            auditErrors.Length == 0,
-            audit is null
-                ? "No profile to audit."
-                : auditErrors.Length == 0
-                    ? $"{audit.WarningCount} warning(s), {audit.InfoCount} note(s)."
-                    : string.Join("; ", auditErrors.Select(issue => issue.Message)),
+            auditReadable && auditErrors.Length == 0,
+            !auditReadable
+                ? $"Profile '{status.ActiveProfile!.Name}' cannot be read."
+                : audit is null
+                    ? "No profile to audit."
+                    : auditErrors.Length == 0
+                        ? $"{audit.WarningCount} warning(s), {audit.InfoCount} note(s)."
+                        : string.Join("; ", auditErrors.Select(issue => issue.Message)),
             "rl drg mods lint"));
 
         checks.Add(Check(

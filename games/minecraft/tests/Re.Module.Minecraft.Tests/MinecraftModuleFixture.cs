@@ -1,0 +1,213 @@
+using System.Text.Json;
+using FluentAssertions;
+using Microsoft.Extensions.Logging.Abstractions;
+using Re.Abi;
+using Re.Accounts;
+using Re.Application.Operations;
+using Re.Eco.Minecraft.Instances;
+using Re.Kernel;
+using Re.Module.Sdk;
+using Re.Module.Testing;
+using Re.Platform.Local;
+
+namespace Re.Module.Minecraft.Tests;
+
+/// <summary>A real module host over a temp data root, an in-memory account stack and a canned HTTP
+/// transport. Every command runs through the shipping parser, dispatcher and adapters; only the
+/// external world (accounts, HTTP, clock, process probe) is substituted.</summary>
+internal sealed class MinecraftModuleFixture : IAsyncDisposable
+{
+    private static readonly string[] Settings = ["RELIB_CURSEFORGE_API_KEY"];
+
+    private readonly string _root;
+
+    private MinecraftModuleFixture(
+        string root,
+        ProductPaths paths,
+        KernelWorkspace workspace,
+        TestAccounts accounts,
+        OfflineIdentities offline,
+        TestHttpHandler http,
+        TestPrompt prompt)
+    {
+        _root = root;
+        Paths = paths;
+        Workspace = workspace;
+        Accounts = accounts;
+        Offline = offline;
+        Http = http;
+        Prompt = prompt;
+    }
+
+    public ModuleTestHost Host { get; private set; } = null!;
+
+    public ProductPaths Paths { get; }
+
+    public KernelWorkspace Workspace { get; }
+
+    public TestAccounts Accounts { get; }
+
+    public OfflineIdentities Offline { get; }
+
+    public TestHttpHandler Http { get; }
+
+    public TestPrompt Prompt { get; }
+
+    public static async Task<MinecraftModuleFixture> StartAsync()
+    {
+        var root = Path.Combine(
+            Path.GetTempPath(), "re-minecraft-module-tests", Guid.NewGuid().ToString("n"));
+        Directory.CreateDirectory(root);
+        var paths = new ProductPaths(
+            Path.Combine(root, "data"),
+            Path.Combine(root, "config"),
+            Path.Combine(root, "cache"),
+            Path.Combine(root, "run"));
+        var services = new ModuleServices();
+        services.Provide(paths);
+
+        var http = new TestHttpHandler();
+        services.Provide(http.CreateClient());
+
+        var accounts = new TestAccounts();
+        accounts.ProvideTo(services);
+        var offline = new OfflineIdentities(accounts.Repository, accounts.Store);
+        services.Provide<IOfflineIdentities>(offline);
+
+        var workspace = new KernelWorkspace(Path.Combine(root, "kernel"));
+        services.Provide(workspace);
+        services.Provide(new DaemonGateway(
+            Path.Combine(root, "daemon.sock"),
+            Path.Combine(root, "daemon.pid"),
+            new UnlaunchedDaemon()));
+
+        var prompt = new TestPrompt();
+        var fixture = new MinecraftModuleFixture(
+            root, paths, workspace, accounts, offline, http, prompt);
+        fixture.Host = await ModuleTestHost.StartAsync(
+            new MinecraftModule(),
+            new ModuleTestHostOptions
+            {
+                Services = services,
+                Prompt = prompt,
+                // The machine surface disables the icon store, so a headless run never loads a
+                // drawing backend, and it makes prompt availability explicit.
+                MachineReadable = true,
+                Settings = Settings,
+            });
+        return fixture;
+    }
+
+    /// <summary>Runs one command line and requires it to succeed.</summary>
+    public async Task<ModuleRun> Ok(params string[] args)
+    {
+        var run = await Host.RunAsync(args);
+        run.Succeeded.Should().BeTrue(
+            $"command '{string.Join(' ', args)}' failed: {run.StandardOutput}{run.StandardError}");
+        return run;
+    }
+
+    /// <summary>Creates an instance through the real command and returns its canonical id.</summary>
+    public async Task<string> CreateInstanceAsync(
+        string name,
+        string version = "1.20.1",
+        string? loader = null,
+        string? loaderVersion = null,
+        string? group = null,
+        string? notes = null)
+    {
+        var args = new List<string>
+        {
+            "minecraft", "instance", "create", name, "--game-version", version,
+        };
+        if (loader is not null)
+        {
+            args.Add("--loader");
+            args.Add(loader);
+            args.Add("--loader-version");
+            args.Add(loaderVersion
+                ?? throw new ArgumentException("a loader needs a version", nameof(loaderVersion)));
+        }
+        if (group is not null)
+        {
+            args.Add("--group");
+            args.Add(group);
+        }
+        if (notes is not null)
+        {
+            args.Add("--notes");
+            args.Add(notes);
+        }
+        await Ok([.. args]);
+        return MinecraftInstanceRules.Canonicalize(name, nameof(name));
+    }
+
+    /// <summary>
+    /// The materialized storage root of one instance. The command surface deliberately exposes no
+    /// physical path, so tests use the stable launcher-owned layout the descriptor names. The module
+    /// host wraps the raw store in its migration-aware component store, which is why a test must not
+    /// read the instance descriptor directly through <see cref="ModuleTestHost.Store"/>.
+    /// </summary>
+    public string StorageRoot(string instanceId) =>
+        Path.Combine(Workspace.World, "eco.minecraft", "instance", instanceId);
+
+    /// <summary>Creates a disposable test execution context for the module's internal seams.</summary>
+    public IExecutionContext Context() => new TestContext(Prompt);
+
+    public static JsonElement Payload(string output)
+    {
+        using var document = JsonDocument.Parse(output.Trim());
+        var data = document.RootElement.GetProperty("data");
+        return data.TryGetProperty("payload", out var payload)
+            ? payload.Clone()
+            : data.Clone();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await Host.DisposeAsync();
+        try
+        {
+            if (Directory.Exists(_root))
+                Directory.Delete(_root, recursive: true);
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private sealed class UnlaunchedDaemon : IDaemonLauncher
+    {
+        public Task<int?> StartAsync(CancellationToken ct) => Task.FromResult<int?>(null);
+    }
+
+    private sealed class TestContext(IPrompt prompt) : IExecutionContext
+    {
+        public PluginId Caller { get; } = new("re.module.minecraft.tests");
+
+        public Microsoft.Extensions.Logging.ILogger Log { get; } = NullLogger.Instance;
+
+        public IJobs Jobs { get; } = new UnavailableJobs();
+
+        public IPrompt Prompt { get; } = prompt;
+
+        public IServiceProvider Services { get; } = new NoServices();
+
+        private sealed class NoServices : IServiceProvider
+        {
+            public object? GetService(Type serviceType) => null;
+        }
+
+        private sealed class UnavailableJobs : IJobs
+        {
+            public Task<T> RunAsync<T>(
+                string title,
+                Func<IJobContext, CancellationToken, Task<T>> work,
+                CancellationToken ct = default) =>
+                throw new NotSupportedException("No job host is available in this test context.");
+        }
+    }
+}

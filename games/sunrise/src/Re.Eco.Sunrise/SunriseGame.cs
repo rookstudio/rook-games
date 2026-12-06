@@ -98,7 +98,8 @@ public sealed class SunriseGameLocator : ISunriseGames
         var tag = (versionTag ?? string.Empty).Trim();
         if (tag.Length == 0)
             throw new SunriseGameException(
-                "No Sunrise version is selected. Install one with: rl sunrise install");
+                "No Sunrise version is selected. Install one with: rl sunrise install "
+                + "--allow-network --allow-write");
 
         if (tag is "." or ".."
             || tag.IndexOf(Path.DirectorySeparatorChar) >= 0
@@ -125,7 +126,7 @@ public sealed class SunriseGameLocator : ISunriseGames
         {
             throw new SunriseGameException(
                 $"Sunrise {baseTag} is installed but not prepared for {gameVersion}. Prepare it "
-                + $"first: rl sunrise prepare --build {baseTag}");
+                + $"first: rl sunrise prepare --build {baseTag} --allow-network --allow-write");
         }
 
         var executable = Path.Combine(
@@ -134,7 +135,8 @@ public sealed class SunriseGameLocator : ISunriseGames
         if (!File.Exists(executable))
         {
             throw new SunriseGameException(
-                $"Sunrise {tag} has no game binary. Reinstall it: rl sunrise install --build {tag}");
+                $"Sunrise {tag} has no game binary. Reinstall it: rl sunrise install --build {tag} "
+                + "--allow-network --allow-write");
         }
 
         var home = string.IsNullOrWhiteSpace(instance.Home)
@@ -156,7 +158,8 @@ public sealed class SunriseGameLocator : ISunriseGames
         if (!Directory.Exists(directory) || !File.Exists(Path.Combine(directory, ".installed")))
         {
             throw new SunriseGameException(
-                $"Sunrise {tag} is not installed. Install it first: rl sunrise install");
+                $"Sunrise {tag} is not installed. Install it first: rl sunrise install "
+                + "--allow-network --allow-write");
         }
     }
 
@@ -207,7 +210,8 @@ public sealed class SunriseGameLocator : ISunriseGames
         {
             throw new SunriseGameException(
                 $"Sunrise {tag} has no research-lock.json, so the prepared resources cannot be "
-                + $"resolved. Reinstall it: rl sunrise install --build {tag}");
+                + $"resolved. Reinstall it: rl sunrise install --build {tag} "
+                + "--allow-network --allow-write");
         }
 
         try

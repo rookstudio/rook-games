@@ -40,6 +40,12 @@ public sealed class DrgGame(
         var enabled = document?.Mods.Count(mod => mod.Enabled) ?? 0;
         var audit = document is null ? null : DrgAudit.Analyze(Layout, document);
         var warnings = new List<string>();
+        if (document is null && File.Exists(Layout.ProfileFile(activeName)))
+        {
+            warnings.Add(
+                $"Profile '{activeName}' cannot be read; repair or remove its document, then run: "
+                + "rl drg status");
+        }
         if (audit is { ErrorCount: > 0 })
         {
             warnings.Add(

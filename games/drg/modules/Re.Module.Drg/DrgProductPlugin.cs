@@ -112,7 +112,9 @@ internal sealed class DrgOperations(
             new("Main pak", app.MainPakPresent ? app.MainPak ?? "present" : "missing"),
             new("Build", app.BuildId ?? "—"),
             new("Profile", status.ActiveProfile is { } profile
-                ? $"{profile.Name} · {profile.Enabled}/{profile.Mods} enabled"
+                ? profile.Readable
+                    ? $"{profile.Name} · {profile.Enabled}/{profile.Mods} enabled"
+                    : $"{profile.Name} · unreadable"
                 : "—"),
             new("Mods enabled", status.EnabledMods.ToString(CultureInfo.InvariantCulture)),
             new("Integration", Integration(integration)),
@@ -233,9 +235,13 @@ internal sealed class DrgOperations(
                         FetchIcon.Instance,
                         "Profile",
                         status.ActiveProfile is { } activeView
-                            ? $"{activeView.Name} · {activeView.Enabled}/{activeView.Mods} enabled"
+                            ? activeView.Readable
+                                ? $"{activeView.Name} · {activeView.Enabled}/{activeView.Mods} enabled"
+                                : $"{activeView.Name} · unreadable"
                             : "—",
-                        status.ActiveProfile is null ? Emphasis.Muted : Emphasis.Neutral),
+                        status.ActiveProfile is { Readable: true }
+                            ? Emphasis.Neutral
+                            : Emphasis.Muted),
                     ProductPresentation.Fact(
                         FetchIcon.Mods,
                         "Enabled",
@@ -333,6 +339,10 @@ internal sealed class DrgOperations(
     {
         ProductCommandResult? applied = null;
         DrgStatus? status = await game.StatusAsync(ct).ConfigureAwait(false);
+        var arguments = string.IsNullOrWhiteSpace(input.Args)
+            ? []
+            : input.Args.Split(
+                ' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (status.Integration.Kind == DrgIntegrationKind.Stale)
         {
             if (!input.AllowWrite)
@@ -352,13 +362,32 @@ internal sealed class DrgOperations(
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
-                return ProductCommandResult.Failure(exception.Message);
+                var failure = new ProductError(
+                    "drg.pak-rebuild-failed",
+                    exception.Message,
+                    Next: "rl drg mods apply --allow-write");
+                return new ProductCommandResult(
+                    false,
+                    [
+                        new ResultField("Error code", failure.Code),
+                        new ResultField("Error", failure.Message),
+                        new ResultField("Next", failure.Next!),
+                    ],
+                    new DrgPlayView(
+                        false,
+                        false,
+                        "refused",
+                        null,
+                        failure.Message,
+                        failure.Next,
+                        null,
+                        arguments,
+                        status!.Integration))
+                {
+                    Error = failure,
+                };
             }
         }
-        var arguments = string.IsNullOrWhiteSpace(input.Args)
-            ? []
-            : input.Args.Split(
-                ' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var result = await launch.LaunchAsync(input.AllowLaunch, arguments, ct, status)
             .ConfigureAwait(false);
         var fields = new List<ResultField>();

@@ -20,7 +20,9 @@ public sealed class TerrariaPlugin : IPlugin
     public const string SubjectId = "local";
 
     private readonly TerrariaLayout _layout;
+    private readonly Func<IStore> _registrationStore;
     private readonly TerrariaModSetStore _modSet;
+    private IStore? _activeStore;
 
     /// <summary>Creates the ecosystem over one discovered layout and the durable store its desired
     /// mod set lives in.</summary>
@@ -30,8 +32,28 @@ public sealed class TerrariaPlugin : IPlugin
     {
         _layout = layout ?? throw new ArgumentNullException(nameof(layout));
         ArgumentNullException.ThrowIfNull(store);
-        _modSet = new TerrariaModSetStore(store);
+        _registrationStore = () => store;
+        _modSet = new TerrariaModSetStore(ActiveStore);
     }
+
+    /// <summary>Creates the ecosystem over a store resolved lazily, for a host that activates the
+    /// plugin after registration.</summary>
+    /// <param name="layout">The per-user data root tModLoader reads.</param>
+    /// <param name="store">Resolves the store; called per operation.</param>
+    public TerrariaPlugin(TerrariaLayout layout, Func<IStore> store)
+    {
+        _layout = layout ?? throw new ArgumentNullException(nameof(layout));
+        _registrationStore = store ?? throw new ArgumentNullException(nameof(store));
+        _modSet = new TerrariaModSetStore(ActiveStore);
+    }
+
+    /// <summary>
+    /// The plugin's own resolved store: the host's activation store once active, otherwise the
+    /// registration-time store. Activation must win because the host wraps the store in its
+    /// migration-aware component store; writes through the raw one would disappear from every
+    /// component read the plan performs.
+    /// </summary>
+    internal IStore ActiveStore() => _activeStore ?? _registrationStore();
 
     /// <summary>The durable desired mod set this plugin plans against, shared with the module's
     /// mod-file apply so both halves read and write one state.</summary>
@@ -53,9 +75,17 @@ public sealed class TerrariaPlugin : IPlugin
     }
 
     /// <inheritdoc />
-    public Task ActivateAsync(IActivationContext context, CancellationToken ct) =>
-        Task.CompletedTask;
+    public Task ActivateAsync(IActivationContext context, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        _activeStore = context.Store;
+        return Task.CompletedTask;
+    }
 
     /// <inheritdoc />
-    public Task DeactivateAsync(CancellationToken ct) => Task.CompletedTask;
+    public Task DeactivateAsync(CancellationToken ct)
+    {
+        _activeStore = null;
+        return Task.CompletedTask;
+    }
 }

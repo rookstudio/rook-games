@@ -1,3 +1,4 @@
+using Re.Abi;
 using Re.Accounts;
 using Re.Eco.Minecraft.Instances;
 using Re.Product;
@@ -68,7 +69,7 @@ internal static class MinecraftSetupReader
 /// command that finishes it.</summary>
 internal sealed class MinecraftReadiness(
     IAccountDirectory accounts,
-    MinecraftInstanceRegistry instances) : IGameStatus
+    Func<IStore> store) : IGameStatus
 {
     /// <summary>The ecosystem id the platform status and instance payloads share.</summary>
     internal const string EcosystemId = "eco:minecraft";
@@ -93,7 +94,8 @@ internal sealed class MinecraftReadiness(
     /// <inheritdoc />
     public async Task<GameStatus> InspectAsync(CancellationToken ct = default)
     {
-        var setup = await MinecraftSetupReader.ReadAsync(accounts, instances, ct)
+        var setup = await MinecraftSetupReader.ReadAsync(
+                accounts, new MinecraftInstanceRegistry(store()), ct)
             .ConfigureAwait(false);
         var steps = new List<ReadinessStep>(4)
         {

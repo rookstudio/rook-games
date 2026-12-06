@@ -71,7 +71,10 @@ internal static class NativeProjection
         return new SourceRecipe(
             Layout.Target(subject, native.RelativePath),
             Promise.Published(algorithm, native.Digest),
-            native.ExtractExcludes);
+            // ReLib leaves this null for a classifier that publishes no excludes. The archive
+            // protocol requires a list, and a null one used to reach its validator as a
+            // NullReferenceException after every asset had been fetched. Normalize at the boundary.
+            native.ExtractExcludes ?? []);
     }
 
     private static string Base64Url(byte[] bytes) => Convert.ToBase64String(bytes)
@@ -86,7 +89,7 @@ internal static class NativeProjection
     private sealed record SourceRecipe(
         string Target,
         string Promise,
-        IReadOnlyList<string> Excludes);
+        IReadOnlyList<string> ExcludePrefixes);
 }
 
 /// <summary>The native projection target and the one kernel step that materializes it.</summary>

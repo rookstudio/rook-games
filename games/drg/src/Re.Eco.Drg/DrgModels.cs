@@ -102,7 +102,13 @@ public sealed record DrgProfileSummary(
     bool Active,
     int Mods,
     int Enabled,
-    string Root);
+    string Root)
+{
+    /// <summary>Whether the profile document parsed and validated. A false value means the
+    /// directory exists but its document is malformed, so commands must refuse rather than treat
+    /// the profile as an empty one.</summary>
+    public bool Readable { get; init; } = true;
+}
 
 /// <summary>One profile operation's result.</summary>
 public sealed record DrgProfileResult(

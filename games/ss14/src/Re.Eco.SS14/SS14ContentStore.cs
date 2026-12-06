@@ -163,6 +163,18 @@ public sealed class SS14ContentStore
     {
         ArgumentNullException.ThrowIfNull(build);
         ArgumentException.ThrowIfNullOrWhiteSpace(engineVersion);
+        // A pre-consent plan must not create the content database. With no database there is no
+        // cached version to reuse, so the consent refusal is immediate and the preview writes
+        // nothing.
+        if (!allowDownload && !File.Exists(DatabasePath))
+        {
+            throw new SS14Exception(
+                "ss14.content-download-consent",
+                "The server's content is not cached. Re-run with --allow-download.")
+            {
+                Next = "rl ss14 play ADDRESS --allow-download",
+            };
+        }
         await InitializeAsync(ct).ConfigureAwait(false);
 
         if (!string.IsNullOrWhiteSpace(build.ManifestHash))
@@ -362,9 +374,11 @@ public sealed class SS14ContentStore
     public async Task<SS14ContentVersion?> FindByZipHexAsync(
         string hex, CancellationToken ct = default)
     {
-        await InitializeAsync(ct).ConfigureAwait(false);
         var hash = TryHex(hex);
-        return hash is null ? null : await FindByZipAsync(hash, ct).ConfigureAwait(false);
+        if (hash is null || !File.Exists(DatabasePath))
+            return null;
+        await InitializeAsync(ct).ConfigureAwait(false);
+        return await FindByZipAsync(hash, ct).ConfigureAwait(false);
     }
 
     /// <summary>Writes the resolved engine-module versions a content version depends on. The

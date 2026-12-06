@@ -31,6 +31,9 @@ internal sealed class RimWorldGameStatus(RimWorldWorkspace workspace) : IGameSta
     public Task<GameStatus> InspectAsync(CancellationToken ct = default)
     {
         var status = workspace.Status();
+        var configUsable = !status.Issues.Any(issue =>
+            issue.Code == RimWorldDiagnosticCodes.UnreadableModsConfig);
+        var configReady = status.ModsConfigPresent && configUsable;
         var steps = new List<ReadinessStep>
         {
             new(
@@ -39,12 +42,20 @@ internal sealed class RimWorldGameStatus(RimWorldWorkspace workspace) : IGameSta
                 status.Found ? null : "rl rimworld setup --game-dir <path>"),
             new(
                 "ModsConfig.xml ready",
-                status.ModsConfigPresent,
-                status.ModsConfigPresent ? null : "rl rimworld mods sort --apply"),
+                configReady,
+                configReady
+                    ? null
+                    : status.ModsConfigPresent
+                        ? "rl rimworld mods validate"
+                        : "rl rimworld mods sort --apply"),
             new(
                 "Ready to play",
-                status.Found && !status.GameRunning,
-                status.GameRunning ? "Close RimWorld" : "rl rimworld play --allow-launch"),
+                status.Found && configUsable && !status.GameRunning,
+                status.GameRunning
+                    ? "Close RimWorld"
+                    : configUsable
+                        ? "rl rimworld play --allow-launch"
+                        : "rl rimworld mods validate"),
         };
         var summary = !status.Found
             ? "RimWorld was not found locally. Point the launcher at a GOG or direct install."

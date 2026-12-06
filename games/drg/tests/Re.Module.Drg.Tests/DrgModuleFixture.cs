@@ -1,0 +1,236 @@
+using System.Text.Json;
+using FluentAssertions;
+using Re.Eco.Drg;
+using Re.Kernel;
+using Re.Module.Sdk;
+using Re.Module.Testing;
+using Re.Platform;
+using Re.Platform.Local;
+
+namespace Re.Module.Drg.Tests;
+
+/// <summary>A real module host over a temp launcher root and a fake Steam library. Every command
+/// runs through the shipping parser, dispatcher and module registration; only the external world
+/// (Steam files, HTTP, process table) is substituted.</summary>
+internal sealed class DrgModuleFixture : IAsyncDisposable
+{
+    private static readonly string[] SettingNames =
+        ["RELIB_STEAM_ROOT", "RL_STEAM_ROOT", "RL_MODIO_TOKEN"];
+
+    private readonly string _root;
+    private readonly string? _gameDirectory;
+
+    private DrgModuleFixture(
+        string root,
+        ProductPaths paths,
+        TestHttpHandler http,
+        TestProcessQuery processes,
+        string steamRoot,
+        string? gameDirectory)
+    {
+        _root = root;
+        Paths = paths;
+        Http = http;
+        Processes = processes;
+        SteamRoot = steamRoot;
+        _gameDirectory = gameDirectory;
+    }
+
+    public ProductPaths Paths { get; }
+
+    public TestHttpHandler Http { get; }
+
+    public TestProcessQuery Processes { get; }
+
+    public string SteamRoot { get; }
+
+    public ModuleTestHost Host { get; private set; } = null!;
+
+    public string LayoutRoot => Path.Combine(Paths.Data, "drg");
+
+    public string ProfilesRoot => Path.Combine(LayoutRoot, "profiles");
+
+    public string LibraryRoot => Path.Combine(LayoutRoot, "library");
+
+    public string ProfileFile(string name) => Path.Combine(ProfilesRoot, name, "profile.json");
+
+    public string? ModsPak => _gameDirectory is null
+        ? null
+        : Path.Combine(_gameDirectory, DrgSteam.ModsPak);
+
+    public static async Task<DrgModuleFixture> StartAsync(
+        bool steam = true,
+        bool appInstalled = true,
+        bool mainPak = true)
+    {
+        var root = Path.Combine(
+            Path.GetTempPath(), "re-drg-module-tests", Guid.NewGuid().ToString("n"));
+        Directory.CreateDirectory(root);
+        var paths = new ProductPaths(
+            Path.Combine(root, "data"),
+            Path.Combine(root, "config"),
+            Path.Combine(root, "cache"),
+            Path.Combine(root, "run"));
+        var steamRoot = steam ? Path.Combine(root, "steam") : Path.Combine(root, "no-steam");
+        var game = steam ? WriteSteam(steamRoot, appInstalled, mainPak) : null;
+
+        var services = new ModuleServices();
+        services.Provide(paths);
+        services.Provide(new KernelWorkspace(Path.Combine(root, "kernel")));
+        var http = new TestHttpHandler();
+        services.Provide(http.CreateClient());
+        var processes = new TestProcessQuery();
+        services.Provide<IProcessQuery>(processes);
+        var configuration = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["RELIB_STEAM_ROOT"] = steamRoot,
+        };
+        services.Provide(new ModuleOptions(false, null, configuration).WithSettings(SettingNames));
+
+        var fixture = new DrgModuleFixture(root, paths, http, processes, steamRoot, game);
+        fixture.Host = await ModuleTestHost.StartAsync(
+            new DrgModule(),
+            new ModuleTestHostOptions
+            {
+                Services = services,
+                MachineReadable = true,
+                Settings = SettingNames,
+            });
+        return fixture;
+    }
+
+    public Task<ModuleRun> RunAsync(params string[] args) => Host.RunAsync(args);
+
+    /// <summary>Runs one command line and requires it to succeed.</summary>
+    public async Task<ModuleRun> Ok(params string[] args)
+    {
+        var run = await Host.RunAsync(args);
+        run.Succeeded.Should().BeTrue(
+            $"command '{string.Join(' ', args)}' failed: {run.StandardOutput}{run.StandardError}");
+        return run;
+    }
+
+    public string CreatePak(string name = "Test.pak")
+    {
+        var directory = Path.Combine(_root, "paks");
+        Directory.CreateDirectory(directory);
+        var path = Path.Combine(directory, name);
+        using var stream = File.Create(path);
+        var writer = new UAssetAPI.PakBuilder()
+            .Compression([UAssetAPI.PakCompression.Zlib])
+            .Writer(stream, UAssetAPI.PakVersion.V11, "../../../");
+        writer.WriteFile("FSD/Content/Test/Test.uasset", [1, 2, 3]);
+        writer.WriteFile("FSD/Content/Test/Test.uexp", [4, 5]);
+        writer.WriteIndex();
+        return path;
+    }
+
+    public string CreateInvalidPak(string name = "Broken.pak")
+    {
+        var directory = Path.Combine(_root, "paks");
+        Directory.CreateDirectory(directory);
+        var path = Path.Combine(directory, name);
+        File.WriteAllText(path, "this is not an unreal pak");
+        return path;
+    }
+
+    public void WriteStaleIntegrationPak()
+    {
+        var path = ModsPak ?? throw new InvalidOperationException("The fixture has no game install.");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var marker = new DrgIntegrationMarker(
+            1,
+            "rook",
+            DrgIntegrator.IntegrationVersion,
+            DrgProfiles.DefaultName,
+            new string('0', 64),
+            DateTimeOffset.UtcNow,
+            []);
+        using var stream = File.Create(path);
+        var writer = new UAssetAPI.PakBuilder()
+            .Compression([UAssetAPI.PakCompression.Zlib])
+            .Writer(stream, UAssetAPI.PakVersion.V11, "../../../");
+        writer.WriteFile(
+            DrgLayout.MarkerPath,
+            JsonSerializer.SerializeToUtf8Bytes(
+                marker, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+        writer.WriteIndex();
+    }
+
+    public void WriteMalformedActiveProfile(string name = "default")
+    {
+        var directory = Path.Combine(ProfilesRoot, name);
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(Path.Combine(directory, "profile.json"), "{ this is not json");
+        File.WriteAllText(Path.Combine(LayoutRoot, "active-profile"), name + "\n");
+    }
+
+    /// <summary>The machine envelope's data node.</summary>
+    public static JsonElement Data(ModuleRun run)
+    {
+        using var document = JsonDocument.Parse(run.StandardOutput.Trim());
+        return document.RootElement.GetProperty("data").Clone();
+    }
+
+    /// <summary>The typed payload, or the data node when a command has no payload.</summary>
+    public static JsonElement Payload(ModuleRun run)
+    {
+        var data = Data(run);
+        return data.TryGetProperty("payload", out var payload) ? payload.Clone() : data.Clone();
+    }
+
+    public static string ErrorCode(ModuleRun run) =>
+        Data(run).GetProperty("error").GetProperty("code").GetString()!;
+
+    public static string Field(ModuleRun run, string label) =>
+        Data(run).GetProperty("fields").EnumerateArray()
+            .Single(field => field.GetProperty("label").GetString() == label)
+            .GetProperty("value")
+            .GetString()!;
+
+    public async ValueTask DisposeAsync()
+    {
+        await Host.DisposeAsync();
+        try
+        {
+            Directory.Delete(_root, recursive: true);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // A leftover temp directory is not a test failure.
+        }
+    }
+
+    private static string? WriteSteam(string root, bool appInstalled, bool mainPak)
+    {
+        var steamApps = Path.Combine(root, "steamapps");
+        Directory.CreateDirectory(Path.Combine(steamApps, "common"));
+        File.WriteAllText(Path.Combine(root, "steam.sh"), "#!/bin/sh\nexit 0\n");
+        if (!appInstalled)
+            return null;
+
+        var game = Path.Combine(steamApps, "common", "Deep Rock Galactic");
+        Directory.CreateDirectory(Path.Combine(game, "FSD", "Content", "Paks"));
+        Directory.CreateDirectory(Path.Combine(game, "FSD", "Binaries", "Win64"));
+        if (mainPak)
+        {
+            File.WriteAllBytes(
+                Path.Combine(game, DrgSteam.MainPak),
+                [0x50, 0x41, 0x4B, 0x00]);
+        }
+        File.WriteAllText(
+            Path.Combine(steamApps, "appmanifest_548430.acf"),
+            """
+            "AppState"
+            {
+                "appid" "548430"
+                "name" "Deep Rock Galactic"
+                "StateFlags" "4"
+                "installdir" "Deep Rock Galactic"
+                "buildid" "1234567"
+                "LastUpdated" "1700000000"
+            }
+            """);
+        return game;
+    }
+}

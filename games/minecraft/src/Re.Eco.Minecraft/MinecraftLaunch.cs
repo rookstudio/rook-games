@@ -223,7 +223,7 @@ internal sealed class MinecraftLaunch : ILaunchable
         // Pre/post shell hooks are NOT passed to ReLib: ReLib's own hook runner would shell out
         // below the kernel. They are surfaced instead through LaunchDescription.PreLaunch/PostExit,
         // which the platform runs as declared, journalled, capability-granted kernel steps around
-        // this one — see DescribeAsync and docs/known-gaps.md.
+        // this one — see DescribeAsync and rook/docs/known-gaps.md.
         var launchOptions = LaunchOptionsFor(instance.GameVersion, instance.Launch, request);
         var context = Context(
             instance.GameVersion, profile, identity, approved.Executable,

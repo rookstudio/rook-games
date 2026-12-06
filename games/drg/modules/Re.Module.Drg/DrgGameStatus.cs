@@ -39,8 +39,13 @@ internal sealed class DrgGameStatus(DrgGame game) : IGameStatus
                 app.Installed ? null : "rl drg install --allow-launch"),
             new("Main pak present", app.MainPakPresent,
                 app.MainPakPresent ? null : "rl drg status"),
-            new("Profile active", profile is not null,
-                profile is not null ? null : "rl drg profiles use default --yes"),
+            new("Profile active", profile is { Readable: true },
+                profile switch
+                {
+                    null => "rl drg profiles use default --yes",
+                    { Readable: false } => "repair the active profile document",
+                    _ => null,
+                }),
             new("Mod integration current", integrationReady,
                 integrationReady
                     ? null
@@ -50,7 +55,7 @@ internal sealed class DrgGameStatus(DrgGame game) : IGameStatus
         };
         var ready = app.Installed
             && app.MainPakPresent
-            && profile is not null
+            && profile is { Readable: true }
             && integrationReady;
         var summary = !status.SteamFound
             ? "Steam was not found; Deep Rock Galactic is installed and launched through Steam."
@@ -60,7 +65,9 @@ internal sealed class DrgGameStatus(DrgGame game) : IGameStatus
                     ? "Deep Rock Galactic is installed; the main pak is missing"
                     : profile is null
                         ? "No DRG profile is active"
-                        : integration.Kind switch
+                        : !profile.Readable
+                            ? $"The active DRG profile '{profile.Name}' cannot be read"
+                            : integration.Kind switch
                         {
                             DrgIntegrationKind.Current =>
                                 $"Ready; {status.EnabledMods} mod(s) active in '{profile.Name}'"

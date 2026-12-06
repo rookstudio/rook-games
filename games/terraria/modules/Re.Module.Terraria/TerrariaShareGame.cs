@@ -72,6 +72,7 @@ public sealed class TerrariaShareGame(
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        EnsureTarget(request.Target);
         var view = await mods.ListWithIssuesAsync(ct).ConfigureAwait(false);
         var entries = view.Mods
             .OrderBy(mod => mod.Name, StringComparer.Ordinal)
@@ -99,6 +100,7 @@ public sealed class TerrariaShareGame(
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        EnsureLocalTarget(request.LocalTargetId);
         var payload = ReadPayload(request.Profile);
         var local = await mods.ListWithIssuesAsync(ct).ConfigureAwait(false);
         var running = processes is null
@@ -176,6 +178,7 @@ public sealed class TerrariaShareGame(
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        EnsureLocalTarget(request.LocalTargetId);
         if (!request.AllowWrite)
         {
             return new ShareApplyResult(
@@ -318,6 +321,34 @@ public sealed class TerrariaShareGame(
         var hash = Convert.ToHexStringLower(
             SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', lines))));
         return hash;
+    }
+
+    /// <summary>Refuses a capture whose target belongs to another game or is not this adapter's
+    /// one local target, instead of silently exporting the enabled set for the wrong profile.</summary>
+    private static void EnsureTarget(ShareLocalTarget target)
+    {
+        if (!string.Equals(target.GameId, GameIdentifier, StringComparison.Ordinal)
+            || !string.Equals(target.Id, TargetId, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ShareException(
+                ShareCodes.ProfileNotFound,
+                $"Terraria has no share target '{target.GameId}/{target.Id}'; the only target is "
+                + $"'{GameIdentifier}/{TargetId}'.");
+        }
+    }
+
+    /// <summary>A preview or apply may omit the local target id, but one it names must be the
+    /// enabled set this adapter owns.</summary>
+    private static void EnsureLocalTarget(string? localTargetId)
+    {
+        if (!string.IsNullOrWhiteSpace(localTargetId)
+            && !string.Equals(localTargetId, TargetId, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ShareException(
+                ShareCodes.ProfileNotFound,
+                $"Terraria has no local share target '{localTargetId}'; the only target is "
+                + $"'{TargetId}'.");
+        }
     }
 
     private static TerrariaSharePayload ReadPayload(ShareProfileDocument profile)

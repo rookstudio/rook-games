@@ -20,7 +20,7 @@ namespace Re.Module.Minecraft;
 /// workflow, stages its overrides, reconciles its downloads under the caller's consent, and only
 /// then promotes that generation to active.</summary>
 internal sealed class MinecraftShareGame(
-    IStore store,
+    Func<IStore> store,
     MinecraftPlugin minecraft,
     KernelWorkspace workspace,
     ReconciliationWorkflow reconciliation) : IShareGame
@@ -31,12 +31,12 @@ internal sealed class MinecraftShareGame(
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
-    private MinecraftInstanceRegistry Instances() => new(store);
+    private MinecraftInstanceRegistry Instances() => new(store());
 
     private MinecraftPackRegistry Packs() =>
         minecraft.PackRegistry(logical => WorldFileExists(workspace.World, logical));
 
-    private MinecraftModRegistry Mods() => minecraft.CreateModRegistry(store);
+    private MinecraftModRegistry Mods() => minecraft.CreateModRegistry(store());
 
     /// <inheritdoc />
     public string GameId => GameIdentifier;

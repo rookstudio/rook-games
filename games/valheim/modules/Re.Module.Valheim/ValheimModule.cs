@@ -49,7 +49,10 @@ public sealed class ValheimModule : ILauncherModule
         var app = environment?.FindApp(ValheimSteam.AppId);
         var layout = ValheimLayout.Create(
             Path.Combine(paths.Data, "valheim"), app?.InstallDirectory);
-        var loader = new BepInExLoader(layout);
+        Func<bool>? gameRunning = processes is null
+            ? null
+            : () => ProcessProbe.IsRunning(processes, ValheimProcess.Names);
+        var loader = new BepInExLoader(layout, gameRunning);
         var workspace = services.Find<Re.Kernel.KernelWorkspace>()
             ?? new Re.Kernel.KernelWorkspace(Path.Combine(paths.Data, "valheim", "kernel"));
         var reconciliation = services.Find<Re.Application.Reconciliation.ReconciliationWorkflow>();
@@ -58,23 +61,21 @@ public sealed class ValheimModule : ILauncherModule
         var profiles = new ValheimProfiles(
             layout,
             loader,
-            new ValheimKernelProfileWriter(layout, workspace, plan, reconciliation));
+            new ValheimKernelProfileWriter(layout, workspace, plan, reconciliation),
+            isGameRunning: gameRunning);
         var client = new ThunderstoreClient(http);
-        var mods = new ValheimMods(layout, client, loader, profiles);
+        var mods = new ValheimMods(layout, client, loader, profiles, gameRunning);
         var game = new ValheimGame(
             layout, environment, discovery, loader, profiles, processes: processes);
-        var ecosystem = new ValheimPlugin(
-            layout,
-            game,
-            processes is null
-                ? null
-                : () => ProcessProbe.IsRunning(processes, ValheimProcess.Names),
-            plan);
+        var ecosystem = new ValheimPlugin(layout, game, gameRunning, plan);
         var handoff = new ValheimSteamHandoff(
-            game, environment is null ? null : new SteamClient(environment));
+            game,
+            environment is null ? null : new SteamClient(environment),
+            gameRunning);
 
         builder.AddPlugin(ValheimPlugin.Id, ecosystem);
-        builder.AddShareGame(new ValheimShareGame(profiles, mods, layout, loader));
+        builder.AddShareGame(
+            new ValheimShareGame(profiles, mods, layout, loader, gameRunning));
 
         builder.AddGame(new ValheimGameStatus(game));
         builder.AddPlugin(

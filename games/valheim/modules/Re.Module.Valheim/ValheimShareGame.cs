@@ -14,10 +14,13 @@ public sealed class ValheimShareGame(
     ValheimProfiles profiles,
     ValheimMods mods,
     ValheimLayout layout,
-    BepInExLoader loader) : IShareGame
+    BepInExLoader loader,
+    Func<bool>? isGameRunning = null) : IShareGame
 {
     /// <summary>The adapter's payload schema name.</summary>
     public const string PayloadKind = "valheim.profile.v1";
+
+    private readonly Func<bool> _isGameRunning = isGameRunning ?? ValheimProcess.IsRunning;
 
     private const long MaximumAttachmentBytes = 512 * 1024;
     private const long MaximumAttachmentsBytes = 4 * 1024 * 1024;
@@ -105,7 +108,7 @@ public sealed class ValheimShareGame(
         ct.ThrowIfCancellationRequested();
         var payload = ReadPayload(request.Profile);
         var enabled = payload.Packages.Count(package => package.Enabled);
-        var running = ValheimProcess.IsRunning();
+        var running = _isGameRunning();
         var state = loader.Inspect();
         var steps = new List<string>();
         var conflicts = new List<string>();
@@ -170,6 +173,7 @@ public sealed class ValheimShareGame(
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        ct.ThrowIfCancellationRequested();
         if (!request.AllowWrite)
         {
             return new ShareApplyResult(
@@ -220,9 +224,18 @@ public sealed class ValheimShareGame(
                 ApplyEnabledState(name, payload, applied);
             }
 
-            await WriteAttachmentsAsync(
-                layout.ProfileRoot(name), request.Profile.Attachments, applied, warnings, ct)
-                .ConfigureAwait(false);
+            if (request.AllowUserData)
+            {
+                await WriteAttachmentsAsync(
+                        layout.ProfileRoot(name), request.Profile.Attachments, applied, warnings, ct)
+                    .ConfigureAwait(false);
+            }
+            else if (request.Profile.Attachments.Count > 0)
+            {
+                warnings.Add(
+                    $"Skipped {request.Profile.Attachments.Count} included config file(s): "
+                    + "user data was not allowed.");
+            }
             return new ShareApplyResult(
                 true,
                 name,
@@ -233,7 +246,8 @@ public sealed class ValheimShareGame(
         catch (Exception exception) when (exception is IOException
             or UnauthorizedAccessException
             or InvalidOperationException
-            or HttpRequestException)
+            or HttpRequestException
+            or ThunderstoreException)
         {
             return new ShareApplyResult(
                 false,

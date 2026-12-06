@@ -77,18 +77,35 @@ public sealed class SS14State
     private static readonly EntityRef StateEntity = new(StoreKind, "root");
     private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web);
 
-    private readonly IStore _store;
-    private readonly IStoreAtomic _atomic;
+    private IStore _store;
+    private IStoreAtomic? _atomic;
 
-    /// <summary>Creates state over the launcher store and the module root.</summary>
+    /// <summary>Creates state over the launcher store and the module root. The store is validated
+    /// lazily because a module registers before the host activates its plugins: the host's
+    /// activation store is the migration-aware wrapper, not necessarily the raw registration
+    /// store. <see cref="Bind"/> replaces it at activation time.</summary>
     public SS14State(IStore store, string root)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
+        Root = Path.GetFullPath(root);
+    }
+
+    /// <summary>Binds the store the host activated this module over. Registration-time state must
+    /// resolve through this after activation rather than keep the raw registration store, which
+    /// may not be the store the host exposes.</summary>
+    internal void Bind(IStore store)
+    {
+        ArgumentNullException.ThrowIfNull(store);
         _atomic = store as IStoreAtomic
             ?? throw new InvalidOperationException(
                 "SS14 state needs the launcher's atomic store (IStoreAtomic).");
-        Root = Path.GetFullPath(root);
+        _store = store;
     }
+
+    private IStoreAtomic Atomic => _atomic
+        ??= _store as IStoreAtomic
+            ?? throw new InvalidOperationException(
+                "SS14 state needs the launcher's atomic store (IStoreAtomic).");
 
     /// <summary>The module data root.</summary>
     public string Root { get; }
@@ -292,8 +309,8 @@ public sealed class SS14State
         SS14StateDocument read,
         CancellationToken ct)
     {
-        await _atomic.TryAddAsync(StateEntity, read, ct).ConfigureAwait(false);
-        var write = await _atomic.UpdateAsync(StateEntity, mutate, ct).ConfigureAwait(false);
+        await Atomic.TryAddAsync(StateEntity, read, ct).ConfigureAwait(false);
+        var write = await Atomic.UpdateAsync(StateEntity, mutate, ct).ConfigureAwait(false);
         if (!write.Written)
         {
             throw new SS14Exception(

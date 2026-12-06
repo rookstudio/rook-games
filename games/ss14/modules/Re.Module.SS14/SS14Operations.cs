@@ -430,15 +430,10 @@ internal sealed class SS14Operations(
         var resolved = new List<string>();
         if (modules.Length > 0)
         {
-            foreach (var name in modules)
-            {
-                var module = await game.Engines.ResolveModuleAsync(
-                    name, engine.Version, ct: ct).ConfigureAwait(false);
-                resolved.Add(module.Name + " " + module.Version);
-            }
-            await game.Engines.EnsureModulesAsync(
+            var installed = await game.Engines.EnsureModulesAsync(
                 engine.Version, modules, input.AllowDownload, _progress, ct: ct)
                 .ConfigureAwait(false);
+            resolved.AddRange(installed.Select(module => module.Name + " " + module.Version));
         }
         var row = SS14PayloadMap.Engine(engine);
         return new ProductCommandResult(

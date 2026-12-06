@@ -1,0 +1,118 @@
+using FluentAssertions;
+using Re.Product.Sharing;
+
+namespace Re.Module.Minecraft.Tests;
+
+/// <summary>The two module adapters that are not a CLI command: shared-profile capture/apply and
+/// the netplay join seam. Both are registered through the module, so a test resolves them from the
+/// host registries and drives their real implementations.</summary>
+public sealed class MinecraftShareNetplayTests
+{
+    [Fact]
+    public async Task ShareCaptureAndApplyRoundTripAHandBuiltInstance()
+    {
+        await using var fixture = await MinecraftModuleFixture.StartAsync();
+        await fixture.CreateInstanceAsync("Demo", loader: "fabric", loaderVersion: "0.15.11");
+        var share = fixture.Host.ShareGames.Find("eco:minecraft")
+            ?? throw new InvalidOperationException("Minecraft share adapter is not registered.");
+
+        var targets = await share.ListTargetsAsync();
+        var target = targets.Should().ContainSingle().Subject;
+        target.Id.Should().Be("demo");
+        target.GameId.Should().Be("eco:minecraft");
+        target.ContentCount.Should().Be(0);
+
+        var capture = await share.CaptureAsync(
+            new ShareCaptureRequest(target, "Shared Demo", null, null, IncludeUserFiles: false));
+        capture.Payload.Kind.Should().Be("minecraft.mrpack");
+        capture.Attachments.Should().ContainSingle();
+        var attachment = capture.Attachments[0];
+        attachment.Path.Should().EndWith(".mrpack");
+        attachment.Size.Should().BeGreaterThan(0);
+        attachment.Data.Should().NotBeNullOrEmpty();
+        capture.Sources.Should().NotBeEmpty();
+        (await share.FingerprintAsync("demo")).Should().NotBeNull();
+        (await share.FingerprintAsync("missing")).Should().BeNull();
+
+        var now = DateTimeOffset.UtcNow;
+        var profile = new ShareProfileDocument(
+            SchemaVersion: 1,
+            ProfileId: "shared-demo",
+            Name: "Shared Demo",
+            Description: null,
+            Author: null,
+            GameId: "eco:minecraft",
+            GameName: "Minecraft",
+            Revision: 1,
+            RevisionId: "revision-1",
+            CreatedAt: now,
+            UpdatedAt: now,
+            Payload: capture.Payload,
+            Attachments: capture.Attachments,
+            Sources: capture.Sources,
+            ApproximateBytes: capture.ApproximateBytes);
+
+        var preview = await share.PreviewAsync(
+            new SharePreviewRequest(profile, LocalTargetId: null, Replace: false));
+        preview.CanApply.Should().BeTrue(string.Join("; ", preview.Conflicts));
+        preview.Conflicts.Should().BeEmpty();
+
+        // A full apply plans the imported instance's game files, which needs live Mojang metadata;
+        // the adapter's own write-consent refusal is the hermetic half of that path.
+        var refused = await share.ApplyAsync(new ShareApplyRequest(
+            profile,
+            LocalTargetId: "shared-demo",
+            AllowNetwork: false,
+            AllowWrite: false,
+            AllowUserData: false,
+            Replace: false,
+            Force: false,
+            LocalTargetName: "Shared Demo"));
+        refused.Succeeded.Should().BeFalse();
+        refused.Detail.Should().Contain("--allow-write");
+    }
+
+    [Fact]
+    public async Task ShareApplyRefusesWithoutWriteConsent()
+    {
+        await using var fixture = await MinecraftModuleFixture.StartAsync();
+        var share = fixture.Host.ShareGames.Find("eco:minecraft")!;
+        var now = DateTimeOffset.UtcNow;
+        var profile = new ShareProfileDocument(
+            1, "p", "P", null, null, "eco:minecraft", "Minecraft", 1, "r",
+            now, now,
+            new ShareGamePayload("minecraft.mrpack", "{}"),
+            [],
+            [],
+            0);
+
+        var applied = await share.ApplyAsync(new ShareApplyRequest(
+            profile, null, AllowNetwork: false, AllowWrite: false,
+            AllowUserData: false, Replace: false, Force: false, LocalTargetName: null));
+
+        applied.Succeeded.Should().BeFalse();
+        applied.Detail.Should().Contain("--allow-write");
+    }
+
+    [Fact]
+    public async Task NetplayJoinUsesTheProductLaunchPathAndRefusesWithoutInstanceState()
+    {
+        await using var fixture = await MinecraftModuleFixture.StartAsync();
+        var netplay = fixture.Host.Services.Find<Re.Module.Sdk.NetplayGameRegistry>()!
+            .Find("minecraft")
+            ?? throw new InvalidOperationException("Minecraft netplay adapter is not registered.");
+
+        var noInstance = await netplay.LaunchJoinAsync(
+            null, "127.0.0.1", 25565, fixture.Context(), CancellationToken.None);
+        noInstance.Started.Should().BeFalse();
+        noInstance.Error.Should().Contain("No Minecraft instance is selected");
+        noInstance.Next.Should().Be("rl minecraft instance use NAME");
+
+        await fixture.CreateInstanceAsync("Demo");
+        var noAccount = await netplay.LaunchJoinAsync(
+            "demo", "127.0.0.1", 25565, fixture.Context(), CancellationToken.None);
+        noAccount.Started.Should().BeFalse();
+        noAccount.Error.Should().Contain("No Minecraft account is selected");
+        fixture.Http.Requests.Should().BeEmpty();
+    }
+}

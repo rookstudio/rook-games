@@ -249,3 +249,21 @@ The game status (`eco:valheim`, registered with `AddGame`) reports:
   implemented beyond Thunderstore's own version strings.
 - Mod configuration files are installed but not edited by the launcher.
 - Steam ownership cannot be proven locally; a Steam refusal remains authoritative.
+
+## Verification
+
+The module suite runs the shipping parser, dispatcher, module registration and share adapter
+against a temporary Steam root, a fake Thunderstore transport and a scripted process table:
+
+```bash
+dotnet test tests/Re.Module.Valheim.Tests
+```
+
+The ecosystem suite covers profile documents, BepInEx projection, dependency resolution,
+reconciliation and exact-version selection. The repository gate runs both plus every other module
+suite:
+
+```bash
+dotnet test tests/Re.Eco.Valheim.Tests
+./gate.sh
+```

@@ -65,23 +65,34 @@ public sealed class SunriseState
     private static readonly EntityRef StateEntity = new(StoreKind, "root");
     private static readonly JsonSerializerOptions LegacyOptions = new(JsonSerializerDefaults.Web);
 
-    private readonly IStore _store;
-    private readonly IStoreAtomic _atomic;
+    private readonly Func<IStore> _store;
     private readonly SunriseLayout _layout;
     private readonly string _path;
 
     /// <summary>Creates the state over one atomic store and the launcher's Sunrise layout.</summary>
     public SunriseState(IStore store, SunriseLayout layout)
+        : this(() => store, layout)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+    }
+
+    /// <summary>Creates the state over a lazily resolved store. The module host supplies the
+    /// migration-aware store through <c>IActivationContext.Store</c>, so binding it at activation
+    /// time keeps a registration-time raw store from bypassing component migrations.</summary>
+    public SunriseState(Func<IStore> store, SunriseLayout layout)
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(layout);
         _store = store;
-        _atomic = store as IStoreAtomic
-            ?? throw new InvalidOperationException(
-                "Sunrise state needs the launcher's atomic store (IStoreAtomic).");
         _layout = layout;
         _path = Path.Combine(layout.Root, "instances.json");
     }
+
+    private IStore Store => _store();
+
+    private IStoreAtomic Atomic => Store as IStoreAtomic
+        ?? throw new InvalidOperationException(
+            "Sunrise state needs the launcher's atomic store (IStoreAtomic).");
 
     /// <summary>The retired instance file, imported once for migration.</summary>
     public string StatePath => _path;
@@ -331,14 +342,14 @@ public sealed class SunriseState
 
     private async Task<SunriseStateDocument> ReadCoreAsync(CancellationToken ct)
     {
-        var stored = await _store.GetAsync<SunriseStateDocument>(StateEntity, ct).ConfigureAwait(false);
+        var stored = await Store.GetAsync<SunriseStateDocument>(StateEntity, ct).ConfigureAwait(false);
         if (stored is not null)
             return Normalize(stored);
 
         if (File.Exists(_path))
         {
             var legacy = await ReadLegacyAsync(ct).ConfigureAwait(false);
-            var added = await _atomic.TryAddAsync(StateEntity, legacy, ct).ConfigureAwait(false);
+            var added = await Atomic.TryAddAsync(StateEntity, legacy, ct).ConfigureAwait(false);
             if (added.Written)
             {
                 MoveLegacyFile();
@@ -352,7 +363,7 @@ public sealed class SunriseState
                     + "store address is occupied by another type. The file was left in place.");
             }
 
-            stored = await _store.GetAsync<SunriseStateDocument>(StateEntity, ct)
+            stored = await Store.GetAsync<SunriseStateDocument>(StateEntity, ct)
                 .ConfigureAwait(false);
             if (stored is null)
             {
@@ -382,8 +393,8 @@ public sealed class SunriseState
         SunriseStateDocument read,
         CancellationToken ct)
     {
-        await _atomic.TryAddAsync(StateEntity, Normalize(read), ct).ConfigureAwait(false);
-        var write = await _atomic.UpdateAsync(StateEntity, mutate, ct).ConfigureAwait(false);
+        await Atomic.TryAddAsync(StateEntity, Normalize(read), ct).ConfigureAwait(false);
+        var write = await Atomic.UpdateAsync(StateEntity, mutate, ct).ConfigureAwait(false);
         var value = write.Value;
         if (!write.Written || value is null)
             throw new InvalidOperationException(

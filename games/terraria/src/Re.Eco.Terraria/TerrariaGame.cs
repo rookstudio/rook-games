@@ -137,6 +137,14 @@ public sealed class TerrariaGame(
         IReadOnlyList<string>? arguments,
         CancellationToken ct)
     {
+        // A missing Steam client is the first truth: without it no manifest could be read, so
+        // "the app is not installed" would misdescribe why nothing can be launched.
+        if (Environment is null || steam is null)
+        {
+            return TerrariaActionResult.Refuse(
+                edition, "play",
+                "Steam was not found. This game is supported only through Steam.");
+        }
         var app = App(edition);
         if (!app.Installed
             || (edition == TerrariaEdition.TModLoader
@@ -150,12 +158,6 @@ public sealed class TerrariaGame(
                             + "Terraria."
                         : $"{TerrariaSteam.DisplayName(edition)} is not installed in Steam.",
                 InstallCommand(TerrariaEdition.TModLoader));
-        }
-        if (Environment is null || steam is null)
-        {
-            return TerrariaActionResult.Refuse(
-                edition, "play",
-                "Steam was not found. This game is supported only through Steam.");
         }
         if (!allowLaunch)
         {

@@ -14,9 +14,10 @@ is named below.
 | Launch | `instance launch`, `play` | Managed/discovered/explicit Java, heap, window, fullscreen, auto-join, extra JVM arguments, environment, pre-launch and post-exit hooks. ReLib describes the exact `ProcessLaunchConfig`; the approved command is compared and started verbatim, with no placeholder argument list. |
 | Java | `java list/select/install/doctor` | Managed Mojang/Adoptium runtime install is reconciled through the same content path and promoted only after a successful apply. |
 | Loaders | Catalog + installation | Vanilla, Fabric, Quilt, Forge, NeoForge and LiteLoader metadata through ReLib's meta sources. Native selection (legacy maps and modern standalone classifier libraries) is ReLib's and the install plan and launch target share it. |
+| Versions | `version list/show/refresh` | Game and loader catalogs from the same metadata source the install and launch paths use; `refresh` proves the source is reachable before replacing the governed snapshot. |
 | Accounts | Shared account broker | Microsoft, Ely.by and offline identities; the module consumes sessions and never owns provider credentials. |
 | Mods | `mod search/add/list/enable/disable/remove/update` | Modrinth search; CurseForge joins with `RELIB_CURSEFORGE_API_KEY`. The desired-state planner resolves required dependency closures and refuses conflicting pins. |
-| Modpacks | `pack inspect/import/export`, `pack search/install` | mrpack, Prism/MultiMC and CurseForge import; deterministic mrpack/Prism/CurseForge export; Modrinth discovery verifies the exact `.mrpack` digest and size before import. mrpack, Prism/MultiMC and CurseForge archives are read by ReLib's inspectors; the module supplies the keyed CurseForge resolver and owns the platform limits that turn the result into effects. |
+| Modpacks | `pack inspect/import/export`, `pack search/install` | mrpack, Prism/MultiMC and CurseForge import; deterministic mrpack/Prism/CurseForge export written through a sibling temp and renamed only after the archive is complete; an existing destination is refused unless `--replace`. Modrinth discovery verifies the exact `.mrpack` digest and size before import. mrpack, Prism/MultiMC and CurseForge archives are read by ReLib's inspectors; the module supplies the keyed CurseForge resolver and owns the platform limits that turn the result into effects. |
 | Worlds | `world list/show/export/import/backup/backups/delete` | `level.dat` is read by a bounded NBT reader for level name, seed, version, game type, difficulty, hardcore and last-played; zips are confined and bounded on import. |
 | Resource packs | `resourcepack list/add/remove/enable/disable` | `options.txt` is edited only when its `resourcePacks` line is a JSON string array; the rest of the file is preserved. |
 | Shader packs | `shaderpack list/add/remove` | Listing also reports the pack currently named in `optionsshaders.txt`; selection is intentionally not rewritten because Iris and OptiFine use different options files. |
@@ -59,8 +60,10 @@ The hermetic proof is the repository gate:
 cd rook-games && ./gate.sh
 ```
 
-It builds every game, runs every unit suite (including the world NBT/archive, diagnostics, pack
-browser, content-pack and instance-copy tests), packages the module and rebuilds the child registry.
+It builds every game, runs every unit suite (including the ecosystem's world NBT/archive,
+diagnostics, pack browser, content-pack and instance-copy tests and the module host suite for the
+command surface, daemon registrations, sharing and netplay seams), packages the module and rebuilds
+the child registry.
 The opt-in live path remains `rook/scripts/check-minecraft-live.sh`; it proves a real JVM fetch and
 client launch, not the new filesystem-only commands. The CLI smoke used during this change exercised
 `world list/show/export/backup/backups/import`, `logs show`, `crash list/show`, `resourcepack

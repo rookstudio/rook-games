@@ -9,6 +9,7 @@
   <ItemGroup>
     <Using Include="Re.Product" />
     <InternalsVisibleTo Include="Re.Eco.SS14.Tests" />
+    <InternalsVisibleTo Include="Re.Module.SS14.Tests" />
     <ProjectReference Include="$(RookRoot)\src\Re.GameKit\Re.GameKit.csproj" />
     <ProjectReference Include="$(RookRoot)\src\Re.Module.Sdk\Re.Module.Sdk.csproj" />
     <ProjectReference Include="$(RookRoot)\src\Re.Product\Re.Product.csproj" />

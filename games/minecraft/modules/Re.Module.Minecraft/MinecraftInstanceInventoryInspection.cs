@@ -6,16 +6,17 @@ namespace Re.Module.Minecraft;
 
 /// <summary>Projects Minecraft's internal instance health into the doctor's neutral inventory port.
 /// Only this module sees both the ecosystem descriptor and the application seam.</summary>
-internal sealed class MinecraftInstanceInventoryInspection(IStore store)
+internal sealed class MinecraftInstanceInventoryInspection(Func<IStore> store)
     : IInstanceInventoryInspection
 {
-    private readonly MinecraftInstanceHealthInspector _inspector =
-        new(store ?? throw new ArgumentNullException(nameof(store)));
+    private readonly Func<IStore> _store =
+        store ?? throw new ArgumentNullException(nameof(store));
 
     /// <inheritdoc />
     public async Task<IReadOnlyList<EcosystemInstanceHealth>> ReadAsync(CancellationToken ct)
     {
-        var instances = await _inspector.ReadAsync(ct).ConfigureAwait(false);
+        var inspector = new MinecraftInstanceHealthInspector(_store());
+        var instances = await inspector.ReadAsync(ct).ConfigureAwait(false);
         return instances.Select(instance => new EcosystemInstanceHealth(
             instance.InstanceId,
             instance.LayoutOutdated,

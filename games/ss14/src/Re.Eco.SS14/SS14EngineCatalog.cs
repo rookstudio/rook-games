@@ -232,22 +232,25 @@ public sealed class SS14EngineCatalog
         if (cached is { Present: true })
             return cached;
 
-        var resolved = await ResolveAsync(version, refresh, ct).ConfigureAwait(false);
-        var installed = await ReadInstallAsync(resolved.Version, ct).ConfigureAwait(false);
-        if (installed is { Present: true })
-            return installed;
-
+        // Resolving a version reads the upstream manifest. A run without download consent must
+        // refuse before that request, not report an unreachable manifest because it skipped the
+        // person's gate.
         if (!allowDownload)
         {
             throw new SS14Exception(
                 "ss14.engine-download-consent",
-                $"Robust engine {resolved.Version} is not installed. Re-run with "
-                + "--allow-download, or run 'rl ss14 engine install " + resolved.Version
+                $"Robust engine {version} is not installed. Re-run with "
+                + "--allow-download, or run 'rl ss14 engine install " + version
                 + " --allow-download'.")
             {
-                Next = $"rl ss14 engine install {resolved.Version} --allow-download",
+                Next = $"rl ss14 engine install {version} --allow-download",
             };
         }
+
+        var resolved = await ResolveAsync(version, refresh, ct).ConfigureAwait(false);
+        var installed = await ReadInstallAsync(resolved.Version, ct).ConfigureAwait(false);
+        if (installed is { Present: true })
+            return installed;
 
         var archive = EngineArchive(resolved.Version);
         var temporary = archive + ".part-" + Guid.NewGuid().ToString("n");
@@ -284,8 +287,10 @@ public sealed class SS14EngineCatalog
     }
 
     /// <summary>Ensures every named engine module exists at the version appropriate for the
-    /// engine. Modules are extracted into versioned directories so two versions can coexist.</summary>
-    public async Task<IReadOnlyList<string>> EnsureModulesAsync(
+    /// engine. Modules are extracted into versioned directories so two versions can coexist. A run
+    /// without download consent uses an already-installed module and refuses before reading the
+    /// module manifest when none is present.</summary>
+    public async Task<IReadOnlyList<(string Name, string Version)>> EnsureModulesAsync(
         string engineVersion,
         IEnumerable<string> names,
         bool allowDownload,
@@ -293,27 +298,35 @@ public sealed class SS14EngineCatalog
         bool refresh = false,
         CancellationToken ct = default)
     {
-        var resolved = new List<string>();
+        var resolved = new List<(string Name, string Version)>();
         foreach (var name in names.Distinct(StringComparer.Ordinal))
         {
+            if (!allowDownload)
+            {
+                if (FindInstalledModule(name, engineVersion) is { } installed)
+                {
+                    resolved.Add((name, installed));
+                    continue;
+                }
+                throw new SS14Exception(
+                    "ss14.module-download-consent",
+                    $"Engine module {name} is not installed for engine {engineVersion}. Re-run "
+                    + "with --allow-download.")
+                {
+                    Next = "rl ss14 engine install --module " + name + " --allow-download",
+                };
+            }
+
+            // With consent, the manifest decides the module version. An older installed module is
+            // not a substitute: the engine may require the exact version it publishes.
             var module = await ResolveModuleAsync(name, engineVersion, refresh, ct)
                 .ConfigureAwait(false);
             var directory = ModuleDirectory(module.Name, module.Version);
             var marker = Path.Combine(directory, ".installed.json");
             if (File.Exists(marker))
             {
-                resolved.Add(module.Version);
+                resolved.Add((module.Name, module.Version));
                 continue;
-            }
-            if (!allowDownload)
-            {
-                throw new SS14Exception(
-                    "ss14.module-download-consent",
-                    $"Engine module {module.Name} {module.Version} is not installed. Re-run with "
-                    + "--allow-download.")
-                {
-                    Next = "rl ss14 engine install --module " + module.Name + " --allow-download",
-                };
             }
 
             var archive = Path.Combine(_cache, $"module-{Safe(module.Name)}-{Safe(module.Version)}.zip");
@@ -361,7 +374,7 @@ public sealed class SS14EngineCatalog
                 TryDeleteDirectory(staging);
                 throw;
             }
-            resolved.Add(module.Version);
+            resolved.Add((module.Name, module.Version));
         }
         return resolved;
     }
@@ -714,10 +727,40 @@ public sealed class SS14EngineCatalog
         }
     }
 
-    private static string Safe(string value) => new(
-        value.Select(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_' or '.'
-            ? character
-            : '-').ToArray());
+    private string? FindInstalledModule(string name, string engineVersion)
+    {
+        if (!Version.TryParse(engineVersion, out var engine))
+            return null;
+        var directory = Path.Combine(_modules, Safe(name));
+        if (!Directory.Exists(directory))
+            return null;
+        return Directory.EnumerateDirectories(directory)
+            .Select(path => (Path: path, Version: ParseVersion(Path.GetFileName(path))))
+            .Where(candidate => candidate.Version is not null && engine >= candidate.Version)
+            .Where(candidate => File.Exists(Path.Combine(candidate.Path, ".installed.json")))
+            .OrderByDescending(candidate => candidate.Version)
+            .Select(candidate => Path.GetFileName(candidate.Path))
+            .FirstOrDefault();
+    }
+
+    private static string Safe(string value)
+    {
+        var safe = new string(
+            value.Select(character =>
+                    char.IsAsciiLetterOrDigit(character) || character is '-' or '_' or '.'
+                        ? character
+                        : '-')
+                .ToArray());
+        // A name that reduces to a traversal segment must never reach Path.Combine; a module
+        // directory is concatenated, so ".." would escape the module root entirely.
+        if (safe.Length == 0 || safe is "." or "..")
+        {
+            throw new SS14Exception(
+                "ss14.path-invalid",
+                $"'{value}' cannot name an engine or module path.");
+        }
+        return safe;
+    }
 }
 
 /// <summary>One cached manifest with the time it was fetched.</summary>

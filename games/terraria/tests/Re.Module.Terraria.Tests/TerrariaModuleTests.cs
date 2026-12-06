@@ -1,0 +1,543 @@
+using System.Net;
+using System.Text.Json;
+using FluentAssertions;
+using Re.Application.Doctor;
+using Re.Eco.Terraria;
+using Re.Module.Sdk;
+using Re.Module.Testing;
+using Re.Product.Sharing;
+
+namespace Re.Module.Terraria.Tests;
+
+/// <summary>The product module must conform as a game, declare the exact command surface, and run
+/// every use case through the real host, parser, dispatcher and product adapters with typed
+/// payloads. Only Steam, the catalog HTTP endpoint and the process table are substituted.</summary>
+public sealed class TerrariaModuleTests
+{
+    private static readonly string[] ExpectedRoutes =
+    [
+        "re.product/terraria.status",
+        "re.product/terraria.install",
+        "re.product/terraria.play",
+        "re.product/terraria.mods.list",
+        "re.product/terraria.mods.search",
+        "re.product/terraria.mods.install",
+        "re.product/terraria.mods.update",
+        "re.product/terraria.worlds.list",
+        "re.product/terraria.players.list",
+        "re.product/terraria.worlds.rename",
+        "re.product/terraria.worlds.delete",
+        "re.product/terraria.players.rename",
+        "re.product/terraria.players.delete",
+        "re.product/terraria.server.config",
+        "re.product/terraria.server.command",
+        "re.product/terraria.logs",
+        "re.product/terraria.mods.export",
+        "re.product/terraria.mods.import",
+        "re.product/terraria.mods.enable",
+        "re.product/terraria.mods.disable",
+    ];
+
+    [Fact]
+    public async Task PassesGameConformanceAndDeclaresEveryRoute()
+    {
+        await using var fixture = await TerrariaModuleFixture.StartAsync();
+
+        var report = ModuleConformance.Inspect(
+            new TerrariaModule(), fixture.Host.Services, ModuleKind.Game);
+        report.IsValid.Should().BeTrue(
+            string.Join("; ", report.Issues.Select(issue => issue.Message)));
+        report.ModuleId.Should().Be("terraria");
+
+        fixture.Host.Commands.Select(command => command.Route)
+            .Should().BeEquivalentTo(ExpectedRoutes);
+        fixture.Host.Games.Should().ContainSingle()
+            .Which.Id.Should().Be(TerrariaGameStatus.EcosystemId);
+        fixture.Host.DoctorProbes.Should().ContainSingle()
+            .Which.Id.Should().Be("terraria.steam");
+        fixture.Host.ShareGames.Find(TerrariaShareGame.GameIdentifier).Should().NotBeNull();
+        fixture.Host.DaemonKinds.Should().BeEmpty("Terraria runs no supervised work");
+
+        var payloadTypes = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["re.product/terraria.status"] = "TerrariaStatus",
+            ["re.product/terraria.mods.list"] = "TerrariaModsView",
+            ["re.product/terraria.mods.search"] = "TerrariaModSearchView",
+            ["re.product/terraria.worlds.list"] = "TerrariaLocalListView",
+            ["re.product/terraria.players.list"] = "TerrariaLocalListView",
+        };
+        foreach (var (route, type) in payloadTypes)
+        {
+            fixture.Host.Commands.Single(command => command.Route == route)
+                .Declaration.PayloadType.Should().Be(type, route);
+        }
+    }
+
+    [Fact]
+    public async Task StatusWithoutSteamIsLocalTypedAndNamesTheMissingClient()
+    {
+        await using var fixture = await TerrariaModuleFixture.StartAsync(withSteam: false);
+
+        var run = await fixture.Ok("--json", "terraria", "status");
+
+        var payload = TerrariaModuleFixture.Payload(run.StandardOutput);
+        payload.GetProperty("steamFound").GetBoolean().Should().BeFalse();
+        payload.GetProperty("vanilla").GetProperty("installed").GetBoolean().Should().BeFalse();
+        payload.GetProperty("tModLoader").GetProperty("installed").GetBoolean().Should().BeFalse();
+        payload.GetProperty("next").GetString().Should().StartWith("Install Steam");
+        payload.GetProperty("layout").GetProperty("dataRoot").GetString()
+            .Should().Be(fixture.Layout.DataRoot);
+        fixture.Http.Requests.Should().Be(0, "status is a local read");
+
+        var probe = fixture.Host.DoctorProbes.Should().ContainSingle().Subject;
+        var findings = await probe.InspectAsync();
+        findings.Should().ContainSingle(finding =>
+            finding.Code == TerrariaDoctorProbe.SteamMissing);
+    }
+
+    [Fact]
+    public async Task StatusDiscoversEveryLibraryAndReportsWorkshopMods()
+    {
+        await using var fixture = await TerrariaModuleFixture.StartAsync(bootstrapReady: true);
+        fixture.WriteWorkshopMod(2562953970, "CalamityMod", "2.0.3");
+        fixture.WriteEnabled("CalamityMod");
+
+        var run = await fixture.Ok("--json", "terraria", "status");
+
+        var payload = TerrariaModuleFixture.Payload(run.StandardOutput);
+        payload.GetProperty("steamFound").GetBoolean().Should().BeTrue();
+        payload.GetProperty("steamRoot").GetString().Should().Be(fixture.SteamRoot);
+        payload.GetProperty("discovery").GetProperty("libraries").GetArrayLength().Should().Be(2);
+        payload.GetProperty("tModLoader").GetProperty("installed").GetBoolean().Should().BeTrue();
+        payload.GetProperty("bootstrap").GetProperty("pending").GetBoolean().Should().BeFalse();
+        payload.GetProperty("tModLoaderPlayable").GetBoolean().Should().BeTrue();
+        payload.GetProperty("next").GetString().Should().Be("rl terraria play --allow-launch");
+
+        var mod = payload.GetProperty("mods").EnumerateArray().Should().ContainSingle().Subject;
+        mod.GetProperty("name").GetString().Should().Be("CalamityMod");
+        mod.GetProperty("source").GetString().Should().Be("workshop");
+        mod.GetProperty("enabled").GetBoolean().Should().BeTrue();
+        mod.GetProperty("workshopId").GetUInt64().Should().Be(2562953970);
+    }
+
+    [Fact]
+    public async Task StatusAndDoctorReportAPendingFirstLaunchBootstrap()
+    {
+        await using var fixture = await TerrariaModuleFixture.StartAsync();
+
+        var run = await fixture.Ok("--json", "terraria", "status");
+
+        var payload = TerrariaModuleFixture.Payload(run.StandardOutput);
+        payload.GetProperty("bootstrap").GetProperty("pending").GetBoolean().Should().BeTrue();
+        payload.GetProperty("tModLoaderPlayable").GetBoolean().Should().BeFalse();
+        payload.GetProperty("next").GetString().Should().Contain("first launch bootstraps");
+
+        var findings = await fixture.Host.DoctorProbes.Single().InspectAsync();
+        findings.Should().Contain(finding =>
+            finding.Code == TerrariaDoctorProbe.BootstrapPending);
+    }
+
+    [Fact]
+    public async Task DoctorWarnsWhenTheSteamAppsAreMissing()
+    {
+        await using var fixture = await TerrariaModuleFixture.StartAsync(appsInstalled: false);
+
+        var findings = await fixture.Host.DoctorProbes.Single().InspectAsync();
+
+        findings.Count(finding => finding.Code == TerrariaDoctorProbe.AppMissing)
+            .Should().Be(2, "both the vanilla app and tModLoader are absent");
+        findings.Should().Contain(finding =>
+            finding.Code == TerrariaDoctorProbe.ModsDirectoryAbsent);
+    }
+
+    [Fact]
+    public async Task PlayWithoutConsentIsAPreviewThatStartsNothing()
+    {
+        await using var fixture = await TerrariaModuleFixture.StartAsync(bootstrapReady: true);
+
+        var run = await fixture.Ok("--json", "terraria", "play");
+
+        var payload = TerrariaModuleFixture.Payload(run.StandardOutput);
+        payload.GetProperty("preview").GetBoolean().Should().BeTrue();
+        payload.GetProperty("accepted").GetBoolean().Should().BeFalse();
+        payload.GetProperty("launchOutcome").ValueKind.Should().Be(JsonValueKind.Null);
+        payload.GetProperty("installCommand").GetString()
+            .Should().Be("rl terraria play --edition tmodloader --allow-launch");
+        fixture.Http.Requests.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task PlayRefusesWithoutSteamWithATypedLaunchOutcome()
+    {
+        await using var fixture = await TerrariaModuleFixture.StartAsync(withSteam: false);
+
+        var run = await fixture.Fails(
+            "--json", "terraria", "play", "--edition", "tmodloader", "--allow-launch");
+
+        run.StandardError.Should().Contain("Steam was not found");
+        var payload = TerrariaModuleFixture.Payload(run.StandardOutput);
+        payload.GetProperty("accepted").GetBoolean().Should().BeFalse();
+        payload.GetProperty("launchOutcome").GetString().Should().Be("refused");
+        fixture.Http.Requests.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task PlayRefusesASecondTModLoaderSessionBeforeHandoff()
+    {
+        await using var fixture = await TerrariaModuleFixture.StartAsync(bootstrapReady: true);
+        fixture.Processes.Set("tModLoader", 4242);
+
+        var run = await fixture.Fails(
+            "--json", "terraria", "play", "--edition", "tmodloader", "--allow-launch");
+
+        run.StandardError.Should().Contain("already running");
+        var payload = TerrariaModuleFixture.Payload(run.StandardOutput);
+        payload.GetProperty("launchOutcome").GetString().Should().Be("refused");
+        fixture.Http.Requests.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task InstallIsAPreviewUntilLaunchConsent()
+    {
+        await using var fixture = await TerrariaModuleFixture.StartAsync(appsInstalled: false);
+
+        var run = await fixture.Ok(
+            "--json", "terraria", "install", "--edition", "tmodloader");
+
+        var payload = TerrariaModuleFixture.Payload(run.StandardOutput);
+        payload.GetProperty("preview").GetBoolean().Should().BeTrue();
+        payload.GetProperty("accepted").GetBoolean().Should().BeFalse();
+        payload.GetProperty("installCommand").GetString()
+            .Should().Be("rl terraria install --edition tmodloader --allow-launch");
+    }
+
+    [Fact]
+    public async Task InstallWithoutSteamRefusesInsteadOfPretending()
+    {
+        await using var fixture = await TerrariaModuleFixture.StartAsync(withSteam: false);
+
+        var run = await fixture.Fails(
+            "--json", "terraria", "install", "--allow-launch");
+
+        run.StandardError.Should().Contain("Steam was not found");
+        var payload = TerrariaModuleFixture.Payload(run.StandardOutput);
+        payload.GetProperty("accepted").GetBoolean().Should().BeFalse();
+        payload.GetProperty("error").GetString().Should().Contain("Steam was not found");
+    }
+
+    [Fact]
+    public async Task ModsInstallRequiresBothConsentsBeforeAnyNetworkRequest()
+    {
+        await using var fixture = await TerrariaModuleFixture.StartAsync();
+
+        var without = await fixture.Fails("--json", "terraria", "mods", "install", "CalamityMod");
+
+        without.StandardOutput.Should().Contain("--allow-sources")
+            .And.Contain("--allow-launch");
+        fixture.Http.Requests.Should().Be(0);
+
+        var onlySources = await fixture.Fails(
+            "--json", "terraria", "mods", "install", "CalamityMod", "--allow-sources");
+
+        onlySources.StandardOutput.Should().Contain("missing --allow-launch");
+        fixture.Http.Requests.Should().Be(0);
+        File.Exists(fixture.Layout.EnabledFile).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task ModsInstallWithoutSteamRefusesBeforeResolvingTheCatalog()
+    {
+        await using var fixture = await TerrariaModuleFixture.StartAsync(withSteam: false);
+
+        var run = await fixture.Fails(
+            "--json", "terraria", "mods", "install", "CalamityMod",
+            "--allow-sources", "--allow-launch");
+
+        run.StandardOutput.Should().Contain("Steam was not found");
+        fixture.Http.Requests.Should().Be(0, "the refusal precedes catalog resolution");
+        File.Exists(fixture.Layout.EnabledFile).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task ModsListReportsLocalFilesAndSkipsUnsafeNames()
+    {
+        await using var fixture = await TerrariaModuleFixture.StartAsync(withSteam: false);
+        fixture.WriteLocalMod("CalamityMod");
+        fixture.WriteLocalMod(" bad");
+        fixture.WriteEnabled("CalamityMod");
+
+        var run = await fixture.Ok("--json", "terraria", "mods", "list");
+
+        var payload = TerrariaModuleFixture.Payload(run.StandardOutput);
+        var mod = payload.GetProperty("mods").EnumerateArray().Should().ContainSingle().Subject;
+        mod.GetProperty("name").GetString().Should().Be("CalamityMod");
+        mod.GetProperty("source").GetString().Should().Be("local");
+        mod.GetProperty("enabled").GetBoolean().Should().BeTrue();
+
+        var issue = payload.GetProperty("issues").EnumerateArray().Should()
+            .ContainSingle().Subject;
+        issue.GetProperty("file").GetString().Should().EndWith(" bad.tmod");
+        issue.GetProperty("reason").GetString().Should().Contain("whitespace");
+    }
+
+    [Fact]
+    public async Task ModsSearchUsesTheCatalogAndLabelsItsSource()
+    {
+        await using var fixture = await TerrariaModuleFixture.StartAsync();
+
+        var run = await fixture.Ok("--json", "terraria", "mods", "search", "Calamity");
+
+        var payload = TerrariaModuleFixture.Payload(run.StandardOutput);
+        payload.GetProperty("source").GetString().Should().Be("network");
+        var results = payload.GetProperty("mods").EnumerateArray().ToArray();
+        results.Should().HaveCount(2, "both catalog entries contain the query");
+        var mod = results.Single(item =>
+            item.GetProperty("internalName").GetString() == "CalamityMod");
+        mod.GetProperty("workshopId").GetUInt64().Should().Be(2562953970);
+        mod.GetProperty("references").EnumerateArray().Select(item => item.GetString())
+            .Should().Equal("CalamityModMusic");
+        fixture.Http.Paths.Should().ContainSingle()
+            .Which.Should().EndWith("/list");
+    }
+
+    [Fact]
+    public async Task ModsSearchSurfacesACatalogFailureInsteadOfInventingResults()
+    {
+        await using var fixture = await TerrariaModuleFixture.StartAsync();
+        fixture.Http.ListStatus = HttpStatusCode.InternalServerError;
+
+        var run = await fixture.Fails("--json", "terraria", "mods", "search", "Calamity");
+
+        run.StandardOutput.Should().Contain("500");
+        fixture.Http.Requests.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task EnablingAnUnknownModFailsWithTheNextCommand()
+    {
+        await using var fixture = await TerrariaModuleFixture.StartAsync(withSteam: false);
+
+        var run = await fixture.Fails("--json", "terraria", "mods", "enable", "Nope");
+
+        run.StandardError.Should().Contain("No installed tModLoader mod is named 'Nope'");
+        run.StandardError.Should().Contain("rl terraria mods list");
+        File.Exists(fixture.Layout.EnabledFile).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task ModSetEditsRefuseWhileTModLoaderIsRunning()
+    {
+        await using var fixture = await TerrariaModuleFixture.StartAsync(withSteam: false);
+        fixture.WriteLocalMod("CalamityMod");
+        fixture.Processes.Set("tModLoader", 771);
+
+        var run = await fixture.Fails(
+            "--json", "terraria", "mods", "enable", "CalamityMod");
+
+        run.StandardError.Should().Contain("tModLoader is running");
+        File.Exists(fixture.Layout.EnabledFile).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task EnablingAndDisablingWritesEnabledJsonThroughTheKernel()
+    {
+        await using var fixture = await TerrariaModuleFixture.StartAsync(withSteam: false);
+        fixture.WriteLocalMod("CalamityMod");
+
+        await fixture.Ok("terraria", "mods", "enable", "CalamityMod");
+
+        (await File.ReadAllBytesAsync(fixture.Layout.EnabledFile))
+            .Should().Equal(TerrariaEnabledFile.Render(["CalamityMod"]));
+
+        await fixture.Ok("terraria", "mods", "disable", "CalamityMod");
+
+        (await File.ReadAllBytesAsync(fixture.Layout.EnabledFile))
+            .Should().Equal(TerrariaEnabledFile.Render([]));
+    }
+
+    [Fact]
+    public async Task AFailedKernelApplyReportsTheStepAndLeavesTheTargetUntouched()
+    {
+        await using var fixture = await TerrariaModuleFixture.StartAsync(withSteam: false);
+        fixture.WriteLocalMod("CalamityMod");
+        Directory.CreateDirectory(fixture.Layout.Mods);
+        // A directory at the file target makes the kernel write fail after its intent is recorded.
+        Directory.CreateDirectory(fixture.Layout.EnabledFile);
+
+        var run = await fixture.Fails(
+            "--json", "terraria", "mods", "enable", "CalamityMod");
+
+        run.StandardOutput.Should().Contain("was not written")
+            .And.Contain("mods/enabled");
+        Directory.Exists(fixture.Layout.EnabledFile).Should().BeTrue(
+            "a failed apply must not half-replace the target");
+
+        Directory.Delete(fixture.Layout.EnabledFile);
+        await fixture.Ok("terraria", "mods", "enable", "CalamityMod");
+        (await File.ReadAllBytesAsync(fixture.Layout.EnabledFile))
+            .Should().Equal(TerrariaEnabledFile.Render(["CalamityMod"]));
+    }
+
+    [Fact]
+    public async Task ShareCapturePinsModsAndRefusesAForeignTarget()
+    {
+        await using var fixture = await TerrariaModuleFixture.StartAsync();
+        fixture.WriteWorkshopMod(2562953970, "CalamityMod", "2.0.3");
+        fixture.WriteLocalMod("CalamityModMusic");
+        fixture.WriteEnabled("CalamityMod");
+        var share = fixture.Host.ShareGames.Find(TerrariaShareGame.GameIdentifier)!;
+
+        var targets = await share.ListTargetsAsync();
+        var target = targets.Should().ContainSingle().Subject;
+        target.Id.Should().Be(TerrariaShareGame.TargetId);
+        target.ContentCount.Should().Be(2);
+        target.Detail.Should().Contain("1 of 2");
+
+        var capture = await share.CaptureAsync(
+            new ShareCaptureRequest(target, "My Mods", null, null, false));
+
+        capture.Payload.Kind.Should().Be(TerrariaShareGame.PayloadKind);
+        using var payload = JsonDocument.Parse(capture.Payload.Json);
+        var mods = payload.RootElement.GetProperty("mods");
+        mods.GetArrayLength().Should().Be(2);
+        mods.EnumerateArray().Select(mod => mod.GetProperty("name").GetString())
+            .Should().BeEquivalentTo("CalamityMod", "CalamityModMusic");
+        mods.EnumerateArray().Any(mod => mod.TryGetProperty("path", out var ignored))
+            .Should().BeFalse("a share payload names mods, never local paths");
+
+        var foreign = new ShareLocalTarget(
+            "eco:minecraft", "Minecraft", "instance", "Instance", null, "detail", 0);
+        var refused = () => share.CaptureAsync(
+            new ShareCaptureRequest(foreign, "x", null, null, false));
+
+        (await refused.Should().ThrowAsync<ShareException>())
+            .Which.Code.Should().Be(ShareCodes.ProfileNotFound);
+    }
+
+    [Fact]
+    public async Task SharePreviewRefusesWhileTModLoaderRunsAndNamesMissingItems()
+    {
+        await using var fixture = await TerrariaModuleFixture.StartAsync();
+        fixture.WriteLocalMod("CalamityMod");
+        fixture.WriteEnabled("CalamityMod");
+        fixture.Processes.Set("tModLoader", 9001);
+        var share = fixture.Host.ShareGames.Find(TerrariaShareGame.GameIdentifier)!;
+        var profile = Profile(
+            """{"mods":[{"name":"MissingMod","workshopId":42,"version":"1.0","enabled":true},{"name":"CalamityMod","workshopId":null,"version":"local","enabled":true}]}""");
+
+        var preview = await share.PreviewAsync(
+            new SharePreviewRequest(profile, TerrariaShareGame.TargetId, Replace: false));
+
+        preview.CanApply.Should().BeFalse();
+        preview.Conflicts.Should().Contain(conflict => conflict.Contains("tModLoader is running"));
+        preview.Steps.Should().Contain(step => step.Contains("Install 1 Workshop mods"));
+        preview.Steps.Should().Contain(step => step.Contains("Enable 2 mods"));
+
+        var foreignTarget = () => share.PreviewAsync(
+            new SharePreviewRequest(profile, "instance", Replace: false));
+        (await foreignTarget.Should().ThrowAsync<ShareException>())
+            .Which.Code.Should().Be(ShareCodes.ProfileNotFound);
+    }
+
+    [Fact]
+    public async Task ShareApplyRefusesWriteAndNetworkConsentBeforeTouchingTheFile()
+    {
+        await using var fixture = await TerrariaModuleFixture.StartAsync(withSteam: false);
+        var share = fixture.Host.ShareGames.Find(TerrariaShareGame.GameIdentifier)!;
+        var profile = Profile(
+            """{"mods":[{"name":"MissingMod","workshopId":42,"version":"1.0","enabled":true}]}""");
+
+        var noWrite = await share.ApplyAsync(new ShareApplyRequest(
+            profile, TerrariaShareGame.TargetId,
+            AllowNetwork: true, AllowWrite: false, AllowUserData: false,
+            Replace: false, Force: false, LocalTargetName: null));
+
+        noWrite.Succeeded.Should().BeFalse();
+        noWrite.Detail.Should().Contain("not allowed");
+        File.Exists(fixture.Layout.EnabledFile).Should().BeFalse();
+
+        var noNetwork = await share.ApplyAsync(new ShareApplyRequest(
+            profile, TerrariaShareGame.TargetId,
+            AllowNetwork: false, AllowWrite: true, AllowUserData: false,
+            Replace: false, Force: false, LocalTargetName: null));
+
+        noNetwork.Succeeded.Should().BeFalse();
+        noNetwork.Detail.Should().Contain("network consent");
+        File.Exists(fixture.Layout.EnabledFile).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task LocalWorldsStayInsideTheSaveRootAndRequireDestructiveConsent()
+    {
+        await using var fixture = await TerrariaModuleFixture.StartAsync(withSteam: false);
+        var worlds = Path.Combine(fixture.Layout.DataRoot, "Worlds");
+        Directory.CreateDirectory(worlds);
+        await File.WriteAllTextAsync(Path.Combine(worlds, "Main.wld"), "world");
+
+        var listed = await fixture.Ok("--json", "terraria", "worlds", "list");
+        var listing = TerrariaModuleFixture.Payload(listed.StandardOutput);
+        listing.GetProperty("kind").GetString().Should().Be("world");
+        listing.GetProperty("files").EnumerateArray().Should().ContainSingle()
+            .Which.GetProperty("name").GetString().Should().Be("Main");
+
+        var renamed = await fixture.Ok(
+            "--json", "terraria", "worlds", "rename", "Main", "--to", "Other");
+        TerrariaModuleFixture.Payload(renamed.StandardOutput)
+            .GetProperty("name").GetString().Should().Be("Other");
+        File.Exists(Path.Combine(worlds, "Other.wld")).Should().BeTrue();
+
+        var escape = await fixture.Fails(
+            "terraria", "worlds", "rename", "Other", "--to", "../escape");
+        escape.StandardOutput.Should().Contain("not a safe file name");
+        File.Exists(Path.Combine(worlds, "Other.wld")).Should().BeTrue();
+        File.Exists(Path.Combine(fixture.Layout.DataRoot, "escape.wld")).Should().BeFalse();
+
+        var unconfirmed = await fixture.Fails(
+            "terraria", "worlds", "delete", "Other");
+        unconfirmed.StandardOutput.Should().Contain("--yes");
+        File.Exists(Path.Combine(worlds, "Other.wld")).Should().BeTrue();
+
+        await fixture.Ok("terraria", "worlds", "delete", "Other", "--yes");
+        File.Exists(Path.Combine(worlds, "Other.wld")).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task ServerConfigurationIsRedactedAndNeverStarted()
+    {
+        await using var fixture = await TerrariaModuleFixture.StartAsync(withSteam: false);
+        Directory.CreateDirectory(fixture.Layout.DataRoot);
+        await File.WriteAllTextAsync(
+            Path.Combine(fixture.Layout.DataRoot, "serverconfig.txt"),
+            "world=Worlds/Main.wld\npass=super-secret\nport=7777\n");
+
+        var config = await fixture.Ok("--json", "terraria", "server", "config");
+
+        var payload = TerrariaModuleFixture.Payload(config.StandardOutput);
+        payload.GetProperty("hasWorld").GetBoolean().Should().BeTrue();
+        var values = payload.GetProperty("values");
+        values.GetProperty("world").GetString().Should().Be("Worlds/Main.wld");
+        values.GetProperty("pass").GetString().Should().Be("<redacted>");
+        payload.GetProperty("warnings").GetArrayLength().Should().Be(0);
+        config.StandardOutput.Should().NotContain("super-secret");
+
+        var command = await fixture.Fails("terraria", "server", "command");
+        command.StandardOutput.Should().Contain("server entrypoint was not found");
+    }
+
+    private static ShareProfileDocument Profile(string json) => new(
+        SchemaVersion: 1,
+        ProfileId: "terraria-mods",
+        Name: "Shared tModLoader mods",
+        Description: null,
+        Author: null,
+        GameId: TerrariaShareGame.GameIdentifier,
+        GameName: "Terraria",
+        Revision: 1,
+        RevisionId: "rev-1",
+        CreatedAt: DateTimeOffset.UnixEpoch,
+        UpdatedAt: DateTimeOffset.UnixEpoch,
+        Payload: new ShareGamePayload(TerrariaShareGame.PayloadKind, json),
+        Attachments: [],
+        Sources: [],
+        ApproximateBytes: 0);
+}

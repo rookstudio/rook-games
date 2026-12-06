@@ -12,6 +12,7 @@
     <ProjectReference Include="..\..\modules\Re.Module.Drg\Re.Module.Drg.csproj" />
     <ProjectReference Include="..\..\src\Re.Eco.Drg\Re.Eco.Drg.csproj" />
     <ProjectReference Include="$(RookRoot)\src\Re.Module.Sdk\Re.Module.Sdk.csproj" />
+    <ProjectReference Include="$(RookRoot)\src\Re.Module.Testing\Re.Module.Testing.csproj" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="xunit" />

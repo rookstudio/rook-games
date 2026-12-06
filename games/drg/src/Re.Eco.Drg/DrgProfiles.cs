@@ -82,7 +82,10 @@ public sealed class DrgProfiles
                 string.Equals(name, active, StringComparison.Ordinal),
                 document?.Mods.Count ?? 0,
                 document?.Mods.Count(mod => mod.Enabled) ?? 0,
-                directory));
+                directory)
+            {
+                Readable = document is not null,
+            });
         }
         return result;
     }
@@ -98,7 +101,8 @@ public sealed class DrgProfiles
         if (names.Count == 0)
             Create(DefaultName);
         active = names.FirstOrDefault(profile => string.Equals(
-                profile.Name, DefaultName, StringComparison.Ordinal))?.Name
+                profile.Name, DefaultName, StringComparison.Ordinal) && profile.Readable)?.Name
+            ?? names.FirstOrDefault(profile => profile.Readable)?.Name
             ?? names.FirstOrDefault()?.Name
             ?? DefaultName;
         WriteActive(active);
@@ -126,8 +130,18 @@ public sealed class DrgProfiles
         var path = _layout.ProfileFile(name);
         if (!File.Exists(path))
             throw new FileNotFoundException($"Profile '{name}' does not exist.", path);
-        var document = AtomicFile.ReadJson<DrgProfileDocument>(path, Json)
-            ?? throw new InvalidDataException($"Profile '{name}' is not readable JSON.");
+        DrgProfileDocument? document;
+        try
+        {
+            document = AtomicFile.ReadJson<DrgProfileDocument>(path, Json);
+        }
+        catch (JsonException exception)
+        {
+            throw new InvalidDataException(
+                $"Profile '{name}' is not readable JSON.", exception);
+        }
+        if (document is null)
+            throw new InvalidDataException($"Profile '{name}' is not readable JSON.");
         Validate(name, document);
         return document with { Name = name };
     }

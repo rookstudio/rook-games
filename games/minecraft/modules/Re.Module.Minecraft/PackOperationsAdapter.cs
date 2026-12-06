@@ -3,7 +3,6 @@ using Re.Application;
 using Re.Application.Execution;
 using Re.Application.Operations;
 using Re.Application.Reconciliation;
-using Re.Module.Minecraft;
 using Re.Eco.Minecraft;
 using Re.Eco.Minecraft.Instances;
 using Re.Eco.Minecraft.Packs;
@@ -524,7 +523,46 @@ internal sealed class PackOperationsAdapter(
         }
 
         var path = Path.GetFullPath(input.File);
-        await File.WriteAllBytesAsync(path, bytes, ct).ConfigureAwait(false);
+        if (File.Exists(path) && !input.Replace)
+        {
+            return new ProductCommandResult(false,
+            [
+                new ResultField("Error code", "pack.export.exists"),
+                new ResultField("Error",
+                    $"'{path}' already exists; choose a new path or pass --replace to overwrite it."),
+                new ResultField(
+                    "Next",
+                    $"rl minecraft pack export {instance.Id} {input.File} --replace"),
+            ]);
+        }
+
+        // A pack is a file a person may hand to someone else. Write it through a sibling temp and
+        // rename only after every byte is on disk, so an interrupted export never leaves a
+        // truncated archive under the requested name.
+        var directory = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(directory))
+            Directory.CreateDirectory(directory);
+        var temp = path + ".part-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            await File.WriteAllBytesAsync(temp, bytes, ct).ConfigureAwait(false);
+            File.Move(temp, path, overwrite: input.Replace);
+        }
+        catch
+        {
+            try
+            {
+                if (File.Exists(temp))
+                    File.Delete(temp);
+            }
+            catch (Exception cleanup) when (
+                cleanup is IOException or UnauthorizedAccessException)
+            {
+                // The temp is unreferenced; a failed cleanup only leaves a stray file.
+            }
+            throw;
+        }
+
         var fields = new[]
         {
             new ResultField("Instance", instance.Id),

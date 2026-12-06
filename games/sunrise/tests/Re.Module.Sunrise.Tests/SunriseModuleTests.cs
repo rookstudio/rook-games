@@ -1,0 +1,646 @@
+using System.Text;
+using FluentAssertions;
+using Re.Abi;
+using Re.Eco.Sunrise;
+using Re.Module.Sdk;
+using Re.Module.Testing;
+using Re.Product;
+using Re.Testing;
+
+namespace Re.Module.Sunrise.Tests;
+
+/// <summary>The Sunrise module must pass game conformance, declare the exact command surface, and
+/// drive the real host for consent, install, prepare, instance, Play and refusal behavior. Only
+/// HTTP, accounts, Java probing and the clock are substituted; every command goes through the
+/// shipping parser, dispatcher and adapters.</summary>
+public sealed class SunriseModuleTests
+{
+    private static readonly string[] ExpectedRoutes =
+    [
+        "re.product/sunrise.accounts",
+        "re.product/sunrise.create",
+        "re.product/sunrise.import",
+        "re.product/sunrise.instances",
+        "re.product/sunrise.install",
+        "re.product/sunrise.mods",
+        "re.product/sunrise.packs",
+        "re.product/sunrise.play",
+        "re.product/sunrise.prepare",
+        "re.product/sunrise.remove",
+        "re.product/sunrise.select",
+        "re.product/sunrise.server.command",
+        "re.product/sunrise.setup",
+        "re.product/sunrise.show",
+        "re.product/sunrise.status",
+        "re.product/sunrise.versions",
+    ];
+
+    private static readonly Dictionary<string, string> ExpectedPayloadTypes =
+        new(StringComparer.Ordinal)
+        {
+            ["re.product/sunrise.status"] = "SunriseStatusView",
+            ["re.product/sunrise.instances"] = "SunriseInstanceList",
+            ["re.product/sunrise.show"] = "SunriseInstanceView",
+            ["re.product/sunrise.install"] = "SunriseResultView",
+            ["re.product/sunrise.prepare"] = "SunriseResultView",
+            ["re.product/sunrise.setup"] = "SunriseResultView",
+            ["re.product/sunrise.import"] = "SunriseImportView",
+            ["re.product/sunrise.versions"] = "SunriseVersionList",
+            ["re.product/sunrise.accounts"] = "SunriseAccountView",
+            ["re.product/sunrise.packs"] = "SunrisePackList",
+            ["re.product/sunrise.mods"] = "SunriseModList",
+        };
+
+    [Fact]
+    public async Task ConformanceDeclaresEveryRouteAndItsTypedPayload()
+    {
+        await using var fixture = await SunriseModuleFixture.StartAsync();
+
+        var report = ModuleConformance.Inspect(
+            new SunriseModule(), fixture.Host.Services, ModuleKind.Game);
+        report.IsValid.Should().BeTrue(
+            string.Join("; ", report.Issues.Select(issue => issue.Message)));
+        report.ModuleId.Should().Be("sunrise");
+        report.Commands.Should().HaveCount(ExpectedRoutes.Length);
+
+        fixture.Host.Commands.Select(command => command.Route)
+            .Should().BeEquivalentTo(ExpectedRoutes);
+
+        var payloads = fixture.Host.Commands
+            .Where(command => command.Declaration.PayloadType is { Length: > 0 })
+            .ToDictionary(command => command.Route, command => command.Declaration.PayloadType!,
+                StringComparer.Ordinal);
+        payloads.Should().BeEquivalentTo(ExpectedPayloadTypes);
+
+        fixture.Host.Games.Should().ContainSingle()
+            .Which.Should().Match<IGameStatus>(game => game.Id == "eco:sunrise");
+    }
+
+    [Fact]
+    public async Task StatusIsLocalTypedAndNamesTheSetupCommand()
+    {
+        await using var fixture = await SunriseModuleFixture.StartAsync();
+
+        var run = await fixture.Ok("--json", "sunrise", "status");
+
+        SunriseModuleFixture.PayloadType(run.StandardOutput).Should().Be("SunriseStatusView");
+        var payload = SunriseModuleFixture.Payload(run.StandardOutput);
+        payload.GetProperty("installation").GetString()
+            .Should().Be(fixture.SunriseRoot);
+        payload.GetProperty("launcherVersion").GetString().Should().Be("rl built-in");
+        payload.GetProperty("build").ValueKind.Should().Be(System.Text.Json.JsonValueKind.Null);
+        payload.GetProperty("prepared").GetBoolean().Should().BeFalse();
+        payload.GetProperty("selectedInstanceId").GetString().Should().Be("sunrise");
+        payload.GetProperty("next").GetString().Should()
+            .Be("rl sunrise setup --allow-network --allow-write");
+        payload.GetProperty("instances").GetArrayLength().Should().Be(1);
+        fixture.Http.Requests.Should().BeEmpty("status reads local state only");
+
+        var game = fixture.Host.Games.Single();
+        var initial = await game.InspectAsync();
+        initial.Ready.Should().BeFalse();
+        initial.Summary.Should().Be("No build installed");
+        initial.Steps.Should().HaveCount(3);
+        initial.Next.Should().Be("rl sunrise setup --allow-network --allow-write");
+        initial.InstallState.Should().Be(LauncherGameInstallState.NotInstalled);
+    }
+
+    [Fact]
+    public async Task GameStatusTracksAnInstalledButUnpreparedBuild()
+    {
+        await using var fixture = await SunriseModuleFixture.StartAsync();
+        fixture.WriteFakeBuild(prepared: false);
+
+        var game = fixture.Host.Games.Single();
+        var installed = await game.InspectAsync();
+
+        installed.Ready.Should().BeFalse();
+        installed.Summary.Should().Be("Build installed but not prepared");
+        installed.InstallState.Should().Be(LauncherGameInstallState.Installed);
+        installed.InstallDetail.Should().Be(SunriseModuleFixture.Tag);
+        installed.Next.Should().Be(
+            $"rl sunrise prepare --build {SunriseModuleFixture.Tag} --allow-network --allow-write");
+        installed.Steps[0].Done.Should().BeTrue();
+        installed.Steps[1].Done.Should().BeFalse();
+
+        var versionDir = Path.Combine(
+            fixture.VersionsRoot, SunriseModuleFixture.Tag, ".local", "sunrise-client", "26.3");
+        Directory.CreateDirectory(versionDir);
+        File.WriteAllText(Path.Combine(versionDir, "sunrise-resources.json"), "{}");
+
+        var ready = await game.InspectAsync();
+        ready.Ready.Should().BeTrue();
+        ready.Summary.Should().Be("Ready to play");
+        ready.Next.Should().Be("rl sunrise play --offline --username NAME --allow-launch");
+    }
+
+    [Fact]
+    public async Task InstallRefusesWithoutConsentAndTouchesNothing()
+    {
+        await using var fixture = await SunriseModuleFixture.StartAsync();
+        fixture.ServeInstall();
+
+        var run = await fixture.Fails(
+            "--json", "sunrise", "install", "--build", SunriseModuleFixture.Tag);
+
+        SunriseModuleFixture.ErrorCode(run.StandardOutput)
+            .Should().Be("sunrise.install-not-allowed");
+        fixture.Http.Requests.Should().BeEmpty();
+        Directory.Exists(fixture.SunriseRoot).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task InstallVerifiesAndMarksTheBuild()
+    {
+        await using var fixture = await SunriseModuleFixture.StartAsync();
+        fixture.ServeInstall();
+
+        var run = await fixture.Ok(
+            "--json", "sunrise", "install", "--build", SunriseModuleFixture.Tag,
+            "--allow-network", "--allow-write");
+
+        SunriseModuleFixture.PayloadType(run.StandardOutput).Should().Be("SunriseResultView");
+        var payload = SunriseModuleFixture.Payload(run.StandardOutput);
+        payload.GetProperty("operation").GetString().Should().Be("install");
+        payload.GetProperty("tag").GetString().Should().Be(SunriseModuleFixture.Tag);
+        payload.GetProperty("minecraft").GetString().Should().Be("26.3");
+        payload.GetProperty("resources").ValueKind
+            .Should().Be(System.Text.Json.JsonValueKind.Null);
+        payload.GetProperty("next").GetString().Should().Be(
+            $"rl sunrise prepare --build {SunriseModuleFixture.Tag} --allow-network --allow-write");
+
+        var versionDir = Path.Combine(fixture.VersionsRoot, SunriseModuleFixture.Tag);
+        File.Exists(Path.Combine(versionDir, ".installed")).Should().BeTrue();
+        File.Exists(Path.Combine(versionDir, "sunrise-client")).Should().BeTrue();
+        File.Exists(Path.Combine(versionDir, "sunrise-prepare")).Should().BeTrue();
+        File.ReadAllText(Path.Combine(fixture.VersionsRoot, "selected"))
+            .Should().Be(SunriseModuleFixture.Tag);
+        fixture.Http.Requests.Should().HaveCount(2);
+    }
+
+    [Fact]
+    public async Task InstallRefusesAChecksumMismatchAndKeepsNoBuild()
+    {
+        await using var fixture = await SunriseModuleFixture.StartAsync();
+        fixture.ServeInstall(sumsOverride: new string('0', 64) + "  "
+            + SunriseInstaller.GameAsset() + "\n");
+
+        var run = await fixture.Fails(
+            "--json", "sunrise", "install", "--build", SunriseModuleFixture.Tag,
+            "--allow-network", "--allow-write");
+
+        SunriseModuleFixture.ErrorCode(run.StandardOutput).Should().Be("sunrise.install-failed");
+        var error = SunriseModuleFixture.Data(run.StandardOutput).GetProperty("error");
+        error.GetProperty("message").GetString().Should().Contain("SHA256");
+        error.GetProperty("details").GetProperty("cause").GetString()
+            .Should().Be("content.checksum-mismatch");
+        error.GetProperty("next").GetString()
+            .Should().Be($"rl sunrise install --build {SunriseModuleFixture.Tag} "
+                + "--allow-network --allow-write");
+        Directory.Exists(Path.Combine(fixture.VersionsRoot, SunriseModuleFixture.Tag))
+            .Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task InstallRejectsAnUnsafeReleaseTagBeforeAnyRequest()
+    {
+        await using var fixture = await SunriseModuleFixture.StartAsync();
+
+        var run = await fixture.Fails(
+            "--json", "sunrise", "install", "--build", "../../escape",
+            "--allow-network", "--allow-write");
+
+        (run.StandardOutput + run.StandardError).Should().Contain("not a usable Sunrise release tag");
+        fixture.Http.Requests.Should().BeEmpty();
+        Directory.Exists(Path.Combine(fixture.Paths.Data, "escape")).Should().BeFalse();
+        Directory.Exists(fixture.SunriseRoot).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task PrepareRefusesBeforeNetworkOrAMissingBuild()
+    {
+        await using var fixture = await SunriseModuleFixture.StartAsync();
+
+        var noBuild = await fixture.Fails(
+            "--json", "sunrise", "prepare", "--allow-network", "--allow-write");
+        (noBuild.StandardOutput + noBuild.StandardError)
+            .Should().Contain("No Sunrise build is installed");
+        fixture.Http.Requests.Should().BeEmpty();
+
+        fixture.WriteFakeBuild(prepared: false);
+        var noConsent = await fixture.Fails(
+            "--json", "sunrise", "prepare", "--build", SunriseModuleFixture.Tag);
+        SunriseModuleFixture.ErrorCode(noConsent.StandardOutput)
+            .Should().Be("sunrise.prepare-not-allowed");
+        fixture.Http.Requests.Should().BeEmpty();
+        Directory.Exists(Path.Combine(fixture.SunriseRoot, "cache")).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task PrepareDownloadsMojangFilesAndRunsTheShippedTool()
+    {
+        await using var fixture = await SunriseModuleFixture.StartAsync();
+        var manifest = ServeMinecraft(fixture);
+        fixture.ServeInstall(acceptedManifestSha1: manifest);
+        await fixture.Ok("sunrise", "install", "--build", SunriseModuleFixture.Tag,
+            "--allow-network", "--allow-write");
+
+        var run = await fixture.Ok(
+            "--json", "sunrise", "prepare", "--build", SunriseModuleFixture.Tag,
+            "--java-home", fixture.FakeJavaHome(), "--allow-network", "--allow-write");
+
+        SunriseModuleFixture.PayloadType(run.StandardOutput).Should().Be("SunriseResultView");
+        var payload = SunriseModuleFixture.Payload(run.StandardOutput);
+        payload.GetProperty("operation").GetString().Should().Be("prepare");
+        payload.GetProperty("tag").GetString().Should().Be(SunriseModuleFixture.Tag);
+        payload.GetProperty("minecraft").GetString().Should().Be("26.3");
+        payload.GetProperty("resources").GetString().Should()
+            .Be(Path.Combine(fixture.VersionsRoot, SunriseModuleFixture.Tag,
+                ".local", "sunrise-client", "26.3"));
+        payload.GetProperty("next").GetString()
+            .Should().Be("rl sunrise play --offline --username NAME --allow-launch");
+
+        var status = await fixture.Ok("--json", "sunrise", "status");
+        var statusPayload = SunriseModuleFixture.Payload(status.StandardOutput);
+        statusPayload.GetProperty("build").GetString().Should().Be(SunriseModuleFixture.Tag);
+        statusPayload.GetProperty("prepared").GetBoolean().Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task PrepareRejectsAnUnsafeLibraryPath()
+    {
+        await using var fixture = await SunriseModuleFixture.StartAsync();
+        var manifest = ServeMinecraft(fixture, unsafeLibrary: true);
+        fixture.ServeInstall(acceptedManifestSha1: manifest);
+        await fixture.Ok("sunrise", "install", "--build", SunriseModuleFixture.Tag,
+            "--allow-network", "--allow-write");
+
+        var run = await fixture.Fails(
+            "--json", "sunrise", "prepare", "--build", SunriseModuleFixture.Tag,
+            "--java-home", fixture.FakeJavaHome(), "--allow-network", "--allow-write");
+
+        SunriseModuleFixture.ErrorCode(run.StandardOutput).Should().Be("sunrise.prepare-failed");
+        SunriseModuleFixture.Data(run.StandardOutput)
+            .GetProperty("error").GetProperty("message").GetString()
+            .Should().Contain("is not safe");
+        var cache = Path.Combine(fixture.SunriseRoot, "cache", "minecraft", "26.3");
+        File.Exists(Path.Combine(cache, "escape.jar")).Should().BeFalse();
+        Directory.Exists(Path.Combine(cache, "libraries")).Should().BeFalse(
+            "no library request may start after an unsafe path is found");
+    }
+
+    [Fact]
+    public async Task SetupInstallsAndPreparesInOneStep()
+    {
+        await using var fixture = await SunriseModuleFixture.StartAsync();
+        var manifest = ServeMinecraft(fixture);
+        fixture.ServeInstall(acceptedManifestSha1: manifest);
+
+        var run = await fixture.Ok(
+            "--json", "sunrise", "setup", "--build", SunriseModuleFixture.Tag,
+            "--java-home", fixture.FakeJavaHome(), "--allow-network", "--allow-write");
+
+        var payload = SunriseModuleFixture.Payload(run.StandardOutput);
+        payload.GetProperty("operation").GetString().Should().Be("setup");
+        payload.GetProperty("tag").GetString().Should().Be(SunriseModuleFixture.Tag);
+        payload.GetProperty("resources").GetString().Should().NotBeNull();
+        File.Exists(Path.Combine(
+            fixture.VersionsRoot, SunriseModuleFixture.Tag,
+            ".local", "sunrise-client", "26.3", "sunrise-resources.json"))
+            .Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task VersionsAvailableNeedsNetworkConsentAndThenListsTheFeed()
+    {
+        await using var fixture = await SunriseModuleFixture.StartAsync();
+        fixture.ServeReleaseFeed("v0.9.0", "dev-2026-11-24");
+
+        var refused = await fixture.Fails("--json", "sunrise", "versions", "--available");
+        SunriseModuleFixture.ErrorCode(refused.StandardOutput)
+            .Should().Be("sunrise.network-not-allowed");
+        fixture.Http.Requests.Should().BeEmpty();
+
+        var run = await fixture.Ok(
+            "--json", "sunrise", "versions", "--available", "--allow-network");
+        var payload = SunriseModuleFixture.Payload(run.StandardOutput);
+        payload.GetProperty("selected").ValueKind
+            .Should().Be(System.Text.Json.JsonValueKind.Null);
+        payload.GetProperty("versions").GetArrayLength().Should().Be(2);
+        payload.GetProperty("versions")[0].GetProperty("tag").GetString().Should().Be("v0.9.0");
+        payload.GetProperty("versions")[0].GetProperty("availableHere").GetBoolean()
+            .Should().BeTrue();
+        fixture.Http.Requests.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task InstancesRoundTripCreateShowSelectRemove()
+    {
+        await using var fixture = await SunriseModuleFixture.StartAsync();
+        // First-run status seeds the default instance, as the README's flow does.
+        await fixture.Ok("sunrise", "status");
+
+        await fixture.Ok("sunrise", "create", "Survival");
+        await fixture.Ok("sunrise", "create", "Creative");
+
+        var listed = await fixture.Ok("--json", "sunrise", "instances");
+        SunriseModuleFixture.PayloadType(listed.StandardOutput).Should().Be("SunriseInstanceList");
+        var instances = SunriseModuleFixture.Payload(listed.StandardOutput)
+            .GetProperty("instances");
+        instances.GetArrayLength().Should().Be(3);
+        instances.EnumerateArray().Single(item =>
+                item.GetProperty("id").GetString() == "creative")
+            .GetProperty("selected").GetBoolean().Should().BeTrue();
+
+        var shown = await fixture.Ok("--json", "sunrise", "show", "survival");
+        var view = SunriseModuleFixture.Payload(shown.StandardOutput);
+        view.GetProperty("name").GetString().Should().Be("Survival");
+        view.GetProperty("kind").GetString().Should().Be("own");
+        view.GetProperty("version").GetString().Should().Be("latest");
+
+        await fixture.Ok("sunrise", "select", "Survival");
+        var reselected = await fixture.Ok("--json", "sunrise", "instances");
+        SunriseModuleFixture.Payload(reselected.StandardOutput)
+            .GetProperty("instances").EnumerateArray()
+            .Single(item => item.GetProperty("id").GetString() == "survival")
+            .GetProperty("selected").GetBoolean().Should().BeTrue();
+
+        await fixture.Ok("sunrise", "remove", "Survival");
+        var remaining = await fixture.Ok("--json", "sunrise", "instances");
+        SunriseModuleFixture.Payload(remaining.StandardOutput)
+            .GetProperty("instances").GetArrayLength().Should().Be(2);
+
+        await fixture.Ok("sunrise", "remove", "Creative");
+        var last = await fixture.Fails("--json", "sunrise", "remove", "Sunrise");
+        (last.StandardOutput + last.StandardError)
+            .Should().Contain("The last Sunrise instance cannot be removed");
+    }
+
+    [Fact]
+    public async Task ImportCopiesTheSourceAndRejectsUnsafeSources()
+    {
+        await using var fixture = await SunriseModuleFixture.StartAsync();
+        var source = Path.Combine(
+            Path.GetDirectoryName(fixture.Paths.Data)!, "import-source");
+        Directory.CreateDirectory(Path.Combine(source, "saves"));
+        File.WriteAllText(Path.Combine(source, "saves", "level.dat"), "level");
+
+        var imported = await fixture.Ok(
+            "--json", "sunrise", "import", "Packed", "--from", source, "--kind", "pack");
+
+        SunriseModuleFixture.PayloadType(imported.StandardOutput)
+            .Should().Be("SunriseImportView");
+        var payload = SunriseModuleFixture.Payload(imported.StandardOutput);
+        payload.GetProperty("id").GetString().Should().Be("packed");
+        payload.GetProperty("kind").GetString().Should().Be("pack");
+        var home = payload.GetProperty("home").GetString()!;
+        File.ReadAllText(Path.Combine(home, "saves", "level.dat")).Should().Be("level");
+        File.Exists(Path.Combine(source, "saves", "level.dat")).Should().BeTrue();
+
+        var badKind = await fixture.Fails(
+            "--json", "sunrise", "import", "Other", "--from", source, "--kind", "loose");
+        (badKind.StandardOutput + badKind.StandardError)
+            .Should().Contain("--kind must be 'port' or 'pack'");
+
+        var inside = Path.Combine(fixture.SunriseRoot, "game");
+        Directory.CreateDirectory(inside);
+        var refused = await fixture.Fails(
+            "--json", "sunrise", "import", "Inside", "--from", inside);
+        (refused.StandardOutput + refused.StandardError)
+            .Should().Contain("must live outside the launcher-owned Sunrise root");
+    }
+
+    [Fact]
+    public async Task PacksAndModsListLocalContentWithTypedPayloads()
+    {
+        await using var fixture = await SunriseModuleFixture.StartAsync();
+        var status = await fixture.Ok("--json", "sunrise", "status");
+        var instance = SunriseModuleFixture.Payload(status.StandardOutput)
+            .GetProperty("instances")[0];
+        var home = instance.GetProperty("home").GetString()!;
+        Directory.CreateDirectory(home);
+        File.WriteAllText(Path.Combine(home, "one.smodpack"), "pack");
+        File.WriteAllText(Path.Combine(home, "two.zip"), "zip");
+        File.WriteAllText(Path.Combine(home, "ignored.txt"), "text");
+        Directory.CreateDirectory(Path.Combine(home, "sunrise-mods"));
+        File.WriteAllText(Path.Combine(home, "sunrise-mods", "zoom.smod"), "mod");
+
+        var packs = await fixture.Ok("--json", "sunrise", "packs");
+        SunriseModuleFixture.PayloadType(packs.StandardOutput).Should().Be("SunrisePackList");
+        SunriseModuleFixture.Payload(packs.StandardOutput)
+            .GetProperty("packs").GetArrayLength().Should().Be(2);
+
+        var mods = await fixture.Ok("--json", "sunrise", "mods");
+        SunriseModuleFixture.PayloadType(mods.StandardOutput).Should().Be("SunriseModList");
+        var modPayload = SunriseModuleFixture.Payload(mods.StandardOutput);
+        modPayload.GetProperty("instanceId").GetString().Should().Be("sunrise");
+        modPayload.GetProperty("mods").GetArrayLength().Should().Be(1);
+        modPayload.GetProperty("mods")[0].GetProperty("title").GetString().Should().Be("zoom");
+    }
+
+    [Fact]
+    public async Task SelectedTagCannotEscapeTheVersionsFolder()
+    {
+        await using var fixture = await SunriseModuleFixture.StartAsync();
+        fixture.WriteFakeBuild();
+        File.WriteAllText(
+            Path.Combine(fixture.VersionsRoot, "selected"), "../../outside");
+
+        var run = await fixture.Ok("--json", "sunrise", "status");
+
+        var payload = SunriseModuleFixture.Payload(run.StandardOutput);
+        payload.GetProperty("build").GetString().Should().Be(SunriseModuleFixture.Tag);
+        payload.GetProperty("prepared").GetBoolean().Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task StateResolvesItsStoreOnEveryOperation()
+    {
+        var layout = new SunriseLayout(
+            Path.Combine(Path.GetTempPath(), $"re-sunrise-accessor-{Guid.NewGuid():n}"));
+        var unbound = new SunriseState(
+            () => throw new InvalidOperationException("not activated"), layout);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => unbound.ListAsync(default));
+
+        IStore current = new InMemoryStore();
+        var state = new SunriseState(() => current, layout);
+
+        await state.CreateAsync("Alpha", default);
+        current = new InMemoryStore();
+
+        var instances = await state.ListAsync(default);
+
+        instances.Should().ContainSingle()
+            .Which.Id.Should().Be("sunrise",
+                "a store bound after construction must be the one the state reads");
+        Directory.Delete(layout.Root, recursive: true);
+    }
+
+    [Fact]
+    public async Task PlayRefusesWithoutABuildOrPreparedResources()
+    {
+        await using var fixture = await SunriseModuleFixture.StartAsync();
+
+        var noBuild = await fixture.Fails("--json", "sunrise", "play", "--offline");
+        SunriseModuleFixture.Field(noBuild.StandardOutput, "Refusal code")
+            .Should().Be("launch.undescribable");
+        SunriseModuleFixture.Field(noBuild.StandardOutput, "Refusal detail")
+            .Should().Contain("No Sunrise version is selected");
+        SunriseModuleFixture.Field(noBuild.StandardOutput, "Next")
+            .Should().Be("rl sunrise setup --allow-network --allow-write");
+
+        fixture.WriteFakeBuild(prepared: false);
+        var unprepared = await fixture.Fails("--json", "sunrise", "play", "--offline");
+        SunriseModuleFixture.Field(unprepared.StandardOutput, "Refusal detail")
+            .Should().Contain("not prepared");
+        SunriseModuleFixture.Field(unprepared.StandardOutput, "Next").Should().Be(
+            $"rl sunrise prepare --build {SunriseModuleFixture.Tag} --allow-network --allow-write");
+    }
+
+    [Fact]
+    public async Task PlayWithoutConsentPreviewsTheSelectedInstance()
+    {
+        await using var fixture = await SunriseModuleFixture.StartAsync();
+        await fixture.Ok("sunrise", "create", "Demo");
+        fixture.WriteFakeBuild();
+        await fixture.Ok("sunrise", "select", "Demo");
+        var home = Path.Combine(fixture.SunriseRoot, "instances", "demo");
+
+        var run = await fixture.Ok("--json", "sunrise", "play", "--offline");
+
+        SunriseModuleFixture.Field(run.StandardOutput, "Launch").Should().Be("preview");
+        SunriseModuleFixture.Field(run.StandardOutput, "Instance")
+            .Should().Be("Demo (demo)");
+        SunriseModuleFixture.Field(run.StandardOutput, "Consent").Should().NotBeNullOrWhiteSpace();
+        File.Exists(Path.Combine(home, "launched")).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task PlayWithoutAnOnlineSessionRefusesBeforeAnyProcess()
+    {
+        await using var fixture = await SunriseModuleFixture.StartAsync();
+        fixture.WriteFakeBuild();
+
+        var run = await fixture.Fails(
+            "--json", "sunrise", "play", "--allow-launch");
+
+        SunriseModuleFixture.Field(run.StandardOutput, "Refusal code")
+            .Should().Be("launch.undescribable");
+        SunriseModuleFixture.Field(run.StandardOutput, "Refusal detail")
+            .Should().Contain("online account");
+        SunriseModuleFixture.Field(run.StandardOutput, "Next")
+            .Should().Contain("--offline");
+        File.Exists(Path.Combine(fixture.SunriseRoot, "game", "launched"))
+            .Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task PlayWithConsentStartsTheInstalledBinary()
+    {
+        if (!OperatingSystem.IsLinux())
+            return; // The shipping Sunrise game and its archive are Linux-only.
+
+        await using var fixture = await SunriseModuleFixture.StartAsync();
+        fixture.WriteFakeBuild(clientScript: """
+            #!/bin/sh
+            printf started > "$SUNRISE_HOME/launched"
+            exit 0
+            """);
+
+        var run = await fixture.Ok(
+            "--json", "sunrise", "play", "--offline", "--allow-launch");
+
+        SunriseModuleFixture.Field(run.StandardOutput, "Launch").Should().Be("approved");
+        SunriseModuleFixture.Field(run.StandardOutput, "Started").Should().Be("yes");
+        SunriseModuleFixture.Field(run.StandardOutput, "Exit code").Should().Be("0");
+        File.ReadAllText(Path.Combine(fixture.SunriseRoot, "game", "launched"))
+            .Should().Be("started");
+    }
+
+    [Fact]
+    public async Task AccountsReportsOfflinePlayWithoutASelection()
+    {
+        await using var fixture = await SunriseModuleFixture.StartAsync();
+
+        var run = await fixture.Ok("--json", "sunrise", "accounts");
+
+        SunriseModuleFixture.PayloadType(run.StandardOutput).Should().Be("SunriseAccountView");
+        var payload = SunriseModuleFixture.Payload(run.StandardOutput);
+        payload.GetProperty("onlineReady").GetBoolean().Should().BeFalse();
+        payload.GetProperty("accountId").ValueKind
+            .Should().Be(System.Text.Json.JsonValueKind.Null);
+        payload.GetProperty("message").GetString().Should().Contain("offline");
+    }
+
+    /// <summary>Serves one pinned Minecraft version JSON and every file it names. Returns the
+    /// SHA-1 the build's research-lock must accept for the cached manifest.</summary>
+    private static string ServeMinecraft(
+        SunriseModuleFixture fixture,
+        bool unsafeLibrary = false,
+        string minecraft = "26.3")
+    {
+        var client = Encoding.UTF8.GetBytes("client-jar");
+        var server = Encoding.UTF8.GetBytes("server-jar");
+        var library = Encoding.UTF8.GetBytes("library-jar");
+        var asset = Encoding.UTF8.GetBytes("asset-object");
+        var assetHash = SunriseModuleFixture.Sha1(asset);
+        var index = Encoding.UTF8.GetBytes(
+            $"{{\"objects\":{{\"asset.txt\":{{\"hash\":\"{assetHash}\","
+            + $"\"size\":{asset.Length}}}}}}}");
+        var libraryPath = unsafeLibrary ? "../escape.jar" : "com/example/lib.jar";
+        var json = $$"""
+            {
+              "downloads": {
+                "client": {
+                  "url": "https://piston-meta.test/client.jar",
+                  "sha1": "{{SunriseModuleFixture.Sha1(client)}}"
+                },
+                "server": {
+                  "url": "https://piston-meta.test/server.jar",
+                  "sha1": "{{SunriseModuleFixture.Sha1(server)}}"
+                }
+              },
+              "libraries": [
+                {
+                  "downloads": {
+                    "artifact": {
+                      "path": "{{libraryPath}}",
+                      "url": "https://piston-meta.test/lib.jar",
+                      "sha1": "{{SunriseModuleFixture.Sha1(library)}}"
+                    }
+                  }
+                }
+              ],
+              "assetIndex": {
+                "id": "26",
+                "url": "https://piston-meta.test/index.json",
+                "sha1": "{{SunriseModuleFixture.Sha1(index)}}"
+              }
+            }
+            """;
+        var jsonBytes = Encoding.UTF8.GetBytes(json);
+        var manifestSha = SunriseModuleFixture.Sha1(jsonBytes);
+
+        fixture.Http.Map(
+            request => request.RequestUri == new Uri(
+                $"https://piston-meta.mojang.com/v1/packages/{manifestSha}/{minecraft}.json"),
+            _ => SunriseModuleFixture.Text(json));
+        fixture.Http.Map(
+            request => request.RequestUri == new Uri("https://piston-meta.test/client.jar"),
+            _ => SunriseModuleFixture.Bytes(client));
+        fixture.Http.Map(
+            request => request.RequestUri == new Uri("https://piston-meta.test/server.jar"),
+            _ => SunriseModuleFixture.Bytes(server));
+        fixture.Http.Map(
+            request => request.RequestUri == new Uri("https://piston-meta.test/lib.jar"),
+            _ => SunriseModuleFixture.Bytes(library));
+        fixture.Http.Map(
+            request => request.RequestUri == new Uri("https://piston-meta.test/index.json"),
+            _ => SunriseModuleFixture.Bytes(index));
+        fixture.Http.Map(
+            request => request.RequestUri == new Uri(
+                $"https://resources.download.minecraft.net/{assetHash[..2]}/{assetHash}"),
+            _ => SunriseModuleFixture.Bytes(asset));
+        return manifestSha;
+    }
+}

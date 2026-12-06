@@ -100,8 +100,12 @@ public sealed class RimWorldWorkspace
                         mod.PackageId, id, StringComparison.OrdinalIgnoreCase))?.PackageId ?? id)
                 .ToArray();
         var orderClean = sort.Order.SequenceEqual(activeIds, StringComparer.OrdinalIgnoreCase);
+        // An unreadable ModsConfig is an error even though the catalog can fall back to official
+        // content for display: nothing may claim the order is clean or recommend launching.
         var blocking = sort.HasBlockingIssues
-            || issues.Any(item => item.Code == RimWorldDiagnosticCodes.MissingActiveMod);
+            || issues.Any(item =>
+                item.Code == RimWorldDiagnosticCodes.MissingActiveMod
+                || item.Code == RimWorldDiagnosticCodes.UnreadableModsConfig);
         var needsSort = !orderClean;
         return new RimWorldStatus(
             install.Found,
@@ -332,6 +336,12 @@ public sealed class RimWorldWorkspace
         var install = RequireInstall();
         var issues = new List<RimWorldDiagnostic>();
         var config = TryReadConfig(install, issues);
+        // Capturing the active list from a fallback would misrepresent a file the person still
+        // has; refuse instead so the broken document stays the thing that needs fixing.
+        var unreadable = issues.FirstOrDefault(item =>
+            item.Code == RimWorldDiagnosticCodes.UnreadableModsConfig);
+        if (unreadable is not null)
+            throw new InvalidOperationException(unreadable.Message);
         var catalog = CatalogFor(install, config, issues);
         var active = config?.ActiveMods
             ?? catalog.Mods.Where(mod => mod.Active).Select(mod => mod.PackageId).ToArray();

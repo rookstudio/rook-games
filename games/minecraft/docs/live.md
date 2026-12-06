@@ -2,43 +2,43 @@
 
 This is the opt-in, non-hermetic proof that the shipping paths fetch a real vendor JVM,
 project it into the instance, assemble the Minecraft command and run it. It is deliberately
-outside `gate.sh`: it needs network access, about 900 MiB, an X11 display and `xdotool`.
+outside `gate.sh`: it needs network access, about 1.2 GiB, an X11 display and `xdotool`.
 
 ## Command
 
 ```bash
+# Package the module from the checkout under test first.
+(cd rook-games/games/minecraft && ./scripts/package-module.sh)
+
 cd rook
-./scripts/check-minecraft-live.sh artifacts/rl-publish/rl
+./scripts/check-minecraft-live.sh artifacts/rl-publish/rl \
+  ../rook-games/games/minecraft/artifacts/modules/minecraft-1.0.0.tar.gz
 ```
 
-The script creates a throwaway XDG home, logs in an offline account, creates a 1.20.1
-instance, runs `minecraft java install 17 --allow-sources all`, then launches with
-`--allow-launch`. It waits for the real game window, sends `WM_DELETE_WINDOW`, and requires
-the launcher to report exit code 0.
+The script creates a throwaway XDG home, installs the supplied module package, logs in an offline
+account, creates a 1.20.1 instance, runs `minecraft instance install live --allow-sources all`,
+then `minecraft java install 17 --allow-sources all`, and finally launches with
+`--allow-launch`. Passing the local package is what proves this checkout rather than the last
+published registry release; omitting the second argument installs the signed registry module. The
+script waits for the real game window, sends `WM_DELETE_WINDOW`, and requires the launcher to report
+exit code 0.
 
-## Observed evidence (2026-11-27)
+## Observed evidence (2026-12-06)
+
+The script was run against the module packaged from this checkout and the launcher published from
+the workspace. It installed the module, fetched the 1.20.1 game files, fetched a managed Temurin 17
+runtime, reached the real client window, sent `WM_DELETE_WINDOW`, and required exit code 0:
 
 ```text
-Java installed
-  Instance:        live
-  Mode:            Managed
-  Required major:  17
-  Applied:         3766
-
-openjdk version "17.0.15" 2025-04-15 LTS
-OpenJDK Runtime Environment Microsoft-11369869 (build 17.0.15+6-LTS)
-
-Minecraft window:  Minecraft 1.20.1
-Setting user: LiveUser
-Backend library: LWJGL version 3.3.1 build 7
-Status: Succeeded
-Process: completed successfully
-Exit code: 0
+✓ Done  100%  Finalize reconciliation  3632/3632 files
+✓ Done  100%  Finalize reconciliation  3767/3767 files
+minecraft live OK: real JVM openjdk version "17.0.21.1" 2026-11-17 LTS;
+client reached LWJGL and closed with exit 0
 ```
 
-The client still logs the expected offline-auth 401 from Mojang's session service and the
-missing `flite` narrator/OpenAL devices on this headless host. Those are environment warnings,
-not launch failures: the render thread reached the menu and the window closed cleanly.
+The script also asserted the client's own log contained `Setting user: LiveUser` and
+`Backend library: LWJGL`, and that the launcher reported exit code 0. That proves the current
+module's real metadata, asset, native-projection and launch paths, not only the hermetic fakes.
 
 ## Boundaries
 

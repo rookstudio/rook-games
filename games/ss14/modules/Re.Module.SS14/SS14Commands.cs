@@ -349,7 +349,7 @@ public sealed class SS14EngineInstallCommand(ISS14Operations service)
 
 /// <summary>Input for installing an engine.</summary>
 public sealed record SS14EngineInstallInput(
-    [property: Argument("version", help: "A Robust engine version."),
+    [property: Argument("engine", help: "A Robust engine version."),
         Completer(typeof(SS14EngineCompleter))]
     string Version,
     [property: Option("--module", help: "Comma-separated engine module names.")]
@@ -367,7 +367,7 @@ public sealed class SS14EngineRemoveCommand(ISS14Operations service)
 
 /// <summary>Input for removing an engine.</summary>
 public sealed record SS14EngineRemoveInput(
-    [property: Argument("version", help: "The installed engine version."),
+    [property: Argument("engine", help: "The installed engine version."),
         Completer(typeof(SS14EngineCompleter))]
     string Version,
     [property: Flag("--force", help: "Remove even when cached content references it.",

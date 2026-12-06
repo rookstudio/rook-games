@@ -183,7 +183,8 @@ internal sealed class SunriseLaunch(
         if (string.IsNullOrEmpty(tag))
         {
             throw new SunriseGameException(
-                "No Sunrise version is selected. Install one with: rl sunrise install");
+                "No Sunrise version is selected. Install one with: rl sunrise install "
+                + "--allow-network --allow-write");
         }
 
         if (!offline)

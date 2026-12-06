@@ -46,23 +46,29 @@ internal sealed record MinecraftInstanceCopyView(
     int Snapshots);
 
 internal sealed class CopyProductPlugin(
-    IStore store,
     KernelWorkspace? workspace,
     InstanceIconStore? icons = null) : IPlugin
 {
     internal static readonly PluginId Id = new("re.product.instance-copy");
+    private IStore? _store;
 
     public void Configure(IPluginBuilder builder)
     {
         builder.Export<IInstanceCopyOperations>(_ =>
-            new CopyOperationsAdapter(store, workspace, icons));
+            new CopyOperationsAdapter(Store(), workspace, icons));
         builder.AddCommand<InstanceCopyCommand, InstanceCopyInput, ProductCommandResult>();
     }
 
-    public Task ActivateAsync(IActivationContext context, CancellationToken ct) =>
-        Task.CompletedTask;
+    public Task ActivateAsync(IActivationContext context, CancellationToken ct)
+    {
+        _store = context.Store;
+        return Task.CompletedTask;
+    }
 
     public Task DeactivateAsync(CancellationToken ct) => Task.CompletedTask;
+
+    private IStore Store() => _store ?? throw new InvalidOperationException(
+        "The Minecraft instance-copy store is not active.");
 }
 
 internal sealed class CopyOperationsAdapter(

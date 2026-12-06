@@ -85,10 +85,10 @@ public static class DrgBackups
             {
                 var document = JsonSerializer.Deserialize<DrgBackupDocument>(
                     File.ReadAllText(sidecar), Json);
-                if (document is null)
+                if (document is null || !PathSafety.TryFileStem(document.Id, 128, out _))
                     continue;
                 var pak = Path.Combine(directory, document.Id + ".pak");
-                if (!File.Exists(pak))
+                if (!PathSafety.IsWithin(directory, pak) || !File.Exists(pak))
                     continue;
                 result.Add(new DrgBackup(
                     document.Id, document.Profile, document.Sha256, document.Size,

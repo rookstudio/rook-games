@@ -1,5 +1,7 @@
 namespace Re.Eco.Sunrise;
 
+using Re.GameKit;
+
 /// <summary>The launcher state <c>rl</c> owns itself: installed builds and local instances. No
 /// <c>sunrise-launcher</c> executable is consulted, and no account token is stored here.</summary>
 public sealed class SunriseLocalLauncher(
@@ -53,7 +55,17 @@ public sealed class SunriseLocalLauncher(
         string? selected = null;
         var selectedPath = Path.Combine(layout.Versions, "selected");
         if (File.Exists(selectedPath))
-            selected = (await File.ReadAllTextAsync(selectedPath, ct).ConfigureAwait(false)).Trim();
+        {
+            var stored = (await File.ReadAllTextAsync(selectedPath, ct).ConfigureAwait(false)).Trim();
+            // The selected tag becomes a path segment; a hand-edited or corrupt file cannot
+            // redirect prepared/resource lookups outside versions. Fall back to the first build.
+            if (stored.Length > 0
+                && PathSafety.TryRelative(stored, out var normalized)
+                && !normalized.Contains('/'))
+            {
+                selected = normalized;
+            }
+        }
         selected ??= installed.FirstOrDefault();
 
         if (!includeAvailable)

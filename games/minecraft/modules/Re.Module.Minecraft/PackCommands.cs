@@ -58,8 +58,9 @@ public sealed record PackImportInput(
 [Command("re.product/minecraft.pack.export", Summary = "Export an instance as a modpack",
     Execution = CommandExecution.LongRunning,
     Description =
-        "Export an instance as a modpack archive. Pick the format with --format: mrpack, prism or curseforge.",
-    Examples = new[] { "rl minecraft pack export MyPack MyPack.mrpack", "rl minecraft pack export MyPack MyPack.zip --format curseforge" })]
+        "Export an instance as a modpack archive. Pick the format with --format: mrpack, prism or "
+        + "curseforge. An existing export path is refused unless --replace permits the overwrite.",
+    Examples = new[] { "rl minecraft pack export MyPack MyPack.mrpack", "rl minecraft pack export MyPack MyPack.zip --format curseforge", "rl minecraft pack export MyPack MyPack.mrpack --replace" })]
 public sealed class PackExportCommand(IPackOperations service)
     : ProductCommand<IPackOperations, PackExportInput>(service, "pack.export");
 
@@ -136,7 +137,10 @@ public sealed record PackExportInput(
     [property: Argument("file", help: "Path to write the exported modpack archive to.", Control = ParamControl.File)] string File,
     [property: Option("--format", help:
         "Output format: mrpack (default, most portable), prism or curseforge.")]
-    PackExportFormat? Format = null);
+    PackExportFormat? Format = null,
+    [property: Flag("--replace", help: "Overwrite an existing file at the export path.",
+        Effect = ParamEffect.Write)]
+    bool Replace = false);
 
 /// <summary>Adds all pack commands to a plugin.</summary>
 public static class PackCommandRegistration

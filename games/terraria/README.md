@@ -138,3 +138,20 @@ operations and attach to their replay through Tools -> Transport operations.
   local Steam files describe installation and login, not licenses or family sharing, so a launch
   refusal remains the authoritative ownership signal.
 - Windows and macOS packaging are not exercised by this repository's Linux gate.
+
+## Verification
+
+The module suite runs the shipping parser, dispatcher, module registration and share adapter against
+a temporary multi-library Steam root, a fake Steam wrapper and a scripted process table:
+
+```bash
+dotnet test tests/Re.Module.Terraria.Tests
+```
+
+The ecosystem suite covers Steam discovery, tModLoader state, the Workshop catalog and kernel
+projection. The repository gate runs both plus every other module suite:
+
+```bash
+dotnet test tests/Re.Eco.Terraria.Tests
+./gate.sh
+```

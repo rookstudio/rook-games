@@ -14,9 +14,9 @@ Sunrise.
 
 | Step | Behaviour |
 |---|---|
-| Install | `rl sunrise install` downloads the public `sunrise-linux-x86_64.tar.gz` (or the platform's archive) from the published release, verifies its SHA-256 against `SHA256SUMS`, extracts it under the product data folder and marks the build installed. It discovers the newest game build from GitHub's public release Atom feed, avoiding the rate-limited API; an explicit `--build TAG` uses its public download URL directly. |
-| Prepare | `rl sunrise prepare` reads the build's `research-lock.json`, downloads the matching Minecraft version JSON, client/server jars, libraries and asset objects from Mojang, then runs the `sunrise-prepare` tool shipped in the game archive. It downloads a Java runtime if no Java 25+ is available. |
-| Setup | `rl sunrise setup` runs install and prepare back to back with live progress. It is the shortest first-run path; the separate commands remain available for retries and explicit builds. |
+| Install | `rl sunrise install --allow-network --allow-write` downloads the public `sunrise-linux-x86_64.tar.gz` (or the platform's archive) from the published release, verifies its SHA-256 against `SHA256SUMS`, extracts it under the product data folder and marks the build installed. It discovers the newest game build from GitHub's public release Atom feed, avoiding the rate-limited API; an explicit `--build TAG` uses its public download URL directly. Nothing is fetched or written without both consent flags. |
+| Prepare | `rl sunrise prepare --allow-network --allow-write` reads the build's `research-lock.json`, downloads the matching Minecraft version JSON, client/server jars, libraries and asset objects from Mojang, then runs the `sunrise-prepare` tool shipped in the game archive. It downloads a Java runtime if no Java 25+ is available. An unsafe library or asset path in the remote metadata is refused before it can leave the cache. |
+| Setup | `rl sunrise setup --allow-network --allow-write` runs install and prepare back to back with live progress. It is the shortest first-run path; the separate commands remain available for retries and explicit builds. |
 | Instances | The default `sunrise` instance and named instances live in `rl`'s own state. `rl sunrise create`, `select` and `remove` manage them; their game folders hold saves, options and local content. |
 | Session | A selected online account with the `minecraft:java-session` capability supplies a read-once Minecraft session file. Without one, `--offline` starts the game with an offline player name and no session. |
 | Play | The kernel starts `<data>/sunrise/versions/<tag>/sunrise-client --resources <prepared>`, with `SUNRISE_HOME` and either `SUNRISE_SESSION_FILE` or `SUNRISE_PLAYER_NAME`. There is no inner launch. |
@@ -26,16 +26,16 @@ Sunrise.
 
 ```text
 rl sunrise status
-rl sunrise install [--build TAG]
-rl sunrise prepare [--build TAG] [--java-home PATH]
-rl sunrise setup [--build TAG] [--java-home PATH]
+rl sunrise install --allow-network --allow-write [--build TAG]
+rl sunrise prepare --allow-network --allow-write [--build TAG] [--java-home PATH]
+rl sunrise setup --allow-network --allow-write [--build TAG] [--java-home PATH]
 rl sunrise instances
 rl sunrise create NAME
 rl sunrise select INSTANCE
 rl sunrise remove INSTANCE
 rl sunrise show INSTANCE
 rl sunrise play [INSTANCE] [--offline] [--username NAME] [--allow-launch]
-rl sunrise versions [--available]
+rl sunrise versions [--available --allow-network]
 rl sunrise accounts
 rl sunrise mods [INSTANCE]
 rl sunrise packs [INSTANCE]
@@ -44,10 +44,12 @@ rl sunrise server command
 ```
 
 `status` shows the local installation root, selected build, whether that build is prepared, the
-selected instance, the Play session and the exact next command. `install`, `prepare` and `setup`
-are the networked setup steps; install and prepare stream live progress on standard error (and
-nothing under `--json`). `play` describes the process by default; `--allow-launch` is the explicit
-consent that starts it.
+selected instance, the Play session and the exact next command, including the consent flags.
+`install`, `prepare` and `setup` are the networked setup steps; each refuses before any request or
+write unless both `--allow-network` and `--allow-write` are given. Install and prepare stream live
+progress on standard error (and nothing under `--json`). `versions --available` reads the release
+feed and therefore needs `--allow-network`. `play` describes the process by default;
+`--allow-launch` is the explicit consent that starts it.
 
 ## Data layout
 
@@ -92,3 +94,20 @@ makes the next `prepare` download the missing files again.
 Sunrise's own launcher remains a different product. `rl` does not read its account store, its
 instances or its JSON contract. A person who already has a Sunrise launcher installation can keep
 using it; `rl` uses its own `rook/sunrise` tree.
+
+## Verification
+
+The module suite runs the shipping parser, dispatcher, module registration and launch adapter against
+temporary product paths, canned HTTP, an in-memory account directory and a fake Java probe:
+
+```bash
+dotnet test tests/Re.Module.Sunrise.Tests
+```
+
+The ecosystem suite covers install/prepare, archive and path containment, instance state and
+session projection. The repository gate runs both plus every other module suite:
+
+```bash
+dotnet test tests/Re.Eco.Sunrise.Tests
+./gate.sh
+```

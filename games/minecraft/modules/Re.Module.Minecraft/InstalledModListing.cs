@@ -1,4 +1,3 @@
-using Re.Module.Minecraft;
 using Re.Contracts.Commands;
 using Re.Eco.Minecraft.Mods;
 

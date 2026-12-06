@@ -162,8 +162,30 @@ internal sealed class RimWorldShareGame(RimWorldWorkspace workspace) : IShareGam
                 "RimWorld is not installed; the load order cannot be written to ModsConfig.xml.");
         }
 
-        var localName = ResolveLocalName(request.LocalTargetId, request.Profile);
-        steps.Add($"Save the load order as RimWorld profile '{localName}'.");
+        if (!TryResolveLocalName(
+                request.LocalTargetId, request.Profile, out var localName, out var nameError))
+        {
+            conflicts.Add(nameError!);
+            return Task.FromResult(new SharePreview(
+                CanApply: false,
+                "The shared RimWorld load order cannot be stored under that profile name.",
+                steps,
+                request.Profile.Sources,
+                DownloadBytes: 0,
+                conflicts,
+                warnings));
+        }
+
+        var existing = LocalProfileExists(workspace.Profiles, localName);
+        if (existing && !request.Replace)
+        {
+            conflicts.Add(
+                $"A local RimWorld profile '{localName}' already exists. Importing this load "
+                + "order needs replacement consent (--replace).");
+        }
+        steps.Add(existing
+            ? $"Replace the local RimWorld profile '{localName}'."
+            : $"Save the load order as RimWorld profile '{localName}'.");
         steps.Add(
             $"Write {payload.ActiveMods.Count.ToString(CultureInfo.InvariantCulture)} active "
             + "mods to ModsConfig.xml.");
@@ -208,7 +230,7 @@ internal sealed class RimWorldShareGame(RimWorldWorkspace workspace) : IShareGam
         {
             return Task.FromResult(Failed(
                 "Importing a RimWorld load order writes a profile and ModsConfig.xml; write "
-                + "consent was not granted."));
+                + "consent was not granted. Re-run with --allow-write."));
         }
         if (!TryReadPayload(request.Profile.Payload, out var payload, out var payloadError))
             return Task.FromResult(Failed(payloadError!));
@@ -223,18 +245,26 @@ internal sealed class RimWorldShareGame(RimWorldWorkspace workspace) : IShareGam
                 "RimWorld is not installed; the load order cannot be written to ModsConfig.xml."));
         }
 
+        if (!TryResolveLocalName(
+                request.LocalTargetId, request.Profile, out var localName, out var nameError))
+        {
+            return Task.FromResult(Failed(nameError!));
+        }
         var store = workspace.Profiles;
-        var localName = ResolveLocalName(request.LocalTargetId, request.Profile);
-        var existing = store.Load(localName);
+        var existing = LocalProfileExists(store, localName);
+        if (existing && !request.Replace)
+        {
+            return Task.FromResult(Failed(
+                $"A local RimWorld profile '{localName}' already exists. Re-run with --replace "
+                + "to overwrite it."));
+        }
         var profile = new RimWorldProfile(
             RimWorldProfile.CurrentSchemaVersion,
             localName,
             payload.GameVersion,
             DateTimeOffset.UtcNow,
             payload.ActiveMods);
-        var overwrite = existing is not null
-            && string.Equals(
-                request.LocalTargetId, localName, StringComparison.Ordinal);
+        var overwrite = existing;
         try
         {
             store.Save(profile, overwrite);
@@ -310,6 +340,12 @@ internal sealed class RimWorldShareGame(RimWorldWorkspace workspace) : IShareGam
         return Task.FromResult<string?>(hash);
     }
 
+    /// <summary>Whether a profile name is already taken, even when its file cannot be parsed; the
+    /// file still exists and a silent save would replace it.</summary>
+    private static bool LocalProfileExists(RimWorldProfileStore store, string name) =>
+        store.Load(name) is not null
+        || File.Exists(Path.Combine(store.Directory, name + ".json"));
+
     private IReadOnlyList<string>? ReadActiveOrder(RimWorldInstall install)
     {
         var path = install.ModsConfigPath;
@@ -357,6 +393,28 @@ internal sealed class RimWorldShareGame(RimWorldWorkspace workspace) : IShareGam
         return missing.Count == 0
             ? null
             : "Not installed locally: " + string.Join(", ", missing) + ".";
+    }
+
+    /// <summary>Resolves the profile name a shared load order lands under, turning an unsafe
+    /// caller-supplied id into a refusal the share surface can report instead of an exception.</summary>
+    private bool TryResolveLocalName(
+        string? localTargetId,
+        ShareProfileDocument document,
+        out string localName,
+        out string? error)
+    {
+        try
+        {
+            localName = ResolveLocalName(localTargetId, document);
+            error = null;
+            return true;
+        }
+        catch (InvalidOperationException exception)
+        {
+            localName = string.Empty;
+            error = exception.Message;
+            return false;
+        }
     }
 
     private string ResolveLocalName(

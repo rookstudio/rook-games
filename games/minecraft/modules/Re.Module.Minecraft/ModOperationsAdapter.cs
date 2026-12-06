@@ -3,7 +3,6 @@ using Re.Application;
 using Re.Application.Execution;
 using Re.Application.Operations;
 using Re.Application.Reconciliation;
-using Re.Module.Minecraft;
 using Re.Eco.Minecraft;
 using Re.Eco.Minecraft.Instances;
 using Re.Eco.Minecraft.Mods;

@@ -165,21 +165,69 @@ public sealed class TerrariaKernelTests : IDisposable
             store, new InMemoryEvents(), new InMemoryJobs(), new InMemorySecretVault());
         host.AddPlugin(
             new PluginId("test.vocabulary"), new VocabularyPlugin(), TrustLevel.Trusted);
-        host.AddPlugin(
-            TerrariaPlugin.Id, new TerrariaPlugin(layout, store), TrustLevel.Trusted);
+        var plugin = new TerrariaPlugin(layout, store);
+        host.AddPlugin(TerrariaPlugin.Id, plugin, TrustLevel.Trusted);
         await host.BuildAsync();
         var workspace = new KernelWorkspace(Path.Combine(_root, "kernel"));
         var apply = new Re.Module.Terraria.KernelModFileApply(
             new ReconciliationWorkflow(host, workspace),
-            new TerrariaModSetStore(store));
+            plugin.ModSet);
 
         await apply.WriteEnabledAsync(["CalamityMod", "CalamityModMusic"], default);
 
         (await File.ReadAllBytesAsync(layout.EnabledFile)).Should().Equal(
             TerrariaEnabledFile.Render(["CalamityMod", "CalamityModMusic"]));
         File.Exists(layout.EnabledFile + ".tmp").Should().BeFalse();
-        (await new TerrariaModSetStore(store).TryGetPendingAsync(default)).Should().BeNull(
+        (await plugin.ModSet.TryGetPendingAsync(default)).Should().BeNull(
             "a successful apply clears the pending intent so the next plan reads the file");
+    }
+
+    [Fact]
+    public async Task ThePluginReadsTheActivationStoreNotTheRegistrationStore()
+    {
+        var layout = Layout();
+        var registration = new InMemoryStore();
+        var activation = new InMemoryStore();
+        var plugin = new TerrariaPlugin(layout, registration);
+        await new TerrariaModSetStore(activation).SetAsync(["FromActivation"], default);
+        await new TerrariaModSetStore(registration).SetAsync(["FromRegistration"], default);
+
+        await plugin.ActivateAsync(new Activation(activation), default);
+
+        (await plugin.ModSet.TryGetPendingAsync(default)).Should().ContainSingle()
+            .Which.Should().Be("FromActivation",
+                "the host's activation store owns component migrations and must win over the "
+                + "registration-time raw store");
+    }
+
+    [Fact]
+    public async Task AFailedApplyKeepsThePendingSetAndReportsTheKernelCode()
+    {
+        var layout = Layout();
+        Directory.CreateDirectory(layout.Mods);
+        // A directory where the file must go makes the kernel write fail after its intent is
+        // recorded. The command must surface that failure and keep the pending set for a retry.
+        Directory.CreateDirectory(layout.EnabledFile);
+        var store = new InMemoryStore();
+        var host = new PluginHost(
+            store, new InMemoryEvents(), new InMemoryJobs(), new InMemorySecretVault());
+        host.AddPlugin(
+            new PluginId("test.vocabulary"), new VocabularyPlugin(), TrustLevel.Trusted);
+        var plugin = new TerrariaPlugin(layout, store);
+        host.AddPlugin(TerrariaPlugin.Id, plugin, TrustLevel.Trusted);
+        await host.BuildAsync();
+        var apply = new Re.Module.Terraria.KernelModFileApply(
+            new ReconciliationWorkflow(host, new KernelWorkspace(Path.Combine(_root, "kernel"))),
+            plugin.ModSet);
+
+        var failure = () => apply.WriteEnabledAsync(["CalamityMod"], default);
+
+        (await failure.Should().ThrowAsync<InvalidOperationException>())
+            .WithMessage("*was not written*");
+        (await plugin.ModSet.TryGetPendingAsync(default)).Should().ContainSingle()
+            .Which.Should().Be("CalamityMod",
+                "a failed apply must not clear the desired set, or a retry would lose the "
+                + "command's intent");
     }
 
     private async Task<KernelSession> SessionAsync(TerrariaLayout layout)
@@ -257,5 +305,41 @@ public sealed class TerrariaKernelTests : IDisposable
             Task.CompletedTask;
 
         public Task DeactivateAsync(CancellationToken ct) => Task.CompletedTask;
+    }
+
+    /// <summary>The minimal activation context this ecosystem reads: only the store matters.</summary>
+    private sealed class Activation(IStore store) : IActivationContext
+    {
+        public PluginId Id { get; } = TerrariaPlugin.Id;
+
+        public string Version => "1.0.0";
+
+        public TrustLevel Trust => TrustLevel.Trusted;
+
+        public Microsoft.Extensions.Logging.ILogger Log { get; } =
+            Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
+
+        public IStore Store => store;
+
+        public IEvents Events => throw new NotSupportedException();
+
+        public IJobs Jobs => throw new NotSupportedException();
+
+        public ISecretVault Secrets => throw new NotSupportedException();
+
+        public IServiceProvider Services => throw new NotSupportedException();
+
+        public CancellationToken Lifetime => CancellationToken.None;
+
+        public IExtensionPoint<T> ExtensionPoint<T>(ExtensionPointId id) =>
+            throw new NotSupportedException();
+
+        public IDisposable Contribute<T>(
+            ExtensionPointId id, T contribution, ContributionMeta? meta = null) =>
+            throw new NotSupportedException();
+
+        public bool HasPermission(PermissionId permission) => false;
+
+        public IReadOnlyList<ContributionStatus> Diagnostics => [];
     }
 }

@@ -58,5 +58,8 @@ jobs:
       - name: Build the Minecraft module
         run: dotnet build games/minecraft/modules/Re.Module.Minecraft/Re.Module.Minecraft.csproj --configuration Release --nologo -warnaserror
 
-      - name: Run the Minecraft suite
+      - name: Run the Minecraft ecosystem suite
         run: dotnet test games/minecraft/tests/Re.Eco.Minecraft.Tests/Re.Eco.Minecraft.Tests.csproj --configuration Release --nologo
+
+      - name: Run the Minecraft module suite
+        run: dotnet test games/minecraft/tests/Re.Module.Minecraft.Tests/Re.Module.Minecraft.Tests.csproj --configuration Release --nologo

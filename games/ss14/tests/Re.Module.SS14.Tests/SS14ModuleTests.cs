@@ -1,0 +1,229 @@
+using System.Text.Json;
+using FluentAssertions;
+using Re.Abi;
+using Re.Eco.SS14;
+using Re.Module.Sdk;
+using Re.Module.Testing;
+using Re.Platform;
+using Re.Platform.Local;
+using Re.Product;
+using Re.Testing;
+
+namespace Re.Module.SS14.Tests;
+
+public sealed class SS14ModuleTests
+{
+    private static readonly string[] ExpectedRoutes =
+    [
+        "re.product/ss14.account.add",
+        "re.product/ss14.account.list",
+        "re.product/ss14.account.refresh",
+        "re.product/ss14.account.remove",
+        "re.product/ss14.account.use",
+        "re.product/ss14.bundle",
+        "re.product/ss14.client",
+        "re.product/ss14.content.clean",
+        "re.product/ss14.content.list",
+        "re.product/ss14.content.verify",
+        "re.product/ss14.doctor",
+        "re.product/ss14.engine.install",
+        "re.product/ss14.engine.list",
+        "re.product/ss14.engine.remove",
+        "re.product/ss14.favorite.add",
+        "re.product/ss14.favorite.list",
+        "re.product/ss14.favorite.remove",
+        "re.product/ss14.history",
+        "re.product/ss14.history.clear",
+        "re.product/ss14.hub.add",
+        "re.product/ss14.hub.list",
+        "re.product/ss14.hub.remove",
+        "re.product/ss14.logs",
+        "re.product/ss14.play",
+        "re.product/ss14.redial",
+        "re.product/ss14.repair",
+        "re.product/ss14.server",
+        "re.product/ss14.servers",
+        "re.product/ss14.sessions",
+        "re.product/ss14.settings",
+        "re.product/ss14.status",
+        "re.product/ss14.storage",
+        "re.product/ss14.stop",
+    ];
+
+    [Fact]
+    public void ConformancePassesAndEveryCommandIsDeclared()
+    {
+        var root = TestRoot.New();
+        try
+        {
+            var report = ModuleConformance.Inspect(
+                new SS14Module(), Services(root), ModuleKind.Game);
+            report.IsValid.Should().BeTrue(
+                string.Join("; ", report.Issues.Select(issue => issue.Message)));
+            report.Commands.Select(type => type.GetCustomAttributes(typeof(CommandAttribute), false)
+                    .Cast<CommandAttribute>().Single().Id)
+                .Should().Contain([
+                    "re.product/ss14.status",
+                    "re.product/ss14.servers",
+                    "re.product/ss14.play",
+                    "re.product/ss14.bundle",
+                    "re.product/ss14.redial",
+                    "re.product/ss14.account.add",
+                    "re.product/ss14.content.clean",
+                ]);
+            report.AccountProviders.Should().ContainSingle().Which.Should().Be("ss14");
+            report.ShareGames.Should().ContainSingle().Which.Should().Be("eco:ss14");
+            new SS14Module().Groups.Should().ContainSingle().Which.Name.Should().Be("ss14");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task CommandSurfaceMatchesTheExactRoutesAndPayloadTypes()
+    {
+        await using var fixture = await SS14ModuleFixture.StartAsync();
+
+        fixture.Host.Commands.Select(command => command.Route)
+            .Should().BeEquivalentTo(ExpectedRoutes);
+        fixture.Host.DaemonKinds.Should().BeEquivalentTo("ss14.install");
+
+        var payloadTypes = fixture.Host.Commands.ToDictionary(
+            command => command.Route,
+            command => command.Declaration.PayloadType,
+            StringComparer.Ordinal);
+        payloadTypes["re.product/ss14.status"].Should().Be("SS14StatusView");
+        payloadTypes["re.product/ss14.servers"].Should().Be("SS14ServerList");
+        payloadTypes["re.product/ss14.server"].Should().Be("SS14ServerDetail");
+        payloadTypes["re.product/ss14.play"].Should().Be("SS14PlayView");
+        payloadTypes["re.product/ss14.bundle"].Should().Be("SS14BundleView");
+        payloadTypes["re.product/ss14.redial"].Should().Be("SS14RedialView");
+        payloadTypes["re.product/ss14.account.list"].Should().Be("SS14AccountList");
+        payloadTypes["re.product/ss14.engine.install"].Should().Be("SS14EngineRow");
+        payloadTypes["re.product/ss14.content.clean"].Should().Be("SS14ContentCleanView");
+        payloadTypes["re.product/ss14.doctor"].Should().Be("SS14DoctorView");
+    }
+
+    [Fact]
+    public async Task StatusAndOfflineManagementWorkThroughTheRealDispatcher()
+    {
+        await using var fixture = await SS14ModuleFixture.StartAsync();
+
+        var status = await fixture.Ok("--json", "ss14", "status");
+        var payload = SS14ModuleFixture.Payload(status.StandardOutput);
+        payload.GetProperty("accountsAvailable").GetBoolean().Should().BeFalse();
+        payload.GetProperty("engines").GetArrayLength().Should().Be(0);
+        payload.GetProperty("next").GetString().Should().Contain("accounts");
+
+        var hub = await fixture.Ok(
+            "--json", "ss14", "hub", "add", "Community", "https://hub.example/api/");
+        SS14ModuleFixture.Payload(hub.StandardOutput).GetProperty("id").GetString()
+            .Should().Be("community");
+
+        var hubs = await fixture.Ok("--json", "ss14", "hub", "list");
+        SS14ModuleFixture.Payload(hubs.StandardOutput).GetProperty("hubs").GetArrayLength()
+            .Should().Be(2);
+
+        var favorite = await fixture.Ok(
+            "--json", "ss14", "favorite", "add", "ss14://play.example:1212", "--name", "Play");
+        favorite.Succeeded.Should().BeTrue();
+        var favorites = await fixture.Ok(
+            "--json", "ss14", "servers", "--favorites", "--offline");
+        SS14ModuleFixture.Payload(favorites.StandardOutput)
+            .GetProperty("servers").GetArrayLength().Should().Be(1);
+
+        var settings = await fixture.Ok(
+            "--json", "ss14", "settings", "--extra-args", "--cvar display.compat=false");
+        SS14ModuleFixture.Payload(settings.StandardOutput)
+            .GetProperty("extraArguments").GetString()
+            .Should().Be("--cvar display.compat=false");
+
+        var doctor = await fixture.Ok("--json", "ss14", "doctor");
+        SS14ModuleFixture.Payload(doctor.StandardOutput)
+            .GetProperty("findings").GetArrayLength().Should().BeGreaterThan(0);
+
+        fixture.Http.Requests.Should().BeEmpty(
+            "status, hubs, favorites and doctor are local reads");
+    }
+
+    [Fact]
+    public async Task GameStatusDeclaresAccountsButNotAnInstanceModel()
+    {
+        await using var fixture = await SS14ModuleFixture.StartAsync();
+
+        var game = fixture.Host.Games.Should().ContainSingle().Subject;
+        game.Id.Should().Be("eco:ss14");
+        var status = await game.InspectAsync();
+        status.Capabilities.UsesAccounts.Should().BeTrue();
+        status.Capabilities.ContributesInstances.Should().BeFalse();
+        status.Capabilities.ManagesInstall.Should().BeTrue();
+        status.Capabilities.ManagesLaunch.Should().BeTrue();
+        status.Instances.Should().BeEmpty();
+        status.Steps.Should().Contain(
+            step => step.Label.Contains("account", StringComparison.OrdinalIgnoreCase));
+        fixture.Host.ShareGames.Games.Should().ContainSingle().Which.GameId.Should().Be("eco:ss14");
+        fixture.Host.AccountProviders.List().Should().ContainSingle().Which.Id.Should().Be("ss14");
+    }
+
+    [Fact]
+    public async Task DoctorProbeReportsStableActionableCodes()
+    {
+        await using var fixture = await SS14ModuleFixture.StartAsync();
+
+        var probe = fixture.Host.DoctorProbes.Should().ContainSingle().Subject;
+        var findings = await probe.InspectAsync();
+        findings.Select(finding => finding.Code).Should().BeEquivalentTo(
+            [
+                "ss14.account-missing",
+                "ss14.engine-missing",
+                "ss14.content-missing",
+                "ss14.server-missing",
+            ]);
+        findings.Should().OnlyContain(finding => finding.Remediation != null);
+    }
+
+    [Fact]
+    public async Task DurableStateUsesTheActivationStoreNotTheRegistrationStore()
+    {
+        await using var fixture = await SS14ModuleFixture.StartAsync(options =>
+            options with { NonAtomicStore = true, NoDefaultHubs = true });
+
+        await fixture.Ok("--json", "ss14", "hub", "add", "Activation", "https://hub.test/");
+
+        var document = await fixture.Host.Store
+            .GetAsync<SS14StateDocument>(new EntityRef("ss14.state", "root"));
+        document.Should().NotBeNull();
+        document!.Hubs.Should().ContainSingle().Which.Id.Should().Be("activation");
+    }
+
+    private static ModuleServices Services(string root)
+    {
+        var services = new ModuleServices();
+        services.Provide<IStore>(new InMemoryStore());
+        services.Provide(new HttpClient(new TestHttpHandler()));
+        services.Provide(new ProductPaths(
+            Path.Combine(root, "data"),
+            Path.Combine(root, "config"),
+            Path.Combine(root, "cache"),
+            Path.Combine(root, "run")));
+        services.Provide(new ModuleOptions(
+            false,
+            null,
+            new Dictionary<string, string>(StringComparer.Ordinal))
+            .WithSettings(SS14ModuleFixture.Settings));
+        return services;
+    }
+
+    private static class TestRoot
+    {
+        public static string New()
+        {
+            var root = Path.Combine(
+                Path.GetTempPath(), "re-ss14-module-conformance", Guid.NewGuid().ToString("n"));
+            Directory.CreateDirectory(root);
+            return root;
+        }
+    }
+}

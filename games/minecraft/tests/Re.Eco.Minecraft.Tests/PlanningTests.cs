@@ -3,6 +3,7 @@ using FluentAssertions;
 using Re.Eco.Minecraft.Instances;
 using Re.Kernel.Contracts;
 using Re.Vocab.Core;
+using ReLib.Engine.Abstractions.Install;
 using ReLib.Meta.Abstractions.Sourcing;
 
 namespace Re.Eco.Minecraft.Tests;
@@ -78,6 +79,31 @@ public sealed class PlanningTests
             target.StartsWith(instance.StorageRoot + "/", StringComparison.Ordinal));
         targets.Should().NotContain(target =>
             target.StartsWith(instance.Id + "/", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void NativeProjectionNormalizesMissingExcludesToAnEmptyList()
+    {
+        var plan = NativeProjection.Build(
+            "instance",
+            [
+                new NativeLibrarySource
+                {
+                    RelativePath = "libraries/native.jar",
+                    Digest = new string('a', 40),
+                    DigestAlgorithm = FileHashAlgorithm.Sha1,
+                    ExtractExcludes = null!,
+                },
+            ]);
+
+        var promise = plan.Step.Expected.Values.Single();
+        var encoded = promise["archive-projection-v1:".Length..]
+            .Replace('-', '+')
+            .Replace('_', '/');
+        encoded += (encoded.Length % 4) switch { 2 => "==", 3 => "=", _ => string.Empty };
+        var recipe = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(encoded));
+        recipe.Should().Contain("\"excludePrefixes\":[]");
+        recipe.Should().NotContain("\"excludePrefixes\":null");
     }
 
     [Fact]

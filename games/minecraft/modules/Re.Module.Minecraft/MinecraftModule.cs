@@ -1,5 +1,4 @@
 using System.Net.Http;
-using System.Runtime.CompilerServices;
 using Re.Abi;
 using Re.Accounts;
 using Re.Application;
@@ -8,7 +7,6 @@ using Re.Application.Execution;
 using Re.Application.Launching;
 using Re.Application.Operations;
 using Re.Application.Reconciliation;
-using Re.Module.Minecraft;
 using Re.Eco.Minecraft;
 using Re.Eco.Minecraft.Instances;
 using Re.Eco.Minecraft.Java;
@@ -42,7 +40,6 @@ public sealed class MinecraftModule : ILauncherModule
     {
         ArgumentNullException.ThrowIfNull(builder);
         var services = builder.Services;
-        var store = services.Require<IStore>();
         var paths = services.Require<ProductPaths>();
         var jobs = services.Require<IJobs>();
         var workspace = services.Require<KernelWorkspace>();
@@ -68,8 +65,7 @@ public sealed class MinecraftModule : ILauncherModule
         builder.AddPlugin(MinecraftPlugin.Id, minecraft);
         builder.AddPlugin(VersionProductPlugin.Id, new VersionProductPlugin(minecraft));
         builder.AddPlugin(StatusProductPlugin.Id, new StatusProductPlugin(accounts, paths.Data));
-        var instanceRegistry = new MinecraftInstanceRegistry(store);
-        var readiness = new MinecraftReadiness(accounts, instanceRegistry);
+        var readiness = new MinecraftReadiness(accounts, () => minecraft.ActiveStore);
         builder.AddGame(readiness);
         var product = new MinecraftProductPlugin(
             accounts,
@@ -87,7 +83,25 @@ public sealed class MinecraftModule : ILauncherModule
             offlineIdentities: offlineIdentities,
             versionCatalog: minecraft.CreateVersionCatalog);
         builder.AddPlugin(MinecraftProductPlugin.Id, product);
-        services.Require<NetplayGameRegistry>().Register(new MinecraftNetplayGame(product));
+        var netplay = services.Require<NetplayGameRegistry>();
+        var registered = netplay.Find(MinecraftNetplayGame.Id);
+        if (registered is null)
+        {
+            netplay.Register(new MinecraftNetplayGame(product));
+        }
+        else if (!string.Equals(
+                     registered.GetType().FullName,
+                     typeof(MinecraftNetplayGame).FullName,
+                     StringComparison.Ordinal))
+        {
+            // A staging load gets its own AssemblyLoadContext, so the already-installed adapter is
+            // a different runtime type with the same identity. Compare the stable name instead.
+            throw new InvalidOperationException(
+                $"A different netplay adapter already claims game '{MinecraftNetplayGame.Id}'.");
+        }
+        // A module install stages a replacement in the process that already loaded the installed
+        // copy. The registry is process-wide, so re-registering the same adapter during staging is
+        // the one duplicate that must be tolerated; the next process loads the replacement alone.
         builder.AddPlugin(
             ModProductPlugin.Id,
             new ModProductPlugin(
@@ -110,17 +124,18 @@ public sealed class MinecraftModule : ILauncherModule
             new WorldProductPlugin(workspace, paths.Data));
         builder.AddPlugin(
             DiagnosticProductPlugin.Id,
-            new DiagnosticProductPlugin(store, workspace));
+            new DiagnosticProductPlugin(workspace));
         builder.AddPlugin(
             CopyProductPlugin.Id,
-            new CopyProductPlugin(store, workspace, icons));
+            new CopyProductPlugin(workspace, icons));
         builder.AddPlugin(
             ContentPackProductPlugin.Id,
-            new ContentPackProductPlugin(store, workspace));
+            new ContentPackProductPlugin(workspace));
 
-        builder.AddShareGame(new MinecraftShareGame(store, minecraft, workspace, reconciliation));
+        builder.AddShareGame(new MinecraftShareGame(
+            () => minecraft.ActiveStore, minecraft, workspace, reconciliation));
 
-        var inventory = new MinecraftInstanceInventoryInspection(store);
+        var inventory = new MinecraftInstanceInventoryInspection(() => minecraft.ActiveStore);
         builder.AddDoctorProbe(
             new MetadataCacheDoctorProbe(new MinecraftMetadataCacheInspection(metadataCache)));
         builder.AddDoctorProbe(new InstanceStorageDoctorProbe(inventory));
@@ -129,7 +144,8 @@ public sealed class MinecraftModule : ILauncherModule
 
         Func<DaemonRequest, CancellationToken, Task<SubmitResolution>> submit =
             (request, ct) => SubmitAsync(
-                request, minecraft, store, reconciliation, jobs, options.Progress, ct);
+                request, minecraft, () => minecraft.ActiveStore, reconciliation, jobs,
+                options.Progress, ct);
         builder.AddDaemonHandler("install", submit);
         builder.AddDaemonHandler("repair", submit);
         builder.AddDaemonHandler("mod", submit);
@@ -137,14 +153,14 @@ public sealed class MinecraftModule : ILauncherModule
         builder.AddDaemonHandler("java", submit);
         Func<DaemonRequest, CancellationToken, Task<SubmitResolution>> launchSubmit =
             (request, ct) => LaunchSubmitAsync(
-                request, store, accounts, accountSessions, launch, jobs, ct);
+                request, () => minecraft.ActiveStore, accounts, accountSessions, launch, jobs, ct);
         builder.AddDaemonHandler("launch", launchSubmit);
     }
 
     private static async Task<SubmitResolution> SubmitAsync(
         DaemonRequest request,
         MinecraftPlugin minecraft,
-        IStore store,
+        Func<IStore> storeAccessor,
         ReconciliationWorkflow reconciliation,
         IJobs jobs,
         IProgress<OperationProgress>? progress,
@@ -161,6 +177,7 @@ public sealed class MinecraftModule : ILauncherModule
             return SubmitResolution.Refuse(
                 $"a {request.Kind} submit needs the pending revision and generation");
 
+        var store = storeAccessor();
         var instances = new MinecraftInstanceRegistry(store);
         var subject = await instances.GetAsync(request.Target, token).ConfigureAwait(false);
         if (subject is null)
@@ -231,7 +248,7 @@ public sealed class MinecraftModule : ILauncherModule
     /// progress sink while the supervised game process runs, and ends with a truthful terminal.</summary>
     private static async Task<SubmitResolution> LaunchSubmitAsync(
         DaemonRequest request,
-        IStore store,
+        Func<IStore> storeAccessor,
         IAccountDirectory accounts,
         IAccountSessionBroker accountSessions,
         LaunchWorkflow launch,
@@ -241,7 +258,7 @@ public sealed class MinecraftModule : ILauncherModule
         if (string.IsNullOrWhiteSpace(request.Target))
             return SubmitResolution.Refuse("a launch submit needs a target instance");
 
-        var instances = new MinecraftInstanceRegistry(store);
+        var instances = new MinecraftInstanceRegistry(storeAccessor());
         var instance = await instances.GetAsync(request.Target, token).ConfigureAwait(false);
         if (instance is null)
             return SubmitResolution.Refuse($"no instance '{request.Target}'");

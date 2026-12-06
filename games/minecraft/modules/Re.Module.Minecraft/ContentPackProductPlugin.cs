@@ -8,22 +8,28 @@ using Re.Vocab.Core;
 namespace Re.Module.Minecraft;
 
 internal sealed class ContentPackProductPlugin(
-    IStore store,
     KernelWorkspace? workspace) : IPlugin
 {
     internal static readonly PluginId Id = new("re.product.content-packs");
+    private IStore? _store;
 
     public void Configure(IPluginBuilder builder)
     {
         builder.Export<IContentPackOperations>(_ =>
-            new ContentPackOperationsAdapter(store, workspace));
+            new ContentPackOperationsAdapter(Store(), workspace));
         builder.AddContentPackCommands();
     }
 
-    public Task ActivateAsync(IActivationContext context, CancellationToken ct) =>
-        Task.CompletedTask;
+    public Task ActivateAsync(IActivationContext context, CancellationToken ct)
+    {
+        _store = context.Store;
+        return Task.CompletedTask;
+    }
 
     public Task DeactivateAsync(CancellationToken ct) => Task.CompletedTask;
+
+    private IStore Store() => _store ?? throw new InvalidOperationException(
+        "The Minecraft content-pack store is not active.");
 }
 
 internal sealed class ContentPackOperationsAdapter(

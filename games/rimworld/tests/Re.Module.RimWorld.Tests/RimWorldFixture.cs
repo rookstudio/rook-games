@@ -38,6 +38,7 @@ internal sealed class RimWorldFixture : IDisposable
         Services = new ModuleServices();
         Services.Provide(Paths);
         Services.Provide(new KernelWorkspace(Path.Combine(Root, "kernel")));
+        Services.Provide<Re.Platform.IProcessQuery>(Processes);
         Services.Provide(new ModuleOptions(false, null, Configuration)
             .WithSettings(SettingNames));
     }
@@ -55,6 +56,10 @@ internal sealed class RimWorldFixture : IDisposable
     public IReadOnlyDictionary<string, string> Configuration { get; }
 
     public ModuleServices Services { get; }
+
+    /// <summary>The fake process table the workspace probes; mark RimWorld running with
+    /// <c>Processes.Set("RimWorldLinux", 1)</c>.</summary>
+    public TestProcessQuery Processes { get; } = new();
 
     public RimWorldModule Module => new();
 
@@ -92,12 +97,8 @@ internal sealed class RimWorldFixture : IDisposable
         return root;
     }
 
-    public void WriteConfig(IReadOnlyList<string> active)
-    {
-        var path = ModsConfigPath;
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllText(
-            path,
+    public void WriteConfig(IReadOnlyList<string> active) =>
+        WriteRawConfig(
             "<ModsConfigData>"
             + "<version>1.6.4633 rev1270</version>"
             + "<activeMods>"
@@ -105,6 +106,39 @@ internal sealed class RimWorldFixture : IDisposable
             + "</activeMods>"
             + "<knownExpansions />"
             + "</ModsConfigData>");
+
+    /// <summary>Writes arbitrary text as ModsConfig.xml, including documents that cannot parse.</summary>
+    public void WriteRawConfig(string xml)
+    {
+        var path = ModsConfigPath;
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, xml);
+    }
+
+    /// <summary>Creates a mod directory with arbitrary About.xml content.</summary>
+    public string CreateRawMod(string directoryName, string aboutXml)
+    {
+        var root = Path.Combine(Game, "Mods", directoryName);
+        Directory.CreateDirectory(Path.Combine(root, "About"));
+        File.WriteAllText(Path.Combine(root, "About", "About.xml"), aboutXml);
+        return root;
+    }
+
+    /// <summary>Creates a mod outside the game's Mods folder, as an import source.</summary>
+    public string CreateSourceMod(
+        string directoryName,
+        string packageId,
+        string? name = null)
+    {
+        var root = Path.Combine(Root, "sources", directoryName);
+        Directory.CreateDirectory(Path.Combine(root, "About"));
+        File.WriteAllText(
+            Path.Combine(root, "About", "About.xml"),
+            "<ModMetaData>"
+            + $"<name>{name ?? directoryName}</name><author>Test Author</author>"
+            + $"<packageId>{packageId}</packageId><modVersion>1.0</modVersion>"
+            + "</ModMetaData>");
+        return root;
     }
 
     public Task<ModuleTestHost> StartAsync() =>

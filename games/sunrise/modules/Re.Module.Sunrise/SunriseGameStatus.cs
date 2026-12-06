@@ -10,7 +10,7 @@ internal sealed class SunriseGameStatus(
     ISunriseSessionSource sessions) : IGameStatus
 {
     /// <summary>The shortest command that installs and prepares a build in one step.</summary>
-    internal const string SetupCommand = "rl sunrise setup";
+    internal const string SetupCommand = "rl sunrise setup --allow-network --allow-write";
 
     /// <summary>Play with an online session.</summary>
     internal const string PlayCommand = "rl sunrise play --allow-launch";
@@ -105,5 +105,5 @@ internal sealed class SunriseGameStatus(
         && string.Equals(status.Versions.Selected, tag, StringComparison.Ordinal);
 
     private static string PrepareCommand(string tag) =>
-        $"rl sunrise prepare --build {tag}";
+        $"rl sunrise prepare --build {tag} --allow-network --allow-write";
 }

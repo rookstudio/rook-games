@@ -78,6 +78,7 @@ public sealed record TerrariaModsListInput();
 
 /// <summary>Searches the public tModLoader Workshop catalog.</summary>
 [Command("re.product/terraria.mods.search", Summary = "Search tModLoader Workshop mods",
+    PayloadType = "TerrariaModSearchView",
     Description =
         "Searches the public tModLoader catalog. Results are metadata; installation still goes "
         + "through the Steam client and needs an explicit consent.",

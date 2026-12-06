@@ -1,3 +1,4 @@
+using Re.Abi;
 using Re.Accounts;
 
 namespace Re.Eco.SS14;
@@ -53,6 +54,9 @@ public sealed class SS14Game
     internal const int ProbeConcurrency = 8;
 
     private readonly Func<bool> _isRunning;
+
+    /// <summary>Binds the module's durable state to the store the host activated it over.</summary>
+    internal void BindStore(IStore store) => State.Bind(store);
 
     /// <summary>The module data root.</summary>
     public string Root { get; }
@@ -306,8 +310,7 @@ public sealed class SS14Game
             engine.Version,
             content.Version.Id,
             [.. resolvedModules.Keys],
-            EngineDownloaded: !File.Exists(Engines.EngineRecord(engine.Version)) == false
-                && content.Downloaded,
+            EngineDownloaded: !engineWasCached,
             ContentDownloaded: content.Downloaded);
     }
 
@@ -433,20 +436,12 @@ public sealed class SS14Game
         IProgress<SS14Progress>? progress,
         CancellationToken ct)
     {
-        var resolved = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var name in names.Distinct(StringComparer.Ordinal))
-        {
-            var module = await Engines.ResolveModuleAsync(name, engineVersion, ct: ct)
-                .ConfigureAwait(false);
-            resolved[name] = module.Version;
-        }
-        if (resolved.Count > 0)
-        {
-            await Engines.EnsureModulesAsync(
-                engineVersion, resolved.Keys, allowDownload, progress, ct: ct)
-                .ConfigureAwait(false);
-        }
-        return resolved;
+        var installed = await Engines.EnsureModulesAsync(
+            engineVersion, names, allowDownload, progress, ct: ct).ConfigureAwait(false);
+        return installed.ToDictionary(
+            module => module.Name,
+            module => module.Version,
+            StringComparer.Ordinal);
     }
 
     private static string FavoriteAddress(string address) =>

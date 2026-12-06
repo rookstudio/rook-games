@@ -4,6 +4,7 @@ using System.Text;
 using Re.Eco.Valheim;
 using Re.Module.Testing;
 using Re.Module.Sdk;
+using Re.Platform;
 using Re.Platform.Local;
 using Re.Steam;
 
@@ -35,7 +36,8 @@ internal sealed class ModuleFixture : IAsyncDisposable
 
     public static async Task<ModuleFixture> StartAsync(
         bool withSteam = true,
-        bool allowNetwork = true)
+        bool allowNetwork = true,
+        bool withRunningGame = false)
     {
         var root = Path.Combine(
             Path.GetTempPath(), "re-valheim-module-tests", Guid.NewGuid().ToString("n"));
@@ -59,6 +61,15 @@ internal sealed class ModuleFixture : IAsyncDisposable
         services.Provide(new ProductPaths(data, config, cache));
         var handler = new FakeHttpHandler(allowNetwork);
         services.Provide(new HttpClient(handler));
+        if (withRunningGame)
+        {
+            services.Provide<IProcessQuery>(
+                new TestProcessQuery().Set("valheim", 4321).Set("Valheim", 4321));
+        }
+        else
+        {
+            services.Provide<IProcessQuery>(new TestProcessQuery());
+        }
         var configuration = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["RL_STEAM_ROOT"] = rootSetting ?? Path.Combine(root, "absent-steam-root"),
@@ -111,6 +122,19 @@ internal sealed class FakeHttpHandler(bool allowNetwork) : HttpMessageHandler
 {
     public int Requests { get; private set; }
 
+    /// <summary>Package bytes served under one CDN path; a test can replace a pack.</summary>
+    public IDictionary<string, byte[]> Cdn { get; } = new Dictionary<string, byte[]>(
+        StringComparer.Ordinal)
+    {
+        ["/loader.zip"] = TestZips.LoaderPack(),
+        ["/jotunn.zip"] = TestZips.Mod(("plugins/Jotunn.dll", "jotunn")),
+        ["/configmanager.zip"] = TestZips.Mod(
+            ("BepInEx_ConfigurationManager.dll", "config manager")),
+    };
+
+    /// <summary>Request-path fragments that answer 404, so a test can script a download failure.</summary>
+    public ISet<string> Failures { get; } = new HashSet<string>(StringComparer.Ordinal);
+
     protected override Task<HttpResponseMessage> SendAsync(
         HttpRequestMessage request,
         CancellationToken cancellationToken)
@@ -119,17 +143,14 @@ internal sealed class FakeHttpHandler(bool allowNetwork) : HttpMessageHandler
         if (!allowNetwork)
             throw new InvalidOperationException("The test must not use the network.");
         var uri = request.RequestUri!;
+        if (Failures.Any(fragment => uri.AbsolutePath.Contains(
+                fragment, StringComparison.Ordinal)))
+        {
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+        }
         if (uri.Host == "cdn.test")
         {
-            var bytes = uri.AbsolutePath switch
-            {
-                "/loader.zip" => TestZips.LoaderPack(),
-                "/jotunn.zip" => TestZips.Mod(
-                    ("plugins/Jotunn.dll", "jotunn")),
-                "/configmanager.zip" => TestZips.Mod(
-                    ("BepInEx_ConfigurationManager.dll", "config manager")),
-                _ => [],
-            };
+            var bytes = Cdn.TryGetValue(uri.AbsolutePath, out var served) ? served : [];
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new ByteArrayContent(bytes),

@@ -5,7 +5,6 @@ using Re.Application.Execution;
 using Re.Application.Launching;
 using Re.Application.Operations;
 using Re.Application.Reconciliation;
-using Re.Module.Minecraft;
 using Re.Module.Sdk;
 using Re.Eco.Minecraft;
 using Re.Eco.Minecraft.Catalog;
@@ -131,12 +130,16 @@ internal sealed class MinecraftProductPlugin(
             new InstanceJoinLaunchInput(instanceId, host, port),
             context,
             ct).ConfigureAwait(false);
-        return result.Succeeded
-            ? new NetplayJoinResult(true)
-            : new NetplayJoinResult(
-                false,
-                result.Error?.Message ?? "Minecraft launch failed.",
-                result.Error?.Next);
+        if (result.Succeeded)
+            return new NetplayJoinResult(true);
+        var errorField = result.Fields.FirstOrDefault(field => field.Label == "Error");
+        var nextField = result.Fields.FirstOrDefault(field => field.Label == "Next");
+        var error = result.Error?.Message
+            ?? (errorField.Label is null ? null : errorField.Value)
+            ?? "Minecraft launch failed.";
+        var next = result.Error?.Next
+            ?? (nextField.Label is null ? null : nextField.Value);
+        return new NetplayJoinResult(false, error, next);
     }
 }
 

@@ -1,4 +1,5 @@
 using Re.GameKit;
+using System.Text;
 using System.Text.Json;
 using System.Xml.Linq;
 
@@ -40,7 +41,8 @@ public sealed class SunriseInstaller(SunriseLayout layout, HttpClient http)
         {
             throw new SunriseGameException(
                 $"GitHub's Sunrise release feed failed with HTTP {(int)response.StatusCode}. "
-                + "Try again later, or pass an explicit build: rl sunrise install --build TAG");
+                + "Try again later, or pass an explicit build: rl sunrise install --build TAG "
+                + "--allow-network --allow-write");
         }
 
         var text = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
@@ -88,7 +90,7 @@ public sealed class SunriseInstaller(SunriseLayout layout, HttpClient http)
         if (releases.Count == 0)
             throw new SunriseGameException(
                 "Sunrise's release feed names no game build. Try again later, or pass an "
-                + "explicit build: rl sunrise install --build TAG");
+                + "explicit build: rl sunrise install --build TAG --allow-network --allow-write");
         return releases;
     }
 
@@ -97,6 +99,19 @@ public sealed class SunriseInstaller(SunriseLayout layout, HttpClient http)
         || tag.StartsWith("nightly", StringComparison.Ordinal)
         || tag.StartsWith("snapshot-", StringComparison.Ordinal)
         || (tag.Length > 1 && tag[0] == 'v' && char.IsAsciiDigit(tag[1]));
+
+    /// <summary>A release tag becomes one folder under <c>versions</c>; it may not be a path.</summary>
+    private static string ValidateTag(string tag)
+    {
+        var trimmed = (tag ?? string.Empty).Trim();
+        if (!PathSafety.TryRelative(trimmed, out var normalized)
+            || normalized.Contains('/')
+            || normalized is "." or "..")
+        {
+            throw new SunriseGameException($"'{tag}' is not a usable Sunrise release tag.");
+        }
+        return normalized;
+    }
 
     /// <summary>Installs the newest published build (or the requested tag) and returns its local
     /// layout facts. An existing folder is replaced only after the new archive is verified.</summary>
@@ -117,9 +132,7 @@ public sealed class SunriseInstaller(SunriseLayout layout, HttpClient http)
         {
             // A direct tag is public and avoids trusting the API's ordering. The repository moved
             // from its old project path to sunrise-org/sunrise; the old path is a hard 404.
-            var tag = requested.Trim();
-            if (tag is "." or ".." || tag.IndexOf('/') >= 0 || tag.IndexOf('\\') >= 0)
-                throw new SunriseGameException($"'{tag}' is not a usable Sunrise release tag.");
+            var tag = ValidateTag(requested);
             var asset = GameAsset();
             var baseUrl = "https://github.com/sunrise-org/sunrise/releases/download/"
                 + Uri.EscapeDataString(tag);
@@ -127,6 +140,9 @@ public sealed class SunriseInstaller(SunriseLayout layout, HttpClient http)
                 tag, tag, true, asset, $"{baseUrl}/{asset}", 0,
                 $"{baseUrl}/SHA256SUMS");
         }
+
+        // A feed-supplied tag is remote input too; it names the folder the build lands in.
+        release = release with { Tag = ValidateTag(release.Tag) };
 
         Directory.CreateDirectory(layout.Root);
         var archive = Path.Combine(layout.Root, $".download-{Guid.NewGuid():n}");
@@ -207,7 +223,10 @@ public sealed class SunriseInstaller(SunriseLayout layout, HttpClient http)
                 Directory.Delete(previous, recursive: true);
 
             var lockFile = ReadLock(target);
-            File.WriteAllText(Path.Combine(layout.Versions, "selected"), release.Tag);
+            await AtomicFile.WriteAsync(
+                Path.Combine(layout.Versions, "selected"),
+                Encoding.UTF8.GetBytes(release.Tag),
+                ct: ct).ConfigureAwait(false);
             progress?.Report(new($"Installed Sunrise {release.Tag}", 1.0));
             return new SunriseInstallResult(
                 release.Tag, target, lockFile.Minecraft, lockFile.JavaMajor);
@@ -262,7 +281,7 @@ public sealed class SunriseInstaller(SunriseLayout layout, HttpClient http)
             throw new SunriseGameException(
                 $"Sunrise {release.Tag} has no published SHA256SUMS (HTTP "
                 + $"{(int)response.StatusCode}). Check the tag with: "
-                + "rl sunrise versions --available");
+                + "rl sunrise versions --available --allow-network");
         }
         return await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
     }

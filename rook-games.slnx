@@ -30,6 +30,7 @@
   </Folder>
   <Folder Name="/games/minecraft/tests/">
     <Project Path="games/minecraft/tests/Re.Eco.Minecraft.Tests/Re.Eco.Minecraft.Tests.csproj" />
+    <Project Path="games/minecraft/tests/Re.Module.Minecraft.Tests/Re.Module.Minecraft.Tests.csproj" />
   </Folder>
   <Folder Name="/games/rimworld/" />
   <Folder Name="/games/rimworld/modules/">
@@ -51,6 +52,7 @@
   </Folder>
   <Folder Name="/games/ss14/tests/">
     <Project Path="games/ss14/tests/Re.Eco.SS14.Tests/Re.Eco.SS14.Tests.csproj" />
+    <Project Path="games/ss14/tests/Re.Module.SS14.Tests/Re.Module.SS14.Tests.csproj" />
   </Folder>
   <Folder Name="/games/sunrise/" />
   <Folder Name="/games/sunrise/modules/">
@@ -61,6 +63,7 @@
   </Folder>
   <Folder Name="/games/sunrise/tests/">
     <Project Path="games/sunrise/tests/Re.Eco.Sunrise.Tests/Re.Eco.Sunrise.Tests.csproj" />
+    <Project Path="games/sunrise/tests/Re.Module.Sunrise.Tests/Re.Module.Sunrise.Tests.csproj" />
   </Folder>
   <Folder Name="/games/terraria/" />
   <Folder Name="/games/terraria/modules/">
@@ -71,6 +74,7 @@
   </Folder>
   <Folder Name="/games/terraria/tests/">
     <Project Path="games/terraria/tests/Re.Eco.Terraria.Tests/Re.Eco.Terraria.Tests.csproj" />
+    <Project Path="games/terraria/tests/Re.Module.Terraria.Tests/Re.Module.Terraria.Tests.csproj" />
   </Folder>
   <Folder Name="/games/valheim/" />
   <Folder Name="/games/valheim/modules/">

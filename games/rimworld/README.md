@@ -197,3 +197,20 @@ packages, preserved on later writes together with every unknown element and attr
   is running; RimWorld rewrites the configuration on exit.
 - No sandbox: imported mods are ordinary files in the game's Mods folder.
 - Steam is optional. Status and every mod command work with a GOG/direct install and no store.
+
+## Verification
+
+The module suite runs the shipping parser, dispatcher, module registration, share adapter and game
+status against a temporary install, a temp config root and a scripted process table:
+
+```bash
+dotnet test tests/Re.Module.RimWorld.Tests
+```
+
+The ecosystem suite covers XML parsing, load ordering, cycles, profile containers and kernel
+steps. The repository gate runs both plus every other module suite:
+
+```bash
+dotnet test tests/Re.Eco.RimWorld.Tests
+./gate.sh
+```

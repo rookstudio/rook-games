@@ -57,6 +57,13 @@ public sealed record SunriseAccountView(bool OnlineReady, string? AccountId, str
 /// <summary>One mod file installed in a Sunrise instance.</summary>
 public sealed record SunriseModView(string Title, string Slug, string Version, string Source, string File);
 
+/// <summary>The local pack archives of one Sunrise instance.</summary>
+public sealed record SunrisePackList(IReadOnlyList<SunrisePackView> Packs);
+
+/// <summary>The instance an import created, named by the launcher-owned copy rather than the
+/// source launcher's record.</summary>
+public sealed record SunriseImportView(string Id, string Name, string Kind, string Home);
+
 /// <summary>The mod files of one Sunrise instance.</summary>
 public sealed record SunriseModList(string InstanceId, IReadOnlyList<SunriseModView> Mods);
 

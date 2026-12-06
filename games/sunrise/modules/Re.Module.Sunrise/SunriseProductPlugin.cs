@@ -20,7 +20,8 @@ internal sealed class SunriseProductPlugin(
     SunriseInstaller? installer = null,
     SunrisePreparation? preparation = null,
     SunriseState? state = null,
-    IProgress<OperationProgress>? operationProgress = null) : IPlugin
+    IProgress<OperationProgress>? operationProgress = null,
+    Action<IStore>? activateStore = null) : IPlugin
 {
     internal static readonly PluginId Id = new("re.product.sunrise");
 
@@ -33,8 +34,13 @@ internal sealed class SunriseProductPlugin(
         builder.AddSunriseCommands();
     }
 
-    public Task ActivateAsync(IActivationContext context, CancellationToken ct) =>
-        Task.CompletedTask;
+    public Task ActivateAsync(IActivationContext context, CancellationToken ct)
+    {
+        // The host wraps its store in the migration-aware ComponentStore; a registration-time
+        // raw store would bypass component migrations. Bind the activated view instead.
+        activateStore?.Invoke(context.Store);
+        return Task.CompletedTask;
+    }
 
     public Task DeactivateAsync(CancellationToken ct) => Task.CompletedTask;
 }
@@ -239,6 +245,10 @@ internal sealed class SunriseOperationsAdapter(
         {
             fields.Add(new ResultField("Refusal code", refusal.Code));
             fields.Add(new ResultField("Refusal", refusal.Message));
+            // The launch workflow carries the ecosystem's underlying failure in the refusal's
+            // next-action slot; a surface must show it or the refusal is unactionable.
+            if (!string.IsNullOrWhiteSpace(refusal.Next))
+                fields.Add(new ResultField("Refusal detail", refusal.Next));
         }
         if (result.Error is { } error)
             fields.Add(new ResultField("Error", error));
@@ -264,6 +274,13 @@ internal sealed class SunriseOperationsAdapter(
     {
         if (installer is null)
             return ProductCommandResult.Failure("This build has no Sunrise installer.");
+        if (!input.AllowNetwork || !input.AllowWrite)
+        {
+            return ProductCommandResult.Refusal(
+                "sunrise.install-not-allowed",
+                "Installing Sunrise fetches a published build and writes the launcher's Sunrise "
+                + "root; pass --allow-network --allow-write to proceed.");
+        }
         var sink = new SunriseProgress<SunriseInstallProgress>(
             operationProgress, "sunrise.install", value => (value.Message, value.Fraction));
         SunriseInstallResult result;
@@ -275,9 +292,13 @@ internal sealed class SunriseOperationsAdapter(
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             sink.Fail(exception.Message);
-            throw;
+            return OperationFailed(
+                "sunrise.install-failed", exception,
+                input.Version is { } requested
+                    ? $"rl sunrise install --build {requested} --allow-network --allow-write"
+                    : "rl sunrise install --allow-network --allow-write");
         }
-        var next = "rl sunrise prepare --build " + result.Tag;
+        var next = $"rl sunrise prepare --build {result.Tag} --allow-network --allow-write";
         var fields = new List<ResultField>
         {
             new("Tag", result.Tag),
@@ -299,12 +320,20 @@ internal sealed class SunriseOperationsAdapter(
     {
         if (preparation is null)
             return ProductCommandResult.Failure("This build has no Sunrise preparation pipeline.");
+        if (!input.AllowNetwork || !input.AllowWrite)
+        {
+            return ProductCommandResult.Refusal(
+                "sunrise.prepare-not-allowed",
+                "Preparing Sunrise downloads Mojang's public files and writes the build's cache "
+                + "and resources; pass --allow-network --allow-write to proceed.");
+        }
         var tag = input.Version;
         if (string.IsNullOrWhiteSpace(tag))
             tag = (await launcher.VersionsAsync(includeAvailable: false, ct)).Selected;
         if (string.IsNullOrWhiteSpace(tag))
             return ProductCommandResult.Failure(
-                "No Sunrise build is installed. Run: rl sunrise install");
+                "No Sunrise build is installed. Run: rl sunrise install "
+                + "--allow-network --allow-write");
         var sink = new SunriseProgress<SunrisePrepareProgress>(
             operationProgress, "sunrise.prepare", value => (value.Message, value.Fraction));
         SunrisePrepareResult result;
@@ -316,7 +345,9 @@ internal sealed class SunriseOperationsAdapter(
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             sink.Fail(exception.Message);
-            throw;
+            return OperationFailed(
+                "sunrise.prepare-failed", exception,
+                $"rl sunrise prepare --build {tag} --allow-network --allow-write");
         }
         var next = await PlayHintAsync(ct);
         var fields = new List<ResultField>
@@ -341,6 +372,13 @@ internal sealed class SunriseOperationsAdapter(
             return ProductCommandResult.Failure(
                 "This build has no Sunrise installer. Reinstall rl with the shipping Sunrise "
                 + "module, then run: " + SunriseGameStatus.SetupCommand);
+        if (!input.AllowNetwork || !input.AllowWrite)
+        {
+            return ProductCommandResult.Refusal(
+                "sunrise.setup-not-allowed",
+                "Setting up Sunrise downloads a build and Mojang's public files, then writes the "
+                + "launcher's Sunrise root; pass --allow-network --allow-write to proceed.");
+        }
 
         var installSink = new SunriseProgress<SunriseInstallProgress>(
             operationProgress, "sunrise.install", value => (value.Message, value.Fraction));
@@ -352,8 +390,9 @@ internal sealed class SunriseOperationsAdapter(
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             installSink.Fail(exception.Message);
-            return ProductCommandResult.Failure(
-                $"{exception.Message} Next: {SunriseGameStatus.SetupCommand}");
+            return OperationFailed(
+                "sunrise.setup-failed", exception,
+                SunriseGameStatus.SetupCommand + " --allow-network --allow-write");
         }
 
         var prepareSink = new SunriseProgress<SunrisePrepareProgress>(
@@ -367,9 +406,9 @@ internal sealed class SunriseOperationsAdapter(
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             prepareSink.Fail(exception.Message);
-            return ProductCommandResult.Failure(
-                $"{exception.Message} Next: "
-                + $"rl sunrise prepare --build {installed.Tag}");
+            return OperationFailed(
+                "sunrise.setup-failed", exception,
+                $"rl sunrise prepare --build {installed.Tag} --allow-network --allow-write");
         }
 
         var next = await PlayHintAsync(ct);
@@ -443,7 +482,7 @@ internal sealed class SunriseOperationsAdapter(
                 new ResultField("Kind", instance.Kind),
                 new ResultField("Home", instance.Home),
             ],
-            instance);
+            new SunriseImportView(instance.Id, instance.Name, instance.Kind, instance.Home));
     }
 
     private async Task<ProductCommandResult> ServerCommandAsync(CancellationToken ct)
@@ -493,6 +532,13 @@ internal sealed class SunriseOperationsAdapter(
         SunriseVersionsInput input,
         CancellationToken ct)
     {
+        if (input.Available && !input.AllowNetwork)
+        {
+            return ProductCommandResult.Refusal(
+                "sunrise.network-not-allowed",
+                "Listing published Sunrise builds reads the GitHub release feed; pass "
+                + "--allow-network to proceed.");
+        }
         var versions = await launcher.VersionsAsync(input.Available, ct);
         if (versions.Entries.Count == 0)
             return ProductCommandResult.Success(
@@ -573,7 +619,7 @@ internal sealed class SunriseOperationsAdapter(
             .ToArray();
         if (fields.Length == 0)
             fields = [new ResultField("Packs", "none")];
-        return new ProductCommandResult(true, fields, packs);
+        return new ProductCommandResult(true, fields, new SunrisePackList(packs));
     }
 
     private async Task<ProductCommandResult> ModsAsync(
@@ -663,6 +709,20 @@ internal sealed class SunriseOperationsAdapter(
             fields.Add(new ResultField("Window", java.Window));
         }
         return fields;
+    }
+
+    /// <summary>Builds the machine failure for a failed install/prepare step without dropping the
+    /// content layer's stable cause code, and names the command that retries it.</summary>
+    private static ProductCommandResult OperationFailed(
+        string code,
+        Exception exception,
+        string next)
+    {
+        IReadOnlyDictionary<string, string>? details = exception is ContentException content
+            ? new Dictionary<string, string>(StringComparer.Ordinal) { ["cause"] = content.Code }
+            : null;
+        return ProductCommandResult.Failed(
+            new ProductError(code, exception.Message, next, details));
     }
 
     private static string Played(SunriseInstance instance) =>

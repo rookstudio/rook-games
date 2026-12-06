@@ -181,6 +181,12 @@ public sealed class MinecraftPlugin : IPlugin
             _metadataCache,
             _store is null ? null : new MinecraftCatalogRegistry(_store));
 
+    /// <summary>The migration-aware store the host activated this plugin over. Registration-time
+    /// callers that need instance state must resolve through this accessor after activation rather
+    /// than capture the raw registration store, which is not the store the host exposes.</summary>
+    internal IStore ActiveStore => _store ?? throw new InvalidOperationException(
+        "The Minecraft plugin store is not active.");
+
     /// <summary>The active instance registry, so a snapshot resolves an instance's storage root and
     /// game version from the same durable descriptors every other command reads.</summary>
     internal MinecraftInstanceRegistry InstanceRegistry() =>
@@ -564,7 +570,7 @@ public sealed class MinecraftPlugin : IPlugin
     /// <summary>Where the metadata cache lives when nobody says otherwise: per-user application
     /// data, because it holds somebody else's published metadata rather than any part of the world
     /// the platform converges. That it is written outside every realm, and therefore outside the
-    /// journal, is recorded in docs/known-gaps.md.</summary>
+    /// journal, is recorded in rook/docs/known-gaps.md.</summary>
     private static string DefaultMetadataCache() => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "Rook", "eco.minecraft", "meta");

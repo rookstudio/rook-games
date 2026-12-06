@@ -202,6 +202,21 @@ module only reads the app manifest and the install; it does not patch Steam or t
 
 ## Verification
 
+The module suite runs the shipping parser, dispatcher and module registration against a temp
+launcher root and a fake Steam library:
+
+```bash
+dotnet test tests/Re.Module.Drg.Tests
+```
+
+The ecosystem suite covers pak inspection, the content-addressed library, profiles, profile
+locking, malformed-profile refusal, registry merging, the bytecode offset remapper, the lint set,
+hook-log health, backups/rollback and the doctor:
+
+```bash
+dotnet test tests/Re.Eco.Drg.Tests
+```
+
 An opt-in live contract check resolves a known mod against the real mod.io API and follows its
 signed download URL:
 
@@ -209,9 +224,7 @@ signed download URL:
 RL_DRG_LIVE=1 dotnet test tests/Re.Eco.Drg.Tests --filter LiveModIoContract
 ```
 
-The unit suites cover pak inspection, the content-addressed library, profiles, profile locking,
-malformed-profile refusal, registry merging, the bytecode offset remapper, the lint set, hook-log
-health, backups/rollback and the doctor. For the reference `OptionsAudioFix_P` profile, the ten
+For the reference `OptionsAudioFix_P` profile, the ten
 patched assets and `FSD/AssetRegistry.bin` are byte-identical to Mint's output; the only intentional
 pak differences are Rook's marker entry and the `meta` blob.
 

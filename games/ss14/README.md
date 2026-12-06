@@ -199,6 +199,7 @@ runtime contract.
 cd rook-games
 dotnet build rook-games.slnx --configuration Release --nologo
 dotnet test games/ss14/tests/Re.Eco.SS14.Tests/Re.Eco.SS14.Tests.csproj --configuration Release
+dotnet test games/ss14/tests/Re.Module.SS14.Tests/Re.Module.SS14.Tests.csproj --configuration Release
 ./scripts/package-all.sh ss14
 ```
 

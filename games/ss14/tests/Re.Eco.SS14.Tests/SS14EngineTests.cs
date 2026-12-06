@@ -160,9 +160,16 @@ public sealed class SS14EngineTests
             });
             var module = await catalog.ResolveModuleAsync("Robust.Client.WebView", "298.0.0");
             module.Version.Should().Be("1.0.0");
+            // An older installed module is not a substitute for the version the live manifest
+            // recommends; with download consent the manifest must win.
+            var stale = catalog.ModuleDirectory("Robust.Client.WebView", "0.9.0");
+            Directory.CreateDirectory(stale);
+            File.WriteAllText(Path.Combine(stale, ".installed.json"), "{}");
             var installed = await catalog.EnsureModulesAsync(
                 "298.0.0", ["Robust.Client.WebView"], allowDownload: true);
-            installed.Should().ContainSingle().Which.Should().Be("1.0.0");
+            installed.Should().ContainSingle();
+            installed[0].Name.Should().Be("Robust.Client.WebView");
+            installed[0].Version.Should().Be("1.0.0");
             Directory.Exists(catalog.ModuleDirectory("Robust.Client.WebView", "1.0.0"))
                 .Should().BeTrue();
         }

@@ -1,5 +1,4 @@
 using Re.Abi;
-using Re.Module.Minecraft;
 using Re.Eco.Minecraft;
 using Re.Kernel;
 using Re.Vocab.Core;

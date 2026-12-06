@@ -9,7 +9,7 @@ public interface IDrgOperations : IProductOperations;
 
 /// <summary>Shows Steam, install, profile and integration readiness.</summary>
 [Command("re.product/drg.status", Summary = "Show Deep Rock Galactic and mod status",
-    PayloadType = "DrgStatus",
+    PayloadType = "DrgStatusView",
     Examples = new[] { "rl drg status" })]
 public sealed class DrgStatusCommand(IDrgOperations service)
     : ProductCommand<IDrgOperations, DrgStatusInput>(service, "drg.status");

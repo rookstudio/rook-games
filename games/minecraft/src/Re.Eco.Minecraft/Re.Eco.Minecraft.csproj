@@ -11,6 +11,7 @@
          one exception, because a refusal worded inside the mapping is exactly what they pin. -->
     <InternalsVisibleTo Include="Re.Eco.Minecraft.Tests" />
     <InternalsVisibleTo Include="Re.Module.Minecraft" />
+    <InternalsVisibleTo Include="Re.Module.Minecraft.Tests" />
   </ItemGroup>
   <ItemGroup>
     <!-- Contracts and the vocabulary only, exactly like the samples: no Re.Kernel, no Re.Host, no

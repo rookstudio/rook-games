@@ -32,6 +32,7 @@ public sealed class SunrisePlugin : IPlugin
     private readonly SunriseSettings _settings;
     private readonly SunriseStorage _storage;
     private readonly SunriseLaunch _launch;
+    private readonly Action<IStore>? _activateStore;
 
     /// <summary>Creates the ecosystem over a local state, game layout and optional platform
     /// session source; tests use this seam without a Sunrise install.</summary>
@@ -39,11 +40,24 @@ public sealed class SunrisePlugin : IPlugin
         ISunriseLauncher launcher,
         ISunriseGames? games = null,
         ISunriseSessionSource? sessions = null)
+        : this(launcher, games, sessions, activateStore: null)
+    {
+    }
+
+    /// <summary>Creates the ecosystem and hands the host's activated, migration-aware store to the
+    /// module that owns the local instance state. Kept internal: the ecosystem never asks a plugin
+    /// for a store on its own.</summary>
+    internal SunrisePlugin(
+        ISunriseLauncher launcher,
+        ISunriseGames? games,
+        ISunriseSessionSource? sessions,
+        Action<IStore>? activateStore)
     {
         _launcher = launcher ?? throw new ArgumentNullException(nameof(launcher));
         _settings = new SunriseSettings(_launcher);
         _storage = new SunriseStorage(_launcher);
         _launch = new SunriseLaunch(_launcher, games, sessions);
+        _activateStore = activateStore;
     }
 
     /// <summary>The launcher reader this ecosystem was built over.</summary>
@@ -66,8 +80,13 @@ public sealed class SunrisePlugin : IPlugin
     }
 
     /// <inheritdoc />
-    public Task ActivateAsync(IActivationContext context, CancellationToken ct) =>
-        Task.CompletedTask;
+    public Task ActivateAsync(IActivationContext context, CancellationToken ct)
+    {
+        // Status and storage reads share the local instance state; binding the activated store
+        // here as well keeps them valid whichever Sunrise plugin the host activates first.
+        _activateStore?.Invoke(context.Store);
+        return Task.CompletedTask;
+    }
 
     /// <inheritdoc />
     public Task DeactivateAsync(CancellationToken ct) => Task.CompletedTask;
