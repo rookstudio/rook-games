@@ -386,9 +386,12 @@ internal sealed class MinecraftLaunch : ILaunchable
         WindowHeight = launch.Height,
         Fullscreen = launch.Fullscreen ? true : null,
         // A netplay join is a per-launch selection; it must not rewrite the instance's own
-        // auto-join setting. The instance value remains the fallback for a normal play.
+        // auto-join setting. The address and port are one pair: a per-launch address must not
+        // borrow the instance's port (or vice versa) and send the guest somewhere unintended.
         ServerAddress = request.ServerAddress ?? launch.ServerAddress,
-        ServerPort = request.ServerPort ?? launch.ServerPort,
+        ServerPort = request.ServerAddress is not null
+            ? request.ServerPort
+            : request.ServerPort ?? launch.ServerPort,
         QuickPlayServer = MinecraftQuickPlay.Supports(gameVersion),
     };
 

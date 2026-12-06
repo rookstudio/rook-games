@@ -83,9 +83,10 @@ rl party host --game minecraft --yes
 rl party join RLPARTY1:... --launch --yes [--instance NAME]
 ```
 
-`host` reads the in-game LAN beacon and forwards the discovered port; `join --launch` starts the
-selected instance with the local proxy address, so no manual address entry is needed.
-```
+`host` reads the in-game LAN beacon and forwards the discovered port. If a VPN or virtual adapter
+blocks the multicast loopback, it falls back to a Minecraft status ping of the host's local TCP
+listeners. `join --launch` starts the selected instance at the local proxy address, so no manual
+address entry is needed.
 
 See [`docs/parity.md`](docs/parity.md) for the capability matrix against Prism and the deliberately
 missing pieces. `--allow-launch` is the explicit consent boundary for starting a game process; without it the

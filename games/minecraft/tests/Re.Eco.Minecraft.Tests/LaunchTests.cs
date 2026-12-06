@@ -486,6 +486,30 @@ public sealed class LaunchTests
     }
 
     [Fact]
+    public async Task PerLaunchAddressWithoutPortDoesNotBorrowInstancePort()
+    {
+        // The address and port are one selection. If a surface supplies only a new address, the
+        // instance's old port must not be appended to it as if the two belonged together.
+        await using var eco = await Ecosystem.StartAsync(new Fake());
+        var instance = await eco.CreateInstanceAsync(new CreateMinecraftInstance(
+            "party-port", "Party", Fake.Version,
+            Launch: new MinecraftLaunchSettings(ServerAddress: "old.example.net", ServerPort: 25566)));
+        var starter = new RecordingStarter();
+
+        var outcome = await eco.LaunchInstanceAsync(
+            instance.Id,
+            starter,
+            new LaunchRequest(
+                LaunchIdentity.Named("Test_Player"),
+                ServerAddress: "127.0.0.1"));
+
+        outcome.Successful.Should().BeTrue();
+        var arguments = starter.Request!.Arguments;
+        arguments.Should().ContainInOrder("--quickPlayMultiplayer", "127.0.0.1");
+        arguments.Should().NotContain("127.0.0.1:25566");
+    }
+
+    [Fact]
     public async Task PreQuickPlayVersionsKeepTheLegacyServerAndPortFlags()
     {
         // --server/--port were removed in 1.20 (23w14a). A 1.19.4 client still reads them, and the
