@@ -9,11 +9,10 @@ using ReLib.Meta.Sources.Upstream.Mojang.Client;
 
 namespace Re.Eco.Minecraft.Tests;
 
-/// <summary>Reading somebody else's published manifests, which is the one part of this ecosystem
-/// that has to keep up with a format it does not own. Two properties are pinned here: that every
-/// byte a plan is derived from was checked against the digest the publisher published for it, and
-/// that a manifest this ecosystem cannot map is refused next to the missing field rather than
-/// mapped onto a default that surfaces later as a game which will not start.
+/// <summary>How this ecosystem composes ReLib's verified Mojang source: the source owns the
+/// piston-meta format, digest verification and strict mapping, while the launcher supplies the
+/// declared-host policy and refuses any version URL outside it. The assertions pin that division
+/// and the refusals a person can act on, not a second copy of the parser.
 ///
 /// <para>It also speaks for Minecraft and nothing else, which is what lets a loader's source be
 /// chained beside it later without either one having to lie about its coverage.</para></summary>
