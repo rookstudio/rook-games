@@ -4,6 +4,8 @@ using FluentAssertions;
 using ReLib.Meta.Abstractions;
 using ReLib.Meta.Abstractions.Components;
 using ReLib.Meta.Abstractions.Sourcing;
+using ReLib.Meta.Sources.Upstream.Mojang;
+using ReLib.Meta.Sources.Upstream.Mojang.Client;
 
 namespace Re.Eco.Minecraft.Tests;
 
@@ -296,7 +298,7 @@ public sealed class MetadataTests
     }
 
     private static MojangUpstreamSource Source(CannedHttp transport) =>
-        new(new HttpClient(transport));
+        new(new PistonMetaClient(new HttpClient(transport), Layout.Declared));
 
     /// <summary>A transport publishing one version, with the manifest's digest for it computed
     /// from the bytes actually served unless a test says otherwise.</summary>
