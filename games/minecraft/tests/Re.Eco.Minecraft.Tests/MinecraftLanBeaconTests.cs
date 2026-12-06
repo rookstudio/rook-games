@@ -46,7 +46,11 @@ public sealed class MinecraftLanBeaconTests
         var server = Task.Run(async () =>
         {
             using var client = await listener.AcceptTcpClientAsync(cts.Token);
-            await client.GetStream().WriteAsync(response, cts.Token);
+            var stream = client.GetStream();
+            // Read the handshake/status request before answering. Windows resets a socket that
+            // closes with unread input, which can discard the response before the client reads it.
+            _ = await stream.ReadAsync(new byte[1024], cts.Token);
+            await stream.WriteAsync(response, cts.Token);
         }, cts.Token);
 
         try

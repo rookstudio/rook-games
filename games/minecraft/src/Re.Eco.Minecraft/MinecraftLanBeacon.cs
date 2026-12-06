@@ -20,7 +20,7 @@ internal static class MinecraftLanBeacon
 
     private static readonly TimeSpan BeaconWindow = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan ProbeTimeout = TimeSpan.FromMilliseconds(750);
-    private const int MaxProbePorts = 256;
+    private const int MaxProbePorts = 1024;
     private const int MaxStatusPacketBytes = 64 * 1024;
 
     internal static async Task<int?> FindLocalWorldAsync(CancellationToken ct)
@@ -71,15 +71,19 @@ internal static class MinecraftLanBeacon
         timeout.CancelAfter(window);
         var buffer = new byte[1024];
         EndPoint remote = new IPEndPoint(IPAddress.Any, 0);
+        var localAddresses = LocalIPv4Addresses();
         try
         {
             while (true)
             {
                 var received = await socket.ReceiveFromAsync(
                     buffer.AsMemory(), SocketFlags.None, remote, timeout.Token).ConfigureAwait(false);
-                if (!TryParse(buffer.AsSpan(0, received.ReceivedBytes), out var port))
+                var port = 0;
+                if (!IsLocalSource(received.RemoteEndPoint, localAddresses)
+                    || !TryParse(buffer.AsSpan(0, received.ReceivedBytes), out port))
                     continue;
-                if (await IsLocalGameAsync(port, timeout.Token).ConfigureAwait(false))
+                if (await ProbeListeningPortAsync(port, timeout.Token).ConfigureAwait(false)
+                    is not null)
                     return port;
             }
         }
@@ -87,7 +91,38 @@ internal static class MinecraftLanBeacon
         {
             return null;
         }
+        catch (SocketException)
+        {
+            // An adapter can disappear or reset the multicast socket; the TCP status probe
+            // below is still a valid path to the integrated server.
+            return null;
+        }
     }
+
+    private static HashSet<IPAddress> LocalIPv4Addresses()
+    {
+        var addresses = new HashSet<IPAddress> { IPAddress.Loopback };
+        try
+        {
+            foreach (var network in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                foreach (var unicast in network.GetIPProperties().UnicastAddresses)
+                {
+                    if (unicast.Address.AddressFamily == AddressFamily.InterNetwork)
+                        addresses.Add(unicast.Address);
+                }
+            }
+        }
+        catch (NetworkInformationException)
+        {
+            // A disappearing adapter must not defeat the loopback source filter.
+        }
+        return addresses;
+    }
+
+    private static bool IsLocalSource(EndPoint endpoint, HashSet<IPAddress> localAddresses) =>
+        endpoint is IPEndPoint address
+        && (IPAddress.IsLoopback(address.Address) || localAddresses.Contains(address.Address));
 
     private static void JoinMulticast(Socket socket, IPAddress group)
     {
@@ -162,21 +197,6 @@ internal static class MinecraftLanBeacon
             out port) && port is >= 1 and <= 65535;
     }
 
-    private static async Task<bool> IsLocalGameAsync(int port, CancellationToken ct)
-    {
-        try
-        {
-            using var client = new TcpClient();
-            await client.ConnectAsync(IPAddress.Loopback, port, ct).ConfigureAwait(false);
-            return true;
-        }
-        catch (Exception exception) when (
-            exception is SocketException or OperationCanceledException)
-        {
-            return false;
-        }
-    }
-
     private static async Task<int?> FindByListeningPortsAsync(CancellationToken ct)
     {
         int[] ports;
@@ -187,6 +207,8 @@ internal static class MinecraftLanBeacon
                 .Select(endpoint => endpoint.Port)
                 .Where(port => port is >= 1 and <= 65535)
                 .Distinct()
+                .OrderBy(port => port == 25565 ? 0 : 1)
+                .ThenByDescending(port => port)
                 .Take(MaxProbePorts)
                 .ToArray();
         }
@@ -228,7 +250,7 @@ internal static class MinecraftLanBeacon
             return null;
         }
         catch (Exception exception) when (
-            exception is SocketException or IOException or JsonException)
+            exception is SocketException or IOException or InvalidDataException or JsonException)
         {
             return null;
         }

@@ -195,22 +195,26 @@ internal sealed class ModrinthPackBrowser
             }
 
             await using var source = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-            await using var destination = new FileStream(
-                temp, FileMode.CreateNew, FileAccess.Write, FileShare.None);
             using var sha512Hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA512);
             using var sha1Hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
             var buffer = new byte[81920];
             long total = 0;
             int read;
-            while ((read = await source.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+            // The download handle must be closed before the atomic rename. Linux permits renaming
+            // an open file; Windows refuses it while the destination handle is still open.
+            await using (var destination = new FileStream(
+                temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
-                total += read;
-                if (total > version.ExactSize)
-                    throw new PackResolutionException(
-                        "The pack download exceeded the exact size its version published.");
-                sha512Hash.AppendData(buffer, 0, read);
-                sha1Hash.AppendData(buffer, 0, read);
-                await destination.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+                while ((read = await source.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+                {
+                    total += read;
+                    if (total > version.ExactSize)
+                        throw new PackResolutionException(
+                            "The pack download exceeded the exact size its version published.");
+                    sha512Hash.AppendData(buffer, 0, read);
+                    sha1Hash.AppendData(buffer, 0, read);
+                    await destination.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+                }
             }
             if (total != version.ExactSize)
                 throw new PackResolutionException(
