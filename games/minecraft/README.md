@@ -75,6 +75,13 @@ rl minecraft snapshot create [INSTANCE] [--label TEXT]
 rl minecraft snapshot list [INSTANCE]
 rl minecraft snapshot restore SNAPSHOT [INSTANCE] --yes
 rl minecraft snapshot delete SNAPSHOT [INSTANCE] --yes
+
+# The same restore points through the platform-neutral save surface. Retention keeps the newest
+# 10 manifests; older manifests are pruned and their blobs remain until store collection.
+rl saves list --game eco:minecraft --instance INSTANCE
+rl saves create --game eco:minecraft --instance INSTANCE --label TEXT
+rl saves restore SNAPSHOT --game eco:minecraft --instance INSTANCE --yes
+rl saves delete SNAPSHOT --game eco:minecraft --instance INSTANCE --yes
 rl minecraft store collect [--apply]
 rl minecraft play [NAME] --yes
 ```

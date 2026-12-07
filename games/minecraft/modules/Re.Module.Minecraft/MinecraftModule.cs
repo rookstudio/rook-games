@@ -65,7 +65,10 @@ public sealed class MinecraftModule : ILauncherModule
         builder.AddPlugin(MinecraftPlugin.Id, minecraft);
         builder.AddPlugin(VersionProductPlugin.Id, new VersionProductPlugin(minecraft));
         builder.AddPlugin(StatusProductPlugin.Id, new StatusProductPlugin(accounts, paths.Data));
-        var readiness = new MinecraftReadiness(accounts, () => minecraft.ActiveStore);
+        var saves = new MinecraftSaveGame(minecraft, workspace);
+        var content = new MinecraftContentGame(minecraft);
+        var readiness = new MinecraftReadiness(
+            accounts, () => minecraft.ActiveStore, content, saves);
         builder.AddGame(readiness);
         var product = new MinecraftProductPlugin(
             accounts,
@@ -115,7 +118,7 @@ public sealed class MinecraftModule : ILauncherModule
                 Path.Combine(paths.Cache, "eco.minecraft", "packs")));
         builder.AddPlugin(
             SnapshotProductPlugin.Id,
-            new SnapshotProductPlugin(minecraft, workspace));
+            new SnapshotProductPlugin(minecraft, saves, workspace));
         builder.AddPlugin(
             StoreProductPlugin.Id,
             new StoreProductPlugin(minecraft, workspace));

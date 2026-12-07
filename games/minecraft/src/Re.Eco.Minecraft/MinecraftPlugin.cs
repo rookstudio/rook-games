@@ -8,6 +8,7 @@ using Re.Eco.Minecraft.Java;
 using Re.Eco.Minecraft.Mods;
 using Re.Eco.Minecraft.Packs;
 using Re.Eco.Minecraft.Snapshots;
+using Re.Product;
 using Re.Vocab.Core;
 using ReLib.Mods.Providers.Modrinth;
 using ReLib.Engine.Abstractions.Java;
@@ -36,6 +37,10 @@ public sealed class MinecraftPlugin : IPlugin
     /// <summary>This ecosystem's own name for its kind of subject. Opaque to the platform: a colon,
     /// a slash and a word the kernel never interprets.</summary>
     public const string Kind = "eco:minecraft/instance";
+
+    /// <summary>The ecosystem id shared with the game status, content and save capabilities. It is
+    /// distinct from <see cref="Kind"/>, which names an instance subject.</summary>
+    public const string EcosystemId = "eco:minecraft";
 
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;
@@ -136,7 +141,6 @@ public sealed class MinecraftPlugin : IPlugin
         builder.Component<MinecraftManagedJavaState>();
         builder.Component<MinecraftModDesiredState>();
         builder.Component<MinecraftPackDesiredState>();
-        builder.Component<MinecraftSnapshot>();
         builder.Component<MinecraftReachabilityCache>();
         builder.Export<IStorageBoundaryProvider>(_ => _storageBoundaries);
         builder.Export<IPresentable>(_ => _settings);
@@ -192,11 +196,6 @@ public sealed class MinecraftPlugin : IPlugin
     internal MinecraftInstanceRegistry InstanceRegistry() =>
         _registry ?? throw new InvalidOperationException(
             "The Minecraft instance registry is not active.");
-
-    /// <summary>The durable snapshot metadata registry over the active store.</summary>
-    internal MinecraftSnapshotRegistry SnapshotRegistry() =>
-        new(_store ?? throw new InvalidOperationException(
-            "The Minecraft plugin store is not active."));
 
     /// <summary>Every content-store address this ecosystem still needs, as promise tokens, so a
     /// collector can treat any blob outside this set as reclaimable. It is an over-approximation on
@@ -296,7 +295,7 @@ public sealed class MinecraftPlugin : IPlugin
             AddJava(reachable, java.Pending);
         }
 
-        await foreach (var (_, snapshot) in store.QueryAsync<MinecraftSnapshot>(ct)
+        await foreach (var (_, snapshot) in store.QueryAsync<SaveSnapshot>(ct)
                            .ConfigureAwait(false))
         {
             foreach (var entry in snapshot.Entries)
@@ -358,7 +357,7 @@ public sealed class MinecraftPlugin : IPlugin
                          await ReadStatesAsync<MinecraftModDesiredState>(ct).ConfigureAwait(false),
                          await ReadStatesAsync<MinecraftPackDesiredState>(ct).ConfigureAwait(false),
                          await ReadStatesAsync<MinecraftManagedJavaState>(ct).ConfigureAwait(false),
-                         await ReadStatesAsync<MinecraftSnapshot>(ct).ConfigureAwait(false),
+                         await ReadStatesAsync<SaveSnapshot>(ct).ConfigureAwait(false),
                      })
             {
                 foreach (var (entity, json) in family)

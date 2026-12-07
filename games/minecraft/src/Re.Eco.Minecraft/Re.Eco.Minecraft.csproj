@@ -35,5 +35,6 @@
     <ProjectReference Include="$(ReLibModsImportRoot)\src\ReLib.Mods.Import\ReLib.Mods.Import.csproj" />
     <ProjectReference Include="$(ReLibModrinthRoot)\src\ReLib.Mods.Providers.Modrinth\ReLib.Mods.Providers.Modrinth.csproj" />
     <ProjectReference Include="$(RookRoot)\src\Re.GameKit\Re.GameKit.csproj" />
+    <ProjectReference Include="$(RookRoot)\src\Re.Module.Contracts\Re.Module.Contracts.csproj" />
   </ItemGroup>
 </Project>

@@ -2,9 +2,9 @@ using Re.Abi;
 using Re.Eco.Minecraft.Java;
 using Re.Eco.Minecraft.Mods;
 using Re.Eco.Minecraft.Packs;
-using Re.Eco.Minecraft.Snapshots;
 using Re.Eco.Minecraft.Worlds;
 using Re.GameKit;
+using Re.Product;
 
 namespace Re.Eco.Minecraft.Instances;
 
@@ -137,9 +137,10 @@ internal sealed class MinecraftInstanceCopier(IStore store, MinecraftInstanceReg
         var snapshots = new List<string>();
         try
         {
-            await foreach (var (_, snapshot) in _store.QueryAsync<MinecraftSnapshot>(ct)
+            await foreach (var (_, snapshot) in _store.QueryAsync<SaveSnapshot>(ct)
                                .ConfigureAwait(false))
-                if (string.Equals(snapshot.InstanceId, instanceId, StringComparison.Ordinal))
+                if (string.Equals(snapshot.GameId, MinecraftPlugin.EcosystemId, StringComparison.Ordinal)
+                    && string.Equals(snapshot.InstanceId, instanceId, StringComparison.Ordinal))
                     snapshots.Add(snapshot.Id);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
@@ -150,8 +151,8 @@ internal sealed class MinecraftInstanceCopier(IStore store, MinecraftInstanceReg
         {
             try
             {
-                await _store.DeleteAsync<MinecraftSnapshot>(
-                    new EntityRef(MinecraftSnapshot.ComponentId, id), ct).ConfigureAwait(false);
+                await _store.DeleteAsync<SaveSnapshot>(
+                    new EntityRef(SaveSnapshot.ComponentId, id), ct).ConfigureAwait(false);
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
@@ -214,10 +215,11 @@ internal sealed class MinecraftInstanceCopier(IStore store, MinecraftInstanceReg
         MinecraftInstance target,
         CancellationToken ct)
     {
-        var snapshots = new List<MinecraftSnapshot>();
-        await foreach (var (_, snapshot) in _store.QueryAsync<MinecraftSnapshot>(ct).ConfigureAwait(false))
+        var snapshots = new List<SaveSnapshot>();
+        await foreach (var (_, snapshot) in _store.QueryAsync<SaveSnapshot>(ct).ConfigureAwait(false))
         {
-            if (string.Equals(snapshot.InstanceId, source.Id, StringComparison.Ordinal))
+            if (string.Equals(snapshot.GameId, MinecraftPlugin.EcosystemId, StringComparison.Ordinal)
+                && string.Equals(snapshot.InstanceId, source.Id, StringComparison.Ordinal))
                 snapshots.Add(snapshot);
         }
 
@@ -229,7 +231,7 @@ internal sealed class MinecraftInstanceCopier(IStore store, MinecraftInstanceReg
                 continue;
             var manifest = snapshot with
             {
-                Id = $"{target.Id}:{snapshot.SnapshotId}",
+                Id = $"{snapshot.GameId}:{target.Id}:{snapshot.SnapshotId}",
                 InstanceId = target.Id,
                 Entries = snapshot.Entries
                     .Select(entry => entry with
@@ -239,7 +241,7 @@ internal sealed class MinecraftInstanceCopier(IStore store, MinecraftInstanceReg
                     .ToArray(),
             };
             await _store.SetAsync(
-                new EntityRef(MinecraftSnapshot.ComponentId, manifest.Id), manifest, ct).ConfigureAwait(false);
+                new EntityRef(SaveSnapshot.ComponentId, manifest.Id), manifest, ct).ConfigureAwait(false);
             copied++;
         }
         return copied;

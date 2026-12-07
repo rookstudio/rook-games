@@ -61,6 +61,21 @@ internal sealed class ModDesiredStatePlanner
         };
     }
 
+    /// <summary>Re-resolves an explicit requested set without persisting anything. The plan is a
+    /// preview: the caller may compare it, but only the registry's change methods write durable
+    /// state. A plan still validates every dependency, conflict and immutable artifact.</summary>
+    public Task<PendingModRevision> PlanAsync(
+        MinecraftModDesiredState current,
+        IReadOnlyList<RequestedModRoot> roots,
+        string minecraftVersion,
+        string loader,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(current);
+        ArgumentNullException.ThrowIfNull(roots);
+        return ResolveAsync(current, roots, minecraftVersion, loader, ct);
+    }
+
     public Task<PendingModRevision> RemoveAsync(
         MinecraftModDesiredState current,
         string provider,

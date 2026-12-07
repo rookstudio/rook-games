@@ -97,6 +97,35 @@ internal sealed class MinecraftModRegistry
                 state, instance.GameVersion, Loader(instance), token),
             ct);
 
+    /// <summary>Resolves an explicit desired set without writing the pending revision. The content
+    /// capability uses this to answer what an install would do while the game's existing command
+    /// remains the only mutation path.</summary>
+    public async Task<PendingModRevision> PlanAsync(
+        string instanceId,
+        IReadOnlyList<RequestedModRoot> roots,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(roots);
+        var instance = await InstanceAsync(instanceId, ct).ConfigureAwait(false);
+        var current = await GetAsync(instance.Id, ct).ConfigureAwait(false);
+        var merged = current.Requested
+            .ToDictionary(
+                root => (root.Provider, root.ProjectId),
+                root => root);
+        foreach (var root in roots)
+            merged[(root.Provider, root.ProjectId)] = root;
+        return await _planner.PlanAsync(
+                current,
+                merged.Values
+                    .OrderBy(root => root.Provider, StringComparer.Ordinal)
+                    .ThenBy(root => root.ProjectId, StringComparer.Ordinal)
+                    .ToArray(),
+                instance.GameVersion,
+                Loader(instance),
+                ct)
+            .ConfigureAwait(false);
+    }
+
     public async Task<MinecraftModDesiredState> ConfirmAppliedAsync(
         string instanceId,
         long revision,

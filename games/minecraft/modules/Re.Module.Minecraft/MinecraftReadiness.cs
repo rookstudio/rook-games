@@ -1,5 +1,6 @@
 using Re.Abi;
 using Re.Accounts;
+using Re.Eco.Minecraft;
 using Re.Eco.Minecraft.Instances;
 using Re.Product;
 
@@ -69,13 +70,18 @@ internal static class MinecraftSetupReader
 /// command that finishes it.</summary>
 internal sealed class MinecraftReadiness(
     IAccountDirectory accounts,
-    Func<IStore> store) : IGameStatus
+    Func<IStore> store,
+    IContentGame content,
+    ISaveGame saves) : IGameStatus, IContentGame, ISaveGame
 {
     /// <summary>The ecosystem id the platform status and instance payloads share.</summary>
-    internal const string EcosystemId = "eco:minecraft";
+    internal const string EcosystemId = MinecraftPlugin.EcosystemId;
 
     /// <inheritdoc />
     public string Id => EcosystemId;
+
+    /// <inheritdoc />
+    public string GameId => EcosystemId;
 
     /// <inheritdoc />
     public string DisplayName => "Minecraft";
@@ -131,4 +137,26 @@ internal sealed class MinecraftReadiness(
             InstallDetail = setup.Selected?.DisplayName,
         };
     }
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<ContentProfile>> ListProfilesAsync(CancellationToken ct = default) =>
+        content.ListProfilesAsync(ct);
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<ContentPackage>> SearchAsync(
+        ContentQuery query, CancellationToken ct = default) =>
+        content.SearchAsync(query, ct);
+
+    /// <inheritdoc />
+    public Task<ContentResolution> ResolveAsync(
+        ContentPlanRequest request, CancellationToken ct = default) =>
+        content.ResolveAsync(request, ct);
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<SaveSet>> ListAsync(CancellationToken ct = default) =>
+        saves.ListAsync(ct);
+
+    /// <inheritdoc />
+    public Task<SaveSet?> GetAsync(string instanceId, CancellationToken ct = default) =>
+        saves.GetAsync(instanceId, ct);
 }
