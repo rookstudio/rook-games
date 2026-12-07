@@ -72,6 +72,24 @@ public sealed class ValheimModule : ILauncherModule
             game,
             environment is null ? null : new SteamClient(environment),
             gameRunning);
+        if (services.Find<NetplayGameRegistry>() is { } netplay)
+        {
+            var registered = netplay.Find(ValheimNetplayGame.Id);
+            if (registered is null)
+            {
+                netplay.Register(new ValheimNetplayGame(handoff.LaunchAsync));
+            }
+            else if (!string.Equals(
+                         registered.GetType().FullName,
+                         typeof(ValheimNetplayGame).FullName,
+                         StringComparison.Ordinal))
+            {
+                // Conformance re-runs Register against the live services; a staged module also
+                // observes the installed adapter as a same-named type from its own load context.
+                throw new InvalidOperationException(
+                    $"A different netplay adapter already claims game '{ValheimNetplayGame.Id}'.");
+            }
+        }
 
         builder.AddPlugin(ValheimPlugin.Id, ecosystem);
         builder.AddShareGame(

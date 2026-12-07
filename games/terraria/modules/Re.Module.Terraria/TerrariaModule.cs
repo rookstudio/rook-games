@@ -65,6 +65,29 @@ public sealed class TerrariaModule : ILauncherModule
         var game = new TerrariaGame(
             layout, environment, steam, mods, discovery, processes: processes);
 
+        var netplay = services.Find<NetplayGameRegistry>();
+        if (netplay is not null)
+        {
+            var registered = netplay.Find(TerrariaNetplayGame.Id);
+            if (registered is null)
+            {
+                netplay.Register(new TerrariaNetplayGame(
+                    game.StatusAsync,
+                    (edition, arguments, ct) =>
+                        game.LaunchAsync(edition, allowLaunch: true, arguments, ct)));
+            }
+            else if (!string.Equals(
+                         registered.GetType().FullName,
+                         typeof(TerrariaNetplayGame).FullName,
+                         StringComparison.Ordinal))
+            {
+                // Conformance re-runs Register against the live services; a staged module also
+                // observes the installed adapter as a same-named type from its own load context.
+                throw new InvalidOperationException(
+                    $"A different netplay adapter already claims game '{TerrariaNetplayGame.Id}'.");
+            }
+        }
+
         builder.AddPlugin(TerrariaPlugin.Id, plugin);
         builder.AddShareGame(new TerrariaShareGame(mods, processes));
 
