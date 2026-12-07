@@ -170,7 +170,10 @@ internal sealed class MinecraftShareGame(
             [attachment],
             sources,
             bytes,
-            warning);
+            warning)
+        {
+            Manifest = Manifest(recipe, instance),
+        };
     }
 
     /// <inheritdoc />
@@ -278,7 +281,10 @@ internal sealed class MinecraftShareGame(
             request.Profile.Sources,
             downloadBytes,
             conflicts,
-            warnings);
+            warnings)
+        {
+            Files = await FileChangesAsync(request, ct).ConfigureAwait(false),
+        };
     }
 
     /// <inheritdoc />
@@ -330,6 +336,13 @@ internal sealed class MinecraftShareGame(
                 targetId = instance.Id;
 
                 var pack = await PackArchive.InspectAsync(archivePath, null, ct).ConfigureAwait(false);
+                var selection = Select(pack, request.Include, request.Exclude);
+                if (selection.Error is not null)
+                {
+                    return new ShareApplyResult(
+                        false, targetId, selection.Error, applied, warnings);
+                }
+                pack = selection.Pack;
                 warnings.AddRange(pack.Conflicts);
                 var packs = Packs();
                 var pending = await packs.ImportAsync(
@@ -436,6 +449,168 @@ internal sealed class MinecraftShareGame(
             pack?.Revision.ToString(CultureInfo.InvariantCulture) ?? "0",
             instance.DesiredModRevision.ToString(CultureInfo.InvariantCulture));
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)));
+    }
+
+    private static ShareContentManifest Manifest(
+        PackGenerationRecipe recipe,
+        MinecraftInstance instance)
+    {
+        var entries = new List<ShareContentEntry>(
+            recipe.Downloads.Count + recipe.Overrides.Count);
+        foreach (var download in recipe.Downloads)
+        {
+            entries.Add(new ShareContentEntry(
+                download.Target,
+                Path.GetFileName(download.Target),
+                ShareContentKinds.Mod,
+                Version: download.ProviderVersionId,
+                Provider: download.ProviderProjectId is null ? "pack" : "curseforge",
+                ProjectId: download.ProviderProjectId,
+                FileId: download.ProviderVersionId,
+                Sha256: Sha256(download.Promise),
+                Size: download.ExactSize,
+                Required: true,
+                Source: download.Mirrors.FirstOrDefault()?.Host));
+        }
+        foreach (var over in recipe.Overrides)
+        {
+            entries.Add(new ShareContentEntry(
+                over.Target,
+                Path.GetFileName(over.Target),
+                ShareContentKinds.Override,
+                Sha256: Sha256(over.Promise),
+                Size: over.ExactSize,
+                Required: false));
+        }
+        return new ShareContentManifest(
+            entries.OrderBy(entry => entry.Id, StringComparer.Ordinal).ToArray(),
+            "exact",
+            instance.GameVersion,
+            instance.Loader?.Uid);
+    }
+
+    private static string? Sha256(string promise) =>
+        promise.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase)
+            ? promise["sha256:".Length..].ToLowerInvariant()
+            : null;
+
+    private async Task<IReadOnlyList<ShareFileChange>> FileChangesAsync(
+        SharePreviewRequest request,
+        CancellationToken ct)
+    {
+        var manifest = request.Profile.Manifest;
+        if (manifest is null || manifest.Entries.Count == 0)
+            return [];
+
+        PackGenerationRecipe? active = null;
+        if (!string.IsNullOrWhiteSpace(request.LocalTargetId))
+        {
+            var targetId = request.LocalTargetId;
+            if (await Instances().GetAsync(targetId, ct).ConfigureAwait(false) is { } instance)
+            {
+                active = (await Packs().GetAsync(instance.Id, ct).ConfigureAwait(false))?.Active;
+            }
+        }
+
+        var existing = active is null
+            ? new Dictionary<string, PlannedPackDownload>(StringComparer.OrdinalIgnoreCase)
+            : active.Downloads.ToDictionary(
+                download => download.Target, StringComparer.OrdinalIgnoreCase);
+        var existingOverrides = active is null
+            ? new Dictionary<string, PlannedPackOverride>(StringComparer.OrdinalIgnoreCase)
+            : active.Overrides.ToDictionary(
+                over => over.Target, StringComparer.OrdinalIgnoreCase);
+        var changes = new List<ShareFileChange>(manifest.Entries.Count);
+        var incoming = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in manifest.Entries)
+        {
+            incoming.Add(entry.Id);
+            var hasDownload = existing.TryGetValue(entry.Id, out var download);
+            var hasOverride = existingOverrides.TryGetValue(entry.Id, out var over);
+            var present = hasDownload || hasOverride;
+            var same = hasDownload
+                ? SameDigest(entry.Sha256, download!.Promise)
+                : hasOverride && SameDigest(entry.Sha256, over!.Promise);
+            changes.Add(new ShareFileChange(
+                entry.Id,
+                present ? same ? ShareFileChanges.Keep : ShareFileChanges.Update
+                    : ShareFileChanges.Add,
+                entry.Name,
+                entry.Version,
+                entry.Size,
+                entry.Required,
+                Trusted: entry.Sha256 is not null,
+                Reason: present && !same && request.Replace
+                    ? null
+                    : present && !same
+                        ? "needs --replace to overwrite the existing file"
+                        : null));
+        }
+
+        foreach (var download in existing.Values)
+        {
+            if (incoming.Add(download.Target))
+            {
+                changes.Add(new ShareFileChange(
+                    download.Target, ShareFileChanges.Remove,
+                    Path.GetFileName(download.Target), null, download.ExactSize,
+                    Required: false, Trusted: true));
+            }
+        }
+        foreach (var over in existingOverrides.Values)
+        {
+            if (incoming.Add(over.Target))
+            {
+                changes.Add(new ShareFileChange(
+                    over.Target, ShareFileChanges.Remove,
+                    Path.GetFileName(over.Target), null, over.ExactSize,
+                    Required: false, Trusted: true));
+            }
+        }
+        return changes.OrderBy(change => change.Id, StringComparer.Ordinal).ToArray();
+    }
+
+    private static bool SameDigest(string? sha256, string promise) =>
+        sha256 is not null
+        && promise.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase)
+        && string.Equals(
+            sha256, promise["sha256:".Length..], StringComparison.OrdinalIgnoreCase);
+
+    private static (InspectedPack Pack, string? Error) Select(
+        InspectedPack pack,
+        IReadOnlyList<string>? include,
+        IReadOnlyList<string>? exclude)
+    {
+        var includeIds = include?.ToHashSet(StringComparer.OrdinalIgnoreCase)
+            ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var excludeIds = exclude?.ToHashSet(StringComparer.OrdinalIgnoreCase)
+            ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (includeIds.Count == 0 && excludeIds.Count == 0)
+            return (pack, null);
+        var known = pack.Downloads.Select(download => download.Target)
+            .Concat(pack.Overrides.Select(over => over.Target))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var unknown = includeIds.Concat(excludeIds).Where(id => !known.Contains(id)).ToArray();
+        if (unknown.Length != 0)
+        {
+            return (pack,
+                "The profile has no content entry: " + string.Join(", ", unknown)
+                + ". Run 'rl share preview' to list its exact ids.");
+        }
+
+        static bool Keep(
+            string target,
+            HashSet<string> includeIds,
+            HashSet<string> excludeIds) =>
+            (includeIds.Count == 0 || includeIds.Contains(target))
+            && !excludeIds.Contains(target);
+        return (pack with
+        {
+            Downloads = pack.Downloads.Where(download =>
+                Keep(download.Target, includeIds, excludeIds)).ToArray(),
+            Overrides = pack.Overrides.Where(over =>
+                Keep(over.Target, includeIds, excludeIds)).ToArray(),
+        }, null);
     }
 
     private static MinecraftSharePayload ReadPayload(ShareProfileDocument document)

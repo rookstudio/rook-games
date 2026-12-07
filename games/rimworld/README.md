@@ -83,6 +83,15 @@ The first form previews the exact native program and arguments. `--allow-launch`
 fallback only for an install that came from Steam and has no runnable executable. A running game is
 never launched twice.
 
+### Saves
+
+RimWorld exposes one local save set named `local` through the platform save capability. The roots
+are the resolved configuration directory's `Saves`, `Config` and `Scenarios`; the publisher-managed
+`Mods` folder is deliberately excluded. Capture and restore use the shared content-addressed
+engine, so `rl saves list --game eco:rimworld` and `rl saves create --game eco:rimworld --instance
+local` work without a game-specific backup command. A restore is confirmed with `--yes` and takes a
+safety snapshot first.
+
 ### Mods
 
 ```bash

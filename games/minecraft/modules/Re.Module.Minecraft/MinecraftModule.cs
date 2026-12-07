@@ -67,8 +67,9 @@ public sealed class MinecraftModule : ILauncherModule
         builder.AddPlugin(StatusProductPlugin.Id, new StatusProductPlugin(accounts, paths.Data));
         var saves = new MinecraftSaveGame(minecraft, workspace);
         var content = new MinecraftContentGame(minecraft);
+        var diagnostics = new MinecraftDiagnosticGame(minecraft, workspace);
         var readiness = new MinecraftReadiness(
-            accounts, () => minecraft.ActiveStore, content, saves);
+            accounts, () => minecraft.ActiveStore, content, saves, diagnostics);
         builder.AddGame(readiness);
         var product = new MinecraftProductPlugin(
             accounts,

@@ -1,4 +1,6 @@
 using FluentAssertions;
+using Re.Abi;
+using Re.Eco.Minecraft.Mods;
 using Re.Product.Sharing;
 
 namespace Re.Module.Minecraft.Tests;
@@ -73,6 +75,74 @@ public sealed class MinecraftShareNetplayTests
     }
 
     [Fact]
+    public async Task ShareCaptureCarriesPerFileManifestAndSelectionIsValidated()
+    {
+        await using var fixture = await MinecraftModuleFixture.StartAsync();
+        var instanceId = await fixture.CreateInstanceAsync("Demo");
+        await fixture.Host.ModuleStore.SetAsync(
+            new EntityRef(MinecraftModDesiredState.ComponentId, instanceId),
+            new MinecraftModDesiredState
+            {
+                Requested = [new RequestedModRoot("modrinth", "sodium")],
+                Active = new ResolvedModLock(
+                    1,
+                    [new ModPin(Artifact())],
+                    new ModGenerationRecipe(
+                        "generation",
+                        [
+                            new ModGenerationItem(
+                                "mods/sodium.jar",
+                                new Uri("https://example.invalid/sodium.jar"),
+                                new Uri("https://example.invalid/project/sodium"),
+                                "sha256:" + new string('a', 64),
+                                123,
+                                "modrinth",
+                                "sodium",
+                                "file-1"),
+                        ])),
+            });
+        var share = fixture.Host.ShareGames.Find("eco:minecraft")!;
+        var target = (await share.ListTargetsAsync()).Should().ContainSingle().Subject;
+        var capture = await share.CaptureAsync(
+            new ShareCaptureRequest(target, "Demo", null, null, IncludeUserFiles: false));
+
+        capture.Manifest.Should().NotBeNull();
+        var entry = capture.Manifest!.Entries.Should().ContainSingle().Subject;
+        entry.Id.Should().Be("mods/sodium.jar");
+        entry.Kind.Should().Be(ShareContentKinds.Mod);
+        entry.Required.Should().BeTrue();
+        entry.Sha256.Should().NotBeNullOrWhiteSpace();
+
+        var now = DateTimeOffset.UtcNow;
+        var profile = new ShareProfileDocument(
+            2, "shared-manifest", "Shared Manifest", null, null, "eco:minecraft", "Minecraft",
+            1, "revision-1", now, now, capture.Payload, capture.Attachments,
+            capture.Sources, capture.ApproximateBytes)
+        {
+            Manifest = capture.Manifest,
+        };
+        var preview = await share.PreviewAsync(
+            new SharePreviewRequest(profile, LocalTargetId: instanceId, Replace: false));
+        preview.CanApply.Should().BeTrue(string.Join("; ", preview.Conflicts));
+        preview.Files.Should().ContainSingle(file =>
+            file.Id == "mods/sodium.jar" && file.Change == ShareFileChanges.Add);
+
+        var refused = await share.ApplyAsync(new ShareApplyRequest(
+            profile,
+            LocalTargetId: instanceId,
+            AllowNetwork: false,
+            AllowWrite: true,
+            AllowUserData: false,
+            Replace: false,
+            Force: false,
+            LocalTargetName: "Demo",
+            Include: ["mods/missing.jar"]));
+        refused.Succeeded.Should().BeFalse();
+        refused.Detail.Should().Contain("no content entry");
+        fixture.Http.Requests.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task ShareApplyRefusesWithoutWriteConsent()
     {
         await using var fixture = await MinecraftModuleFixture.StartAsync();
@@ -115,4 +185,22 @@ public sealed class MinecraftShareNetplayTests
         noAccount.Error.Should().Contain("No Minecraft account is selected");
         fixture.Http.Requests.Should().BeEmpty();
     }
+
+    private static ModArtifact Artifact() => new(
+        "modrinth",
+        "sodium",
+        "file-1",
+        "0.5.0",
+        new Uri("https://example.invalid/sodium.jar"),
+        new Uri("https://example.invalid/project/sodium"),
+        new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["sha256"] = new string('a', 64),
+        },
+        ExactSize: 123,
+        FileName: "sodium.jar",
+        Compatibility: new ModCompatibility(["1.20.1"], ["fabric"]),
+        Dependencies: [],
+        Rank: 0,
+        DependencyClosureKnown: true);
 }
