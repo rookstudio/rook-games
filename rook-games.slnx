@@ -76,17 +76,6 @@
     <Project Path="games/terraria/tests/Re.Eco.Terraria.Tests/Re.Eco.Terraria.Tests.csproj" />
     <Project Path="games/terraria/tests/Re.Module.Terraria.Tests/Re.Module.Terraria.Tests.csproj" />
   </Folder>
-  <Folder Name="/games/valheim/" />
-  <Folder Name="/games/valheim/modules/">
-    <Project Path="games/valheim/modules/Re.Module.Valheim/Re.Module.Valheim.csproj" />
-  </Folder>
-  <Folder Name="/games/valheim/src/">
-    <Project Path="games/valheim/src/Re.Eco.Valheim/Re.Eco.Valheim.csproj" />
-  </Folder>
-  <Folder Name="/games/valheim/tests/">
-    <Project Path="games/valheim/tests/Re.Eco.Valheim.Tests/Re.Eco.Valheim.Tests.csproj" />
-    <Project Path="games/valheim/tests/Re.Module.Valheim.Tests/Re.Module.Valheim.Tests.csproj" />
-  </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Re.Module.Packaging.Tests/Re.Module.Packaging.Tests.csproj" />
   </Folder>

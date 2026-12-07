@@ -1,8 +1,15 @@
 # Adding an official game
 
-A game is a self-contained corner under `games/<id>/`. The launcher stays game-free: it discovers
-the module, reads `module.json`, and calls the contracts below. This guide is the release checklist,
-not a suggestion.
+Before creating a directory here, check whether the game is a typical Steam + BepInEx +
+Thunderstore game. Those are **data packs** in the `recipes` module, not compiled modules:
+add `rook-modules/modules/Re.Module.Recipes/packs/<id>.json` and the shared loader/profile/
+Thunderstore/launch primitives run it. A compiled module is for behavior the shared family cannot
+express (Minecraft Java, Hytale, SS14, custom installers, protocols, native paths that are not a
+closed primitive).
+
+A compiled game is a self-contained corner under `games/<id>/`. The launcher stays game-free: it
+discovers the module, reads `module.json`, and calls the contracts below. This guide is the release
+checklist, not a suggestion.
 
 ## 1. Own one corner
 
@@ -115,8 +122,8 @@ internal static class <Game>Logo
 ```
 
 For the DRG page this is `DrgLogo.Art`; other shipped pages use `HytaleLogo.Art`,
-`MinecraftLogo.Art`, `RimWorldLogo.Art`, `SunriseLogo.Art`, `TerrariaLogo.Art` and
-`ValheimLogo.Art`.
+`MinecraftLogo.Art`, `RimWorldLogo.Art`, `SunriseLogo.Art`, `TerrariaLogo.Art`,
+`ValheimLogo.Art` and `RepoLogo.Art`.
 
 ## 6. Package, registry, tests
 

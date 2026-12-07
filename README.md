@@ -19,6 +19,13 @@ launcher source. The previous per-game repositories (`rook-minecraft`, `rook-sun
 `rook-terraria`, `rook-rimworld`, `rook-valheim`) are archived; their full history was imported
 here under `games/<id>`.
 
+Typical Steam + BepInEx + Thunderstore games do **not** get a directory here. They are data packs
+inside the single `recipes` module (`rook-modules/modules/Re.Module.Recipes/packs/<id>.json`):
+the shared loader/profile/Thunderstore/launch primitives run them. A game gets a compiled module
+only when it needs behavior the shared family cannot express (Minecraft Java, Hytale, SS14, a
+dedicated server protocol, a launcher-specific installer, or a native launch path that is not a
+closed primitive). Valheim and R.E.P.O. are on the pack path.
+
 ## Layout
 
 ```
@@ -76,7 +83,6 @@ so rebuilding a game is part of a host contract bump, not an optional cleanup.
 | `games/terraria` | `terraria` | Terraria |
 | `games/rimworld` | `rimworld` | RimWorld |
 | `games/ss14` | `ss14` | Space Station 14 |
-| `games/valheim` | `valheim` | Valheim |
 | `games/drg` | `drg` | Deep Rock Galactic |
 
 ## Registries and signing
