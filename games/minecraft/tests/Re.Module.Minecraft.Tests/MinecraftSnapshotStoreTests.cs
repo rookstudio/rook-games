@@ -1,6 +1,7 @@
 using FluentAssertions;
 using Re.Kernel;
 using Re.Module.Testing;
+using Re.Product;
 
 namespace Re.Module.Minecraft.Tests;
 
@@ -87,5 +88,39 @@ public sealed class MinecraftSnapshotStoreTests
         sweptPayload.GetProperty("collected").GetInt32().Should().Be(1);
         content.Has(blob).Should().BeFalse();
         fixture.Http.Requests.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task StoreCollectKeepsPlatformSaveReferences()
+    {
+        var references = new MutableContentReferences();
+        await using var fixture = await MinecraftModuleFixture.StartAsync(references);
+        var content = new ContentStore(fixture.Workspace.Store);
+        var source = Path.Combine(fixture.Paths.Data, "save-blob.bin");
+        Directory.CreateDirectory(fixture.Paths.Data);
+        await File.WriteAllTextAsync(source, "save snapshot bytes");
+        var blob = await content.AdmitAsync(source, "sha256", CancellationToken.None);
+        references.Tokens.Add(blob.ToString());
+
+        var kept = await fixture.Ok("--json", "minecraft", "store", "collect", "--yes");
+        var keptPayload = MinecraftModuleFixture.Payload(kept.StandardOutput);
+        keptPayload.GetProperty("collectable").GetInt32().Should().Be(0);
+        keptPayload.GetProperty("collected").GetInt32().Should().Be(0);
+        content.Has(blob).Should().BeTrue("a save snapshot still names these bytes");
+
+        references.Tokens.Clear();
+        var swept = await fixture.Ok("--json", "minecraft", "store", "collect", "--yes");
+        MinecraftModuleFixture.Payload(swept.StandardOutput)
+            .GetProperty("collected").GetInt32().Should().Be(1);
+        content.Has(blob).Should().BeFalse("deleting the last manifest ends the reference");
+        fixture.Http.Requests.Should().BeEmpty();
+    }
+
+    private sealed class MutableContentReferences : IContentReferences
+    {
+        public List<string> Tokens { get; } = [];
+
+        public Task<IReadOnlyList<string>> ListReferencedAsync(CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyList<string>>([.. Tokens]);
     }
 }

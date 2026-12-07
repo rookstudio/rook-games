@@ -497,7 +497,8 @@ internal sealed class PackOperationsAdapter(
             if (workspace is null)
                 return OverridesUnavailable(input.Instance, embedded.Count);
 
-            var store = new ContentStore(workspace.Store);
+            var store = new ContentStore(
+                workspace.StoreRoots, workspace.StoreCapacities ?? []);
             var missing = embedded.Count(promise => !TryBlob(promise, out var id) || !store.Has(id));
             if (missing != 0)
                 return OverridesUnavailable(input.Instance, missing);

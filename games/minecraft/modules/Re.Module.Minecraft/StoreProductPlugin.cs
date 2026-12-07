@@ -13,13 +13,15 @@ namespace Re.Module.Minecraft;
 /// there is no store to collect, so the command reports that and does nothing.</summary>
 internal sealed class StoreProductPlugin(
     MinecraftPlugin minecraft,
-    KernelWorkspace? workspace = null) : IPlugin
+    KernelWorkspace? workspace = null,
+    IContentReferences? references = null) : IPlugin
 {
     internal static readonly PluginId Id = new("re.product.store");
 
     public void Configure(IPluginBuilder builder)
     {
-        builder.Export<IStoreOperations>(_ => new StoreOperationsAdapter(minecraft, workspace));
+        builder.Export<IStoreOperations>(
+            _ => new StoreOperationsAdapter(minecraft, workspace, references));
         builder.AddStoreCommands();
     }
 
@@ -37,7 +39,8 @@ internal sealed class StoreProductPlugin(
 /// address that stops naming its content, which is worse than a cache that never shrinks.</summary>
 internal sealed class StoreOperationsAdapter(
     MinecraftPlugin minecraft,
-    KernelWorkspace? workspace) : IStoreOperations
+    KernelWorkspace? workspace,
+    IContentReferences? references) : IStoreOperations
 {
     public async Task<ProductCommandResult> ExecuteAsync(
         string operation,
@@ -67,17 +70,27 @@ internal sealed class StoreOperationsAdapter(
         if (workspace is null)
             return ProductCommandResult.Failure("The content store is not available in this build.");
 
-        var store = new ContentStore(workspace.Store);
+        var store = new ContentStore(workspace.StoreRoots, workspace.StoreCapacities ?? []);
 
         // Fail closed: the reachable set is what protects live content, so if it cannot be derived —
         // a cold metadata cache with no network, a half-configured instance — collect nothing rather
-        // than delete against a set that might be missing a blob the world still needs.
+        // than delete against a set that might be missing a blob the world still needs. Platform
+        // save snapshots are references the ecosystem cannot see, so they are unioned in before the
+        // sweep; a reference source that throws aborts the whole collection.
         var reachablePromises = await minecraft.ReachableContentAddressesAsync(ct);
         var reachable = reachablePromises
             .Select(promise => BlobId.TryParse(promise, out var id) ? id : (BlobId?)null)
             .Where(id => id is not null)
             .Select(id => id!.Value)
             .ToHashSet();
+        if (references is not null)
+        {
+            foreach (var reference in await references.ListReferencedAsync(ct).ConfigureAwait(false))
+            {
+                if (BlobId.TryParse(reference, out var id))
+                    reachable.Add(id);
+            }
+        }
 
         var collectable = store.Enumerate()
             .Where(id => !reachable.Contains(id))

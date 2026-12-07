@@ -108,7 +108,8 @@ internal sealed class MinecraftShareGame(
         Func<string, Stream>? openBlob = null;
         if (embedded.Count != 0)
         {
-            var content = new ContentStore(workspace.Store);
+            var content = new ContentStore(
+                workspace.StoreRoots, workspace.StoreCapacities ?? []);
             var missing = embedded.Count(promise =>
                 !BlobId.TryParse(promise, out var id) || !content.Has(id));
             if (missing != 0)

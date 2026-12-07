@@ -9,6 +9,7 @@ using Re.Kernel;
 using Re.Module.Sdk;
 using Re.Module.Testing;
 using Re.Platform.Local;
+using Re.Product;
 
 namespace Re.Module.Minecraft.Tests;
 
@@ -53,7 +54,8 @@ internal sealed class MinecraftModuleFixture : IAsyncDisposable
 
     public TestPrompt Prompt { get; }
 
-    public static async Task<MinecraftModuleFixture> StartAsync()
+    public static async Task<MinecraftModuleFixture> StartAsync(
+        IContentReferences? contentReferences = null)
     {
         var root = Path.Combine(
             Path.GetTempPath(), "re-minecraft-module-tests", Guid.NewGuid().ToString("n"));
@@ -65,6 +67,8 @@ internal sealed class MinecraftModuleFixture : IAsyncDisposable
             Path.Combine(root, "run"));
         var services = new ModuleServices();
         services.Provide(paths);
+        if (contentReferences is not null)
+            services.Provide(contentReferences);
 
         var http = new TestHttpHandler();
         services.Provide(http.CreateClient());

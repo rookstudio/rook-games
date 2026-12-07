@@ -48,6 +48,9 @@ public sealed class MinecraftModule : ILauncherModule
         var daemon = services.Require<DaemonGateway>();
         var http = services.Require<HttpClient>();
         var options = services.Require<ModuleOptions>();
+        // Platform save snapshots are durable references the ecosystem cannot enumerate itself.
+        // Older hosts do not publish the seam; collection then keeps its instance-only reachability.
+        var contentReferences = services.Find<IContentReferences>();
 
         var accounts = services.Require<IAccountDirectory>();
         var accountSessions = services.Require<IAccountSessionBroker>();
@@ -123,7 +126,7 @@ public sealed class MinecraftModule : ILauncherModule
             new SnapshotProductPlugin(minecraft, saves, workspace));
         builder.AddPlugin(
             StoreProductPlugin.Id,
-            new StoreProductPlugin(minecraft, workspace));
+            new StoreProductPlugin(minecraft, workspace, contentReferences));
         builder.AddPlugin(
             WorldProductPlugin.Id,
             new WorldProductPlugin(workspace, paths.Data));

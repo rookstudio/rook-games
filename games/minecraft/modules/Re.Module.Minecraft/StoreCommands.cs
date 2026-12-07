@@ -7,7 +7,9 @@ namespace Re.Module.Minecraft;
 /// snapshot still names.</summary>
 [Command("re.product/minecraft.store.collect", Summary = "Reclaim unreachable content-store blobs",
     Description =
-        "Delete content-store blobs no instance references. Runs as a dry run that only reports what it would reclaim until --yes confirms it; reachable blobs are never touched.",
+        "Delete content-store blobs no instance or platform save snapshot references. Runs as a "
+        + "dry run that only reports what it would reclaim until --yes confirms it; reachable and "
+        + "referenced blobs are never touched.",
     Examples = new[] { "rl minecraft store collect", "rl minecraft store collect --yes" })]
 public sealed class StoreCollectCommand(IStoreOperations service)
     : ProductCommand<IStoreOperations, StoreCollectInput>(service, "store.collect");
