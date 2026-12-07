@@ -781,9 +781,11 @@ internal sealed class MinecraftLaunch : ILaunchable
         }
 
         public string BuildCommandLine(ProcessLaunchConfig config) =>
-            string.Join(" ", config.JvmArguments
+            // The preview is a display surface: ReLib hands this adapter the same censor filter
+            // the platform process spec uses, so a token in an argument cannot reach a log.
+            config.Censor(string.Join(" ", config.JvmArguments
                 .Prepend(javaTarget)
                 .Append(config.MainClass)
-                .Concat(config.GameArguments));
+                .Concat(config.GameArguments)));
     }
 }
