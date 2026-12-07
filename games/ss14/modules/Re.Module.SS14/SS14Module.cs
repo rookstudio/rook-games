@@ -88,6 +88,28 @@ public sealed class SS14Module : ILauncherModule
             auth,
             services.Find<IAccountRegistrar>());
         var state = new SS14State(services.Require<IStore>(), root);
+        var netplay = services.Find<NetplayGameRegistry>();
+        if (netplay is not null)
+        {
+            var registered = netplay.Find(SS14NetplayGame.Id);
+            if (registered is null)
+            {
+                netplay.Register(new SS14NetplayGame(
+                    connect => SS14Redial.SpawnPlay(
+                        Environment.ProcessPath ?? "rl", connect, "netplay")));
+            }
+            else if (!string.Equals(
+                         registered.GetType().FullName,
+                         typeof(SS14NetplayGame).FullName,
+                         StringComparison.Ordinal))
+            {
+                // Conformance re-runs Register against the live services; a staged module also
+                // observes the installed adapter as a same-named type from its own load context.
+                throw new InvalidOperationException(
+                    $"A different netplay adapter already claims game '{SS14NetplayGame.Id}'.");
+            }
+        }
+
         var game = new SS14Game(
             root,
             state,
