@@ -11,9 +11,10 @@ using Re.Platform.Local;
 
 namespace Re.Module.Hytale;
 
-/// <summary>Hytale's product module: external official-launcher installation, local instances,
-/// offline identities, mods, worlds and a supervised offline client launch. The launcher core
-/// never names the game; this module is discovered from the modules directory.</summary>
+/// <summary>Hytale's product module: official device-code and archive/mirror installation, local
+/// instances, offline identities, mods, worlds and a supervised offline client launch. The module
+/// owns installation and never delegates it to the official launcher. The launcher core never
+/// names the game; this module is discovered from the modules directory.</summary>
 public sealed class HytaleModule : ILauncherModule
 {
     /// <inheritdoc />
