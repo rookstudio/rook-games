@@ -1,5 +1,7 @@
 using System.Buffers;
+using System.Net.Http;
 using System.Security.Cryptography;
+using System.Text.Json;
 using Re.Abi;
 using Re.Eco.Minecraft;
 using Re.Eco.Minecraft.Instances;
@@ -51,19 +53,22 @@ internal sealed class MinecraftBackupGame
     private readonly ISaveGame _saves;
     private readonly string? _prismInstances;
     private readonly Func<string, string?> _environment;
+    private readonly HttpClient? _http;
 
     internal MinecraftBackupGame(
         Func<IStore> store,
         KernelWorkspace workspace,
         ISaveGame saves,
         string? prismInstances = null,
-        Func<string, string?>? environment = null)
+        Func<string, string?>? environment = null,
+        HttpClient? http = null)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _workspace = workspace ?? throw new ArgumentNullException(nameof(workspace));
         _saves = saves ?? throw new ArgumentNullException(nameof(saves));
         _prismInstances = string.IsNullOrWhiteSpace(prismInstances) ? null : prismInstances.Trim();
         _environment = environment ?? Environment.GetEnvironmentVariable;
+        _http = http;
     }
 
     /// <summary>Describes one set per Rook instance and one set per Prism instance. An absent
@@ -75,6 +80,149 @@ internal sealed class MinecraftBackupGame
         await AddRookSetsAsync(sets, ids, ct).ConfigureAwait(false);
         await AddPrismSetsAsync(sets, ids, ct).ConfigureAwait(false);
         return sets;
+    }
+
+    /// <summary>Re-fetches every remote jar into its current instance path. Rook generation
+    /// locators use Modrinth's immutable version id; Prism entries carry their download URL.
+    /// Bundled items are already on disk and are never copied again.</summary>
+    public async Task<BackupRestoreResult> RestoreAsync(
+        BackupRestoreContext context,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        var fetched = 0;
+        var warnings = new List<string>();
+        var failures = new List<string>();
+        foreach (var item in context.Sets.SelectMany(set => set.Items)
+                     .Where(item => item.Class == BackupContentClass.RemoteContent
+                         && !item.Bundled && item.Remote is not null))
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                if (await FetchAsync(item, ct).ConfigureAwait(false))
+                    fetched++;
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                failures.Add($"{item.SourcePath}: {exception.Message}");
+            }
+        }
+        return new BackupRestoreResult(0, fetched, warnings, failures);
+    }
+
+    private async Task<bool> FetchAsync(BackupRestoreItem item, CancellationToken ct)
+    {
+        var remote = item.Remote
+            ?? throw new InvalidOperationException("A remote backup item has no locator.");
+        if (File.Exists(item.SourcePath)
+            && string.Equals(
+                Sha256File(item.SourcePath), remote.Sha256, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        var http = _http
+            ?? throw new InvalidOperationException(
+                "Minecraft backup restore needs an HTTP client to re-fetch remote jars.");
+        var url = await ResolveDownloadAsync(remote.Locator, http, ct).ConfigureAwait(false);
+        var parent = Path.GetDirectoryName(item.SourcePath)
+            ?? throw new InvalidOperationException(
+                $"Remote mod target '{item.SourcePath}' has no parent directory.");
+        Directory.CreateDirectory(parent);
+        var temporary = item.SourcePath + ".restore-" + Guid.NewGuid().ToString("n");
+        try
+        {
+            using (var response = await http.GetAsync(
+                       url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false))
+            {
+                response.EnsureSuccessStatusCode();
+                await using var input = await response.Content.ReadAsStreamAsync(ct)
+                    .ConfigureAwait(false);
+                await using var output = new FileStream(
+                    temporary,
+                    FileMode.Create,
+                    FileAccess.Write,
+                    FileShare.None,
+                    128 * 1024,
+                    FileOptions.Asynchronous | FileOptions.SequentialScan);
+                await input.CopyToAsync(output, ct).ConfigureAwait(false);
+            }
+            var actual = Sha256File(temporary);
+            if (!string.Equals(actual, remote.Sha256, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidDataException(
+                    $"Remote mod '{Path.GetFileName(item.SourcePath)}' has SHA-256 "
+                    + $"{Prefix(actual)}, expected {Prefix(remote.Sha256)}.");
+            }
+            File.Move(temporary, item.SourcePath, overwrite: true);
+        }
+        finally
+        {
+            try
+            {
+                if (File.Exists(temporary))
+                    File.Delete(temporary);
+            }
+            catch (IOException)
+            {
+            }
+        }
+        return true;
+    }
+
+    private static async Task<Uri> ResolveDownloadAsync(
+        string locator,
+        HttpClient http,
+        CancellationToken ct)
+    {
+        if (Uri.TryCreate(locator, UriKind.Absolute, out var direct)
+            && direct.Scheme == Uri.UriSchemeHttps
+            && string.IsNullOrEmpty(direct.UserInfo))
+        {
+            return direct;
+        }
+
+        var parts = locator.Split(':', 3);
+        if (parts.Length != 3
+            || !string.Equals(parts[0], "modrinth", StringComparison.OrdinalIgnoreCase)
+            || string.IsNullOrWhiteSpace(parts[2]))
+        {
+            throw new InvalidDataException(
+                $"Remote locator '{locator}' is not a Modrinth version or an HTTPS URL.");
+        }
+
+        var version = Uri.EscapeDataString(parts[2]);
+        using var response = await http.GetAsync(
+                "https://api.modrinth.com/v2/version/" + version,
+                ct)
+            .ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+        await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        using var document = await JsonDocument.ParseAsync(stream, cancellationToken: ct)
+            .ConfigureAwait(false);
+        if (!document.RootElement.TryGetProperty("files", out var files)
+            || files.ValueKind != JsonValueKind.Array
+            || files.GetArrayLength() == 0
+            || !files[0].TryGetProperty("url", out var urlValue)
+            || urlValue.GetString() is not { } url
+            || !Uri.TryCreate(url, UriKind.Absolute, out var result)
+            || result.Scheme != Uri.UriSchemeHttps
+            || !string.IsNullOrEmpty(result.UserInfo))
+        {
+            throw new InvalidDataException(
+                $"Modrinth version '{parts[2]}' has no usable HTTPS download.");
+        }
+        return result;
+    }
+
+    private static string Sha256File(string path)
+    {
+        using var stream = File.OpenRead(path);
+        return Convert.ToHexStringLower(SHA256.HashData(stream));
     }
 
     private async Task AddRookSetsAsync(

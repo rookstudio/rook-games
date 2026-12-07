@@ -148,6 +148,12 @@ internal sealed class MinecraftReadiness(
         backups.DescribeAsync(ct);
 
     /// <inheritdoc />
+    public Task<BackupRestoreResult> RestoreAsync(
+        BackupRestoreContext context,
+        CancellationToken ct = default) =>
+        backups.RestoreAsync(context, ct);
+
+    /// <inheritdoc />
     public Task<IReadOnlyList<ContentProfile>> ListProfilesAsync(CancellationToken ct = default) =>
         content.ListProfilesAsync(ct);
 

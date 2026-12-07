@@ -1,3 +1,4 @@
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using FluentAssertions;
@@ -279,6 +280,49 @@ public sealed class MinecraftBackupTests
     }
 
     [Fact]
+    public async Task RestoreFetchesADirectRemoteJarAndVerifiesItsDigest()
+    {
+        await using var fixture = await MinecraftModuleFixture.StartAsync(
+            configuration: NoPrism());
+        var root = Path.Combine(
+            Path.GetTempPath(), "re-minecraft-restore-tests", Guid.NewGuid().ToString("n"));
+        var target = Path.Combine(root, "mods", "remote.jar");
+        var bytes = Encoding.UTF8.GetBytes("remote jar bytes");
+        try
+        {
+            using var http = new HttpClient(new BytesHandler(bytes));
+            var game = new MinecraftBackupGame(
+                () => fixture.Host.ModuleStore,
+                fixture.Workspace,
+                new EmptySaves(),
+                http: http);
+            var result = await game.RestoreAsync(new BackupRestoreContext(
+                MinecraftReadiness.EcosystemId,
+                [
+                    new BackupRestoreSet("instance", root, null,
+                    [
+                        new BackupRestoreItem(
+                            target,
+                            BackupContentClass.RemoteContent,
+                            Bundled: false,
+                            "remote",
+                            new BackupRemoteArtifact(
+                                "https://cdn.example.invalid/remote.jar", Sha256(bytes))),
+                    ]),
+                ],
+                AllowNetwork: true));
+
+            result.Failures.Should().BeEmpty();
+            result.Fetched.Should().Be(1);
+            File.ReadAllBytes(target).Should().Equal(bytes);
+        }
+        finally
+        {
+            DeleteTree(root);
+        }
+    }
+
+    [Fact]
     public async Task PrismReadsTheGameModsIndexUsedByTheLauncher()
     {
         var prismData = Path.Combine(
@@ -479,6 +523,17 @@ public sealed class MinecraftBackupTests
         catch (UnauthorizedAccessException)
         {
         }
+    }
+
+    private sealed class BytesHandler(byte[] bytes) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(bytes),
+            });
     }
 
     private sealed class EmptySaves : ISaveGame

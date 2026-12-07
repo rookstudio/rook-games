@@ -89,7 +89,7 @@ public sealed class DrgModule : ILauncherModule
             options.Setting("RL_MODIO_TOKEN"),
             transfer);
         var game = new DrgGame(layout, environment, discovery, profiles, integrator, running);
-        var backups = new DrgBackupGame(layout);
+        var backups = new DrgBackupGame(layout, http, options.Setting("RL_MODIO_TOKEN"));
         var steam = environment is null ? null : new SteamClient(environment);
         var launch = new DrgLaunch(game, steam, running);
         var ecosystem = new DrgPlugin(layout);

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net.Http;
 using Re.Eco.Drg;
 using Re.GameKit;
 using Re.Product;
@@ -21,9 +22,15 @@ internal sealed class DrgBackupGame
     internal const string RestoreHint = "rl drg mods apply --allow-write";
 
     private readonly DrgLayout _layout;
+    private readonly HttpClient? _http;
+    private readonly string? _token;
 
-    internal DrgBackupGame(DrgLayout layout) =>
+    internal DrgBackupGame(DrgLayout layout, HttpClient? http = null, string? token = null)
+    {
         _layout = layout ?? throw new ArgumentNullException(nameof(layout));
+        _http = http;
+        _token = string.IsNullOrWhiteSpace(token) ? null : token.Trim();
+    }
 
     /// <summary>Builds the backup set from the current profile documents. An unreadable profile
     /// throws so the platform refuses a backup that would silently omit state.</summary>
@@ -75,6 +82,185 @@ internal sealed class DrgBackupGame
         ];
     }
 
+    /// <summary>Re-fetches every remote item into its restored library path and repairs profile
+    /// hashes when the archive carried modified bytes.</summary>
+    public async Task<BackupRestoreResult> RestoreAsync(
+        BackupRestoreContext context,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        var fetched = 0;
+        var warnings = new List<string>();
+        var failures = new List<string>();
+        var remote = context.Sets
+            .SelectMany(set => set.Items)
+            .Where(item => item.Class == BackupContentClass.RemoteContent
+                && !item.Bundled
+                && item.Remote is not null)
+            .ToArray();
+        if (remote.Length > 0)
+        {
+            if (_http is null)
+            {
+                throw new InvalidOperationException(
+                    "DRG backup restore needs an HTTP client to re-fetch mod.io content.");
+            }
+            var client = new DrgModIoClient(_http, _token);
+            var fetcher = new DrgModFetcher(_layout, client, _http);
+            foreach (var item in remote)
+            {
+                ct.ThrowIfCancellationRequested();
+                try
+                {
+                    if (await FetchAsync(item, client, fetcher, ct).ConfigureAwait(false))
+                        fetched++;
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception exception)
+                {
+                    failures.Add($"{item.SourcePath}: {exception.Message}");
+                }
+            }
+        }
+
+        var repaired = RepairProfiles(warnings);
+        return new BackupRestoreResult(repaired, fetched, warnings, failures);
+    }
+
+    private async Task<bool> FetchAsync(
+        BackupRestoreItem item,
+        DrgModIoClient client,
+        DrgModFetcher fetcher,
+        CancellationToken ct)
+    {
+        var remote = item.Remote
+            ?? throw new InvalidOperationException("A remote backup item has no locator.");
+        if (File.Exists(item.SourcePath)
+            && string.Equals(
+                AtomicFile.Sha256File(item.SourcePath), remote.Sha256,
+                StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        var link = ResolveLocator(remote.Locator)
+            ?? throw new InvalidDataException(
+                $"Remote locator '{remote.Locator}' has no usable mod.io slug.");
+        var resolution = await client.ResolveAsync(link, ct).ConfigureAwait(false);
+        if (link.FileId is { } fileId && resolution.Main.FileId != fileId)
+        {
+            throw new InvalidDataException(
+                $"mod.io resolved file {resolution.Main.FileId}, expected {fileId}.");
+        }
+        using var source = await fetcher.FetchModIoAsync(
+                resolution.Main,
+                null,
+                isDependency: false,
+                resolution.Warnings,
+                [],
+                ct)
+            .ConfigureAwait(false);
+        var actual = AtomicFile.Sha256File(source.PakPath);
+        if (!string.Equals(actual, remote.Sha256, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException(
+                $"Fetched '{source.Name}' has SHA-256 {Prefix(actual)}, expected "
+                + $"{Prefix(remote.Sha256)}.");
+        }
+        var destination = Path.GetFullPath(item.SourcePath);
+        Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+        var temporary = destination + ".restore-" + Guid.NewGuid().ToString("n");
+        try
+        {
+            File.Copy(source.PakPath, temporary, overwrite: true);
+            File.Move(temporary, destination, overwrite: true);
+        }
+        finally
+        {
+            try
+            {
+                if (File.Exists(temporary))
+                    File.Delete(temporary);
+            }
+            catch (IOException)
+            {
+            }
+        }
+        return true;
+    }
+
+    /// <summary>Fixes profile hashes for bytes restored under an older recorded digest and moves
+    /// the file to its content-addressed name. Returns how many profile entries changed.</summary>
+    private int RepairProfiles(List<string> warnings)
+    {
+        var repaired = 0;
+        var profiles = new DrgProfiles(_layout);
+        using var mutation = profiles.Lock();
+        foreach (var name in ProfileNames())
+        {
+            var document = profiles.Read(name);
+            var changed = false;
+            var mods = new List<DrgProfileMod>(document.Mods.Count);
+            foreach (var mod in document.Mods)
+            {
+                var path = _layout.LibraryFile(mod.Sha256);
+                if (!File.Exists(path))
+                {
+                    warnings.Add(
+                        $"Profile '{name}' mod '{mod.Name}' has no library file after restore.");
+                    mods.Add(mod);
+                    continue;
+                }
+                var actual = AtomicFile.Sha256File(path);
+                if (string.Equals(actual, mod.Sha256, StringComparison.OrdinalIgnoreCase))
+                {
+                    mods.Add(mod);
+                    continue;
+                }
+                var target = _layout.LibraryFile(actual);
+                if (!File.Exists(target))
+                    File.Move(path, target);
+                else
+                    File.Delete(path);
+                mods.Add(mod with { Sha256 = actual, Size = new FileInfo(target).Length });
+                changed = true;
+                repaired++;
+            }
+            if (changed)
+                profiles.Save(document with { Mods = mods });
+        }
+        return repaired;
+    }
+
+    private static DrgModIoLink? ResolveLocator(string locator)
+    {
+        var value = locator.Trim();
+        if (value.StartsWith("modio:", StringComparison.OrdinalIgnoreCase))
+            value = value["modio:".Length..];
+        var parts = value.Split(':');
+        if (parts.Length == 2
+            && long.TryParse(parts[1].Split('/')[0], out var modId)
+            && long.TryParse(parts[1].Contains('/') ? parts[1].Split('/')[1] : null, out var fileId))
+        {
+            return new DrgModIoLink(parts[0], modId, fileId);
+        }
+        if (parts.Length == 1 && parts[0].Contains('/'))
+        {
+            var ids = parts[0].Split('/');
+            if (ids.Length == 2
+                && long.TryParse(ids[0], out var legacyMod)
+                && long.TryParse(ids[1], out var legacyFile))
+            {
+                return new DrgModIoLink("mod", legacyMod, legacyFile);
+            }
+        }
+        return null;
+    }
+
+    private static string Prefix(string hash) => hash[..Math.Min(12, hash.Length)] + "…";
+
     private IReadOnlyList<string> ProfileNames()
     {
         if (!Directory.Exists(_layout.ProfilesRoot))
@@ -101,8 +287,11 @@ internal sealed class DrgBackupGame
         List<string> warnings)
     {
         var pinned = mod.ModIoModId is not null && mod.ModIoFileId is not null;
+        var nameId = DrgModIoLink.TryParse(mod.Url, out var page)
+            ? page.NameId
+            : "mod";
         var locator = pinned
-            ? "modio:" + mod.ModIoModId!.Value.ToString(CultureInfo.InvariantCulture)
+            ? "modio:" + nameId + ":" + mod.ModIoModId!.Value.ToString(CultureInfo.InvariantCulture)
                 + "/" + mod.ModIoFileId!.Value.ToString(CultureInfo.InvariantCulture)
             : null;
 
@@ -181,5 +370,5 @@ internal sealed class DrgBackupGame
     private static void AddExcluded(List<BackupItem> items, string path, string reason) =>
         items.Add(new BackupItem(path, BackupContentClass.Excluded, reason));
 
-    private static string Prefix(string hash) => hash[..Math.Min(12, hash.Length)] + "…";
+
 }

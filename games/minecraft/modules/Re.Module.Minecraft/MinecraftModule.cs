@@ -77,7 +77,8 @@ public sealed class MinecraftModule : ILauncherModule
             () => minecraft.ActiveStore,
             workspace,
             saves,
-            options.Setting(MinecraftBackupGame.PrismInstancesSetting));
+            options.Setting(MinecraftBackupGame.PrismInstancesSetting),
+            http: http);
         var readiness = new MinecraftReadiness(
             accounts, () => minecraft.ActiveStore, content, saves, diagnostics, captures, updates,
             backups);

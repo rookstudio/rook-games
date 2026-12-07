@@ -9,7 +9,7 @@ public sealed class DrgBackupGameTests
 {
     private const long ModId = 2500275;
     private const long FileId = 5435864;
-    private const string Locator = "modio:2500275/5435864";
+    private const string Locator = "modio:test-mod:2500275/5435864";
 
     [Fact]
     public void LocalOnlyProfileIsLocalContent()
@@ -97,6 +97,41 @@ public sealed class DrgBackupGameTests
         item.Reason.Should().Contain("actual " + actual[..12]);
         set.Warnings.Should().ContainSingle(warning =>
             warning.Contains("allow-write") && warning.Contains("repair the profile"));
+    }
+
+    [Fact]
+    public async Task RestoreRepairsAProfileWhoseFileWasModified()
+    {
+        using var temp = new TempDirectory();
+        var layout = DrgLayout.Create(System.IO.Path.Combine(temp.Path, "state"), null);
+        var recorded = new string('a', 64);
+        var bytes = new byte[] { 9, 8, 7, 6 };
+        var actual = AtomicFile.Sha256(bytes);
+        var path = layout.LibraryFile(recorded);
+        Directory.CreateDirectory(layout.LibraryRoot);
+        File.WriteAllBytes(path, bytes);
+        SaveProfile(layout, "default", Mod("Modified", recorded));
+
+        var result = await new DrgBackupGame(layout).RestoreAsync(
+            new BackupRestoreContext(
+                DrgGameStatus.EcosystemId,
+                [
+                    new BackupRestoreSet("state", layout.LauncherRoot, null,
+                    [
+                        new BackupRestoreItem(
+                            path, BackupContentClass.LocalContent, true, "modified", null),
+                    ]),
+                ],
+                AllowNetwork: false),
+            CancellationToken.None);
+
+        result.Failures.Should().BeEmpty();
+        result.Restored.Should().Be(1);
+        File.Exists(path).Should().BeFalse();
+        File.Exists(layout.LibraryFile(actual)).Should().BeTrue();
+        var profile = new DrgProfiles(layout).Read("default");
+        profile.Mods.Single().Sha256.Should().Be(actual);
+        profile.Mods.Single().Size.Should().Be(bytes.Length);
     }
 
     [Fact]
@@ -217,7 +252,9 @@ public sealed class DrgBackupGameTests
             sha256,
             4,
             "/tmp/" + name + ".pak",
-            null,
+            modId is null
+                ? null
+                : $"https://mod.io/g/drg/m/test-mod#{modId}/{fileId}",
             "V11",
             "../../../",
             [],

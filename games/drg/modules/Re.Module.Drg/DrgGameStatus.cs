@@ -23,6 +23,12 @@ internal sealed class DrgGameStatus(DrgGame game, DrgBackupGame backups) : IGame
     }
 
     /// <inheritdoc />
+    public Task<BackupRestoreResult> RestoreAsync(
+        BackupRestoreContext context,
+        CancellationToken ct = default) =>
+        backups.RestoreAsync(context, ct);
+
+    /// <inheritdoc />
     public string DisplayName => DrgSteam.DisplayName;
 
     /// <summary>Steam owns the install and the process; the external loader owns mod content.</summary>
