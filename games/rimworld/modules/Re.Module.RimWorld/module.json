@@ -16,6 +16,7 @@
   "capabilities": [
     "rimworld:install",
     "rimworld:mods",
-    "rimworld:launch"
+    "rimworld:launch",
+    "rimworld:backups"
   ]
 }

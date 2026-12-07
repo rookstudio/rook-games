@@ -7,8 +7,11 @@ namespace Re.Module.Sunrise;
 /// The platform renders this without knowing which game produced it.</summary>
 internal sealed class SunriseGameStatus(
     ISunriseLauncher launcher,
-    ISunriseSessionSource sessions) : IGameStatus
+    ISunriseSessionSource sessions,
+    SunriseBackupGame backups) : IGameStatus, IBackupGame
 {
+    internal const string EcosystemId = "eco:sunrise";
+
     /// <summary>The shortest command that installs and prepares a build in one step.</summary>
     internal const string SetupCommand = "rl sunrise setup --allow-network --allow-write";
 
@@ -20,10 +23,23 @@ internal sealed class SunriseGameStatus(
         "rl sunrise play --offline --username NAME --allow-launch";
 
     /// <inheritdoc />
-    public string Id => "eco:sunrise";
+    public string Id => EcosystemId;
 
     /// <inheritdoc />
     public string DisplayName => "Sunrise";
+
+    /// <inheritdoc />
+    public string GameId => Id;
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<BackupSet>> DescribeBackupAsync(CancellationToken ct = default) =>
+        backups.DescribeBackupAsync(ct);
+
+    /// <inheritdoc />
+    public Task<BackupRestoreResult> RestoreAsync(
+        BackupRestoreContext context,
+        CancellationToken ct = default) =>
+        backups.RestoreAsync(context, ct);
 
     /// <summary>The sections Sunrise fills: shared accounts, its own instance commands, mods, and
     /// launcher-managed build install and launch. Its instances stay game-owned, not platform

@@ -14,6 +14,7 @@
   "capabilities": [
     "terraria:install",
     "terraria:workshop",
-    "terraria:launch"
+    "terraria:launch",
+    "terraria:backups"
   ]
 }

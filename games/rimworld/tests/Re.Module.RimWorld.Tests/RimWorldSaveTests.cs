@@ -88,6 +88,33 @@ public sealed class RimWorldSaveTests
             .Should().HaveCount(2);
     }
 
+    [Fact]
+    public async Task BackupDeclaresConfigAndLocalModsWithoutGeneratedLogs()
+    {
+        using var fixture = new RimWorldFixture();
+        Directory.CreateDirectory(Path.Combine(fixture.GameConfig, "Saves", "Colony"));
+        File.WriteAllText(
+            Path.Combine(fixture.GameConfig, "Saves", "Colony", "Colony.rws"), "save");
+        fixture.CreateMod("LocalMod", "test.localmod");
+        Directory.CreateDirectory(Path.Combine(fixture.GameConfig, "Logs"));
+        File.WriteAllText(Path.Combine(fixture.GameConfig, "Logs", "Player.log"), "log");
+
+        var game = new RimWorldGameStatus(Workspace(fixture))
+            .Should().BeAssignableTo<IBackupGame>().Subject;
+        var sets = await game.DescribeBackupAsync();
+
+        sets.Select(set => set.Id).Should().BeEquivalentTo("config", "install");
+        var config = sets.Single(set => set.Id == "config");
+        config.Root.Should().Be(fixture.GameConfig);
+        config.Items.Should().Contain(item =>
+            item.SourcePath == Path.Combine(fixture.GameConfig, "Logs")
+            && item.Class == BackupContentClass.Excluded);
+        var install = sets.Single(set => set.Id == "install");
+        install.Root.Should().Be(fixture.Game);
+        install.Items.Should().ContainSingle(item =>
+            item.SourcePath == Path.Combine(fixture.Game, "Mods"));
+    }
+
     private static RimWorldWorkspace Workspace(RimWorldFixture fixture) => new(
         fixture.Paths.Data,
         environmentGameDir: fixture.Game,

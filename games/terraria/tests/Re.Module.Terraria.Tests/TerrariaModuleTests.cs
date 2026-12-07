@@ -5,6 +5,7 @@ using Re.Application.Doctor;
 using Re.Eco.Terraria;
 using Re.Module.Sdk;
 using Re.Module.Testing;
+using Re.Product;
 using Re.Product.Sharing;
 
 namespace Re.Module.Terraria.Tests;
@@ -37,6 +38,32 @@ public sealed class TerrariaModuleTests
         "re.product/terraria.mods.enable",
         "re.product/terraria.mods.disable",
     ];
+
+    [Fact]
+    public async Task BackupDeclaresWorldsPlayersModsAndExcludesLogs()
+    {
+        await using var fixture = await TerrariaModuleFixture.StartAsync();
+        var worlds = Path.Combine(fixture.Layout.DataRoot, "Worlds");
+        var logs = Path.Combine(fixture.Layout.DataRoot, "tModLoader-Logs");
+        Directory.CreateDirectory(worlds);
+        Directory.CreateDirectory(logs);
+        File.WriteAllText(Path.Combine(worlds, "Home.wld"), "world");
+        File.WriteAllText(Path.Combine(logs, "client.log"), "log");
+        fixture.WriteLocalMod("Example");
+
+        var backup = fixture.Host.Games.Should().ContainSingle().Subject
+            .Should().BeAssignableTo<IBackupGame>().Subject;
+        var set = (await backup.DescribeBackupAsync()).Should().ContainSingle().Subject;
+
+        set.Id.Should().Be("state");
+        set.Root.Should().Be(fixture.Layout.DataRoot);
+        set.Items.Should().Contain(item =>
+            item.SourcePath == worlds
+            && item.Class == BackupContentClass.LocalContent);
+        set.Items.Should().Contain(item =>
+            item.SourcePath == logs
+            && item.Class == BackupContentClass.Excluded);
+    }
 
     [Fact]
     public async Task PassesGameConformanceAndDeclaresEveryRoute()

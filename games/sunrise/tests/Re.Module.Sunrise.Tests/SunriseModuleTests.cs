@@ -15,6 +15,30 @@ namespace Re.Module.Sunrise.Tests;
 /// shipping parser, dispatcher and adapters.</summary>
 public sealed class SunriseModuleTests
 {
+    [Fact]
+    public async Task BackupDeclaresInstanceHomeAndExcludesDiagnostics()
+    {
+        await using var fixture = await SunriseModuleFixture.StartAsync();
+        var home = Path.Combine(fixture.SunriseRoot, "game");
+        var saves = Path.Combine(home, "saves");
+        var logs = Path.Combine(home, "logs");
+        Directory.CreateDirectory(saves);
+        Directory.CreateDirectory(logs);
+        File.WriteAllText(Path.Combine(saves, "world.dat"), "world");
+        File.WriteAllText(Path.Combine(logs, "client.log"), "log");
+
+        var backup = fixture.Host.Games.Should().ContainSingle().Subject
+            .Should().BeAssignableTo<IBackupGame>().Subject;
+        var set = (await backup.DescribeBackupAsync()).Should().ContainSingle().Subject;
+
+        set.Id.Should().Be("default");
+        set.Root.Should().Be(home);
+        set.Items.Should().Contain(item =>
+            item.SourcePath == saves && item.Class == BackupContentClass.LocalContent);
+        set.Items.Should().Contain(item =>
+            item.SourcePath == logs && item.Class == BackupContentClass.Excluded);
+    }
+
     private static readonly string[] ExpectedRoutes =
     [
         "re.product/sunrise.accounts",

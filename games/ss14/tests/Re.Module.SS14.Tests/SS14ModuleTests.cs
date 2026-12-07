@@ -82,6 +82,27 @@ public sealed class SS14ModuleTests
     }
 
     [Fact]
+    public async Task BackupClaimsLocalConfigurationAndExcludesGeneratedRoots()
+    {
+        await using var fixture = await SS14ModuleFixture.StartAsync();
+        var cache = Path.Combine(fixture.Root, "cache");
+        Directory.CreateDirectory(cache);
+        File.WriteAllText(Path.Combine(fixture.Root, "settings.json"), "{}");
+        File.WriteAllText(Path.Combine(cache, "hub.json"), "{}");
+
+        var backup = fixture.Host.Games.Should().ContainSingle().Subject
+            .Should().BeAssignableTo<IBackupGame>().Subject;
+        var set = (await backup.DescribeBackupAsync()).Should().ContainSingle().Subject;
+
+        set.Root.Should().Be(fixture.Root);
+        set.Items.Should().Contain(item =>
+            item.SourcePath == Path.Combine(fixture.Root, "settings.json")
+            && item.Class == BackupContentClass.LocalContent);
+        set.Items.Should().Contain(item =>
+            item.SourcePath == cache && item.Class == BackupContentClass.Excluded);
+    }
+
+    [Fact]
     public async Task CommandSurfaceMatchesTheExactRoutesAndPayloadTypes()
     {
         await using var fixture = await SS14ModuleFixture.StartAsync();

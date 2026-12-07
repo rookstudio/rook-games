@@ -14,6 +14,7 @@
     "sunrise:instances",
     "sunrise:install",
     "sunrise:mods",
-    "sunrise:launch"
+    "sunrise:launch",
+    "sunrise:backups"
   ]
 }

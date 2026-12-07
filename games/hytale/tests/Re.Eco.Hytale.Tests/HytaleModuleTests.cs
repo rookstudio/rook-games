@@ -207,6 +207,42 @@ public sealed class HytaleModuleTests
     }
 
     [Fact]
+    public async Task BackupDeclaresInstanceUserDataAndExcludesLogs()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var (_, game, instance) = TestTree.Instance(root);
+            var saves = Path.Combine(instance.UserDataDirectory, "Saves", "World");
+            var mods = Path.Combine(instance.UserDataDirectory, "Mods");
+            var logs = Path.Combine(instance.UserDataDirectory, "logs");
+            Directory.CreateDirectory(saves);
+            Directory.CreateDirectory(mods);
+            Directory.CreateDirectory(logs);
+            File.WriteAllText(Path.Combine(saves, "level.dat"), "world");
+            File.WriteAllText(Path.Combine(mods, "Mod.jar"), "mod");
+            File.WriteAllText(Path.Combine(logs, "client.log"), "log");
+
+            var backup = new HytaleGameStatus(game)
+                .Should().BeAssignableTo<IBackupGame>().Subject;
+            var set = (await backup.DescribeBackupAsync()).Should().ContainSingle().Subject;
+
+            set.Id.Should().Be("play");
+            set.Root.Should().Be(instance.UserDataDirectory);
+            set.Items.Should().Contain(item =>
+                item.SourcePath == Path.Combine(instance.UserDataDirectory, "Saves")
+                && item.Class == BackupContentClass.LocalContent);
+            set.Items.Should().Contain(item =>
+                item.SourcePath == Path.Combine(instance.UserDataDirectory, "logs")
+                && item.Class == BackupContentClass.Excluded);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task ImportsHyPrismInstancesAndOfflineProfiles()
     {
         var root = TestTree.NewRoot();

@@ -5,15 +5,30 @@ namespace Re.Module.Terraria;
 
 /// <summary>First-run facts read from Steam manifests and tModLoader's save directory only. The
 /// status never fetches metadata and never launches Steam.</summary>
-internal sealed class TerrariaGameStatus(TerrariaGame game) : IGameStatus
+internal sealed class TerrariaGameStatus(TerrariaGame game) : IGameStatus, IBackupGame
 {
     internal const string EcosystemId = "eco:terraria";
+
+    private readonly TerrariaBackupGame _backups = new(game);
 
     /// <inheritdoc />
     public string Id => EcosystemId;
 
     /// <inheritdoc />
     public string DisplayName => "Terraria";
+
+    /// <inheritdoc />
+    public string GameId => EcosystemId;
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<BackupSet>> DescribeBackupAsync(CancellationToken ct = default) =>
+        _backups.DescribeBackupAsync(ct);
+
+    /// <inheritdoc />
+    public Task<BackupRestoreResult> RestoreAsync(
+        BackupRestoreContext context,
+        CancellationToken ct = default) =>
+        _backups.RestoreAsync(context, ct);
 
     /// <summary>Terraria has no platform-managed instances or accounts, has Workshop mods, and
     /// delegates install and launch to Steam.</summary>

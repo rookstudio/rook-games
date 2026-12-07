@@ -6,9 +6,11 @@ namespace Re.Module.SS14;
 /// <summary>SS14's one game contribution. It deliberately reports no instance model: a server
 /// session is transient, and the module's favorites/history are reached through its own commands.
 /// The status is a local read only; the account comes from the shared account directory.</summary>
-internal sealed class SS14GameStatus(SS14Game game) : IGameStatus
+internal sealed class SS14GameStatus(SS14Game game) : IGameStatus, IBackupGame
 {
     internal const string EcosystemId = "eco:ss14";
+
+    private readonly SS14BackupGame _backups = new(game);
 
     internal static readonly GameCapabilities DeclaredCapabilities = new()
     {
@@ -21,6 +23,19 @@ internal sealed class SS14GameStatus(SS14Game game) : IGameStatus
 
     public string Id => EcosystemId;
     public string DisplayName => "Space Station 14";
+
+    /// <inheritdoc />
+    public string GameId => EcosystemId;
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<BackupSet>> DescribeBackupAsync(CancellationToken ct = default) =>
+        _backups.DescribeBackupAsync(ct);
+
+    /// <inheritdoc />
+    public Task<BackupRestoreResult> RestoreAsync(
+        BackupRestoreContext context,
+        CancellationToken ct = default) =>
+        _backups.RestoreAsync(context, ct);
 
     public async Task<GameStatus> InspectAsync(CancellationToken ct = default)
     {

@@ -8,12 +8,14 @@ namespace Re.Module.Hytale;
 /// <summary>Hytale's one game contribution: first-run steps, install evidence and the module-owned
 /// instances from a single local read. The module installs into the official layout without the
 /// launcher, while updates remain an explicit reinstall or launcher action.</summary>
-internal sealed class HytaleGameStatus(HytaleGame game, IPlayStats? stats = null) : IGameStatus
+internal sealed class HytaleGameStatus(HytaleGame game, IPlayStats? stats = null)
+    : IGameStatus, IBackupGame
 {
     internal const string EcosystemId = "eco:hytale";
 
     private readonly HytaleMods _mods = new(game);
     private readonly HytaleWorlds _worlds = new(game);
+    private readonly HytaleBackupGame _backups = new(game);
 
     /// <summary>What the module fills: a game-owned instance list, offline profiles rather than
     /// platform accounts, local mods, and a supervised local launch.</summary>
@@ -32,6 +34,19 @@ internal sealed class HytaleGameStatus(HytaleGame game, IPlayStats? stats = null
 
     /// <inheritdoc />
     public string DisplayName => "Hytale";
+
+    /// <inheritdoc />
+    public string GameId => EcosystemId;
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<BackupSet>> DescribeBackupAsync(CancellationToken ct = default) =>
+        _backups.DescribeBackupAsync(ct);
+
+    /// <inheritdoc />
+    public Task<BackupRestoreResult> RestoreAsync(
+        BackupRestoreContext context,
+        CancellationToken ct = default) =>
+        _backups.RestoreAsync(context, ct);
 
     /// <inheritdoc />
     public async Task<GameStatus> InspectAsync(CancellationToken ct = default)

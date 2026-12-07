@@ -51,7 +51,8 @@ public sealed class SunriseModule : ILauncherModule
         var launcher = new SunriseLocalLauncher(layout, state, installer);
         var sessions = new SunrisePlatformSessions(accounts, accountSessions);
 
-        builder.AddGame(new SunriseGameStatus(launcher, sessions));
+        builder.AddGame(new SunriseGameStatus(
+            launcher, sessions, new SunriseBackupGame(layout)));
         builder.AddPlugin(
             SunrisePlugin.Id,
             new SunrisePlugin(

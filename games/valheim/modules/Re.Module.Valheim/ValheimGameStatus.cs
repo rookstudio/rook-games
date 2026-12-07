@@ -5,15 +5,30 @@ namespace Re.Module.Valheim;
 
 /// <summary>First-run facts read from Steam manifests, the loader manifest and profile documents.
 /// The report never fetches metadata and never launches the game.</summary>
-internal sealed class ValheimGameStatus(ValheimGame game) : IGameStatus
+internal sealed class ValheimGameStatus(ValheimGame game) : IGameStatus, IBackupGame
 {
     internal const string EcosystemId = "eco:valheim";
+
+    private readonly ValheimBackupGame _backups = new(game.Layout);
 
     /// <inheritdoc />
     public string Id => EcosystemId;
 
     /// <inheritdoc />
     public string DisplayName => "Valheim";
+
+    /// <inheritdoc />
+    public string GameId => EcosystemId;
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<BackupSet>> DescribeBackupAsync(CancellationToken ct = default) =>
+        _backups.DescribeBackupAsync(ct);
+
+    /// <inheritdoc />
+    public Task<BackupRestoreResult> RestoreAsync(
+        BackupRestoreContext context,
+        CancellationToken ct = default) =>
+        _backups.RestoreAsync(context, ct);
 
     /// <summary>Valheim has mods through BepInEx, manages its own launch, and contributes neither
     /// platform instances nor account bindings.</summary>
