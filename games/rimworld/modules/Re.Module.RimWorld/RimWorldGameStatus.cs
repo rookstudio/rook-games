@@ -6,11 +6,12 @@ namespace Re.Module.RimWorld;
 /// <summary>First-run facts read only from local install, configuration and mod files. The report
 /// never fetches metadata, never launches the game and never writes.</summary>
 internal sealed class RimWorldGameStatus(RimWorldWorkspace workspace)
-    : IGameStatus, ISaveGame
+    : IGameStatus, ISaveGame, ICaptureSource
 {
     internal const string EcosystemId = "eco:rimworld";
 
     private readonly RimWorldSaveGame _saves = new(workspace);
+    private readonly RimWorldCaptureSource _captures = new(workspace);
 
     /// <inheritdoc />
     public string Id => EcosystemId;
@@ -94,4 +95,10 @@ internal sealed class RimWorldGameStatus(RimWorldWorkspace workspace)
     /// <inheritdoc />
     public Task<SaveSet?> GetAsync(string instanceId, CancellationToken ct = default) =>
         _saves.GetAsync(instanceId, ct);
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<CaptureRoot>> ListRootsAsync(
+        CaptureSourceRequest request,
+        CancellationToken ct = default) =>
+        _captures.ListRootsAsync(request, ct);
 }

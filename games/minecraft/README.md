@@ -84,6 +84,11 @@ rl saves restore SNAPSHOT --game eco:minecraft --instance INSTANCE --yes
 rl saves delete SNAPSHOT --game eco:minecraft --instance INSTANCE --yes
 rl minecraft store collect [--apply]
 rl minecraft play [NAME] --yes
+
+# Screenshots through the shared capture index: newest first, metadata only.
+rl captures list --game eco:minecraft [--instance INSTANCE]
+rl captures open CAPTURE_ID [--path]
+rl captures share CAPTURE_ID --to DIR
 ```
 
 With the optional `netplay` provider installed, Minecraft contributes a LAN adapter:

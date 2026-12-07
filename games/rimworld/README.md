@@ -92,6 +92,18 @@ engine, so `rl saves list --game eco:rimworld` and `rl saves create --game eco:r
 local` work without a game-specific backup command. A restore is confirmed with `--yes` and takes a
 safety snapshot first.
 
+### Captures
+
+RimWorld declares `<resolved config>/Screenshots` as a local capture root, exposed through the same
+`ICaptureSource` seam as every other game. The platform lists, opens and copies captures without
+decoding them:
+
+```bash
+rl captures list --game eco:rimworld
+rl captures open CAPTURE_ID --path
+rl captures share CAPTURE_ID --to DIR
+```
+
 ### Mods
 
 ```bash
