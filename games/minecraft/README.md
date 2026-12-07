@@ -89,6 +89,11 @@ rl minecraft play [NAME] --yes
 rl captures list --game eco:minecraft [--instance INSTANCE]
 rl captures open CAPTURE_ID [--path]
 rl captures share CAPTURE_ID --to DIR
+
+# Managed mod updates through the shared policy and launch gate.
+rl updates policy eco:minecraft --mode on-launch
+rl updates list --game eco:minecraft --check
+rl updates apply eco:minecraft --instance INSTANCE --yes
 ```
 
 With the optional `netplay` provider installed, Minecraft contributes a LAN adapter:

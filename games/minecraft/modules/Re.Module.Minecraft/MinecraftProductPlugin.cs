@@ -29,7 +29,8 @@ internal sealed class MinecraftProductPlugin(
     bool promptBridge = false,
     Func<MinecraftInstance, CancellationToken, Task>? deleteStorage = null,
     IOfflineIdentities? offlineIdentities = null,
-    Func<IMinecraftVersionCatalog>? versionCatalog = null) : IPlugin
+    Func<IMinecraftVersionCatalog>? versionCatalog = null,
+    IUpdateGate? updateGate = null) : IPlugin
 {
     private IStore? _store;
     private IJobs? _jobs;
@@ -101,7 +102,8 @@ internal sealed class MinecraftProductPlugin(
             offlineIdentities,
             versionCatalog,
             _store,
-            progress);
+            progress,
+            updateGate);
 
     /// <summary>Launches an instance selected for a netplay guest through the same product launch
     /// path as <c>minecraft instance launch</c>. The local proxy address is a per-launch override;
@@ -424,7 +426,8 @@ internal sealed class InstanceOperationsAdapter(
     IOfflineIdentities? offlineIdentities = null,
     Func<IMinecraftVersionCatalog>? versionCatalog = null,
     IStore? store = null,
-    IProgress<OperationProgress>? progress = null)
+    IProgress<OperationProgress>? progress = null,
+    IUpdateGate? updateGate = null)
     : IInstanceOperations
 {
     public async Task<ProductCommandResult> ExecuteAsync(
@@ -536,6 +539,10 @@ internal sealed class InstanceOperationsAdapter(
     {
         var instance = await instances.GetAsync(input.Instance, ct)
             ?? throw new MinecraftInstanceNotFoundException(input.Instance);
+        GameUpdateGate? update = null;
+        if (input.AllowLaunch && updateGate is not null)
+            update = await updateGate.PrepareLaunchAsync(
+                MinecraftReadiness.EcosystemId, instance.Id, ct).ConfigureAwait(false);
         Account? account = null;
         if (input.Account is null && instance.SelectedAccountId is null)
         {
@@ -613,6 +620,14 @@ internal sealed class InstanceOperationsAdapter(
                 : "not started"),
             new("Consent", result.Consent),
         };
+        if (update is { Attempted: true })
+        {
+            fields.Add(new ResultField(
+                "Update",
+                update.Updated
+                    ? $"updated {update.FromVersion ?? "?"} -> {update.ToVersion ?? "?"}"
+                    : update.Warning ?? "checked; no update"));
+        }
         if (result.Refusal is { } refusal)
         {
             fields.Add(new ResultField("Error code", refusal.Code));
