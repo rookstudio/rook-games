@@ -18,7 +18,8 @@ namespace Re.Module.Minecraft.Tests;
 /// external world (accounts, HTTP, clock, process probe) is substituted.</summary>
 internal sealed class MinecraftModuleFixture : IAsyncDisposable
 {
-    private static readonly string[] Settings = ["RELIB_CURSEFORGE_API_KEY"];
+    private static readonly string[] Settings =
+        ["RELIB_CURSEFORGE_API_KEY", "RL_PRISM_INSTANCES"];
 
     private readonly string _root;
 
@@ -55,7 +56,8 @@ internal sealed class MinecraftModuleFixture : IAsyncDisposable
     public TestPrompt Prompt { get; }
 
     public static async Task<MinecraftModuleFixture> StartAsync(
-        IContentReferences? contentReferences = null)
+        IContentReferences? contentReferences = null,
+        IReadOnlyDictionary<string, string>? configuration = null)
     {
         var root = Path.Combine(
             Path.GetTempPath(), "re-minecraft-module-tests", Guid.NewGuid().ToString("n"));
@@ -98,6 +100,8 @@ internal sealed class MinecraftModuleFixture : IAsyncDisposable
                 // drawing backend, and it makes prompt availability explicit.
                 MachineReadable = true,
                 Settings = Settings,
+                Configuration = configuration
+                    ?? new Dictionary<string, string>(StringComparer.Ordinal),
             });
         return fixture;
     }

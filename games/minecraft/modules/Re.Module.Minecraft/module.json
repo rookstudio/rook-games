@@ -11,7 +11,8 @@
     "accounts"
   ],
   "settings": [
-    "RELIB_CURSEFORGE_API_KEY"
+    "RELIB_CURSEFORGE_API_KEY",
+    "RL_PRISM_INSTANCES"
   ],
   "capabilities": [
     "minecraft:instances",
@@ -21,6 +22,7 @@
     "minecraft:launch",
     "minecraft:worlds",
     "minecraft:diagnostics",
-    "minecraft:copy"
+    "minecraft:copy",
+    "minecraft:backups"
   ]
 }

@@ -73,8 +73,14 @@ public sealed class MinecraftModule : ILauncherModule
         var diagnostics = new MinecraftDiagnosticGame(minecraft, workspace);
         var captures = new MinecraftCaptureSource(minecraft, workspace);
         var updates = new MinecraftUpdateGame(minecraft, () => minecraft.ActiveStore, reconciliation);
+        var backups = new MinecraftBackupGame(
+            () => minecraft.ActiveStore,
+            workspace,
+            saves,
+            options.Setting(MinecraftBackupGame.PrismInstancesSetting));
         var readiness = new MinecraftReadiness(
-            accounts, () => minecraft.ActiveStore, content, saves, diagnostics, captures, updates);
+            accounts, () => minecraft.ActiveStore, content, saves, diagnostics, captures, updates,
+            backups);
         builder.AddGame(readiness);
         var product = new MinecraftProductPlugin(
             accounts,

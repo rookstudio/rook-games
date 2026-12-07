@@ -5,12 +5,22 @@ namespace Re.Module.Drg;
 
 /// <summary>First-run facts read from Steam manifests, profile documents and the integration pak.
 /// The report never fetches metadata and never launches the game.</summary>
-internal sealed class DrgGameStatus(DrgGame game) : IGameStatus
+internal sealed class DrgGameStatus(DrgGame game, DrgBackupGame backups) : IGameStatus, IBackupGame
 {
     internal const string EcosystemId = "eco:drg";
 
     /// <inheritdoc />
     public string Id => EcosystemId;
+
+    /// <inheritdoc />
+    public string GameId => EcosystemId;
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<BackupSet>> DescribeBackupAsync(CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        return Task.FromResult(backups.Describe());
+    }
 
     /// <inheritdoc />
     public string DisplayName => DrgSteam.DisplayName;
