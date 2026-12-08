@@ -190,8 +190,9 @@ and never weakens a server's authentication policy.
 ## Engineering notes
 
 The integration retrospective — platform seams, upstream SS14 friction, module debt and priorities
-— is recorded in [`docs/friction-report.md`](docs/friction-report.md). It is a design note, not a
-runtime contract.
+— moved to the workspace friction necrology:
+[`rook/workspace/friction/reports/ss14-integration-2026-12-05.md`](https://github.com/rookstudio/rook/blob/main/workspace/friction/reports/ss14-integration-2026-12-05.md).
+It is a design note, not a runtime contract.
 
 ## Build and verification
 
