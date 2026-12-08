@@ -4,9 +4,30 @@ This repository owns the official game modules. Each game is self-contained unde
 ecosystem, module, tests, registry source and packaging wrapper. The launcher core must not gain a
 game name, game command group or game-specific branch.
 
+Rook is in active development and the module host contract is stabilizing. A first-party game
+module is the supported example, not a compatibility guarantee for external modules. Read
+[`rook/STATUS.md`](https://github.com/rookstudio/rook/blob/main/STATUS.md) before relying on a
+version as a long-term surface promise.
+
+## Contributions at this stage
+
+| Kind of contribution | Current policy |
+|---|---|
+| Reproducible game bug reports | Welcome. |
+| Live compatibility testing | Welcome; record the game, loader, platform and result. |
+| Documentation fixes | Welcome. |
+| Fixes to an existing game module | Welcome; open an issue first if the change crosses a shared contract. |
+| A new compiled game module | Discuss before implementing. Most Steam + BepInEx + Thunderstore games belong in `rook-modules`' data packs, not here. |
+| Shared contract or SDK changes | Discuss first; they need a recorded decision and an ADR. |
+| Large architectural pull requests | Discuss first. |
+
+External module development is experimental. The repository accepts first-party game integrations,
+not a promise to maintain or ship a third-party module.
+
 ## Build and test
 
-Use a workspace with sibling `rook`, `rook-core`, `libs/ReLib*` and `Respect.CommandLine` checkouts.
+Use a workspace with sibling `rook`, `rook-core`, `libs/ReLib*` and `Respect.CommandLine`
+([repository](https://github.com/Hoxiee/Respect.CommandLine)) checkouts.
 `Directory.Build.props` points at them; override the path properties for another layout.
 
 ```bash
