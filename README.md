@@ -19,12 +19,19 @@ launcher source. The previous per-game repositories (`rook-minecraft`, `rook-sun
 `rook-terraria`, `rook-rimworld`, `rook-valheim`) are archived; their full history was imported
 here under `games/<id>`.
 
-Typical Steam + BepInEx + Thunderstore games do **not** get a directory here. They are data packs
-inside the single `recipes` module (`rook-modules/modules/Re.Module.Recipes/packs/<id>.json`):
-the shared loader/profile/Thunderstore/launch primitives run them. A game gets a compiled module
-only when it needs behavior the shared family cannot express (Minecraft Java, Hytale, SS14, a
-dedicated server protocol, a launcher-specific installer, or a native launch path that is not a
-closed primitive). Valheim and R.E.P.O. are on the pack path.
+Typical Steam + BepInEx + Thunderstore games do **not** get a directory here and do not get a
+hand-written manifest. They are generated data packs inside the single `recipes` module: every
+Thunderstore game with a Steam app, a BepInEx 5 loader, an executable and a data folder is emitted
+by `rook-modules/tools/Re.Tool.EcosystemSync` from the pinned ecosystem snapshot, and
+`rl recipe catalog` lists every Thunderstore game with its support state. Do not add or edit a
+generated `packs/<id>.json`; refresh the supply with
+`rook-modules/scripts/ecosystem-refresh.sh` or add a reviewed entry to
+`rook-modules/modules/Re.Module.Recipes/catalog/overrides.json`.
+
+A game gets a compiled module only when it needs behavior the shared family cannot express
+(Minecraft Java, Hytale, SS14, a dedicated server protocol, a launcher-specific installer, a native
+launch path that is not a closed primitive, or another loader generation such as BepInEx 6 IL2CPP
+or MelonLoader). Valheim and R.E.P.O. are curated packs on that path.
 
 ## Layout
 

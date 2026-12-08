@@ -1,11 +1,25 @@
 # Adding an official game
 
-Before creating a directory here, check whether the game is a typical Steam + BepInEx +
-Thunderstore game. Those are **data packs** in the `recipes` module, not compiled modules:
-add `rook-modules/modules/Re.Module.Recipes/packs/<id>.json` and the shared loader/profile/
-Thunderstore/launch primitives run it. A compiled module is for behavior the shared family cannot
-express (Minecraft Java, Hytale, SS14, custom installers, protocols, native paths that are not a
-closed primitive).
+Before creating a directory here, check whether the game is a typical Steam + BepInEx 5 +
+Thunderstore game. Those are **generated data packs** in the `recipes` module, not compiled
+modules and not hand-written manifests: `rook-modules/tools/Re.Tool.EcosystemSync` emits
+`packs/<id>.json` from the pinned Thunderstore ecosystem snapshot whenever the game has a Steam
+app, a BepInEx 5 loader archive, an executable and a data folder. `rl recipe catalog` already lists
+every Thunderstore game with its support state and a reason when no pack exists.
+
+To add such a game, refresh the supply in `rook-modules`:
+
+```bash
+cd rook-modules
+scripts/ecosystem-refresh.sh
+./gate.sh
+```
+
+Do not edit a generated pack; add a reviewed exception to
+`modules/Re.Module.Recipes/catalog/overrides.json` only when the automation cannot express the
+game. A compiled module is for behavior the shared family cannot express (Minecraft Java, Hytale,
+SS14, custom installers, protocols, native paths that are not a closed primitive, BepInEx 6
+IL2CPP, or another loader family).
 
 A compiled game is a self-contained corner under `games/<id>/`. The launcher stays game-free: it
 discovers the module, reads `module.json`, and calls the contracts below. This guide is the release
