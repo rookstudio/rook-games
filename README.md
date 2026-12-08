@@ -21,17 +21,17 @@ here under `games/<id>`.
 
 Typical Steam + BepInEx + Thunderstore games do **not** get a directory here and do not get a
 hand-written manifest. They are generated data packs inside the single `recipes` module: every
-Thunderstore game with a Steam app, a BepInEx 5 loader, an executable and a data folder is emitted
-by `rook-modules/tools/Re.Tool.EcosystemSync` from the pinned ecosystem snapshot, and
-`rl recipe catalog` lists every Thunderstore game with its support state. Do not add or edit a
+Thunderstore game with a Steam app, a BepInEx 5/6 or recursive MelonLoader loader, an executable
+and a data folder is emitted by `rook-modules/tools/Re.Tool.EcosystemSync` from the pinned
+ecosystem snapshot, and `rl recipe catalog` lists every Thunderstore game with its support state. Do not add or edit a
 generated `packs/<id>.json`; refresh the supply with
 `rook-modules/scripts/ecosystem-refresh.sh` or add a reviewed entry to
 `rook-modules/modules/Re.Module.Recipes/catalog/overrides.json`.
 
 A game gets a compiled module only when it needs behavior the shared family cannot express
 (Minecraft Java, Hytale, SS14, a dedicated server protocol, a launcher-specific installer, a native
-launch path that is not a closed primitive, or another loader generation such as BepInEx 6 IL2CPP
-or MelonLoader). Valheim and R.E.P.O. are curated packs on that path.
+launch path that is not a closed primitive, classic MelonLoader install rules, or another loader
+family such as Shimloader/Northstar). Valheim and R.E.P.O. are curated packs on that path.
 
 ## Layout
 
