@@ -32,7 +32,7 @@ jobs:
         with:
           repository: Hoxiee/Respect.CommandLine
           path: respect
-          ref: main
+          ref: 592078ead1a78ce9e6d8c6fdae2446cb0abc5121
 
       # Minecraft is the only official game that consumes ReLib today. The other games build
       # without this checkout, but the workspace solution builds as one unit.
@@ -95,7 +95,7 @@ jobs:
         with:
           repository: Hoxiee/Respect.CommandLine
           path: Respect.CommandLine
-          ref: main
+          ref: 592078ead1a78ce9e6d8c6fdae2446cb0abc5121
 
       - uses: actions/setup-dotnet@v4
         with:
