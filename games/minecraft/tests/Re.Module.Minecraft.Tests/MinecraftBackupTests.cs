@@ -84,25 +84,30 @@ public sealed class MinecraftBackupTests
 
         var remoteItem = set.Items.Single(item =>
             item.SourcePath.EndsWith(
-                $"mod-generations/{generation}/mods/remote.jar", StringComparison.Ordinal));
+                Path.Combine("mod-generations", generation, "mods", "remote.jar"),
+                StringComparison.Ordinal));
         remoteItem.Class.Should().Be(BackupContentClass.RemoteContent);
         remoteItem.Remote!.Locator.Should().Be("modrinth:sodium:file-remote");
         remoteItem.Remote.Sha256.Should().Be(Sha256(remoteBytes));
 
         var modifiedItem = set.Items.Single(item =>
             item.SourcePath.EndsWith(
-                $"mod-generations/{generation}/mods/modified.jar", StringComparison.Ordinal));
+                Path.Combine("mod-generations", generation, "mods", "modified.jar"),
+                StringComparison.Ordinal));
         modifiedItem.Class.Should().Be(BackupContentClass.LocalContent);
         modifiedItem.Reason.Should().Contain("differs");
         set.Warnings.Should().Contain(warning => warning.Contains("modified.jar"));
 
         set.Items.Should().ContainSingle(item =>
-            item.SourcePath.EndsWith("mods/legacy.jar", StringComparison.Ordinal)
+            item.SourcePath.EndsWith(
+                Path.Combine("mods", "legacy.jar"), StringComparison.Ordinal)
             && item.Class == BackupContentClass.LocalContent);
         set.Items.Should().NotContain(item =>
             item.SourcePath == Path.Combine(storage, "mods", "remote.jar"));
         set.Items.Should().NotContain(item =>
-            item.SourcePath.EndsWith("active.jar", StringComparison.Ordinal));
+            item.SourcePath.EndsWith(
+                Path.Combine("mod-generations", activeRecipe.Generation, "mods", "active.jar"),
+                StringComparison.Ordinal));
 
         set.Items.Should().Contain(item =>
             item.SourcePath == Path.Combine(storage, "saves")
@@ -123,10 +128,10 @@ public sealed class MinecraftBackupTests
 
         set.Items.Should().NotContain(item =>
             item.Class == BackupContentClass.LocalContent
-            && (item.SourcePath.Contains("/logs/", StringComparison.Ordinal)
-                || item.SourcePath.Contains("/assets/", StringComparison.Ordinal)
-                || item.SourcePath.Contains("/libraries/", StringComparison.Ordinal)
-                || item.SourcePath.Contains("/versions/", StringComparison.Ordinal)));
+            && (Normalize(item.SourcePath).Contains("/logs/", StringComparison.Ordinal)
+                || Normalize(item.SourcePath).Contains("/assets/", StringComparison.Ordinal)
+                || Normalize(item.SourcePath).Contains("/libraries/", StringComparison.Ordinal)
+                || Normalize(item.SourcePath).Contains("/versions/", StringComparison.Ordinal)));
         set.Items.Should().Contain(item =>
             item.Class == BackupContentClass.Excluded
             && item.SourcePath == Path.Combine(storage, "logs")
@@ -171,13 +176,15 @@ public sealed class MinecraftBackupTests
         var set = backup.Should().ContainSingle().Subject;
 
         var knownItem = set.Items.Single(item =>
-            item.SourcePath.EndsWith("mods/known.jar", StringComparison.Ordinal));
+            item.SourcePath.EndsWith(
+                Path.Combine("mods", "known.jar"), StringComparison.Ordinal));
         knownItem.Class.Should().Be(BackupContentClass.RemoteContent);
         knownItem.Remote!.Locator.Should().Be("modrinth:sodium:file-known");
         knownItem.Remote.Sha256.Should().Be(Sha256("known bytes"u8.ToArray()));
 
         set.Items.Should().NotContain(item =>
-            item.SourcePath.EndsWith("mods/unknown.jar", StringComparison.Ordinal));
+            item.SourcePath.EndsWith(
+                Path.Combine("mods", "unknown.jar"), StringComparison.Ordinal));
         set.Warnings.Should().Contain(warning => warning.Contains("SHA-256"));
     }
 
@@ -506,6 +513,9 @@ public sealed class MinecraftBackupTests
 
     private static string Sha512(byte[] bytes) =>
         Convert.ToHexStringLower(SHA512.HashData(bytes));
+
+    private static string Normalize(string path) =>
+        path.Replace(Path.DirectorySeparatorChar, '/');
 
     private static string Sha256(byte[] bytes) =>
         Convert.ToHexStringLower(SHA256.HashData(bytes));
