@@ -2,10 +2,19 @@
 
 Official game modules for [Rook](https://github.com/rookstudio/rook). Each game owns its ecosystem,
 module, tests, package and child registry in one "corner" of this repository; the launcher itself
-stays game-free and discovers installed game modules at startup. The official registry index is published from the
-`registry` branch of [rook-registry](https://github.com/rookstudio/rook-registry), and its root
-index, child registries and official module manifests are signed with the embedded ECDSA P-256 key.
-Install a game with the default source:
+stays game-free and discovers installed game modules at startup.
+
+> **Project status: active development.** Rook and its game integrations are early-stage. The
+> first-party modules here are the supported examples, but live client checks remain partial.
+> External module development is experimental and not a supported workflow yet. Read
+> [`rook/STATUS.md`](https://github.com/rookstudio/rook/blob/main/STATUS.md) and the
+> [support matrix](https://github.com/rookstudio/rook/blob/main/docs/support-matrix.md) before
+> relying on a compatibility or support claim.
+
+The official registry index is published from the
+`registry` branch of [rook-registry](https://github.com/rookstudio/rook-registry). The root index and
+child registries use the registry signing key; official module manifests use the separate module
+anchor. Install a game with the default source:
 
 ```bash
 rl module registry install minecraft
@@ -21,17 +30,17 @@ here under `games/<id>`.
 
 Typical Steam + BepInEx + Thunderstore games do **not** get a directory here and do not get a
 hand-written manifest. They are generated data packs inside the single `recipes` module: every
-Thunderstore game with a Steam app, a BepInEx 5 loader, an executable and a data folder is emitted
-by `rook-modules/tools/Re.Tool.EcosystemSync` from the pinned ecosystem snapshot, and
-`rl recipe catalog` lists every Thunderstore game with its support state. Do not add or edit a
+Thunderstore game with a Steam app, a BepInEx 5/6 or recursive MelonLoader loader, an executable
+and a data folder is emitted by `rook-modules/tools/Re.Tool.EcosystemSync` from the pinned
+ecosystem snapshot, and `rl recipe catalog` lists every Thunderstore game with its support state. Do not add or edit a
 generated `packs/<id>.json`; refresh the supply with
 `rook-modules/scripts/ecosystem-refresh.sh` or add a reviewed entry to
 `rook-modules/modules/Re.Module.Recipes/catalog/overrides.json`.
 
 A game gets a compiled module only when it needs behavior the shared family cannot express
 (Minecraft Java, Hytale, SS14, a dedicated server protocol, a launcher-specific installer, a native
-launch path that is not a closed primitive, or another loader generation such as BepInEx 6 IL2CPP
-or MelonLoader). Valheim and R.E.P.O. are curated packs on that path.
+launch path that is not a closed primitive, classic MelonLoader install rules, or another loader
+family such as Shimloader/Northstar). Valheim and R.E.P.O. are curated packs on that path.
 
 ## Layout
 
@@ -56,8 +65,9 @@ page, packaging, registry entries, tests and the real-logo policy. A game page m
 
 ## Build
 
-Prerequisites: the sibling `rook`, `rook-core`, `Respect.CommandLine` and ReLib checkouts,
-matching the local workspace, plus .NET 10.
+Prerequisites: the sibling `rook`, `rook-core`, `Respect.CommandLine`
+([repository](https://github.com/Hoxiee/Respect.CommandLine)) and ReLib checkouts, matching the
+local workspace, plus .NET 10.
 
 ```bash
 ./gate.sh                         # build + tests + package every game + rebuild registries
@@ -75,22 +85,28 @@ target another runtime, and pass `--portable` (or `RL_MODULE_PORTABLE=1`) to omi
 portable package. The archive name and the module assembly version come from the game's `module.json`;
 packaging fails if the registry source entry declares a different version or package filename.
 
-Every game module builds against module contract 2 (`Re.Module.Contracts` / `Re.Module.Sdk`
-`1.0.0`) and declares `"minHostApi": 2`. The loader reads the assembly's `Re.Module.Contracts` PE
-reference before load and checks the stamp after load; a contract-1 binary is refused at admission,
-so rebuilding a game is part of a host contract bump, not an optional cleanup.
+Every game module builds against host contract 2 (`ModuleContract.Version` 2; packages version
+1.0.0, assembly 2.0.0.0) and declares `"minHostApi": 2`. The loader reads the assembly's
+`Re.Module.Contracts` PE reference before load and checks the stamp after load; a contract-1
+binary is refused at admission, so rebuilding a game is part of a host contract bump, not an
+optional cleanup.
 
 ## Current official games
 
-| Directory | Module id | Ecosystem |
-|---|---|---|
-| `games/hytale` | `hytale` | Hytale (offline) |
-| `games/minecraft` | `minecraft` | Minecraft Java |
-| `games/sunrise` | `sunrise` | Sunrise |
-| `games/terraria` | `terraria` | Terraria |
-| `games/rimworld` | `rimworld` | RimWorld |
-| `games/ss14` | `ss14` | Space Station 14 |
-| `games/drg` | `drg` | Deep Rock Galactic |
+The integration level for every module here is **native**. Verification is not uniform:
+Minecraft has an opt-in live client journey; the others have automated module/host coverage and
+leave a real client or service run unverified. The per-game detail is in
+[`rook/docs/support-matrix.md`](https://github.com/rookstudio/rook/blob/main/docs/support-matrix.md).
+
+| Directory | Module id | Ecosystem | Verification |
+|---|---|---|---|
+| `games/hytale` | `hytale` | Hytale (offline) | Automated; live service unverified |
+| `games/minecraft` | `minecraft` | Minecraft Java | Live-tested (opt-in) |
+| `games/sunrise` | `sunrise` | Sunrise | Automated; live client unverified |
+| `games/terraria` | `terraria` | Terraria | Automated; live client unverified |
+| `games/rimworld` | `rimworld` | RimWorld | Automated; live client unverified |
+| `games/ss14` | `ss14` | Space Station 14 | Automated; real server checks opt-in |
+| `games/drg` | `drg` | Deep Rock Galactic | Automated; live client unverified |
 
 ## Registries and signing
 
