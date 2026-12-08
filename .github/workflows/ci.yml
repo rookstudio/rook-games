@@ -39,7 +39,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: rookstudio/ReLib
-          path: libs/relib
+          path: libs/ReLib
           ref: 643d04708804bd42cef5cb8a961ea88fbe0c8fb8
 
       - uses: actions/setup-dotnet@v4
@@ -51,11 +51,11 @@ jobs:
           RookRoot: ${{ github.workspace }}/rook
           CoreRoot: ${{ github.workspace }}/rook-core
           RespectRoot: ${{ github.workspace }}/respect
-          ReLibRoot: ${{ github.workspace }}/libs/relib
-          ReLibMetaSourcesRoot: ${{ github.workspace }}/libs/relib
-          ReLibModsRoot: ${{ github.workspace }}/libs/relib
-          ReLibModrinthRoot: ${{ github.workspace }}/libs/relib
-          ReLibModsImportRoot: ${{ github.workspace }}/libs/relib
+          ReLibRoot: ${{ github.workspace }}/libs/ReLib
+          ReLibMetaSourcesRoot: ${{ github.workspace }}/libs/ReLib
+          ReLibModsRoot: ${{ github.workspace }}/libs/ReLib
+          ReLibModrinthRoot: ${{ github.workspace }}/libs/ReLib
+          ReLibModsImportRoot: ${{ github.workspace }}/libs/ReLib
 
   workspace:
     name: workspace
