@@ -71,6 +71,7 @@ local workspace, plus .NET 10.
 
 ```bash
 ./gate.sh                         # build + tests + package every game + rebuild registries
+./gate.sh --game hytale           # one corner while iterating: its tests, package and registry
 ./scripts/package-all.sh          # package every game
 ./scripts/package-all.sh minecraft
 dotnet test rook-games.slnx --no-build
@@ -85,11 +86,15 @@ target another runtime, and pass `--portable` (or `RL_MODULE_PORTABLE=1`) to omi
 portable package. The archive name and the module assembly version come from the game's `module.json`;
 packaging fails if the registry source entry declares a different version or package filename.
 
-Every game module builds against host contract 2 (`ModuleContract.Version` 2; packages version
-1.0.0, assembly 2.0.0.0) and declares `"minHostApi": 2`. The loader reads the assembly's
-`Re.Module.Contracts` PE reference before load and checks the stamp after load; a contract-1
+Every game module builds against host contract 3 (`ModuleContract.Version` 3; packages version
+2.0.0, assembly 3.0.0.0) and declares `"minHostApi": 3`. The loader reads the assembly's
+`Re.Module.Contracts` PE reference before load and checks the stamp after load; an older-contract
 binary is refused at admission, so rebuilding a game is part of a host contract bump, not an
 optional cleanup.
+
+A game that works without the account module uses manifest schema 2 `afterOptional: ["accounts"]`
+instead of a required `after` edge. The loader orders the game after accounts when present, ignores
+the hint when absent, and still reports a cycle. Hytale is the first user of that shape.
 
 ## Current official games
 
@@ -100,7 +105,7 @@ leave a real client or service run unverified. The per-game detail is in
 
 | Directory | Module id | Ecosystem | Verification |
 |---|---|---|---|
-| `games/hytale` | `hytale` | Hytale (offline) | Automated; live service unverified |
+| `games/hytale` | `hytale` | Hytale (offline and official) | Automated; live service unverified |
 | `games/minecraft` | `minecraft` | Minecraft Java | Live-tested (opt-in) |
 | `games/sunrise` | `sunrise` | Sunrise | Automated; live client unverified |
 | `games/terraria` | `terraria` | Terraria | Automated; live client unverified |

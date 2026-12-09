@@ -42,6 +42,28 @@ public sealed class HytaleMods(HytaleGame game)
         return result;
     }
 
+    /// <summary>Counts files and folder mods without parsing a mod manifest. Status uses this so
+    /// a large mod directory cannot turn the game page into a manifest scan.</summary>
+    public int Count(HytaleInstance instance)
+    {
+        ArgumentNullException.ThrowIfNull(instance);
+        var mods = HytaleLayout.Mods(instance.UserDataDirectory);
+        if (!Directory.Exists(mods))
+            return 0;
+        try
+        {
+            var files = Directory.EnumerateFiles(mods).Count();
+            var directories = Directory.EnumerateDirectories(mods)
+                .Count(HasManifest);
+            return files + directories;
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException)
+        {
+            return 0;
+        }
+    }
+
     /// <summary>Copies one local `.jar` or `.zip` into the instance's mods directory.</summary>
     public async Task<HytaleModInfo> AddAsync(
         string? instanceReference,
@@ -252,23 +274,113 @@ public sealed class HytaleWorlds(HytaleGame game)
         return List(instance);
     }
 
+    /// <summary>Counts save directories without measuring their contents. Status uses this so a
+    /// large save tree cannot make the game page walk every file.</summary>
+    public int Count(HytaleInstance instance)
+    {
+        ArgumentNullException.ThrowIfNull(instance);
+        return Directories(instance).Length;
+    }
+
+    /// <summary>Lists world metadata without a recursive size scan. This is the status-safe view;
+    /// <see cref="List"/> remains the full view for <c>worlds list</c> and <c>worlds show</c>.</summary>
+    public IReadOnlyList<HytaleWorldInfo> ListMetadata(HytaleInstance instance)
+    {
+        ArgumentNullException.ThrowIfNull(instance);
+        return Directories(instance)
+            .Select(directory =>
+            {
+                var info = new DirectoryInfo(directory);
+                return new HytaleWorldInfo(
+                    info.Name,
+                    info.FullName,
+                    new DateTimeOffset(info.LastWriteTimeUtc),
+                    Preview(directory));
+            })
+            .ToArray();
+    }
+
     /// <summary>Lists the worlds of an already-resolved instance without reading state again.</summary>
     public IReadOnlyList<HytaleWorldInfo> List(HytaleInstance instance)
     {
         ArgumentNullException.ThrowIfNull(instance);
+        return ListMetadata(instance)
+            .Select(world => world with { SizeBytes = Size(world.Path) })
+            .ToArray();
+    }
+
+    private static string[] Directories(HytaleInstance instance)
+    {
         var saves = HytaleLayout.Saves(instance.UserDataDirectory);
         if (!Directory.Exists(saves))
             return [];
-        var result = new List<HytaleWorldInfo>();
-        foreach (var directory in Directory.EnumerateDirectories(saves).Order(StringComparer.Ordinal))
+        try
         {
-            var info = new DirectoryInfo(directory);
-            result.Add(new HytaleWorldInfo(
-                info.Name,
-                info.FullName,
-                new DateTimeOffset(info.LastWriteTimeUtc)));
+            return Directory.EnumerateDirectories(saves)
+                .Order(StringComparer.Ordinal)
+                .ToArray();
         }
-        return result;
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException)
+        {
+            return [];
+        }
+    }
+
+    private static string? Preview(string directory)
+    {
+        foreach (var name in new[] { "preview.png", "Preview.png" })
+        {
+            var path = Path.Combine(directory, name);
+            try
+            {
+                var file = new FileInfo(path);
+                if (file.Exists && (file.Attributes & FileAttributes.ReparsePoint) == 0)
+                    return file.FullName;
+            }
+            catch (Exception exception) when (
+                exception is IOException or UnauthorizedAccessException)
+            {
+                return null;
+            }
+        }
+
+        return null;
+    }
+
+    private static long? Size(string directory)
+    {
+        try
+        {
+            long total = 0;
+            var options = new EnumerationOptions
+            {
+                RecurseSubdirectories = true,
+                IgnoreInaccessible = true,
+                AttributesToSkip = FileAttributes.ReparsePoint,
+                MaxRecursionDepth = 32,
+            };
+            foreach (var file in Directory.EnumerateFiles(directory, "*", options))
+            {
+                try
+                {
+                    total = checked(total + new FileInfo(file).Length);
+                }
+                catch (Exception exception) when (
+                    exception is IOException or UnauthorizedAccessException
+                    or OverflowException)
+                {
+                    return total;
+                }
+            }
+
+            return total;
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return null;
+        }
     }
 }
 

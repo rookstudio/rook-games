@@ -54,6 +54,17 @@ public sealed class HytaleModuleTests
                 "re.product/hytale.mods.list",
                 "re.product/hytale.mods.add",
                 "re.product/hytale.mods.remove",
+                "re.product/hytale.mods.search",
+                "re.product/hytale.mods.info",
+                "re.product/hytale.mods.files",
+                "re.product/hytale.mods.plan",
+                "re.product/hytale.mods.install",
+                "re.product/hytale.mods.update",
+                "re.product/hytale.mods.enable",
+                "re.product/hytale.mods.disable",
+                "re.product/hytale.java.install",
+                "re.product/hytale.instance.export",
+                "re.product/hytale.instance.import",
                 "re.product/hytale.worlds.list",
                 "re.product/hytale.import-hyprism",
                 "re.product/hytale.doctor",
@@ -172,6 +183,7 @@ public sealed class HytaleModuleTests
             status.Ready.Should().BeTrue(
                 string.Join("; ", status.Steps.Select(step => step.Label)));
             status.Capabilities.HasMods.Should().BeTrue();
+            status.Capabilities.UsesAccounts.Should().BeTrue();
             status.Capabilities.ManagesInstall.Should().BeTrue();
             status.Capabilities.ManagesLaunch.Should().BeTrue();
             status.Capabilities.ContributesInstances.Should().BeTrue();
@@ -180,7 +192,7 @@ public sealed class HytaleModuleTests
             status.InstallEvidence.Should().NotBeNull();
             status.InstallEvidence!.Source.Should().Be("hytale-client");
             status.SelectedInstanceId.Should().Be("default");
-            status.SelectedAccountId.Should().Be("player");
+            status.SelectedAccountId.Should().BeNull();
 
             var instance = status.Instances.Should().ContainSingle().Subject;
             instance.Id.Should().Be("default");
@@ -191,9 +203,28 @@ public sealed class HytaleModuleTests
             instance.PendingInstall.Should().BeFalse();
             instance.AccountId.Should().Be("player");
             instance.Facts.Should().ContainKeys(
-                "branch", "build", "source", "kind", "mods", "worlds", "playtime", "java");
+                "branch", "build", "source", "kind", "mods", "worlds", "playtime", "java", "account");
             instance.Facts["branch"].Should().Be("release");
             instance.Facts["build"].Should().Be("latest");
+
+            var content = gameStatus as IContentGame;
+            content.Should().NotBeNull();
+            var profilesByInstance = await content!.ListProfilesAsync();
+            profilesByInstance.Should().ContainSingle();
+            profilesByInstance[0].GameId.Should().Be("eco:hytale");
+            profilesByInstance[0].Sources.Should().Contain(source =>
+                source.Prefix == "https://api.modifold.com");
+
+            var saves = gameStatus as ISaveGame;
+            saves.Should().NotBeNull();
+            var saveSets = await saves!.ListAsync();
+            saveSets.Should().ContainSingle();
+            saveSets[0].Roots.Should().ContainSingle(root => root.Id == "saves");
+
+            var diagnostics = gameStatus as IDiagnostics;
+            diagnostics.Should().NotBeNull();
+            (await diagnostics!.ListSourcesAsync("default")).Should().BeEmpty(
+                "the test instance has no log yet");
 
             var probe = host.DoctorProbes.Should().ContainSingle().Subject;
             var findings = await probe.InspectAsync();
@@ -394,6 +425,7 @@ public sealed class HytaleModuleTests
         "RL_HYTALE_GAME_DIR",
         "RL_HYTALE_USER_DATA",
         "RL_HYTALE_JAVA",
+        "RL_HYTALE_CURSEFORGE_KEY",
     ];
 
     private static JsonElement Payload(string output)

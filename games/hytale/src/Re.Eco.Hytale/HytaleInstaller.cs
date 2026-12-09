@@ -155,12 +155,19 @@ public sealed class HytaleInstaller
                 ct).ConfigureAwait(false);
         }
 
-        var (gameDirectory, client, hasAssets) = Extract(
-            archive,
-            patchline,
-            request.Force,
-            progress,
-            ct);
+        var (gameDirectory, client, hasAssets) = LooksLikeZip(archive)
+            ? Extract(
+                archive,
+                patchline,
+                request.Force,
+                progress,
+                ct)
+            : await ApplyPwrAsync(
+                archive,
+                patchline,
+                request.Force,
+                progress,
+                ct).ConfigureAwait(false);
         return new HytaleInstallResult(
             version,
             patchline,

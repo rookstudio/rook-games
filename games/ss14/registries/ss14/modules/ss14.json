@@ -15,5 +15,5 @@
   "group": "games",
   "tags": ["ss14", "robust", "multiplayer", "accounts"],
   "license": "MIT",
-  "minHostApi": 2
+  "minHostApi": 3
 }

@@ -6,7 +6,7 @@
   "id": "sunrise",
   "assembly": "Re.Module.Sunrise.dll",
   "entry": "Re.Module.Sunrise.SunriseModule",
-  "minHostApi": 2,
+  "minHostApi": 3,
   "after": [
     "accounts"
   ],

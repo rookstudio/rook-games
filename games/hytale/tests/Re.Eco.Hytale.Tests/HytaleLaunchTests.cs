@@ -167,7 +167,7 @@ public sealed class HytaleLaunchTests
     }
 
     [Fact]
-    public async Task RefusesOnlineModeAndASecondLaunch()
+    public async Task RefusesOnlineWithoutAccountsAndASecondLaunch()
     {
         var root = TestTree.NewRoot();
         try
@@ -179,7 +179,7 @@ public sealed class HytaleLaunchTests
                 new LaunchRequest(LaunchIdentity.Named(profile.Id), Offline: false),
                 CancellationToken.None);
             await online.Should().ThrowAsync<HytaleException>()
-                .WithMessage("*offline only*");
+                .WithMessage("*account*");
 
             var runningGame = new HytaleGame(
                 game.State,

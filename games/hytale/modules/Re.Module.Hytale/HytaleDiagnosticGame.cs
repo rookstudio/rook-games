@@ -1,0 +1,318 @@
+using System.Text;
+using System.Text.RegularExpressions;
+using Re.Eco.Hytale;
+using Re.Product;
+
+namespace Re.Module.Hytale;
+
+/// <summary>Hytale's diagnostic capability. It declares the client log and crash report the
+/// launcher can read, tails them with a byte cap, redacts session material and recognizes the
+/// failures a person can act on. It never writes, launches or reaches the network.</summary>
+internal sealed class HytaleDiagnosticGame(HytaleGame game) : IDiagnostics
+{
+    private const int MaximumExcerptCharacters = 300;
+    private const int MaximumEvidencePerFinding = 3;
+    private const int MaximumTailBytes = 256 * 1024;
+    private const int MaximumScannedSources = 256;
+
+    private static readonly DiagnosticRule[] Rules =
+    [
+        new(
+            "hytale.java.incompatible",
+            DiagnosticSeverities.Error,
+            "Java version does not match",
+            "Hytale needs Java 25 or newer; the client or a mod reported a class or runtime version mismatch.",
+            @"UnsupportedClassVersionError|requires Java 25|Java 25 or newer|class file version",
+            0.95,
+            "rl hytale java install --allow-download"),
+        new(
+            "hytale.assets.missing",
+            DiagnosticSeverities.Error,
+            "Client assets are missing",
+            "The client could not read Assets.zip or Client/Assets; the install is incomplete.",
+            @"Assets\.zip.*(?:missing|not found|open)|Client[/\\]Assets.*(?:missing|not found)|"
+                + @"asset (?:bundle|archive) .* (?:missing|not found)",
+            0.9,
+            "rl hytale install --force --allow-download"),
+        new(
+            "hytale.mod.dependency",
+            DiagnosticSeverities.Error,
+            "Mod dependency is missing",
+            "A mod declared a required dependency that is not installed or has the wrong version.",
+            @"Missing (?:required )?dependency|required dependency|Could not (?:load|resolve) mod|"
+                + @"manifest\.json.*(?:invalid|missing)|plugin .* requires",
+            0.9,
+            "rl hytale mods list"),
+        new(
+            "hytale.session.expired",
+            DiagnosticSeverities.Warning,
+            "Game session was rejected",
+            "The client reported an expired or rejected online session; sign in again or play offline.",
+            @"SESSION EXPIRED|session (?:token|expired)|auth-mode authenticated|"
+                + @"401 Unauthorized|invalid identity",
+            0.85,
+            "rl account login hytale"),
+        new(
+            "hytale.memory.out-of-memory",
+            DiagnosticSeverities.Error,
+            "Java heap exhausted",
+            "The client JVM ran out of memory; close other applications or reduce the loaded content.",
+            @"OutOfMemoryError|Java heap space|GC overhead limit exceeded",
+            0.95,
+            null),
+        new(
+            "hytale.gpu.driver",
+            DiagnosticSeverities.Warning,
+            "Graphics driver failure",
+            "The log contains a native access violation or a known OpenGL, Vulkan or driver fault.",
+            @"EXCEPTION_ACCESS_VIOLATION|nvoglv|atio6axx|ig\d+icd|OpenGL.*(?:error|driver)|"
+                + @"Vulkan.*(?:error|driver)|GL_INVALID",
+            0.8,
+            null),
+        new(
+            "hytale.world.corrupt",
+            DiagnosticSeverities.Error,
+            "World data cannot be read",
+            "A save failed validation; restore a save snapshot before editing the world.",
+            @"(?:world|save|chunk).*(?:corrupt|invalid|failed to load)|CorruptedSaveException",
+            0.85,
+            "rl saves list --game eco:hytale"),
+    ];
+
+    private static readonly Regex SensitiveValue = new(
+        @"(?i)\b(identity[-_]?token|session[-_]?token|access[-_]?token|refresh[-_]?token|"
+            + @"authorization|bearer)\b\s*[:=]\s*[^\s,;""]+",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    /// <inheritdoc />
+    public string GameId => HytaleGameStatus.EcosystemId;
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<DiagnosticSource>> ListSourcesAsync(
+        string instanceId,
+        CancellationToken ct = default)
+    {
+        var instance = await ResolveAsync(instanceId, ct).ConfigureAwait(false);
+        return DescribeSources(instance);
+    }
+
+    /// <inheritdoc />
+    public async Task<DiagnosticReport> DiagnoseAsync(
+        DiagnosticRequest request,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var instance = await ResolveAsync(request.InstanceId, ct).ConfigureAwait(false);
+        var declared = DescribeSources(instance);
+        var selected = string.IsNullOrWhiteSpace(request.SourceId)
+            ? declared
+            : declared.Where(source => string.Equals(
+                    source.Id, request.SourceId, StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+        if (!string.IsNullOrWhiteSpace(request.SourceId) && selected.Count == 0)
+        {
+            throw new DiagnosticException(
+                DiagnosticErrorCodes.NoSource,
+                $"Hytale declares no diagnostic source '{request.SourceId}' for instance "
+                + $"'{request.InstanceId}'.");
+        }
+
+        var findings = new List<DiagnosticFinding>();
+        var warnings = new List<string>();
+        foreach (var source in selected)
+        {
+            ct.ThrowIfCancellationRequested();
+            string text;
+            try
+            {
+                text = await ReadTailAsync(source.Path, request.TailLines, ct)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception exception) when (
+                exception is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                warnings.Add($"{source.DisplayName ?? source.Id}: {exception.Message}");
+                continue;
+            }
+
+            findings.AddRange(Analyze(source, text));
+        }
+
+        return new DiagnosticReport(
+            GameId,
+            request.InstanceId,
+            DateTimeOffset.UtcNow.ToString("O"),
+            findings,
+            warnings)
+        {
+            Sources = declared,
+        };
+    }
+
+    private async Task<HytaleInstance> ResolveAsync(string instanceId, CancellationToken ct)
+    {
+        try
+        {
+            return await game.InstanceByIdAsync(instanceId, ct).ConfigureAwait(false);
+        }
+        catch (HytaleInstanceNotFoundException)
+        {
+            throw new DiagnosticException(
+                DiagnosticErrorCodes.NoInstance,
+                $"Hytale instance '{instanceId}' does not exist.");
+        }
+    }
+
+    private static IReadOnlyList<DiagnosticSource> DescribeSources(HytaleInstance instance)
+    {
+        var userData = Path.GetFullPath(instance.UserDataDirectory);
+        var logs = Path.Combine(userData, "Logs");
+        var candidates = Files(logs, "*.log")
+            .Concat(Files(logs, "*.txt"))
+            .Concat(Files(Path.Combine(userData, "CrashReports"), "*.log"))
+            .Concat(Files(Path.Combine(userData, "CrashReports"), "*.txt"))
+            .Concat(Files(Path.Combine(userData, "Crashes"), "*.log"))
+            .Concat(Files(Path.Combine(userData, "Crashes"), "*.txt"))
+            .OrderByDescending(path => LastWrite(path))
+            .Take(MaximumScannedSources)
+            .ToArray();
+        if (candidates.Length == 0)
+            return [];
+
+        var newest = candidates[0];
+        var sources = new List<DiagnosticSource>
+        {
+            new("latest-log", DiagnosticSourceKinds.SessionLog, newest, "Newest client log"),
+        };
+        var crash = candidates.FirstOrDefault(path => Path.GetFileName(path)
+            .Contains("crash", StringComparison.OrdinalIgnoreCase));
+        if (crash is not null
+            && !string.Equals(crash, newest, StringComparison.Ordinal))
+        {
+            sources.Add(new DiagnosticSource(
+                "crash-report", DiagnosticSourceKinds.CrashReport, crash, "Newest crash report"));
+        }
+
+        return sources;
+    }
+
+    private static IEnumerable<string> Files(string directory, string pattern)
+    {
+        try
+        {
+            return Directory.Exists(directory)
+                ? Directory.EnumerateFiles(directory, pattern, new EnumerationOptions
+                {
+                    RecurseSubdirectories = true,
+                    IgnoreInaccessible = true,
+                    AttributesToSkip = FileAttributes.ReparsePoint,
+                    MaxRecursionDepth = 4,
+                }).ToArray()
+                : [];
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return [];
+        }
+    }
+
+    private static DateTime LastWrite(string path)
+    {
+        try
+        {
+            return File.GetLastWriteTimeUtc(path);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return DateTime.MinValue;
+        }
+    }
+
+    private static async Task<string> ReadTailAsync(
+        string path,
+        int tailLines,
+        CancellationToken ct)
+    {
+        await using var stream = new FileStream(
+            path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
+            64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        var start = Math.Max(0, stream.Length - MaximumTailBytes);
+        if (start > 0)
+            stream.Seek(start, SeekOrigin.Begin);
+        using var reader = new StreamReader(
+            stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true,
+            bufferSize: 64 * 1024, leaveOpen: true);
+        var text = await reader.ReadToEndAsync(ct).ConfigureAwait(false);
+        if (start > 0)
+        {
+            var firstBreak = text.IndexOf('\n', StringComparison.Ordinal);
+            if (firstBreak >= 0)
+                text = text[(firstBreak + 1)..];
+        }
+
+        var lines = text.Split('\n');
+        var take = Math.Clamp(tailLines, 1, 2000);
+        return string.Join('\n', lines.Length <= take ? lines : lines[^take..]);
+    }
+
+    private static IEnumerable<DiagnosticFinding> Analyze(DiagnosticSource source, string text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            yield break;
+
+        var lines = text.Split('\n');
+        foreach (var rule in Rules)
+        {
+            var evidence = new List<DiagnosticEvidence>();
+            var matches = 0;
+            for (var index = 0; index < lines.Length; index++)
+            {
+                var line = lines[index];
+                if (!rule.Pattern.IsMatch(line))
+                    continue;
+                matches++;
+                if (evidence.Count < MaximumEvidencePerFinding)
+                    evidence.Add(new DiagnosticEvidence(
+                        source.Id,
+                        index + 1,
+                        Redact(line.Trim(), MaximumExcerptCharacters)));
+            }
+
+            if (matches == 0)
+                continue;
+
+            yield return new DiagnosticFinding(
+                rule.Code,
+                rule.Severity,
+                rule.Title,
+                rule.Detail,
+                rule.Next,
+                rule.Confidence)
+            {
+                Evidence = evidence,
+            };
+        }
+    }
+
+    private static string Redact(string value, int limit)
+    {
+        var redacted = SensitiveValue.Replace(value, "$1=[redacted]");
+        return redacted.Length <= limit
+            ? redacted
+            : redacted[..limit] + "...";
+    }
+
+    private sealed record DiagnosticRule(
+        string Code,
+        string Severity,
+        string Title,
+        string Detail,
+        string PatternText,
+        double Confidence,
+        string? Next)
+    {
+        public Regex Pattern { get; } = new(
+            PatternText,
+            RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+    }
+}

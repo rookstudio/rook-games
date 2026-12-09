@@ -6,7 +6,7 @@
   "id": "drg",
   "assembly": "Re.Module.Drg.dll",
   "entry": "Re.Module.Drg.DrgModule",
-  "minHostApi": 2,
+  "minHostApi": 3,
   "settings": [
     "RELIB_STEAM_ROOT",
     "RL_STEAM_ROOT",

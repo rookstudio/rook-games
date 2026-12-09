@@ -1,21 +1,17 @@
-# Hytale, offline-first
+# Hytale, offline and official
 
-This module can install the stock Hytale client without the official launcher, using the same
-official downloader device-code flow, then adds a separate `rl hytale` surface around it: named
-instances, stable offline identities, local mods, world listing and a supervised offline launch.
-It never patches `HytaleClient`, runs a local authentication server or reads Hytale's account store.
+This module installs the stock Hytale client without the official launcher, adds a separate
+`rl hytale` surface, and can start the same client either offline or with an official Hytale
+account. It never patches `HytaleClient` and never runs a local authentication server.
+
+- **Offline play** passes a local name and UUID through the client's own `--auth-mode offline`.
+  Single-player and LAN work; official servers and account-bound services reject the identity.
+- **Online play** signs in through Hytale's official OAuth flow, mints a fresh game session from
+  the selected account, and passes the stock client its official identity and session tokens.
+  The tokens are injected at the process boundary, never in a preview, journal or log.
+
 An install still needs a Hytale account with game access, or a user-added mirror. Rook bundles no
 mirror; you choose and trust the source yourself.
-
-The offline mode is the stock client's own launch mode:
-
-```text
-HytaleClient --app-dir <game> --user-dir <UserData> --java-exec <java25>
-             --auth-mode offline --uuid <uuid> --name <name>
-```
-
-Single-player and LAN play work. Official servers and account-bound services reject an offline
-identity; the module reports that instead of pretending otherwise.
 
 ## What it discovers
 
@@ -36,7 +32,8 @@ installed or repaired.
 The bundled Java 25 runtime is found at `install/<patchline>/package/jre/latest/bin/java` for the
 official launcher and at `Jre/` or `jre/` for the community layouts. `JAVA_HOME` and `PATH` are the
 last fallbacks. `rl hytale instance java` runs `java -version` and refuses a runtime older than 25
-before a launch starts.
+before a launch starts. `rl hytale java install` can provision a launcher-owned Temurin 25 runtime
+when the machine has none.
 
 ## Commands
 
@@ -48,9 +45,11 @@ rl hytale install --mirror NAME [--build N] [--allow-download] [--force]
 rl hytale mirror add NAME FILE|URL [--allow-download]
 rl hytale mirror list
 rl hytale mirror remove NAME --yes
+
 rl hytale setup --name NAME [--source ID|--game-dir PATH] [--user-data PATH]
                             [--isolated] [--java PATH] [--force]
-rl hytale play [INSTANCE] [--profile NAME] [--args "..."] [--java PATH] [--allow-launch]
+rl hytale play [INSTANCE] [--profile NAME] [--online] [--account NAME]
+                           [--args "..."] [--java PATH] [--allow-launch]
 
 rl hytale instance discover
 rl hytale instance list
@@ -60,6 +59,12 @@ rl hytale instance show INSTANCE
 rl hytale instance use INSTANCE
 rl hytale instance remove INSTANCE --yes [--delete-user-data]
 rl hytale instance java [INSTANCE] [--java PATH|--auto]
+rl hytale instance export INSTANCE --to PATH [--mode build|game|modpack]
+                                      [--format zip|json] --allow-write
+rl hytale instance import PATH [--name NAME] [--instance EXISTING]
+                               --allow-write [--allow-download]
+
+rl hytale java install [--instance NAME] --allow-download
 
 rl hytale profile list
 rl hytale profile create NAME [--uuid UUID]
@@ -69,6 +74,16 @@ rl hytale profile delete PROFILE --yes
 rl hytale mods list [INSTANCE]
 rl hytale mods add INSTANCE PATH --allow-write
 rl hytale mods remove INSTANCE FILE --yes
+rl hytale mods search [QUERY] [--source modifold|curseforge] [--page N] [--limit N]
+rl hytale mods info PROJECT [--source NAME]
+rl hytale mods files PROJECT [--source NAME]
+rl hytale mods plan --select SOURCE:PROJECT[@FILE],... [--instance NAME]
+rl hytale mods install --select SOURCE:PROJECT[@FILE],... [--instance NAME]
+                       --allow-download --yes
+rl hytale mods update [--instance NAME] --allow-download --yes
+rl hytale mods enable MOD --yes [--instance NAME]
+rl hytale mods disable MOD --yes [--instance NAME]
+
 rl hytale worlds list [INSTANCE]
 rl hytale import-hyprism
 rl hytale doctor
@@ -87,86 +102,109 @@ resolves the newest full build (or `--build N`) and installs it. A `.zip` full b
 extraction path; a `.pwr` full build is applied by Butler into a staging tree first. Rook never
 bundles a mirror, and it does not follow a patch chain: use a mirror that publishes a full build.
 
-A minimal descriptor the user can write or receive from a mirror operator:
+## Official accounts
 
-```json
-{
-  "SchemaVersion": 1,
-  "Id": "community",
-  "Name": "Community",
-  "SourceType": "pattern",
-  "Pattern": {
-    "BaseUrl": "https://mirror.example/hytale",
-    "FullBuildUrl": "{base}/{os}/{arch}/{branch}/0_to_{version}.pwr",
-    "Sha256": "{version}.pwr.sha256",
-    "VersionDiscovery": {
-      "Method": "static-list",
-      "StaticVersions": [ 72, 71 ]
-    }
-  }
-}
+The module contributes the `hytale` account provider. Sign-in uses the official OAuth
+authorization-code flow with PKCE and a loopback callback; the refresh token stays in the launcher
+vault and the account record contains no token.
+
+```text
+rl account login hytale
+rl account use NAME --for hytale
+rl hytale play --online --allow-launch
 ```
 
-`{os}` is `linux`, `windows` or `darwin`; `{arch}` is `amd64` or `arm64`; `{branch}` is the
-requested patchline. `OsMapping`, `ArchMapping` and `BranchMapping` adapt a mirror that uses other
-names. `Sha256` is required for install and may use the same placeholders as `FullBuildUrl`; it is
-the expected lowercase SHA-256 of the full build. The descriptor is stored verbatim, so `mirror
-add` works offline once the file is local.
+`--account NAME` implies `--online`. Without either flag Play stays offline and uses the selected
+offline profile. Each online launch asks the account service for an operation-scoped session lease:
+the Hytale provider presents a typed `BrowserUri` challenge, exchanges the account access token for
+the identity and session values, the
+platform projects both into process-boundary placeholders, and the lease deletes the values after
+the client starts. A failed or expired sign-in is reported as a refusal with the next command,
+never as a patched client or a local auth server.
 
-`play` is a preview unless `--allow-launch` is given. A real launch goes through the platform's
-consented, journalled process supervisor and waits for the client to exit; elapsed time is recorded
-on the instance. The launcher refuses a second client while a `HytaleClient` process is visible.
+## Instance packages
 
-`setup` registers the preferred installed tree as the `default` instance and creates the named
-offline profile. It is idempotent: an existing instance over the same game directory is selected
-instead of duplicated.
+`export` writes one portable package outside the instance's game and user-data trees:
 
-`instance add --isolated` (and `setup --isolated`) creates launcher-owned `UserData` instead of
-borrowing the install's data. Without `--isolated`, the instance uses the tree's existing
-`UserData`, so the official launcher's worlds remain visible.
+| Mode | Contents |
+|---|---|
+| `build` | game tree, `UserData/Saves`, `UserData/Mods`, and a mod list |
+| `game` | game tree only |
+| `modpack` | mods only, for another instance |
 
-`import-hyprism` registers every installed HyPrism instance and imports its non-official profiles.
-HyPrism's own files are read only; profiles with `IsOfficial: true` are deliberately skipped
-because their tokens are not available and an offline identity with their name would be
-misleading.
+`--format zip` writes the files plus `hytale-package.json`; `--format json` writes only the template
+manifest and is valid for `build` and `game`. Build and modpack ZIPs also carry
+`hytale/content.json`: `import` merges an entry only when its named mod file was imported, so a
+package cannot make the lock claim a mod that is not present. `import` extracts into a
+launcher-owned staging folder, rejects traversal and links, and never overwrites an existing
+instance or mod file. A `.pwr` import
+runs the normal full-build installer and registers the result. `import-hyprism` registers installed
+HyPrism instances and imports its non-official profiles; HyPrism's own files are read only, and
+profiles with `IsOfficial: true` are skipped because their tokens are not available.
+
+## Mod catalog and dependencies
+
+`mods search|info|files|plan` are read-only. Modifold works without a key; CurseForge needs the
+user's own key in `RL_HYTALE_CURSEFORGE_KEY`. Rook does not scrape, bundle or share a CurseForge key.
+
+`plan` resolves each `SOURCE:PROJECT[@FILE]` selection to an exact compatible file, follows only
+required dependency edges, and reports cycles, missing dependencies and conflicting pins instead of
+guessing. `install` downloads the whole batch through `Re.GameKit` into a persistent cache, verifies every
+SHA-256 the catalog publishes, refuses unsafe file names and unreadable archives, commits the batch
+with an atomic file set, and writes the content lock only after the commit. A catalog file with no
+published digest uses the observed-integrity path: the host records the SHA-256 it received and
+re-verifies that sidecar before cache reuse; this is corruption evidence, not provider
+verification. A failure leaves no partial mod file and no
+lock change. `update` moves every managed enabled mod to the newest compatible file as one batch;
+local and disabled entries are left alone. `enable` and `disable` rename between `name.jar` and
+`name.disabled`, and `remove` refuses a mod another installed mod still requires.
+
+Hytale enables mods per world in its own world settings. This surface manages the files and the
+launcher's lock; it never rewrites a world's configuration or invents a global enabled flag.
 
 ## Data layout
 
 Launcher-owned state lives under `<ProductPaths.Data>/hytale/`:
 
 ```text
-instances/<instance-id>/UserData/   only for --isolated or custom trees
+instances/<instance-id>/UserData/   only for --isolated, custom or imported trees
+content/<instance-id>.json          the per-instance catalog content lock
+runtime/<version>/                  a managed Temurin 25 runtime
+cache/mods/                         content-addressed verified downloads and observed sidecars
+incoming/<id>/                      staging for one package import
 state.json.bak                      preserved copy of a legacy state file, when one was migrated
 ```
 
 Instances, offline profiles and both selections are stored as one typed document in the
 launcher's shared product store, so two command processes cannot lose each other's writes. The
-document contains names, paths, UUIDs and play time; it contains no tokens or passwords. A
-`state.json` from an older build is imported once on first use and then kept as `state.json.bak`.
+document contains names, paths, UUIDs and play time; it contains no tokens or passwords. The
+content lock contains catalog ids, file names and SHA-256 values, never mod bytes. A `state.json`
+from an older build is imported once on first use and then kept as `state.json.bak`.
 
 The game directory is borrowed. Removing an instance removes its record only; `--delete-user-data`
 deletes launcher-owned user data and refuses borrowed data such as the official launcher's folder.
 
-## Mods and worlds
+## Mods, worlds, saves and diagnostics
 
 Hytale reads global client mods from `UserData/Mods` (`.jar`, `.zip` and folder mods with
 `manifest.json`). The module reads the manifest's `Group`, `Name`, `Version` and dependency keys.
 `mods add` copies one local archive after `--allow-write`; `mods remove` deletes one exact file after
-`--yes`. Hytale enables mods per world in its own world settings, so this module never invents a
-global enabled/disabled flag and never edits a world's configuration.
+`--yes`.
 
-`worlds list` reads `UserData/Saves/<world>` and its last-write time. It does not rename, delete or
-rewrite a save.
+`worlds list` reads `UserData/Saves/<world>` and reports its last-write time, `preview.png` when the
+game wrote one, and the total size. It does not rename, delete or rewrite a save.
 
-## Diagnostics and snapshots
-
-`rl hytale doctor` reports local evidence only: whether a client and assets exist, the selected
-instance and profile, whether the selected game directory and user data exist, the Java major
-version, whether the game is running, and every root discovery searched. It does not start the
-game or write state.
+The module exposes `UserData/Saves` as a save set, so the platform's `rl saves
+list|create|restore|delete` surface can capture and restore worlds without a game-specific archive
+format. Diagnostics read the newest client log and crash report under `UserData`, redact session
+material, and report actionable causes: Java mismatch, missing assets, a missing mod dependency, a
+rejected online session, heap exhaustion, a graphics driver fault and an unreadable world.
 
 The ecosystem contributes a byte-exact snapshot scope covering `UserData/Saves` and
-`UserData/Mods`; logs, caches and the game tree are excluded.
+`UserData/Mods`; logs, caches and the game tree are excluded. `rl hytale doctor` reports local
+evidence only: whether a client and assets exist, the selected instance and profile, whether the
+selected game directory and user data exist, the Java major version, whether the game is running,
+and every root discovery searched.
 
 ## Settings
 
@@ -176,6 +214,7 @@ The ecosystem contributes a byte-exact snapshot scope covering `UserData/Saves` 
 | `RL_HYTALE_GAME_DIR` | One exact game directory containing `Client/`. |
 | `RL_HYTALE_USER_DATA` | One exact `UserData` directory for the named tree. |
 | `RL_HYTALE_JAVA` | One exact Java 25 executable for the named tree. |
+| `RL_HYTALE_CURSEFORGE_KEY` | The user's CurseForge v1 API key, only for the CurseForge catalog. |
 
 ## Packaging
 
@@ -187,8 +226,8 @@ The script publishes the module, strips host-owned assemblies, writes provenance
 `RL_MODULE_SIGNING_KEY` is set and writes the archive under `artifacts/modules/`. Set `RID` (or
 pass `--rid`) for another runtime and `--portable`/`RL_MODULE_PORTABLE=1` to omit `--runtime`.
 The manifest version drives the assembly version and the archive name; the registry source entry
-must declare the same version and package filename. The module is built against module contract 2
-and declares `"minHostApi": 2`; packaging a contract-1 binary would be refused before load. The
+must declare the same version and package filename. The module is built against module contract 3
+and declares `"minHostApi": 3`; packaging an older-contract binary would be refused before load. The
 child registry is regenerated by `scripts/build-registry.py` from
 `registries/hytale/modules/hytale.json`.
 
@@ -204,25 +243,28 @@ openssl ecparam -name prime256v1 -genkey -noout -out /tmp/hytale-key.pem
 openssl ec -in /tmp/hytale-key.pem -pubout -out /tmp/hytale-pub.pem
 RL_MODULE_SIGNING_KEY=/tmp/hytale-key.pem ./scripts/package-module.sh
 RL_MODULE_TRUST_KEY=/tmp/hytale-pub.pem rl module install \
-  artifacts/modules/hytale-1.0.0.tar.gz
+  artifacts/modules/hytale-1.1.0.tar.gz
 ```
 
 ## Known limits
 
-- Offline only. Online Hytale authentication is not implemented; there is no OAuth flow, token
-  store or official game-session projection.
-- Installation is an explicit `rl hytale install`. It does not implement differential patching or
-  background updates; rerun the install with `--force` to replace a build, or use the official
-  launcher. A Hytale account with game access is required for the download.
+- The launcher never patches Hytale's client and never runs a local auth server. Online play uses
+  only the official account provider and official game-session endpoint; an account without game
+  access is refused by Hytale.
 - No public mirror is bundled. HyPrism also ships none: its official source needs an account and
   third-party mirrors are user-added. `mirror add` is the user-controlled equivalent; Rook does
   not vouch for a descriptor or its operator.
 - Mirror installation supports a full build only. Differential patch chains and `json-index`
   descriptors are rejected rather than guessed; custom request `Headers` are not applied yet.
 - A build without `Pattern.Sha256` is refused rather than installed unverified.
-- No mod catalog or dependency resolver. Download a mod with the normal tooling, then
-  `rl hytale mods add`.
-- Mods are enabled per world by Hytale itself; this surface only manages the files.
+- The CurseForge catalog needs the user's own API key. Modifold needs no key.
+- Catalog dependency resolution follows required edges published by the catalog. Hytale
+  `manifest.json` dependencies are checked against the installed set, but a local archive with an
+  unknown dependency must be paired with that dependency by hand.
+- Hytale enables mods per world by design; the global `.disabled` rename is a launcher convenience,
+  not a game setting.
+- No automatic game update. A new build is an explicit `rl hytale install --force`, a mirror
+  install, or the official launcher.
 - A Hytale client is a native process that launches Java internally. The module supervises the
   native process, not the inner JVM, and reports its exit code.
 
@@ -239,3 +281,7 @@ RL_MODULE_TRUST_KEY=/tmp/hytale-pub.pem rl module install \
   <https://github.com/RustedBytes/hrs-launcher>
 - Hytale mods folder locations:
   <https://blog.curseforge.com/where-is-the-hytale-mods-folder/>
+- Modifold catalog:
+  <https://modifold.com/>
+- CurseForge Hytale catalog:
+  <https://www.curseforge.com/hytale>

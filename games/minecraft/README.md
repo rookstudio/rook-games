@@ -126,7 +126,7 @@ signs when `RL_MODULE_SIGNING_KEY` is set, and writes the archive under `artifac
 `RID` (or pass `--rid`) for another runtime and `--portable`/`RL_MODULE_PORTABLE=1` to omit
 `--runtime`. The manifest version drives the assembly version and the archive name; the registry
 source entry must declare the same version and package filename. The module is built against module
-contract 2 and declares `"minHostApi": 2`; packaging a contract-1 binary would be refused before
+contract 3 and declares `"minHostApi": 3`; packaging a contract-1 binary would be refused before
 load.
 
 ## Known limits

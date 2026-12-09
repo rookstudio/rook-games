@@ -25,6 +25,7 @@ public sealed class HytaleModsTests
             mod.Version.Should().Be("1.2.3");
             mod.Readable.Should().BeTrue();
             mod.Dependencies.Should().Contain("Other");
+            mods.Count(instance).Should().Be(1);
         }
         finally
         {

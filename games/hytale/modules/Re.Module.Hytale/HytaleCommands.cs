@@ -205,23 +205,24 @@ public sealed record HytaleMirrorRemoveInput(
     bool Yes = false);
 
 /// <summary>Previews or starts the stock client in offline mode.</summary>
-[Command("re.product/hytale.play", Summary = "Play Hytale offline",
+[Command("re.product/hytale.play", Summary = "Play Hytale",
     PayloadType = "HytalePlayView",
     Execution = CommandExecution.LongRunning,
     Description =
         "Describes the exact HytaleClient process by default; --allow-launch starts it under the "
-        + "platform supervisor and waits for exit. Offline play uses a local name and UUID: "
-        + "single-player and LAN work, official servers reject the identity.",
+        + "platform supervisor and waits for exit. Offline play uses a local name and UUID; "
+        + "--online or --account starts the stock client with official game-session tokens.",
     Examples = new[]
     {
         "rl hytale play",
         "rl hytale play --allow-launch",
-        "rl hytale play --profile Player --args \"-windowed\" --allow-launch",
+        "rl hytale play --online --allow-launch",
+        "rl hytale play --account Player --args \"-windowed\" --allow-launch",
     })]
 public sealed class HytalePlayCommand(IHytaleOperations service)
     : ProductCommand<IHytaleOperations, HytalePlayInput>(service, "hytale.play");
 
-/// <summary>Input for offline Play.</summary>
+/// <summary>Input for Play.</summary>
 public sealed record HytalePlayInput(
     [property: Argument("instance", required: false, help:
         "The Hytale instance id or name; defaults to the selected instance."),
@@ -231,6 +232,13 @@ public sealed record HytalePlayInput(
         "The offline profile id or name; defaults to the selected profile."),
         Completer(typeof(HytaleProfileCompleter))]
     string? Profile = null,
+    [property: Flag("--online", help:
+        "Launch with the selected official Hytale account instead of an offline profile.",
+        Effect = ParamEffect.Network | ParamEffect.Process)]
+    bool Online = false,
+    [property: Option("--account", help:
+        "Official Hytale account id or name; implies --online.")]
+    string? Account = null,
     [property: Option("--args", help:
         "Extra HytaleClient arguments, space-separated. Quote the whole value.")]
     string? Args = null,

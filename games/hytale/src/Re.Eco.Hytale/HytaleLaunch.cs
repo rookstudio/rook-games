@@ -1,31 +1,50 @@
 using Re.Abi;
+using Re.Accounts;
 using Re.Kernel.Contracts;
 using Re.Vocab.Core;
 
 namespace Re.Eco.Hytale;
 
-/// <summary>Starts the stock Hytale client in its own offline mode. The launcher never patches
-/// the client binary, installs a local authentication server or reads Hytale's account store: the
-/// client receives the documented `--auth-mode offline` identity arguments and the platform
-/// supervises the process to exit.</summary>
+/// <summary>Starts the stock Hytale client in its own offline or authenticated mode. The launcher
+/// never patches the client binary and never runs a local authentication server: offline launch
+/// passes a local identity, online launch passes the official game-session tokens minted from the
+/// selected account through a one-operation secret.</summary>
 public sealed class HytaleLaunch : ILaunchable
 {
+    /// <summary>The argument placeholder for the official identity token.</summary>
+    public const string IdentityTokenPlaceholder = "${re_hytale_identity_token}";
+
+    /// <summary>The argument placeholder for the official session token.</summary>
+    public const string SessionTokenPlaceholder = "${re_hytale_session_token}";
+
     /// <summary>What offline Play promises and what it does not.</summary>
     public const string OfflineCaveat =
         "Offline Play starts the stock Hytale client with a local name and UUID. Single-player "
         + "and LAN play work; official servers and account-bound services reject an offline "
         + "identity. The launcher does not patch the client or run an authentication server.";
 
+    /// <summary>What online Play promises and what it does not.</summary>
+    public const string OnlineCaveat =
+        "Online Play asks Hytale for a fresh game session from the selected account and starts "
+        + "the stock client with the official tokens. The tokens are injected at the process "
+        + "boundary and never appear in the preview, journal or logs. The launcher does not patch "
+        + "the client or run a local authentication server.";
+
     private readonly HytaleGame _game;
+    private readonly HytaleAccounts? _accounts;
     private readonly Func<bool> _isRunning;
     private readonly object _gate = new();
     private IReadOnlyList<string> _arguments = [];
     private string? _java;
 
-    /// <summary>Creates the launch over local state and discovery.</summary>
-    public HytaleLaunch(HytaleGame game, Func<bool>? isRunning = null)
+    /// <summary>Creates the launch over local state, discovery and the optional account surface.</summary>
+    public HytaleLaunch(
+        HytaleGame game,
+        Func<bool>? isRunning = null,
+        HytaleAccounts? accounts = null)
     {
         _game = game ?? throw new ArgumentNullException(nameof(game));
+        _accounts = accounts;
         _isRunning = isRunning ?? HytaleProcess.IsRunning;
     }
 
@@ -51,8 +70,8 @@ public sealed class HytaleLaunch : ILaunchable
         }
     }
 
-    /// <summary>Resolves the exact offline invocation without starting it. A product command uses
-    /// this for a preview that shows the arguments the supervisor will receive.</summary>
+    /// <summary>Resolves the exact invocation without starting it. A product command uses this for
+    /// a preview that shows the arguments the supervisor will receive.</summary>
     public async Task<HytaleLocalLaunch> DescribeLocalAsync(
         EntityRef subject,
         LaunchRequest request,
@@ -77,13 +96,13 @@ public sealed class HytaleLaunch : ILaunchable
             new Dictionary<string, string>(StringComparer.Ordinal),
             new Dictionary<string, SecretRef>(StringComparer.Ordinal),
             ProcessOwnership.Platform,
-            OfflineCaveat,
+            resolved.Online ? OnlineCaveat : OfflineCaveat,
             Play: new PlayDescriptor(
                 "eco:hytale",
                 "Hytale",
                 resolved.InstanceId,
                 resolved.InstanceName,
-                resolved.ProfileId,
+                resolved.AccountId ?? resolved.ProfileId,
                 resolved.Build,
                 resolved.Branch))
         {
@@ -106,8 +125,8 @@ public sealed class HytaleLaunch : ILaunchable
             || !approved.Arguments.SequenceEqual(resolved.Arguments, StringComparer.Ordinal))
         {
             throw new HytaleException(
-                "The Hytale instance or profile changed after the preview. Run Play again so the "
-                + "new process is described and approved.");
+                "The Hytale instance, profile or account changed after the preview. Run Play "
+                + "again so the new process is described and approved.");
         }
 
         var java = await _game.Java.InspectAsync(resolved.JavaExecutable, ct).ConfigureAwait(false);
@@ -115,24 +134,36 @@ public sealed class HytaleLaunch : ILaunchable
         {
             throw new HytaleException(
                 "Hytale needs a Java 25 runtime, but the configured executable is missing. Run: "
-                + "rl hytale instance java NAME --java /path/to/java25");
+                + "rl hytale java install --allow-download");
         }
         if (!java.Compatible)
         {
             throw new HytaleException(
                 $"Hytale needs Java 25 or newer; '{resolved.JavaExecutable}' reports "
-                + $"{java.Detail ?? "an unknown version"}. Run: rl hytale instance java NAME "
-                + "--java /path/to/java25");
+                + $"{java.Detail ?? "an unknown version"}. Run: rl hytale java install "
+                + "--allow-download");
+        }
+
+        if (resolved.Online
+            && (!approved.Secrets.ContainsKey(IdentityTokenPlaceholder)
+                || !approved.Secrets.ContainsKey(SessionTokenPlaceholder)))
+        {
+            throw new HytaleException(
+                "The approved online launch is missing its game-session material. Run Play "
+                + "again so the account session is acquired and approved.");
         }
 
         Directory.CreateDirectory(resolved.UserDataDirectory);
+        // The platform launch workflow mints provider material, projects it into the approved
+        // description and owns the lease. This layer only passes those references to the kernel;
+        // it never stores, logs or deletes a token itself.
         var spec = new ProcessSpec(
             approved.Executable,
             approved.Arguments,
             approved.WorkingArea,
             approved.Areas,
             approved.Environment,
-            approved.Secrets,
+            new Dictionary<string, SecretRef>(approved.Secrets, StringComparer.Ordinal),
             WaitForExit: true,
             new Dictionary<string, string>(StringComparer.Ordinal),
             ProcessOwnership.Platform);
@@ -162,11 +193,6 @@ public sealed class HytaleLaunch : ILaunchable
     {
         if (!string.Equals(subject.Kind, HytalePlugin.Kind, StringComparison.Ordinal))
             throw new ArgumentException($"'{subject.Kind}' is not a Hytale instance.", nameof(subject));
-        if (!request.Offline)
-        {
-            throw new HytaleException(
-                "This Hytale module launches offline only. Run: rl hytale play --allow-launch");
-        }
         if (_isRunning())
         {
             throw new HytaleException(
@@ -174,7 +200,6 @@ public sealed class HytaleLaunch : ILaunchable
         }
 
         var instance = await _game.InstanceByIdAsync(subject.Id, ct).ConfigureAwait(false);
-        var profile = await _game.ResolveProfileAsync(request.Identity?.Id, ct).ConfigureAwait(false);
         var executable = HytaleLayout.ClientExecutable(instance.GameDirectory);
         if (!File.Exists(executable))
         {
@@ -189,6 +214,38 @@ public sealed class HytaleLaunch : ILaunchable
                 + $"'{instance.GameDirectory}'.");
         }
 
+        var online = !request.Offline;
+        string name;
+        string uuid;
+        string? accountId = null;
+        string? profileId = null;
+        if (online)
+        {
+            var account = await ResolveAccountAsync(request, ct).ConfigureAwait(false);
+            var profile = account.ProfileId
+                ?? (account.Profiles is not null
+                    && account.Profiles.TryGetValue("hytale:uuid", out var value)
+                        ? value
+                        : null);
+            if (string.IsNullOrWhiteSpace(profile))
+            {
+                throw new HytaleException(
+                    $"Hytale account '{account.Username}' has no game profile UUID. Sign in again: "
+                    + "rl account login hytale");
+            }
+            name = account.Username;
+            uuid = HytaleNames.Uuid(profile);
+            accountId = account.Id;
+        }
+        else
+        {
+            var profile = await _game.ResolveProfileAsync(request.Identity?.Id, ct)
+                .ConfigureAwait(false);
+            name = profile.Name;
+            uuid = profile.Uuid;
+            profileId = profile.Id;
+        }
+
         string? java;
         IReadOnlyList<string> extra;
         lock (_gate)
@@ -200,11 +257,10 @@ public sealed class HytaleLaunch : ILaunchable
         if (string.IsNullOrWhiteSpace(java) || !File.Exists(java))
         {
             throw new HytaleException(
-                "Hytale needs a Java 25 runtime. Install Java 25, or select one with: "
-                + "rl hytale instance java NAME --java /path/to/java25");
+                "Hytale needs a Java 25 runtime. Run: rl hytale java install --allow-download");
         }
 
-        var arguments = new List<string>(10 + extra.Count)
+        var arguments = new List<string>(14 + extra.Count)
         {
             "--app-dir",
             instance.GameDirectory,
@@ -213,12 +269,19 @@ public sealed class HytaleLaunch : ILaunchable
             "--java-exec",
             java,
             "--name",
-            profile.Name,
+            name,
             "--auth-mode",
-            "offline",
+            online ? "authenticated" : "offline",
             "--uuid",
-            profile.Uuid,
+            uuid,
         };
+        if (online)
+        {
+            arguments.Add("--identity-token");
+            arguments.Add(IdentityTokenPlaceholder);
+            arguments.Add("--session-token");
+            arguments.Add(SessionTokenPlaceholder);
+        }
         arguments.AddRange(extra);
         return new HytaleLocalLaunch(
             executable,
@@ -230,12 +293,40 @@ public sealed class HytaleLaunch : ILaunchable
             instance.Name,
             instance.Branch,
             instance.Build,
-            profile.Id);
+            profileId,
+            online,
+            accountId);
+    }
+
+    private async Task<Account> ResolveAccountAsync(
+        LaunchRequest request,
+        CancellationToken ct)
+    {
+        if (_accounts is null || !_accounts.Available)
+        {
+            throw new HytaleException(
+                "Online Hytale play needs the launcher account module and a Hytale sign-in. Run: "
+                + "rl account login hytale");
+        }
+
+        if (request.Identity?.Mode == LaunchIdentityMode.Anonymous)
+        {
+            throw new HytaleException(
+                "An online Hytale launch needs a named account; anonymous play is offline only.");
+        }
+
+        return request.Identity?.Mode == LaunchIdentityMode.Named
+            ? await _accounts.ResolveAsync(request.Identity.Id, ct).ConfigureAwait(false)
+            : await _accounts.SelectedAsync(ct).ConfigureAwait(false)
+                ?? throw new HytaleException(
+                    "No Hytale account is selected. Run: rl account login hytale, then "
+                    + "rl account use NAME --for hytale");
     }
 }
 
-/// <summary>The exact offline invocation the supervisor receives: the client, its argument
-/// tokens, the working directory, the user-data root and the Java 25 executable.</summary>
+/// <summary>The exact invocation the supervisor receives: the client, its argument tokens, the
+/// working directory, the user-data root and the Java 25 executable. Online launches carry secret
+/// placeholders instead of token values.</summary>
 public sealed record HytaleLocalLaunch(
     string Executable,
     IReadOnlyList<string> Arguments,
@@ -246,4 +337,6 @@ public sealed record HytaleLocalLaunch(
     string? InstanceName = null,
     string? Branch = null,
     string? Build = null,
-    string? ProfileId = null);
+    string? ProfileId = null,
+    bool Online = false,
+    string? AccountId = null);

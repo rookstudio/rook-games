@@ -6,10 +6,16 @@ using Re.Product;
 namespace Re.Module.Hytale;
 
 /// <summary>Hytale's one game contribution: first-run steps, install evidence and the module-owned
-/// instances from a single local read. The module installs into the official layout without the
-/// launcher, while updates remain an explicit reinstall or launcher action.</summary>
-internal sealed class HytaleGameStatus(HytaleGame game, IPlayStats? stats = null)
-    : IGameStatus, IBackupGame
+/// instances from a single local read. The same object carries the optional content, save and
+/// diagnostic capabilities so the platform sees one identity and one lifecycle.</summary>
+internal sealed class HytaleGameStatus(
+    HytaleGame game,
+    IPlayStats? stats = null,
+    IContentGame? content = null,
+    ISaveGame? saves = null,
+    IDiagnostics? diagnostics = null,
+    HytaleAccounts? accounts = null)
+    : IGameStatus, IBackupGame, IContentGame, ISaveGame, IDiagnostics
 {
     internal const string EcosystemId = "eco:hytale";
 
@@ -17,26 +23,73 @@ internal sealed class HytaleGameStatus(HytaleGame game, IPlayStats? stats = null
     private readonly HytaleWorlds _worlds = new(game);
     private readonly HytaleBackupGame _backups = new(game);
 
-    /// <summary>What the module fills: a game-owned instance list, offline profiles rather than
-    /// platform accounts, local mods, and a supervised local launch.</summary>
+    /// <summary>What the module fills: a game-owned instance list, the shared account broker for
+    /// official play, local and catalog mods, and a supervised local launch.</summary>
     internal static readonly GameCapabilities DeclaredCapabilities = new()
     {
         ContributesInstances = true,
-        UsesAccounts = false,
+        UsesAccounts = true,
         HasMods = true,
         ManagesInstall = true,
         ManagesLaunch = true,
         ExternalStore = "hytale",
     };
 
+    /// <summary>The content capability, implemented on this contribution.</summary>
+    public string GameId => EcosystemId;
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<ContentProfile>> ListProfilesAsync(CancellationToken ct = default) =>
+        content is null ? Task.FromResult<IReadOnlyList<ContentProfile>>([]) : content.ListProfilesAsync(ct);
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<ContentPackage>> SearchAsync(
+        ContentQuery query,
+        CancellationToken ct = default) =>
+        content is null ? Task.FromResult<IReadOnlyList<ContentPackage>>([]) : content.SearchAsync(query, ct);
+
+    /// <inheritdoc />
+    public Task<ContentResolution> ResolveAsync(
+        ContentPlanRequest request,
+        CancellationToken ct = default) =>
+        content is null
+            ? Task.FromResult(new ContentResolution(false, []))
+            : content.ResolveAsync(request, ct);
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<SaveSet>> ListAsync(CancellationToken ct = default) =>
+        saves is null ? Task.FromResult<IReadOnlyList<SaveSet>>([]) : saves.ListAsync(ct);
+
+    /// <inheritdoc />
+    public Task<SaveSet?> GetAsync(string instanceId, CancellationToken ct = default) =>
+        saves is null ? Task.FromResult<SaveSet?>(null) : saves.GetAsync(instanceId, ct);
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<DiagnosticSource>> ListSourcesAsync(
+        string instanceId,
+        CancellationToken ct = default) =>
+        diagnostics is null
+            ? Task.FromResult<IReadOnlyList<DiagnosticSource>>([])
+            : diagnostics.ListSourcesAsync(instanceId, ct);
+
+    /// <inheritdoc />
+    public Task<DiagnosticReport> DiagnoseAsync(
+        DiagnosticRequest request,
+        CancellationToken ct = default) =>
+        diagnostics is null
+            ? Task.FromResult(new DiagnosticReport(
+                EcosystemId,
+                request.InstanceId,
+                DateTimeOffset.UtcNow.ToString("O"),
+                [],
+                ["No Hytale diagnostic adapter is installed."]))
+            : diagnostics.DiagnoseAsync(request, ct);
+
     /// <inheritdoc />
     public string Id => EcosystemId;
 
     /// <inheritdoc />
     public string DisplayName => "Hytale";
-
-    /// <inheritdoc />
-    public string GameId => EcosystemId;
 
     /// <inheritdoc />
     public Task<IReadOnlyList<BackupSet>> DescribeBackupAsync(CancellationToken ct = default) =>
@@ -52,7 +105,19 @@ internal sealed class HytaleGameStatus(HytaleGame game, IPlayStats? stats = null
     public async Task<GameStatus> InspectAsync(CancellationToken ct = default)
     {
         var status = await game.StatusAsync(ct).ConfigureAwait(false);
-        var snapshot = Snapshot(status);
+        Re.Accounts.Account? account = null;
+        if (accounts is not null)
+        {
+            try
+            {
+                account = await accounts.SelectedAsync(ct).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                // Account lookup is display evidence; a broken provider must not hide the game.
+            }
+        }
+        var snapshot = Snapshot(status, account, accounts?.Available == true);
         Re.Product.GameStats? play = null;
         if (stats is not null)
         {
@@ -77,11 +142,12 @@ internal sealed class HytaleGameStatus(HytaleGame game, IPlayStats? stats = null
                 .Select(instance => Instance(
                     instance,
                     status,
+                    account,
                     play?.Instances.FirstOrDefault(item =>
                         string.Equals(item.InstanceId, instance.Id, StringComparison.Ordinal))))
                 .ToArray(),
             SelectedInstanceId = status.SelectedInstanceId,
-            SelectedAccountId = status.SelectedProfileId,
+            SelectedAccountId = account?.Id,
             Capabilities = DeclaredCapabilities,
             InstallState = status.ClientInstalled
                 ? LauncherGameInstallState.Installed
@@ -94,6 +160,7 @@ internal sealed class HytaleGameStatus(HytaleGame game, IPlayStats? stats = null
     private LauncherInstanceView Instance(
         HytaleInstance instance,
         HytaleStatus status,
+        Re.Accounts.Account? account,
         PlayInstanceStats? stats) =>
         new(
             instance.Id,
@@ -103,7 +170,7 @@ internal sealed class HytaleGameStatus(HytaleGame game, IPlayStats? stats = null
             string.Equals(instance.Id, status.SelectedInstanceId, StringComparison.Ordinal),
             File.Exists(HytaleLayout.ClientExecutable(instance.GameDirectory)),
             PendingInstall: false,
-            AccountId: status.SelectedProfileId)
+            AccountId: account?.Id ?? status.SelectedProfileId)
         {
             Facts = new Dictionary<string, string>(StringComparer.Ordinal)
             {
@@ -111,20 +178,24 @@ internal sealed class HytaleGameStatus(HytaleGame game, IPlayStats? stats = null
                 ["build"] = instance.Build ?? "latest",
                 ["source"] = instance.Source,
                 ["kind"] = instance.Kind,
-                ["mods"] = _mods.List(instance).Count.ToString(CultureInfo.InvariantCulture),
-                ["worlds"] = _worlds.List(instance).Count.ToString(CultureInfo.InvariantCulture),
+                ["mods"] = _mods.Count(instance).ToString(CultureInfo.InvariantCulture),
+                ["worlds"] = _worlds.Count(instance).ToString(CultureInfo.InvariantCulture),
                 ["playtime"] = stats is null
                     ? Played(instance.PlayedSeconds)
                     : DisplayText.Playtime(stats.TotalSeconds),
                 ["java"] = instance.JavaExecutable ?? "not found",
+                ["account"] = account?.Username ?? "offline",
             },
         };
 
     private static (bool Ready, string Summary, IReadOnlyList<ReadinessStep> Steps) Snapshot(
-        HytaleStatus status)
+        HytaleStatus status,
+        Re.Accounts.Account? account,
+        bool accountsAvailable)
     {
         var instance = status.SelectedInstance;
         var profile = status.SelectedProfile;
+        var identity = account?.Username ?? profile?.Name;
         var steps = new List<ReadinessStep>
         {
             new("Hytale client installed", status.ClientInstalled,
@@ -135,23 +206,29 @@ internal sealed class HytaleGameStatus(HytaleGame game, IPlayStats? stats = null
                     : status.Instances.Count == 0
                         ? HytaleNext.Setup
                         : "rl hytale instance use NAME"),
-            new("Offline profile selected", profile is not null,
-                profile is not null ? null : "rl hytale profile create NAME"),
+            new("Account or offline profile", identity is not null,
+                identity is not null
+                    ? null
+                    : accountsAvailable
+                        ? "rl account login hytale (or rl hytale profile create NAME)"
+                        : "rl hytale profile create NAME"),
             new("Java 25 available", status.JavaFound,
-                status.JavaFound ? null : "Install Java 25, or set one with rl hytale instance java"),
+                status.JavaFound ? null : "rl hytale java install --allow-download"),
         };
         var ready = steps.All(step => step.Done);
         var summary = !status.ClientInstalled
             ? "Hytale was not found; run: rl hytale install --allow-download."
             : instance is null
                 ? "Hytale found; register the game tree with rl hytale setup."
-                : profile is null
-                    ? "Instance ready; create an offline profile."
+                : identity is null
+                    ? "Instance ready; sign in or create an offline profile."
                     : !status.JavaFound
-                        ? "Instance and profile ready; Java 25 was not found."
+                        ? "Instance and identity ready; Java 25 was not found."
                         : status.Running
-                            ? $"Running as {profile.Name}."
-                            : $"Ready for offline play as {profile.Name}.";
+                            ? $"Running as {identity}."
+                            : account is not null
+                                ? $"Ready for online play as {identity}."
+                                : $"Ready for offline play as {identity}.";
         return (ready, summary, steps);
     }
 

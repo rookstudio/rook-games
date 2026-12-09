@@ -6,7 +6,7 @@
   "id": "ss14",
   "assembly": "Re.Module.SS14.dll",
   "entry": "Re.Module.SS14.SS14Module",
-  "minHostApi": 2,
+  "minHostApi": 3,
   "after": [
     "accounts"
   ],

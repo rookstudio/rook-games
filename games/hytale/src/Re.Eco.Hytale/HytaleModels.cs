@@ -144,11 +144,14 @@ public sealed record HytaleModInfo(
     bool Readable,
     IReadOnlyList<string> Dependencies);
 
-/// <summary>One local world folder under `UserData/Saves`.</summary>
+/// <summary>One local world folder under `UserData/Saves`, with the preview image and the total
+/// size a launcher list can show without opening the save.</summary>
 public sealed record HytaleWorldInfo(
     string Name,
     string Path,
-    DateTimeOffset? LastWrite);
+    DateTimeOffset? LastWrite,
+    string? PreviewPath = null,
+    long? SizeBytes = null);
 
 /// <summary>What one HyPrism import registered and what it left alone because it already existed
 /// or was not an offline identity.</summary>

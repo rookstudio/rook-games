@@ -1,3 +1,4 @@
+using Re.Accounts;
 using Re.Application.Doctor;
 using Re.Eco.Hytale;
 
@@ -5,7 +6,8 @@ namespace Re.Module.Hytale;
 
 /// <summary>Read-only Hytale diagnostics. Every finding names local evidence and a remediation;
 /// nothing here starts the game, downloads a file or writes state.</summary>
-internal sealed class HytaleDoctorProbe(HytaleGame game) : IDoctorProbe
+internal sealed class HytaleDoctorProbe(HytaleGame game, HytaleAccounts? accounts = null)
+    : IDoctorProbe
 {
     internal const string InstallMissing = "hytale.install-missing";
     internal const string ClientMissing = "hytale.client-missing";
@@ -43,6 +45,19 @@ internal sealed class HytaleDoctorProbe(HytaleGame game) : IDoctorProbe
                     DoctorSeverity.Error,
                     "repair-hytale-state"),
             ];
+        }
+
+        Account? account = null;
+        if (accounts is not null)
+        {
+            try
+            {
+                account = await accounts.SelectedAsync(ct).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                // Account lookup is display evidence; the probe still reports local readiness.
+            }
         }
 
         var findings = new List<DoctorFinding>();
@@ -101,14 +116,14 @@ internal sealed class HytaleDoctorProbe(HytaleGame game) : IDoctorProbe
                 "rl-hytale-setup"));
         }
 
-        if (status.Profiles.Count == 0)
+        if (account is null && status.Profiles.Count == 0)
         {
             findings.Add(new DoctorFinding(
                 ProfileMissing,
                 DoctorSeverity.Warning,
                 "rl-hytale-profile-create"));
         }
-        else if (status.SelectedProfile is null)
+        else if (account is null && status.SelectedProfile is null)
         {
             findings.Add(new DoctorFinding(
                 ProfileNotSelected,

@@ -1,0 +1,288 @@
+using Re.Eco.Hytale;
+using Re.Product;
+
+namespace Re.Module.Hytale;
+
+/// <summary>Hytale's content capability over the catalog and mods service. It lists catalog-managed
+/// and local mods, searches Modifold, and previews an exact dependency closure. It never writes an
+/// instance: the catalog install command remains the only mutation path.</summary>
+internal sealed class HytaleContentGame(
+    HytaleGame game,
+    HytaleModsService mods,
+    HytaleCatalogClient catalog) : IContentGame
+{
+    private static readonly ContentPolicy Policy = new(
+        Install: ContentVersionPolicies.LatestCompatible,
+        Pack: ContentVersionPolicies.Exact,
+        ResolveDependencies: true,
+        CheckUpdates: true);
+
+    private static readonly ContentSource[] Sources =
+    [
+        new("modifold", "https://api.modifold.com", "Modifold project search, metadata and files"),
+        new("curseforge", "https://api.curseforge.com",
+            "CurseForge search, metadata and files (needs the user's key)"),
+        new("cdn", "https://cdn.modifold.com", "Modifold file downloads"),
+        new("cdn", "https://edge.forgecdn.net", "CurseForge file downloads"),
+    ];
+
+    /// <inheritdoc />
+    public string GameId => HytaleGameStatus.EcosystemId;
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<ContentProfile>> ListProfilesAsync(
+        CancellationToken ct = default)
+    {
+        var document = await game.State.ReadAsync(ct).ConfigureAwait(false);
+        var profiles = new List<ContentProfile>();
+        foreach (var instance in document.Instances)
+        {
+            ct.ThrowIfCancellationRequested();
+            var installed = mods.Installed(instance);
+            profiles.Add(new ContentProfile(
+                GameId,
+                instance.Id,
+                instance.Name,
+                HytaleGameVersion.Detect(instance),
+                installed.Select(Entry).ToArray(),
+                Policy)
+            {
+                Sources = Sources,
+            });
+        }
+
+        return profiles;
+    }
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<ContentPackage>> SearchAsync(
+        ContentQuery query,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        if (string.IsNullOrWhiteSpace(query.InstanceId))
+            return [];
+        var instance = await game.InstanceByIdAsync(query.InstanceId, ct).ConfigureAwait(false);
+        var version = string.IsNullOrWhiteSpace(query.GameVersion)
+            ? HytaleGameVersion.Detect(instance)
+            : query.GameVersion;
+        var source = HytaleCatalogSources.Modifold;
+        if (!string.IsNullOrWhiteSpace(query.Source)
+            && !HytaleCatalogSources.TryNormalize(query.Source, out source))
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.Unresolvable,
+                $"Unknown Hytale catalog source '{query.Source}'. Use modifold or curseforge.");
+        }
+        if (source == HytaleCatalogSources.CurseForge && !catalog.HasCurseForgeKey)
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.Unresolvable,
+                "CurseForge needs the user's key. Set RL_HYTALE_CURSEFORGE_KEY and retry.");
+        }
+
+        var page = await catalog.SearchAsync(
+            new HytaleCatalogQuery(
+                source,
+                query.Query ?? string.Empty,
+                Page: Math.Max(1, query.Page),
+                Limit: Math.Clamp(query.Limit, 1, 100),
+                GameVersion: version),
+            ct).ConfigureAwait(false);
+        var projects = page.Projects;
+        if (!string.IsNullOrWhiteSpace(version))
+        {
+            projects = projects
+                .Where(project => HytaleGameVersion.Evaluate(version, project.GameVersions)
+                    != HytaleCompatibility.Incompatible)
+                .ToArray();
+        }
+        return projects.Select(project => Package(project, page.Page)).ToArray();
+    }
+
+    /// <inheritdoc />
+    public async Task<ContentResolution> ResolveAsync(
+        ContentPlanRequest request,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (string.IsNullOrWhiteSpace(request.InstanceId))
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.NoInstance, "A Hytale plan needs an instance id.");
+        }
+
+        var selections = new List<HytaleModSelection>();
+        foreach (var selection in request.Selections)
+        {
+            if (!HytaleModSelection.TryParse(selection.PackageId, out var parsed))
+            {
+                throw new ContentCapabilityException(
+                    ContentErrorCodes.InvalidPackage,
+                    $"'{selection.PackageId}' is not a source:project selection.");
+            }
+
+            var fileId = selection.Version ?? parsed.FileId;
+            selections.Add(parsed with { FileId = fileId });
+        }
+
+        HytaleModPlan plan;
+        try
+        {
+            plan = await mods.PlanAsync(request.InstanceId, selections, ct)
+                .ConfigureAwait(false);
+        }
+        catch (HytaleInstanceNotFoundException exception)
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.NoInstance, exception.Message);
+        }
+        catch (HytaleException exception)
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.Unresolvable, exception.Message);
+        }
+
+        var packages = plan.Packages
+            .Select(resolved => Package(resolved.Project, resolved.File))
+            .ToArray();
+        return new ContentResolution(
+            plan.CanApply,
+            packages,
+            plan.Packages.Count == 0
+                ? "rl hytale mods search"
+                : "rl hytale mods install --select <selection> --allow-download --yes")
+        {
+            Conflicts = plan.Conflicts
+                .Select(conflict => new ContentConflict(
+                    conflict.PackageId, conflict.Kind, conflict.Message))
+                .ToArray(),
+            Warnings = plan.Warnings,
+        };
+    }
+
+    private static ContentEntry Entry(HytaleInstalledMod mod)
+    {
+        var id = string.IsNullOrWhiteSpace(mod.Source) || string.IsNullOrWhiteSpace(mod.ProjectId)
+            ? mod.FileName
+            : $"{mod.Source}:{mod.ProjectId}";
+        var facts = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (!string.IsNullOrWhiteSpace(mod.Source))
+            facts["provider"] = mod.Source;
+        if (!string.IsNullOrWhiteSpace(mod.ProjectId))
+            facts["projectId"] = mod.ProjectId;
+        if (!string.IsNullOrWhiteSpace(mod.FileId))
+            facts["fileId"] = mod.FileId;
+        if (mod.SizeBytes is { } size)
+            facts["size"] = size.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (!string.IsNullOrWhiteSpace(mod.Sha256))
+            facts["sha256"] = mod.Sha256;
+        return new ContentEntry(
+            id,
+            mod.Name,
+            ContentKinds.Mod,
+            mod.Version,
+            string.IsNullOrWhiteSpace(mod.Source) ? null : mod.Source,
+            mod.Enabled,
+            Pinned: mod.Managed)
+        {
+            Dependencies = mod.Dependencies,
+            Facts = facts,
+        };
+    }
+
+    private static ContentPackage Package(HytaleCatalogProject project, int page)
+    {
+        var file = project.Files
+            .OrderByDescending(candidate => candidate.CreatedAt ?? DateTimeOffset.MinValue)
+            .FirstOrDefault();
+        var facts = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["provider"] = project.Source,
+            ["projectId"] = project.Id,
+            ["page"] = page.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        };
+        if (file is not null)
+        {
+            facts["fileId"] = file.Id;
+            facts["size"] = file.SizeBytes.ToString(
+                System.Globalization.CultureInfo.InvariantCulture);
+            if (!string.IsNullOrWhiteSpace(file.Sha256))
+                facts["sha256"] = file.Sha256;
+        }
+
+        return new ContentPackage(
+            project.Key,
+            project.Title,
+            ContentKinds.Mod,
+            file?.Version,
+            project.Source,
+            project.Summary)
+        {
+            Dependencies = Dependencies(project),
+            Facts = facts,
+        };
+    }
+
+    private static ContentPackage Package(
+        HytaleCatalogProject project,
+        HytaleCatalogFile file)
+    {
+        var facts = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["provider"] = project.Source,
+            ["projectId"] = project.Id,
+            ["fileId"] = file.Id,
+            ["size"] = file.SizeBytes.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        };
+        if (!string.IsNullOrWhiteSpace(file.Sha256))
+            facts["sha256"] = file.Sha256;
+        return new ContentPackage(
+            project.Key,
+            project.Title,
+            ContentKinds.Mod,
+            file.Version,
+            project.Source,
+            project.Summary)
+        {
+            Dependencies = file.Dependencies
+                .Where(dependency => dependency.Kind != HytaleDependencyKind.Incompatible)
+                .Select(dependency => new ContentPackageDependency(
+                    $"{project.Source}:{dependency.ProjectId}",
+                    dependency.VersionNumber,
+                    dependency.Kind == HytaleDependencyKind.Required)
+                {
+                    Kind = Token(dependency.Kind),
+                    VersionRange = dependency.VersionNumber,
+                })
+                .ToArray(),
+            Facts = facts,
+        };
+    }
+
+    private static IReadOnlyList<ContentPackageDependency> Dependencies(
+        HytaleCatalogProject project) =>
+        project.Files
+            .SelectMany(file => file.Dependencies)
+            .Where(dependency => dependency.Kind != HytaleDependencyKind.Incompatible)
+            .GroupBy(dependency => dependency.ProjectId, StringComparer.Ordinal)
+            .Select(group => group.First())
+            .Select(dependency => new ContentPackageDependency(
+                $"{project.Source}:{dependency.ProjectId}",
+                dependency.VersionNumber,
+                Required: dependency.Kind == HytaleDependencyKind.Required)
+            {
+                Kind = Token(dependency.Kind),
+                VersionRange = dependency.VersionNumber,
+            })
+            .ToArray();
+
+    private static string Token(HytaleDependencyKind kind) => kind switch
+    {
+        HytaleDependencyKind.Required => "required",
+        HytaleDependencyKind.Optional => "optional",
+        HytaleDependencyKind.Incompatible => "incompatible",
+        HytaleDependencyKind.Embedded => "embedded",
+        _ => "unknown",
+    };
+}

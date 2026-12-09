@@ -5,7 +5,7 @@ namespace Re.Eco.Hytale;
 
 /// <summary>Hytale as a platform ecosystem. It owns one subject kind, declares the storage its
 /// game and user data occupy, describes read-only settings, names a byte-exact save/mod snapshot
-/// and starts the stock client in offline mode under the process supervisor.</summary>
+/// and starts the stock client in offline or authenticated mode under the process supervisor.</summary>
 public sealed class HytalePlugin : IPlugin
 {
     /// <summary>This ecosystem's identity.</summary>
@@ -19,14 +19,18 @@ public sealed class HytalePlugin : IPlugin
     private readonly HytaleSettings _settings;
     private readonly HytaleLaunch _launch;
 
-    /// <summary>Creates the ecosystem over local state and discovery.</summary>
-    public HytalePlugin(HytaleGame game, Func<bool>? isRunning = null)
+    /// <summary>Creates the ecosystem over local state, discovery and the optional account
+    /// surface.</summary>
+    public HytalePlugin(
+        HytaleGame game,
+        HytaleAccounts? accounts = null,
+        Func<bool>? isRunning = null)
     {
         ArgumentNullException.ThrowIfNull(game);
         _storage = new HytaleStorage(game);
         _snapshots = new HytaleSnapshots(game);
         _settings = new HytaleSettings(game);
-        _launch = new HytaleLaunch(game, isRunning);
+        _launch = new HytaleLaunch(game, isRunning, accounts);
     }
 
     /// <summary>The launch path, so a product command sets its one-shot overrides.</summary>

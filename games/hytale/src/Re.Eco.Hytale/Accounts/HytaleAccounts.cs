@@ -1,0 +1,109 @@
+using Re.Accounts;
+
+namespace Re.Eco.Hytale;
+
+/// <summary>The Hytale consumer over the account directory and session broker. It never stores a
+/// credential itself: the broker refreshes and projects one access token, and the Hytale provider
+/// exchanges it for a short-lived game-session lease at launch.</summary>
+public sealed class HytaleAccounts
+{
+    /// <summary>The consumer binding Hytale owns in the account directory.</summary>
+    public const string ConsumerId = "hytale";
+
+    /// <summary>The provider id and display-name source for Hytale accounts.</summary>
+    public const string ProviderId = "hytale";
+
+    /// <summary>The capability a Hytale game session needs.</summary>
+    public const string Capability = HytaleAccountProvider.GameSessionCapability;
+
+    private readonly IAccountDirectory? _directory;
+    private readonly IAccountSessionBroker? _sessions;
+
+    /// <summary>Creates the Hytale account surface. Either dependency may be null when the account
+    /// modules are not installed; <see cref="Available"/> then reports false.</summary>
+    public HytaleAccounts(
+        IAccountDirectory? directory,
+        IAccountSessionBroker? sessions)
+    {
+        _directory = directory;
+        _sessions = sessions;
+    }
+
+    /// <summary>Whether the account directory and session broker are both installed.</summary>
+    public bool Available => _directory is not null && _sessions is not null;
+
+    /// <summary>Lists every stored account, regardless of provider.</summary>
+    public async Task<IReadOnlyList<Account>> ListAsync(CancellationToken ct = default) =>
+        _directory is null ? [] : await _directory.ListAsync(ct).ConfigureAwait(false);
+
+    /// <summary>Returns the Hytale account selected for this consumer, then the default selection
+    /// only when it belongs to Hytale. A non-Hytale binding is never used for a Hytale session.</summary>
+    public async Task<Account?> SelectedAsync(CancellationToken ct = default)
+    {
+        if (_directory is null)
+            return null;
+
+        var binding = await _directory.GetBindingAsync(ConsumerId, ct).ConfigureAwait(false);
+        if (binding?.AccountId is { Length: > 0 } bound
+            && await _directory.GetAsync(bound, ct).ConfigureAwait(false) is { } account
+            && IsHytale(account))
+        {
+            return account;
+        }
+
+        var fallback = await _directory.GetSelectedAsync("default", ct).ConfigureAwait(false);
+        return fallback is not null && IsHytale(fallback) ? fallback : null;
+    }
+
+    /// <summary>Resolves a stored Hytale account by id or unique display name and refuses an
+    /// unknown or non-Hytale reference.</summary>
+    public async Task<Account> ResolveAsync(string? reference, CancellationToken ct = default)
+    {
+        if (_directory is null)
+        {
+            throw new AccountProviderException(
+                "unavailable", "The account directory is not installed.");
+        }
+
+        if (string.IsNullOrWhiteSpace(reference))
+        {
+            throw new AccountProviderException(
+                "not-found", "No Hytale account reference was supplied.");
+        }
+
+        var account = await _directory.ResolveAsync(reference, ct).ConfigureAwait(false)
+            ?? throw new AccountProviderException(
+                "not-found", $"No account matches '{reference}'.");
+        return IsHytale(account)
+            ? account
+            : throw new AccountProviderException(
+                "not-found",
+                $"Account '{account.Id}' is not a Hytale account.");
+    }
+
+    /// <summary>Asks the provider for the official game-session values and returns an
+    /// operation-scoped lease. The caller owns the lease and disposes it after the launch; the
+    /// values never enter this facade.</summary>
+    public async Task<AccountSessionLease> AcquireGameSessionAsync(
+        Account account,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(account);
+        if (_sessions is null)
+        {
+            throw new AccountProviderException(
+                "unavailable", "The account session broker is not installed.");
+        }
+        if (!IsHytale(account))
+        {
+            throw new AccountProviderException(
+                "not-found", $"Account '{account.Id}' is not a Hytale account.");
+        }
+        return await _sessions
+            .AcquireMaterialAsync(account, Capability, ct: ct)
+            .ConfigureAwait(false);
+    }
+
+    private static bool IsHytale(Account account) =>
+        string.Equals(account.Provider, ProviderId, StringComparison.Ordinal);
+}

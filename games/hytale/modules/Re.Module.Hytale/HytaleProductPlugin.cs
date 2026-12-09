@@ -17,14 +17,16 @@ internal sealed class HytaleProductPlugin(
     LaunchWorkflow? launchWorkflow,
     bool machineReadable = false,
     IProgress<Re.Application.OperationProgress>? progress = null,
-    IPlayStats? stats = null) : IPlugin
+    IPlayStats? stats = null,
+    HytaleAccounts? accounts = null) : IPlugin
 {
     internal static readonly PluginId Id = new("re.product.hytale");
 
     public void Configure(IPluginBuilder builder)
     {
         builder.Export<IHytaleOperations>(_ => new HytaleOperations(
-            game, launch, installer, mirrors, launchWorkflow, machineReadable, progress, stats));
+            game, launch, installer, mirrors, launchWorkflow, machineReadable, progress, stats,
+            accounts));
         builder.Export<IHytaleInstanceListing>(_ => new HytaleInstanceListing(game));
         builder.Export<IHytaleProfileListing>(_ => new HytaleProfileListing(game));
         builder.AddHytaleCommands();

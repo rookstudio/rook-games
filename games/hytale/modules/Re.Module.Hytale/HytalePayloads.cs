@@ -167,7 +167,9 @@ public sealed record HytalePlayView(
     bool Preview,
     bool Started,
     int? ExitCode,
-    string Launch);
+    string Launch,
+    bool Online = false,
+    string? AccountId = null);
 
 /// <summary>The mods of one instance.</summary>
 public sealed record HytaleModList(string InstanceId, IReadOnlyList<HytaleModInfo> Mods);

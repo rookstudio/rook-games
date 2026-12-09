@@ -125,6 +125,7 @@ internal sealed class SS14ModuleFixture : IAsyncDisposable
                 Settings = Settings,
                 Configuration = configuration,
                 TrustLevel = TrustLevel.Unsigned,
+                SeedAccountServices = options.Accounts,
             });
         return new SS14ModuleFixture(tempRoot, root, paths, host, http, prompt, accounts);
     }

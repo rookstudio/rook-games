@@ -18,7 +18,7 @@ public sealed record HytaleJavaInfo(
 /// <summary>Finds the Java runtime the Hytale client receives through <c>--java-exec</c> and
 /// inspects it through the platform's runtime probe. The official launcher bundles Temurin 25; a
 /// system Java 25 or newer works too.</summary>
-public sealed class HytaleJava
+public sealed class HytaleJava : IJavaRuntimeProbe
 {
     /// <summary>The Java major Hytale's client requires.</summary>
     public const int RequiredMajor = 25;
@@ -31,6 +31,12 @@ public sealed class HytaleJava
         ArgumentNullException.ThrowIfNull(probe);
         _probe = probe;
     }
+
+    /// <inheritdoc />
+    Task<JavaRuntimeInfo> IJavaRuntimeProbe.InspectAsync(
+        string executable,
+        int minimumMajor,
+        CancellationToken ct) => _probe.InspectAsync(executable, minimumMajor, ct);
 
     /// <summary>Finds a Java executable from <c>JAVA_HOME</c> or <c>PATH</c>, or null.</summary>
     public static string? FindOnPath() => JavaHomes.FindOnPath();

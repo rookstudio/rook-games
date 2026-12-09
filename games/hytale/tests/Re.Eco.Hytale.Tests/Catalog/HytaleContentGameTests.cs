@@ -1,0 +1,138 @@
+using FluentAssertions;
+using Re.Eco.Hytale;
+using Re.Eco.Hytale.Tests.Catalog;
+using Re.Module.Hytale;
+using Re.Product;
+
+namespace Re.Eco.Hytale.Tests.Catalog;
+
+/// <summary>The game-level content query must carry source, page and the instance's version to the
+/// provider, then filter results the provider did not filter itself.</summary>
+public sealed class HytaleContentGameTests
+{
+    [Fact]
+    public async Task SearchPassesPageAndFiltersIncompatibleGameVersions()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var (_, game, instance) = RuntimeTestSupport.Game(root);
+            var handler = new FakeHandler(request =>
+            {
+                request.RequestUri!.AbsolutePath.Should().Be("/projects");
+                request.RequestUri.Query.Should().Contain("page=2").And.Contain("limit=5");
+                return CatalogFixtures.Json($$"""
+                {
+                  "projects": [
+                    {{CatalogFixtures.Project(
+                        "alpha", "Alpha",
+                        CatalogFixtures.File("f1", "1.0.0", "alpha.jar", 10),
+                        gameVersions: "[\"2026.9\"]")}},
+                    {{CatalogFixtures.Project(
+                        "beta", "Beta",
+                        CatalogFixtures.File("f2", "1.0.0", "beta.jar", 10),
+                        gameVersions: "[\"0.7.3\"]")}}
+                  ],
+                  "pagination": {"current_page": 2, "total_pages": 2}
+                }
+                """);
+            });
+            using var http = new HttpClient(handler);
+            var catalog = new HytaleCatalogClient(http);
+            var content = new HytaleContentGame(
+                game,
+                new HytaleModsService(game, catalog),
+                catalog);
+
+            var packages = await content.SearchAsync(new ContentQuery(
+                instance.Id, "voice", Limit: 5)
+            {
+                Source = "modifold",
+                Page = 2,
+            });
+
+            packages.Should().ContainSingle(package => package.Id == "modifold:alpha");
+            packages[0].Facts["page"].Should().Be("2");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task UnknownSourceIsATypedRefusal()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var (_, game, instance) = RuntimeTestSupport.Game(root);
+            using var http = new HttpClient(new UnexpectedHandler());
+            var catalog = new HytaleCatalogClient(http);
+            var content = new HytaleContentGame(
+                game,
+                new HytaleModsService(game, catalog),
+                catalog);
+
+            var search = () => content.SearchAsync(new ContentQuery(instance.Id)
+            {
+                Source = "not-a-catalog",
+            });
+
+            var error = await search.Should().ThrowAsync<ContentCapabilityException>();
+            error.Which.Code.Should().Be(ContentErrorCodes.Unresolvable);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task DependencyKindsReachTheNeutralPackage()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var (_, game, instance) = RuntimeTestSupport.Game(root);
+            var handler = new FakeHandler(request =>
+            {
+                request.RequestUri!.AbsolutePath.Should().Be("/projects");
+                var file = CatalogFixtures.File(
+                    "f1", "1.0.0", "alpha.jar", 10,
+                    dependencies: "["
+                        + CatalogFixtures.Dependency("beta")
+                        + ","
+                        + CatalogFixtures.Dependency("gamma", "optional")
+                        + "]");
+                return CatalogFixtures.Json($$"""
+                {
+                  "projects": [{{CatalogFixtures.Project(
+                      "alpha", "Alpha", file, gameVersions: "[\"2026.9\"]")}}]
+                }
+                """);
+            });
+            using var http = new HttpClient(handler);
+            var catalog = new HytaleCatalogClient(http);
+            var content = new HytaleContentGame(
+                game,
+                new HytaleModsService(game, catalog),
+                catalog);
+
+            var packages = await content.SearchAsync(
+                new ContentQuery(instance.Id, "alpha", Limit: 10));
+
+            var dependencies = packages.Should().ContainSingle().Subject.Dependencies;
+            dependencies.Should().HaveCount(2);
+            dependencies[0].Id.Should().Be("modifold:beta");
+            dependencies[0].Kind.Should().Be("required");
+            dependencies[1].Id.Should().Be("modifold:gamma");
+            dependencies[1].Kind.Should().Be("optional");
+            dependencies[1].Required.Should().BeFalse();
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+}

@@ -1,20 +1,22 @@
 using Re.Abi;
+using Re.Accounts;
 using Re.Application.Launching;
 using Re.Eco.Hytale;
-using Re.Product;
 using Re.GameKit;
-using Re.Platform;
 using Re.Module.Sdk;
+using Re.Platform;
 using Re.Platform.Local;
+using Re.Product;
 
 [assembly: LauncherModuleContract(ModuleContract.Version)]
 
 namespace Re.Module.Hytale;
 
-/// <summary>Hytale's product module: official device-code and archive/mirror installation, local
-/// instances, offline identities, mods, worlds and a supervised offline client launch. The module
-/// owns installation and never delegates it to the official launcher. The launcher core never
-/// names the game; this module is discovered from the modules directory.</summary>
+/// <summary>Hytale's product module: official device-code and archive/mirror installation, the
+/// official account provider, local and catalog content, managed Java, portable instances, saves,
+/// diagnostics, worlds and a supervised offline or authenticated client launch. The module owns
+/// installation and never delegates it to the official launcher or patches the client. The launcher
+/// core never names the game; this module is discovered from the modules directory.</summary>
 public sealed class HytaleModule : ILauncherModule
 {
     /// <inheritdoc />
@@ -23,7 +25,10 @@ public sealed class HytaleModule : ILauncherModule
     /// <inheritdoc />
     public IReadOnlyList<ModuleCommandGroup> Groups =>
     [
-        new("hytale", "Install, play offline and manage mirrors, instances, profiles and worlds", 31),
+        new(
+            "hytale",
+            "Install, play online or offline and manage mirrors, instances, content and runtimes",
+            31),
     ];
 
     /// <inheritdoc />
@@ -38,6 +43,7 @@ public sealed class HytaleModule : ILauncherModule
         var http = services.Require<HttpClient>();
         var launch = services.Find<LaunchWorkflow>();
         var processes = services.Find<IProcessQuery>();
+        var playStats = services.Find<IPlayStats>();
 
         var discovery = new HytaleDiscovery(new HytaleDiscoveryOptions(
             Root: options.Setting("RL_HYTALE_ROOT"),
@@ -50,9 +56,34 @@ public sealed class HytaleModule : ILauncherModule
             http,
             options.Setting("RL_HYTALE_ROOT") ?? HytaleLayout.OfficialRoot());
         var mirrors = new HytaleMirrors(store);
-        var ecosystem = new HytalePlugin(game);
 
-        builder.AddGame(new HytaleGameStatus(game, services.Find<IPlayStats>()));
+        var accounts = new HytaleAccounts(
+            services.Find<IAccountDirectory>(),
+            services.Find<IAccountSessionBroker>());
+        builder.AddAccountProvider(new HytaleAccountProvider(http));
+
+        var catalog = new HytaleCatalogClient(
+            http,
+            options.Setting(HytaleCatalogClient.CurseForgeKeyVariable));
+        var mods = new HytaleModsService(game, catalog);
+        var content = new HytaleContentGame(game, mods, catalog);
+        var saves = new HytaleSaveGame(game);
+        var diagnostics = new HytaleDiagnosticGame(game);
+        var runtime = new HytaleRuntimeProvisioner(
+            game,
+            http,
+            Path.Combine(paths.Data, "hytale", "runtime"));
+        var packages = new HytaleInstancePackage(game, installer);
+
+        var ecosystem = new HytalePlugin(game, accounts: accounts);
+
+        builder.AddGame(new HytaleGameStatus(
+            game,
+            playStats,
+            content,
+            saves,
+            diagnostics,
+            accounts));
         builder.AddPlugin(HytalePlugin.Id, ecosystem);
         builder.AddPlugin(
             HytaleProductPlugin.Id,
@@ -64,7 +95,19 @@ public sealed class HytaleModule : ILauncherModule
                 launch,
                 options.MachineReadable,
                 options.Progress,
-                services.Find<IPlayStats>()));
-        builder.AddDoctorProbe(new HytaleDoctorProbe(game));
+                playStats,
+                accounts));
+        builder.AddPlugin(
+            HytaleCatalogPlugin.Id,
+            new HytaleCatalogPlugin(game, catalog, options.MachineReadable));
+        builder.AddPlugin(
+            HytaleRuntimePlugin.Id,
+            new HytaleRuntimePlugin(
+                game,
+                runtime,
+                packages,
+                installer,
+                options.MachineReadable));
+        builder.AddDoctorProbe(new HytaleDoctorProbe(game, accounts));
     }
 }

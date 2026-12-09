@@ -15,5 +15,5 @@
   "group": "games",
   "tags": ["client", "instances"],
   "license": "MIT",
-  "minHostApi": 2
+  "minHostApi": 3
 }

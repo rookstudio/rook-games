@@ -1,26 +1,39 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "kind": "game",
   "distribution": "registry",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "id": "hytale",
   "assembly": "Re.Module.Hytale.dll",
   "entry": "Re.Module.Hytale.HytaleModule",
-  "minHostApi": 2,
+  "minHostApi": 3,
   "settings": [
     "RL_HYTALE_ROOT",
     "RL_HYTALE_GAME_DIR",
     "RL_HYTALE_USER_DATA",
-    "RL_HYTALE_JAVA"
+    "RL_HYTALE_JAVA",
+    "RL_HYTALE_CURSEFORGE_KEY"
   ],
   "capabilities": [
     "hytale:instances",
     "hytale:profiles",
+    "hytale:accounts",
+    "hytale:online",
     "hytale:launch",
     "hytale:mods",
+    "hytale:catalog",
+    "hytale:runtime",
+    "hytale:packages",
     "hytale:worlds",
+    "hytale:saves",
+    "hytale:diagnostics",
     "hytale:install",
     "hytale:mirrors",
-    "hytale:backups"
+    "hytale:backups",
+    "accounts:provider",
+    "hytale:game-session"
+  ],
+  "afterOptional": [
+    "accounts"
   ]
 }

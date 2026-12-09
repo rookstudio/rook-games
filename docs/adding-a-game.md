@@ -62,7 +62,7 @@ The module project must:
   "id": "<id>",
   "assembly": "Re.Module.<Game>.dll",
   "entry": "Re.Module.<Game>.<Game>Module",
-  "minHostApi": 2,
+  "minHostApi": 3,
   "settings": [],
   "capabilities": []
 }
@@ -70,6 +70,11 @@ The module project must:
 
 `version` drives the assembly version and archive name. The registry source entry must name the same
 version and package file, or packaging fails.
+
+A game that works offline without the accounts module declares schema 2
+`"afterOptional": ["accounts"]`. That orders the game after accounts when present, ignores the hint
+when absent, and never makes offline play unloadable. Do not use a required `after` edge for that
+case.
 
 ## 3. Implement `IGameStatus`
 
@@ -157,7 +162,7 @@ For the DRG page this is `DrgLogo.Art`; other shipped pages use `HytaleLogo.Art`
 ## Release checklist
 
 - [ ] Every module, ecosystem and test project is listed in `rook-games.slnx`.
-- [ ] `module.json` is `kind: "game"`, `minHostApi: 2`, and matches the registry version.
+- [ ] `module.json` is `kind: "game"`, `minHostApi: 3`, and matches the registry version.
 - [ ] `builder.AddGame(...)` is present and the game card is read-only.
 - [ ] `rl <id> status` returns fields plus a `FetchView`.
 - [ ] The page supplies a real 32×32 `FetchArt` logo, with provenance recorded.
