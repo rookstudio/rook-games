@@ -8,6 +8,7 @@ using Re.Eco.Minecraft;
 using Re.Eco.Minecraft.Instances;
 using Re.Eco.Minecraft.Mods;
 using Re.Eco.Minecraft.Packs;
+using Re.GameKit;
 using Re.Kernel;
 using Re.Product.Sharing;
 
@@ -689,10 +690,12 @@ internal sealed class MinecraftShareGame(
                 $"Attachment '{attachment.Path}' does not match its SHA-256.");
         }
 
-        var path = Path.Combine(
-            Path.GetTempPath(), $"rook-share-{Guid.NewGuid():N}.{PackFormat}");
-        await File.WriteAllBytesAsync(path, bytes, ct).ConfigureAwait(false);
-        return path;
+        var root = Path.GetTempPath();
+        var name = $"rook-share-{Guid.NewGuid():N}.{PackFormat}";
+        using var set = new ConfinedFileSet(root);
+        set.Write(name, bytes);
+        await set.CommitAsync(ct).ConfigureAwait(false);
+        return Path.Combine(root, name);
     }
 
     private static void DeleteIfPresent(string path)

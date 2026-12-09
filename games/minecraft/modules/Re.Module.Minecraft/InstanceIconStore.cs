@@ -13,7 +13,9 @@ namespace Re.Module.Minecraft;
 /// tinted by its loader's brand colour synthesized on first read, so a card is never blank. The
 /// bytes are a plain raster a surface reads back with <see cref="Pixels"/>, uniform whether they came
 /// from a modpack or were procedurally drawn. Brand-colour knowledge lives here in the product,
-/// never in the neutral renderer or vocabulary.</summary>
+/// never in the neutral renderer or vocabulary. An instance id that is a Windows reserved device
+/// stem (<c>con</c>, <c>nul</c>, <c>com1</c>, …) gets an underscore-prefixed file name, so the
+/// portable cache path is the same on every platform; slugs never start with an underscore.</summary>
 internal sealed class InstanceIconStore(string directory)
 {
     // Cap a bundled icon so a hostile archive cannot write an unbounded file into the cache.
@@ -24,7 +26,7 @@ internal sealed class InstanceIconStore(string directory)
         ["overrides/icon.png", "client-overrides/icon.png", "icon.png"];
 
     /// <summary>The icon path for an instance id, whether or not the file exists yet.</summary>
-    public string PathFor(string instanceId) => Path.Combine(directory, $"{instanceId}.png");
+    public string PathFor(string instanceId) => Path.Combine(directory, FileName(instanceId));
 
     /// <summary>The icon path for an instance, synthesizing a brand-tinted procedural block icon on
     /// first read when no real icon was imported, so every card is illustrated offline.</summary>
@@ -32,7 +34,7 @@ internal sealed class InstanceIconStore(string directory)
     {
         var path = PathFor(instance.Id);
         if (!File.Exists(path))
-            Procedural.WriteIcon(path, instance.Id, Brand(instance.Loader?.Uid));
+            WriteProcedural(instance);
         return path;
     }
 
@@ -48,12 +50,12 @@ internal sealed class InstanceIconStore(string directory)
             var entry = FindIcon(archive);
             if (entry is null)
                 return;
-            Directory.CreateDirectory(directory);
-            var path = PathFor(instanceId);
             using var source = entry.Open();
             using var bounded = new MemoryStream();
             CopyBounded(source, bounded, MaxIconBytes);
-            AtomicFile.Write(path, bounded.ToArray());
+            using var set = Confined();
+            set.Write(Relative(instanceId), bounded.ToArray());
+            set.Commit();
         }
         catch
         {
@@ -67,7 +69,9 @@ internal sealed class InstanceIconStore(string directory)
     {
         try
         {
-            File.Delete(PathFor(instanceId));
+            using var set = Confined();
+            set.Remove(Relative(instanceId));
+            set.Commit();
         }
         catch
         {
@@ -85,15 +89,77 @@ internal sealed class InstanceIconStore(string directory)
             var source = PathFor(sourceId);
             if (!File.Exists(source))
                 return;
-            Directory.CreateDirectory(directory);
-            File.Copy(source, PathFor(targetId), overwrite: false);
+            // The previous non-overwriting copy left an existing target untouched.
+            if (File.Exists(PathFor(targetId)))
+                return;
+            var bytes = File.ReadAllBytes(source);
+            using var set = Confined();
+            set.Write(Relative(targetId), bytes);
+            set.Commit();
         }
         catch (Exception exception) when (exception is IOException
             or UnauthorizedAccessException
-            or NotSupportedException)
+            or NotSupportedException
+            or PathSafetyException)
         {
             // The icon is a cache; its copy failure must not fail the instance copy.
         }
+    }
+
+    private void WriteProcedural(MinecraftInstance instance)
+    {
+        // The drawing helper owns raster encoding but not confinement, so it renders to a scratch
+        // file and the icon itself is committed through the confined set.
+        var temporary = Path.Combine(
+            Path.GetTempPath(), $"rook-icon-{Guid.NewGuid():N}.png");
+        try
+        {
+            Procedural.WriteIcon(temporary, instance.Id, Brand(instance.Loader?.Uid));
+            using var set = Confined();
+            set.Write(Relative(instance.Id), File.ReadAllBytes(temporary));
+            set.Commit();
+        }
+        finally
+        {
+            try
+            {
+                File.Delete(temporary);
+            }
+            catch (Exception exception) when (exception is IOException
+                or UnauthorizedAccessException)
+            {
+            }
+        }
+    }
+
+    // Confine one level above the icon directory so a directory swapped for a link is refused by
+    // the no-follow parent walk instead of being trusted as the configured root. The parent itself
+    // remains the trusted root, exactly as a configured root behind a link always is.
+    private string Root()
+    {
+        var full = Path.GetFullPath(directory);
+        return Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(full)) ?? full;
+    }
+
+    private string Relative(string instanceId) => Path.GetRelativePath(
+            Root(),
+            Path.Combine(Path.GetFullPath(directory), FileName(instanceId)))
+        .Replace('\\', '/');
+
+    private ConfinedFileSet Confined() => new(Root());
+
+    // Instance ids are canonical slugs by construction. The grammar check is the instance grammar,
+    // not the generic path grammar, so ids such as "con" or "con.backup" stay addressable; the file
+    // name then falls back to an underscore prefix when Windows would reserve the stem.
+    private static string FileName(string instanceId)
+    {
+        if (!MinecraftInstanceRules.IsSlug(instanceId))
+        {
+            throw new PathSafetyException(
+                $"'{instanceId}' is not a safe instance id for an icon.");
+        }
+        var name = instanceId + ".png";
+        return PathSafety.TryFileStem(name, 128, out _) ? name : "_" + name;
     }
 
     private static ZipArchiveEntry? FindIcon(ZipArchive archive)

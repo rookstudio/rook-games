@@ -6,6 +6,7 @@ using Re.Application.Reconciliation;
 using Re.Eco.Minecraft;
 using Re.Eco.Minecraft.Instances;
 using Re.Eco.Minecraft.Packs;
+using Re.GameKit;
 using Re.Kernel;
 using Re.Kernel.Contracts;
 using Re.Vocab.Core;
@@ -537,32 +538,18 @@ internal sealed class PackOperationsAdapter(
             ]);
         }
 
-        // A pack is a file a person may hand to someone else. Write it through a sibling temp and
-        // rename only after every byte is on disk, so an interrupted export never leaves a
-        // truncated archive under the requested name.
-        var directory = Path.GetDirectoryName(path);
-        if (!string.IsNullOrEmpty(directory))
-            Directory.CreateDirectory(directory);
-        var temp = path + ".part-" + Guid.NewGuid().ToString("N");
-        try
-        {
-            await File.WriteAllBytesAsync(temp, bytes, ct).ConfigureAwait(false);
-            File.Move(temp, path, overwrite: input.Replace);
-        }
-        catch
-        {
-            try
-            {
-                if (File.Exists(temp))
-                    File.Delete(temp);
-            }
-            catch (Exception cleanup) when (
-                cleanup is IOException or UnauthorizedAccessException)
-            {
-                // The temp is unreferenced; a failed cleanup only leaves a stray file.
-            }
-            throw;
-        }
+        // A pack is a file a person may hand to someone else. The confined set writes through a
+        // sibling temporary file and renames only after every byte is on disk, so an interrupted
+        // export never leaves a truncated archive under the requested name. Confining one level
+        // above the requested directory makes a directory swapped for a symbolic link a refusal,
+        // while the chosen parent remains the trusted root.
+        var directory = Path.GetDirectoryName(path) ?? path;
+        var root = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(directory))
+            ?? directory;
+        var relative = Path.GetRelativePath(root, path).Replace('\\', '/');
+        using var set = new ConfinedFileSet(root);
+        set.Write(relative, bytes, mode: null, replace: input.Replace);
+        await set.CommitAsync(ct).ConfigureAwait(false);
 
         var fields = new[]
         {

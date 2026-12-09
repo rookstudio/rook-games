@@ -93,6 +93,15 @@ internal sealed class MinecraftBackupGame
         var fetched = 0;
         var warnings = new List<string>();
         var failures = new List<string>();
+        // Restore targets are absolute and may sit outside an instance root, so every write is
+        // confined to the nearest root the sets actually declare; a target below none is refused
+        // rather than widened to a parent the game never named.
+        var roots = context.Sets
+            .Select(set => set.Root)
+            .Where(root => !string.IsNullOrWhiteSpace(root))
+            .Select(Path.GetFullPath)
+            .Distinct(PathComparison)
+            .ToArray();
         foreach (var item in context.Sets.SelectMany(set => set.Items)
                      .Where(item => item.Class == BackupContentClass.RemoteContent
                          && !item.Bundled && item.Remote is not null))
@@ -100,7 +109,7 @@ internal sealed class MinecraftBackupGame
             ct.ThrowIfCancellationRequested();
             try
             {
-                if (await FetchAsync(item, ct).ConfigureAwait(false))
+                if (await FetchAsync(item, roots, ct).ConfigureAwait(false))
                     fetched++;
             }
             catch (OperationCanceledException)
@@ -115,13 +124,21 @@ internal sealed class MinecraftBackupGame
         return new BackupRestoreResult(0, fetched, warnings, failures);
     }
 
-    private async Task<bool> FetchAsync(BackupRestoreItem item, CancellationToken ct)
+    private async Task<bool> FetchAsync(
+        BackupRestoreItem item,
+        IReadOnlyList<string> roots,
+        CancellationToken ct)
     {
         var remote = item.Remote
             ?? throw new InvalidOperationException("A remote backup item has no locator.");
-        if (File.Exists(item.SourcePath)
+        var target = Path.GetFullPath(item.SourcePath);
+        var root = NearestDeclaredRoot(target, roots)
+            ?? throw new PathSafetyException(
+                $"Restore target '{target}' is outside every declared backup set root.");
+        var relative = Path.GetRelativePath(root, target).Replace('\\', '/');
+        if (File.Exists(target)
             && string.Equals(
-                Sha256File(item.SourcePath), remote.Sha256, StringComparison.OrdinalIgnoreCase))
+                Sha256File(target), remote.Sha256, StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }
@@ -129,11 +146,10 @@ internal sealed class MinecraftBackupGame
             ?? throw new InvalidOperationException(
                 "Minecraft backup restore needs an HTTP client to re-fetch remote jars.");
         var url = await ResolveDownloadAsync(remote.Locator, http, ct).ConfigureAwait(false);
-        var parent = Path.GetDirectoryName(item.SourcePath)
-            ?? throw new InvalidOperationException(
-                $"Remote mod target '{item.SourcePath}' has no parent directory.");
-        Directory.CreateDirectory(parent);
-        var temporary = item.SourcePath + ".restore-" + Guid.NewGuid().ToString("n");
+        // The download is verified before the target appears. It lands in a scratch file outside
+        // the restore tree so no partially fetched bytes are ever written below a declared root.
+        var temporary = Path.Combine(
+            Path.GetTempPath(), $"rook-restore-{Guid.NewGuid():N}.tmp");
         try
         {
             using (var response = await http.GetAsync(
@@ -155,10 +171,15 @@ internal sealed class MinecraftBackupGame
             if (!string.Equals(actual, remote.Sha256, StringComparison.OrdinalIgnoreCase))
             {
                 throw new InvalidDataException(
-                    $"Remote mod '{Path.GetFileName(item.SourcePath)}' has SHA-256 "
+                    $"Remote mod '{Path.GetFileName(target)}' has SHA-256 "
                     + $"{Prefix(actual)}, expected {Prefix(remote.Sha256)}.");
             }
-            File.Move(temporary, item.SourcePath, overwrite: true);
+            using var set = new ConfinedFileSet(root);
+            await using (var staged = File.OpenRead(temporary))
+            {
+                await set.WriteAsync(relative, staged, ct: ct).ConfigureAwait(false);
+            }
+            await set.CommitAsync(ct).ConfigureAwait(false);
         }
         finally
         {
@@ -172,6 +193,19 @@ internal sealed class MinecraftBackupGame
             }
         }
         return true;
+    }
+
+    private static string? NearestDeclaredRoot(string target, IReadOnlyList<string> roots)
+    {
+        string? nearest = null;
+        foreach (var root in roots)
+        {
+            if (!PathSafety.IsWithin(root, target))
+                continue;
+            if (nearest is null || root.Length > nearest.Length)
+                nearest = root;
+        }
+        return nearest;
     }
 
     private static async Task<Uri> ResolveDownloadAsync(
