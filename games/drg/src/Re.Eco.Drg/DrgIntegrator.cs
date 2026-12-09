@@ -179,7 +179,7 @@ public sealed class DrgIntegrator
         }
         var stopwatch = Stopwatch.StartNew();
         var warnings = new List<string>();
-        DrgBackups.Capture(_layout, current);
+        DrgBackups.Capture(_layout, current, warnings);
         var hook = DrgMintHook.Plan(_layout, force);
         var digest = Digest(profile, mods);
         var artifact = await BuildAsync(profile, mods, digest, warnings, ct).ConfigureAwait(false);
@@ -200,7 +200,7 @@ public sealed class DrgIntegrator
         }
         finally
         {
-            TryDelete(artifact.Path);
+            DrgConfinement.TryDeleteFile(_layout.LauncherRoot, artifact.Path);
         }
         if (hook.Install)
         {
@@ -284,12 +284,14 @@ public sealed class DrgIntegrator
         CancellationToken ct)
     {
         DrgNative.Ensure();
-        Directory.CreateDirectory(_layout.BuildRoot);
-        Directory.CreateDirectory(_layout.CacheRoot);
-        var scratch = Path.Combine(_layout.CacheRoot, "build-" + Guid.NewGuid().ToString("n"));
-        Directory.CreateDirectory(scratch);
+        DrgConfinement.EnsureDirectory(_layout.LauncherRoot, "build");
+        DrgConfinement.EnsureDirectory(_layout.LauncherRoot, "cache");
         var finalPath = _layout.BuildFile(profile, digest);
-        var temporary = finalPath + ".tmp-" + Guid.NewGuid().ToString("n");
+        var buildRelative = DrgConfinement.Relative(_layout.LauncherRoot, finalPath);
+        // PakBuilder and UAssetAPI write by path, so their scratch tree lives outside launcher
+        // state. Only the finished pak is staged through the confined launcher root.
+        var scratch = Directory.CreateTempSubdirectory("rook-drg-build-").FullName;
+        var scratchPak = Path.Combine(scratch, "mods_P.pak");
         try
         {
             var modFileTotal = 0L;
@@ -305,7 +307,7 @@ public sealed class DrgIntegrator
                 modFileTotal += pak.Files().Count;
             }
             await using var output = new FileStream(
-                temporary, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None,
+                scratchPak, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None,
                 81920, FileOptions.Asynchronous);
             var writer = new PakBuilder()
                 .Compression([PakCompression.Zlib])
@@ -462,19 +464,39 @@ public sealed class DrgIntegrator
 
             _progress?.Report(new DrgBuildProgress(
                 "Finalizing mods pak", "computing sha256", 0, 1));
-            var size = new FileInfo(temporary).Length;
-            var hash = AtomicFile.Sha256File(temporary);
-            File.Move(temporary, finalPath, overwrite: true);
+            var size = new FileInfo(scratchPak).Length;
+            var hash = AtomicFile.Sha256File(scratchPak);
+            await using (var source = new FileStream(
+                scratchPak, FileMode.Open, FileAccess.Read, FileShare.Read,
+                81920, FileOptions.Asynchronous | FileOptions.SequentialScan))
+            {
+                using var files = DrgConfinement.Files(_layout.LauncherRoot);
+                await files.WriteAsync(
+                    buildRelative,
+                    source,
+                    DrgConfinement.ExistingMode(finalPath) ?? DrgConfinement.DefaultMode,
+                    replace: true,
+                    ct: ct).ConfigureAwait(false);
+                await files.CommitAsync(ct).ConfigureAwait(false);
+            }
             return new DrgBuildArtifact(finalPath, size, hash);
-        }
-        catch
-        {
-            TryDelete(temporary);
-            throw;
         }
         finally
         {
-            TryDeleteDirectory(scratch);
+            TryDeleteScratch(scratch);
+        }
+    }
+
+    private static void TryDeleteScratch(string path)
+    {
+        try
+        {
+            if (Directory.Exists(path))
+                Directory.Delete(path, recursive: true);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // Best effort; the scratch tree is outside launcher state.
         }
     }
 
@@ -558,19 +580,6 @@ public sealed class DrgIntegrator
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             // Best effort; the caller reports the useful failure.
-        }
-    }
-
-    private static void TryDeleteDirectory(string path)
-    {
-        try
-        {
-            if (Directory.Exists(path))
-                Directory.Delete(path, recursive: true);
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            // Best effort.
         }
     }
 

@@ -29,7 +29,7 @@ public sealed class DrgProfiles
     /// handle owns a launcher-root lock file; disposal releases it.</summary>
     public IDisposable Lock()
     {
-        Directory.CreateDirectory(_layout.LauncherRoot);
+        DrgConfinement.EnsureDirectory(_layout.LauncherRoot);
         var path = Path.Combine(_layout.LauncherRoot, "profiles.lock");
         for (var attempt = 0; attempt < 200; attempt++)
         {
@@ -93,7 +93,9 @@ public sealed class DrgProfiles
     /// <summary>Creates and records the default profile on first run; returns the active name.</summary>
     public string EnsureDefaultActive()
     {
-        Directory.CreateDirectory(_layout.ProfilesRoot);
+        DrgConfinement.EnsureDirectory(
+            _layout.LauncherRoot,
+            DrgConfinement.Relative(_layout.LauncherRoot, _layout.ProfilesRoot));
         var active = ActiveName;
         if (active is not null && File.Exists(_layout.ProfileFile(active)))
             return active;
@@ -116,7 +118,6 @@ public sealed class DrgProfiles
         var root = _layout.ProfileRoot(name);
         if (Directory.Exists(root) || File.Exists(_layout.ProfileFile(name)))
             throw new InvalidOperationException($"Profile '{name}' already exists at {root}.");
-        Directory.CreateDirectory(root);
         var document = new DrgProfileDocument(
             name, DrgProfileDocument.CurrentSchema, DateTimeOffset.UtcNow, []);
         Save(document);
@@ -151,8 +152,10 @@ public sealed class DrgProfiles
     {
         ArgumentNullException.ThrowIfNull(document);
         DrgLayout.ValidateProfileName(document.Name);
-        Directory.CreateDirectory(_layout.ProfileRoot(document.Name));
-        AtomicFile.WriteJson(_layout.ProfileFile(document.Name), document, Json);
+        DrgConfinement.WriteFile(
+            _layout.LauncherRoot,
+            DrgConfinement.Relative(_layout.LauncherRoot, _layout.ProfileFile(document.Name)),
+            JsonSerializer.SerializeToUtf8Bytes(document, Json));
     }
 
     /// <summary>Copies one profile's document and enabled states under a new name.</summary>
@@ -205,7 +208,9 @@ public sealed class DrgProfiles
         var root = _layout.ProfileRoot(name);
         if (!Directory.Exists(root))
             throw new DirectoryNotFoundException($"Profile '{name}' does not exist.");
-        Directory.Delete(root, recursive: true);
+        DrgConfinement.DeleteDirectory(
+            _layout.LauncherRoot,
+            DrgConfinement.Relative(_layout.LauncherRoot, _layout.ProfileRoot(name)));
     }
 
     /// <summary>Reads a document without throwing when the file is absent or malformed.</summary>
@@ -269,9 +274,9 @@ public sealed class DrgProfiles
 
     private void WriteActive(string name)
     {
-        Directory.CreateDirectory(_layout.LauncherRoot);
-        AtomicFile.Write(
-            _layout.ActiveProfileFile,
+        DrgConfinement.WriteFile(
+            _layout.LauncherRoot,
+            "active-profile",
             System.Text.Encoding.UTF8.GetBytes(name + "\n"));
     }
 }

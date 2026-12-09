@@ -208,10 +208,9 @@ internal sealed class WorldOperationsAdapter(
         var world = MinecraftWorlds.Find(saves, input.World)
             ?? throw new DirectoryNotFoundException(
                 $"Instance '{instance.Id}' has no world '{input.World}'.");
-        var path = input.Out is { Length: > 0 } given
-            ? Path.GetFullPath(given)
-            : UniqueBackupPath(instance, world);
-        var result = await MinecraftWorlds.ExportAsync(world, path, ct);
+        var result = input.Out is { Length: > 0 } given
+            ? await MinecraftWorlds.ExportAsync(world, Path.GetFullPath(given), ct)
+            : await BackupConfinedAsync(instance, world, ct);
         var fields = new[]
         {
             new ResultField("World", result.World),
@@ -312,18 +311,65 @@ internal sealed class WorldOperationsAdapter(
         return (instance, Path.Combine(root, "saves"));
     }
 
+    /// <summary>The launcher-owned prefix of a default backup relative to the data directory. Every
+    /// segment below the data directory, including the instance directory, is walked without
+    /// following a link, so a backup directory swapped for a symbolic link is refused.</summary>
+    private const string BackupFolder = "minecraft/backups";
+
     private string BackupDirectory(MinecraftInstance instance) =>
         Path.Combine(dataDirectory, "minecraft", "backups", instance.Id);
 
-    private string UniqueBackupPath(MinecraftInstance instance, MinecraftWorld world)
+    /// <summary>Writes a default backup through <see cref="ConfinedFileSet"/>. The archive is
+    /// produced in a scratch file outside the backup tree and published with a no-follow relative
+    /// write; the scratch file never outlives the command.</summary>
+    private async Task<WorldArchiveResult> BackupConfinedAsync(
+        MinecraftInstance instance,
+        MinecraftWorld world,
+        CancellationToken ct)
+    {
+        var relative = UniqueBackupRelative(instance, world);
+        var temporary = Path.Combine(
+            Path.GetTempPath(), $"rook-minecraft-backup-{Guid.NewGuid():N}.zip");
+        try
+        {
+            var result = await MinecraftWorlds.ExportAsync(world, temporary, ct)
+                .ConfigureAwait(false);
+            using var set = new ConfinedFileSet(dataDirectory);
+            await using (var staged = File.OpenRead(temporary))
+            {
+                await set.WriteAsync(relative, staged, mode: null, replace: false, ct: ct)
+                    .ConfigureAwait(false);
+            }
+            await set.CommitAsync(ct).ConfigureAwait(false);
+            return result with
+            {
+                File = Path.Combine(BackupDirectory(instance), Path.GetFileName(relative)),
+            };
+        }
+        finally
+        {
+            try
+            {
+                if (File.Exists(temporary))
+                    File.Delete(temporary);
+            }
+            catch (IOException)
+            {
+            }
+        }
+    }
+
+    /// <summary>Picks a unique archive name for a default backup. The existence loop only chooses
+    /// the preferred name; the confined commit still refuses to replace a file that appears after
+    /// it, so two backups landing in the same second cannot overwrite one another.</summary>
+    private string UniqueBackupRelative(MinecraftInstance instance, MinecraftWorld world)
     {
         var directory = BackupDirectory(instance);
-        Directory.CreateDirectory(directory);
         var stem = $"{world.Name}-{DateTime.UtcNow:yyyyMMdd-HHmmss}";
-        var path = Path.Combine(directory, stem + ".zip");
-        for (var index = 1; File.Exists(path); index++)
-            path = Path.Combine(directory, $"{stem}-{index}.zip");
-        return path;
+        var name = stem + ".zip";
+        for (var index = 1; File.Exists(Path.Combine(directory, name)); index++)
+            name = $"{stem}-{index}.zip";
+        return $"{BackupFolder}/{instance.Id}/{name}";
     }
 
     private static IReadOnlyList<ResultField> Detail(MinecraftWorld world)

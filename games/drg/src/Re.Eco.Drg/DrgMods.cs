@@ -656,11 +656,12 @@ public sealed class DrgMods
                 }
                 try
                 {
-                    File.Delete(path);
+                    DrgConfinement.DeleteFile(_layout.LauncherRoot, path);
                     removed.Add(entry);
                 }
                 catch (Exception exception) when (exception is IOException
-                    or UnauthorizedAccessException)
+                    or UnauthorizedAccessException
+                    or PathSafetyException)
                 {
                     warnings.Add($"Could not delete '{path}': {exception.Message}");
                 }
@@ -671,7 +672,7 @@ public sealed class DrgMods
         {
             var live = references.Keys.ToHashSet(StringComparer.Ordinal);
             var pruned = DrgModIoCache
-                .Load(Path.Combine(_layout.CacheRoot, "modio-files.json"))
+                .Load(Path.Combine(_layout.CacheRoot, "modio-files.json"), _layout.LauncherRoot)
                 .Prune(live);
             if (pruned > 0)
                 warnings.Add($"Pruned {pruned} stale mod.io cache entry/entries.");
@@ -822,27 +823,11 @@ public sealed class DrgMods
 
     private void StoreInLibrary(string source, string sha256)
     {
-        Directory.CreateDirectory(_layout.LibraryRoot);
         var destination = _layout.LibraryFile(sha256);
         if (File.Exists(destination))
             return;
-        var temporary = destination + ".tmp-" + Guid.NewGuid().ToString("n");
-        try
-        {
-            File.Copy(source, temporary);
-            try
-            {
-                File.Move(temporary, destination);
-            }
-            catch (IOException) when (File.Exists(destination))
-            {
-                // Another process stored the same content first; the library is content-addressed.
-            }
-        }
-        finally
-        {
-            DrgFileSystem.TryDelete(temporary);
-        }
+        var relative = DrgConfinement.Relative(_layout.LauncherRoot, destination);
+        DrgConfinement.CopyFile(_layout.LauncherRoot, relative, source, replace: true);
     }
 
     private static string DisambiguateDependencyName(

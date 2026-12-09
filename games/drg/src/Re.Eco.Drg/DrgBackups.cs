@@ -37,8 +37,13 @@ public static class DrgBackups
     public static string Root(DrgLayout layout) => Path.Combine(layout.LauncherRoot, "backups");
 
     /// <summary>Captures the installed pak before a build replaces it. A duplicate of the newest
-    /// backup is skipped. Failures are best-effort: a backup must not block an apply.</summary>
-    public static void Capture(DrgLayout layout, DrgIntegrationState state)
+    /// backup is skipped. Failures are best-effort: a backup must not block an apply. A publish
+    /// failure caused by a filesystem without hard-link support is reported through
+    /// <paramref name="warnings"/> instead of silently stopping backups.</summary>
+    public static void Capture(
+        DrgLayout layout,
+        DrgIntegrationState state,
+        ICollection<string>? warnings = null)
     {
         if (!state.Installed || state.Kind is not (DrgIntegrationKind.Current or DrgIntegrationKind.Stale)
             || state.Path is not { } path || !File.Exists(path))
@@ -46,7 +51,6 @@ public static class DrgBackups
         try
         {
             var directory = Root(layout);
-            Directory.CreateDirectory(directory);
             var hash = state.Sha256 ?? AtomicFile.Sha256File(path);
             var existing = List(layout);
             if (existing.FirstOrDefault()?.Sha256 == hash)
@@ -54,13 +58,43 @@ public static class DrgBackups
             var id = DateTimeOffset.UtcNow.ToString("yyyyMMddTHHmmssfff")
                 + "-" + hash[..8];
             var target = Path.Combine(directory, id + ".pak");
-            File.Copy(path, target, overwrite: false);
-            var document = new DrgBackupDocument(
-                id, state.Profile ?? "unknown", hash, new FileInfo(target).Length,
-                DateTimeOffset.UtcNow);
-            AtomicFile.WriteJson(
-                Path.Combine(directory, id + ".json"), document, Json);
-            Prune(directory, Keep);
+            var targetJson = Path.Combine(directory, id + ".json");
+            var targetRelative = DrgConfinement.Relative(layout.LauncherRoot, target);
+            var targetJsonRelative = DrgConfinement.Relative(layout.LauncherRoot, targetJson);
+            DrgConfinement.EnsureNoLinks(layout.LauncherRoot, targetRelative);
+            DrgConfinement.EnsureNoLinks(layout.LauncherRoot, targetJsonRelative);
+            using (var set = DrgConfinement.Files(layout.LauncherRoot))
+            {
+                using var source = new FileStream(
+                    path, FileMode.Open, FileAccess.Read, FileShare.Read,
+                    81920, FileOptions.SequentialScan);
+                set.Write(
+                    targetRelative,
+                    source,
+                    DrgConfinement.ExistingMode(path) ?? DrgConfinement.DefaultMode,
+                    replace: false);
+                var document = new DrgBackupDocument(
+                    id, state.Profile ?? "unknown", hash, new FileInfo(path).Length,
+                    DateTimeOffset.UtcNow);
+                set.Write(
+                    targetJsonRelative,
+                    JsonSerializer.SerializeToUtf8Bytes(document, Json),
+                    DrgConfinement.ExistingMode(targetJson) ?? DrgConfinement.DefaultMode);
+                try
+                {
+                    set.Commit();
+                }
+                catch (IOException exception) when (!File.Exists(target))
+                {
+                    warnings?.Add(
+                        "drg.backup.publish-failed: "
+                        + $"could not publish '{target}'; the filesystem may not support hard links, "
+                        + $"so backups are skipped: {exception.Message}");
+                    return;
+                }
+            }
+            DrgConfinement.CopyTimestamp(path, target);
+            Prune(layout, Keep);
         }
         catch (Exception exception) when (exception is IOException
             or UnauthorizedAccessException
@@ -114,28 +148,16 @@ public static class DrgBackups
                 string.Equals(backup.Id, id, StringComparison.Ordinal));
     }
 
-    private static void Prune(string directory, int keep)
+    private static void Prune(DrgLayout layout, int keep)
     {
-        var stale = Read(directory)
+        var stale = Read(Root(layout))
             .Skip(keep)
             .ToArray();
         foreach (var backup in stale)
         {
-            TryDelete(backup.Path);
-            TryDelete(Path.ChangeExtension(backup.Path, ".json"));
-        }
-    }
-
-    private static void TryDelete(string path)
-    {
-        try
-        {
-            if (File.Exists(path))
-                File.Delete(path);
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            // Best effort.
+            DrgConfinement.TryDeleteFile(layout.LauncherRoot, backup.Path);
+            DrgConfinement.TryDeleteFile(
+                layout.LauncherRoot, Path.ChangeExtension(backup.Path, ".json"));
         }
     }
 

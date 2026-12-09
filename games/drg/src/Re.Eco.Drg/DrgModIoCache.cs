@@ -10,30 +10,33 @@ namespace Re.Eco.Drg;
 internal sealed class DrgModIoCache
 {
     private readonly string _path;
+    private readonly string? _root;
     private readonly Dictionary<string, Entry> _entries;
 
-    private DrgModIoCache(string path, Dictionary<string, Entry> entries)
+    private DrgModIoCache(string path, string? root, Dictionary<string, Entry> entries)
     {
         _path = path;
+        _root = root;
         _entries = entries;
     }
 
-    /// <summary>Loads the cache beside the download scratch space.</summary>
-    public static DrgModIoCache Load(string path)
+    /// <summary>Loads the cache beside the download scratch space. <paramref name="root"/> is the
+    /// launcher root a write is anchored at; without it the cache directory's parent is used.</summary>
+    public static DrgModIoCache Load(string path, string? root = null)
     {
         try
         {
             if (!File.Exists(path))
-                return new DrgModIoCache(path, []);
+                return new DrgModIoCache(path, root, []);
             var entries = AtomicFile.ReadJson<Dictionary<string, Entry>>(path) ?? [];
-            return new DrgModIoCache(path, entries);
+            return new DrgModIoCache(path, root, entries);
         }
         catch (Exception exception) when (exception is IOException
             or UnauthorizedAccessException
             or InvalidDataException
             or JsonException)
         {
-            return new DrgModIoCache(path, []);
+            return new DrgModIoCache(path, root, []);
         }
     }
 
@@ -69,8 +72,16 @@ internal sealed class DrgModIoCache
     {
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-            AtomicFile.WriteJson(_path, _entries);
+            var directory = Path.GetDirectoryName(_path);
+            var root = _root
+                ?? (string.IsNullOrEmpty(directory) ? null : Path.GetDirectoryName(directory))
+                ?? directory;
+            if (string.IsNullOrEmpty(root))
+                return;
+            DrgConfinement.WriteFile(
+                root,
+                DrgConfinement.Relative(root!, _path),
+                JsonSerializer.SerializeToUtf8Bytes(_entries));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {

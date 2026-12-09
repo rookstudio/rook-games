@@ -44,7 +44,8 @@ internal sealed class DrgBackupGame
             return [];
 
         var profiles = new DrgProfiles(_layout);
-        var cache = DrgModIoCache.Load(Path.Combine(_layout.CacheRoot, "modio-files.json"));
+        var cache = DrgModIoCache.Load(
+            Path.Combine(_layout.CacheRoot, "modio-files.json"), _layout.LauncherRoot);
         var items = new List<BackupItem>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var warnings = new List<string>();
@@ -170,24 +171,14 @@ internal sealed class DrgBackupGame
                 + $"{Prefix(remote.Sha256)}.");
         }
         var destination = Path.GetFullPath(item.SourcePath);
-        Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-        var temporary = destination + ".restore-" + Guid.NewGuid().ToString("n");
-        try
+        if (!PathSafety.IsWithin(_layout.LibraryRoot, destination))
         {
-            File.Copy(source.PakPath, temporary, overwrite: true);
-            File.Move(temporary, destination, overwrite: true);
+            throw new PathSafetyException(
+                $"Remote backup item '{destination}' is outside the mod library "
+                + $"'{_layout.LibraryRoot}'.");
         }
-        finally
-        {
-            try
-            {
-                if (File.Exists(temporary))
-                    File.Delete(temporary);
-            }
-            catch (IOException)
-            {
-            }
-        }
+        var relative = DrgConfinement.Relative(_layout.LauncherRoot, destination);
+        DrgConfinement.CopyFile(_layout.LauncherRoot, relative, source.PakPath, replace: true);
         return true;
     }
 
@@ -221,9 +212,9 @@ internal sealed class DrgBackupGame
                 }
                 var target = _layout.LibraryFile(actual);
                 if (!File.Exists(target))
-                    File.Move(path, target);
+                    DrgConfinement.MoveFile(_layout.LauncherRoot, path, target);
                 else
-                    File.Delete(path);
+                    DrgConfinement.DeleteFile(_layout.LauncherRoot, path);
                 mods.Add(mod with { Sha256 = actual, Size = new FileInfo(target).Length });
                 changed = true;
                 repaired++;

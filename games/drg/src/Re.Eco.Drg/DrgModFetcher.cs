@@ -143,10 +143,11 @@ internal sealed class DrgModFetcher
     {
         if (file.Size > MaxSourceBytes)
             throw new InvalidOperationException($"'{file.ProfileName}' is larger than 2 GiB.");
-        Directory.CreateDirectory(_layout.CacheRoot);
+        DrgConfinement.EnsureDirectory(_layout.LauncherRoot, "cache");
         var temporary = Path.Combine(_layout.CacheRoot, "download-" + Guid.NewGuid().ToString("n"));
         var warnings = new List<string>(extraWarnings);
-        var cache = DrgModIoCache.Load(Path.Combine(_layout.CacheRoot, "modio-files.json"));
+        var cache = DrgModIoCache.Load(
+            Path.Combine(_layout.CacheRoot, "modio-files.json"), _layout.LauncherRoot);
         if (cache.Find(file.ModId, file.FileId) is { } cached)
         {
             var cachedPath = _layout.LibraryFile(cached.Sha256);
@@ -208,7 +209,7 @@ internal sealed class DrgModFetcher
         }
         finally
         {
-            DrgFileSystem.TryDelete(temporary);
+            DrgConfinement.TryDeleteFile(_layout.LauncherRoot, temporary);
         }
     }
 
@@ -219,7 +220,7 @@ internal sealed class DrgModFetcher
     {
         if (!allowNetwork)
             throw new InvalidOperationException("Downloading a mod requires --allow-network.");
-        Directory.CreateDirectory(_layout.CacheRoot);
+        DrgConfinement.EnsureDirectory(_layout.LauncherRoot, "cache");
         var temporary = Path.Combine(_layout.CacheRoot, "download-" + Guid.NewGuid().ToString("n"));
         var warnings = new List<string>();
         try
@@ -235,7 +236,7 @@ internal sealed class DrgModFetcher
         }
         finally
         {
-            DrgFileSystem.TryDelete(temporary);
+            DrgConfinement.TryDeleteFile(_layout.LauncherRoot, temporary);
         }
     }
 
@@ -282,32 +283,21 @@ internal sealed class DrgModFetcher
         if (response.Content.Headers.ContentLength is > MaxSourceBytes)
             throw new InvalidOperationException($"'{uri}' is larger than 2 GiB.");
         var expected = response.Content.Headers.ContentLength ?? 0;
-        long reported = 0;
         _progress?.Report(new DrgTransferProgress("drg.mod.download", item, 0, expected));
-        long total = 0;
-        await using (var input = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false))
-        await using (var output = new FileStream(
-            destination, FileMode.CreateNew, FileAccess.Write, FileShare.None,
-            81920, FileOptions.Asynchronous))
-        {
-            var buffer = new byte[81920];
-            int read;
-            while ((read = await input.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
-            {
-                total += read;
-                if (total > MaxSourceBytes)
-                    throw new InvalidOperationException($"'{uri}' is larger than 2 GiB.");
-                await output.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
-                if (_progress is not null
-                    && (total - reported >= 1024 * 1024 || (expected > 0 && total >= expected)))
-                {
-                    _progress.Report(new DrgTransferProgress(
-                        "drg.mod.download", item, total, expected));
-                    reported = total;
-                }
-            }
-        }
-        _progress?.Report(new DrgTransferProgress("drg.mod.download", item, total, expected));
+        var relative = DrgConfinement.Relative(_layout.LauncherRoot, destination);
+        using var set = DrgConfinement.Files(_layout.LauncherRoot);
+        await using var input = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        await using var limited = new DownloadReadStream(
+            input, uri, item, expected, MaxSourceBytes, _progress);
+        await set.WriteAsync(
+            relative,
+            limited,
+            DrgConfinement.DefaultMode,
+            replace: true,
+            ct: ct).ConfigureAwait(false);
+        await set.CommitAsync(ct).ConfigureAwait(false);
+        _progress?.Report(new DrgTransferProgress(
+            "drg.mod.download", item, limited.Total, expected));
     }
 
     private async Task<DrgFetchedSource> MaterializeAsync(
@@ -322,7 +312,7 @@ internal sealed class DrgModFetcher
         IReadOnlyList<long>? modIoDependencies = null)
     {
         warnings ??= [];
-        Directory.CreateDirectory(_layout.CacheRoot);
+        DrgConfinement.EnsureDirectory(_layout.LauncherRoot, "cache");
         var limits = new ArchiveLimits
         {
             MaxTotalBytes = MaxSourceBytes,
@@ -346,11 +336,17 @@ internal sealed class DrgModFetcher
                 throw new InvalidDataException("The zip archive contains no .pak file.");
             if (paks.Length > 1)
                 warnings.Add($"The zip archive contains {paks.Length} paks; using '{paks[0].Path}'.");
-            var scratch = Path.Combine(_layout.CacheRoot, "extract-" + Guid.NewGuid().ToString("n"));
+            var scratchName = "extract-" + Guid.NewGuid().ToString("n");
+            var scratch = Path.Combine(_layout.CacheRoot, scratchName);
             var temporary = Path.Combine(_layout.CacheRoot, "source-" + Guid.NewGuid().ToString("n") + ".pak");
             try
             {
-                await Archives.ExtractAsync(path, scratch, limits, ct: ct).ConfigureAwait(false);
+                await Archives.ExtractAsync(
+                    path,
+                    _layout.LauncherRoot,
+                    DrgConfinement.Relative(_layout.LauncherRoot, scratch),
+                    limits,
+                    ct: ct).ConfigureAwait(false);
                 var relative = paks[0].Path
                     .Replace('\\', '/')
                     .Replace('/', Path.DirectorySeparatorChar);
@@ -358,7 +354,7 @@ internal sealed class DrgModFetcher
                 if (!File.Exists(extracted))
                     throw new InvalidDataException(
                         $"The archive entry '{paks[0].Path}' was not extracted.");
-                File.Move(extracted, temporary);
+                DrgConfinement.MoveFile(_layout.LauncherRoot, extracted, temporary);
             }
             catch (Exception exception) when (exception is PathSafetyException
                 or ArchiveLimitException)
@@ -367,7 +363,7 @@ internal sealed class DrgModFetcher
             }
             finally
             {
-                DrgFileSystem.TryDeleteDirectory(scratch);
+                DrgConfinement.TryDeleteDirectory(_layout.LauncherRoot, scratch);
             }
             return new DrgFetchedSource(
                 temporary,
@@ -386,7 +382,7 @@ internal sealed class DrgModFetcher
         }
         catch
         {
-            DrgFileSystem.TryDelete(copy);
+            DrgConfinement.TryDeleteFile(_layout.LauncherRoot, copy);
             throw;
         }
         return new DrgFetchedSource(
@@ -400,7 +396,7 @@ internal sealed class DrgModFetcher
             modIoDependencies);
     }
 
-        private static async Task<bool> IsZipAsync(string path, CancellationToken ct)
+    private static async Task<bool> IsZipAsync(string path, CancellationToken ct)
     {
         await using var stream = new FileStream(
             path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, FileOptions.Asynchronous);
@@ -409,15 +405,92 @@ internal sealed class DrgModFetcher
         return read == 2 && header[0] == 0x50 && header[1] == 0x4B;
     }
 
-    private static async Task CopyAsync(string source, string destination, CancellationToken ct)
+    private async Task CopyAsync(string source, string destination, CancellationToken ct)
     {
+        var relative = DrgConfinement.Relative(_layout.LauncherRoot, destination);
         await using var input = new FileStream(
             source, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, FileOptions.Asynchronous);
-        await using var output = new FileStream(
-            destination, FileMode.CreateNew, FileAccess.Write, FileShare.None,
-            81920, FileOptions.Asynchronous);
-        await input.CopyToAsync(output, 81920, ct).ConfigureAwait(false);
-        await output.FlushAsync(ct).ConfigureAwait(false);
+        using var set = DrgConfinement.Files(_layout.LauncherRoot);
+        await set.WriteAsync(
+            relative,
+            input,
+            DrgConfinement.ExistingMode(source) ?? DrgConfinement.DefaultMode,
+            replace: true,
+            ct: ct).ConfigureAwait(false);
+        await set.CommitAsync(ct).ConfigureAwait(false);
+        DrgConfinement.CopyTimestamp(source, destination);
+    }
+
+    private sealed class DownloadReadStream(
+        Stream inner,
+        Uri uri,
+        string item,
+        long expected,
+        long max,
+        IProgress<DrgTransferProgress>? progress) : Stream
+    {
+        private long _reported;
+
+        public long Total { get; private set; }
+
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) =>
+            Advance(inner.Read(buffer, offset, count));
+
+        public override int Read(Span<byte> buffer) => Advance(inner.Read(buffer));
+
+        public override Task<int> ReadAsync(
+            byte[] buffer,
+            int offset,
+            int count,
+            CancellationToken cancellationToken) =>
+            ReadCoreAsync(() => inner.ReadAsync(buffer, offset, count, cancellationToken));
+
+        public override async ValueTask<int> ReadAsync(
+            Memory<byte> buffer,
+            CancellationToken cancellationToken = default) =>
+            Advance(await inner.ReadAsync(buffer, cancellationToken).ConfigureAwait(false));
+
+        public override void Flush() => throw new NotSupportedException();
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) =>
+            throw new NotSupportedException();
+
+        private async Task<int> ReadCoreAsync(Func<Task<int>> read) =>
+            Advance(await read().ConfigureAwait(false));
+
+        private int Advance(int read)
+        {
+            if (read <= 0)
+                return read;
+            Total += read;
+            if (Total > max)
+                throw new InvalidOperationException($"'{uri}' is larger than 2 GiB.");
+            if (progress is not null
+                && (Total - _reported >= 1024 * 1024 || (expected > 0 && Total >= expected)))
+            {
+                progress.Report(new DrgTransferProgress("drg.mod.download", item, Total, expected));
+                _reported = Total;
+            }
+            return read;
+        }
     }
 }
 
