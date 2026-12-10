@@ -1,0 +1,17 @@
+{
+  "id": "honkai",
+  "version": "0.1.0-pre",
+  "kind": "game",
+  "displayName": "Honkai Impact 3rd",
+  "summary": "Explicit install discovery, the public HYP mandatory-version check, read-only structure verification and consented Play; the official launcher or Steam owns updates.",
+  "package": {
+    "url": "packages/honkai-0.1.0-pre.tar.gz"
+  },
+  "dependencies": [],
+  "optional": false,
+  "default": true,
+  "group": "games",
+  "tags": ["hoyoverse", "steam", "update"],
+  "license": "MPL-2.0",
+  "minHostApi": 3
+}

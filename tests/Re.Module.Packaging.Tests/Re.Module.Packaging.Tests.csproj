@@ -10,6 +10,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\games\drg\modules\Re.Module.Drg\Re.Module.Drg.csproj" />
+    <ProjectReference Include="..\..\games\honkai\modules\Re.Module.Honkai\Re.Module.Honkai.csproj" />
     <ProjectReference Include="..\..\games\hytale\modules\Re.Module.Hytale\Re.Module.Hytale.csproj" />
     <ProjectReference Include="..\..\games\minecraft\modules\Re.Module.Minecraft\Re.Module.Minecraft.csproj" />
     <ProjectReference Include="..\..\games\rimworld\modules\Re.Module.RimWorld\Re.Module.RimWorld.csproj" />

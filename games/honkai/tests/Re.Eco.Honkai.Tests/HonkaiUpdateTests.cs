@@ -1,0 +1,171 @@
+using FluentAssertions;
+using Re.Eco.Honkai;
+using Re.Module.Testing;
+using Re.Product;
+using Re.Testing;
+
+namespace Re.Eco.Honkai.Tests;
+
+public sealed class HonkaiUpdateTests
+{
+    private const string BranchResponse = """
+        {
+          "retcode": 0,
+          "data": {
+            "game_branches": [
+              {
+                "game": { "id": "regional", "biz": "bh3_global" },
+                "main": { "tag": "8.4.0" }
+              },
+              {
+                "game": { "id": "5TIVvvcwtM", "biz": "bh3_global" },
+                "main": { "tag": "9.1.0", "package_id": "19XDCbNucU" }
+              }
+            ]
+          }
+        }
+        """;
+
+    [Fact]
+    public void SelectsTheSupportedBranchFromTheHypResponse()
+    {
+        HonkaiVersionSource.ParseLatestVersion(BranchResponse).Should().Be("9.1.0");
+    }
+
+    [Fact]
+    public async Task RefusesWhenTheSupportedBranchIsAbsent()
+    {
+        var response = """
+            {
+              "data": {
+                "game_branches": [
+                  { "game": { "id": "regional", "biz": "bh3_global" }, "main": { "tag": "8.4.0" } }
+                ]
+              }
+            }
+            """;
+        using var tree = new TempTree();
+        var settings = new HonkaiSettingsStore(new InMemoryStore());
+        await settings.SetGameDirectoryAsync(tree.Install(version: "9.0.0"));
+        var http = new TestHttpHandler().Map(HonkaiIdentity.GameBranchesUrl, response);
+        var update = new HonkaiClientUpdate(
+            new HonkaiDiscovery(new TestHonkaiPlatform { IsWindows = false }, settings),
+            settings,
+            new HonkaiVersionSource(http.CreateClient()));
+
+        var exception = await Assert.ThrowsAsync<GameUpdateException>(
+            () => update.CheckAsync(null));
+
+        exception.Code.Should().Be(GameUpdateErrorCodes.CheckFailed);
+        exception.Message.Should().Contain(HonkaiIdentity.SupportedBranchId);
+        exception.Message.Should().Contain("bh3_global");
+    }
+
+    [Fact]
+    public async Task MapsTheHypTagOntoTheInstalledVersion()
+    {
+        using var tree = new TempTree();
+        var settings = new HonkaiSettingsStore(new InMemoryStore());
+        await settings.SetGameDirectoryAsync(tree.Install(version: "9.0.0"));
+        var http = new TestHttpHandler().Map(HonkaiIdentity.GameBranchesUrl, BranchResponse);
+        var update = new HonkaiClientUpdate(
+            new HonkaiDiscovery(new TestHonkaiPlatform { IsWindows = false }, settings),
+            settings,
+            new HonkaiVersionSource(http.CreateClient()));
+
+        var check = await update.CheckAsync(null);
+
+        check.InstalledVersion.Should().Be("9.0.0");
+        check.AvailableVersion.Should().Be("9.1.0");
+        check.Available.Should().BeTrue();
+        check.Mandatory.Should().BeTrue();
+        check.Source.Should().Be("hoyoplay");
+        check.ExternalCommand.Should().Be("rl honkai update open");
+        check.Detail.Should().Contain("official HoYoPlay launcher");
+        check.Detail.Should().Contain("online services");
+        http.Requests.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task ACurrentClientIsNotAnAvailableUpdateButStaysMandatory()
+    {
+        using var tree = new TempTree();
+        var settings = new HonkaiSettingsStore(new InMemoryStore());
+        await settings.SetGameDirectoryAsync(tree.Install(version: "9.1.0"));
+        var http = new TestHttpHandler().Map(HonkaiIdentity.GameBranchesUrl, BranchResponse);
+        var update = new HonkaiClientUpdate(
+            new HonkaiDiscovery(new TestHonkaiPlatform { IsWindows = false }, settings),
+            settings,
+            new HonkaiVersionSource(http.CreateClient()));
+
+        var check = await update.CheckAsync(null);
+
+        check.Available.Should().BeFalse();
+        check.Mandatory.Should().BeTrue();
+        check.Summary.Should().Contain("current");
+    }
+
+    [Fact]
+    public async Task TheDurableOverrideAvoidsTheNetwork()
+    {
+        using var tree = new TempTree();
+        var settings = new HonkaiSettingsStore(new InMemoryStore());
+        await settings.SetGameDirectoryAsync(tree.Install(version: "9.0.0"));
+        await settings.SetLatestVersionOverrideAsync("9.2.0");
+        var http = new TestHttpHandler();
+        var update = new HonkaiClientUpdate(
+            new HonkaiDiscovery(new TestHonkaiPlatform { IsWindows = false }, settings),
+            settings,
+            new HonkaiVersionSource(http.CreateClient()));
+
+        var check = await update.CheckAsync(null);
+
+        check.AvailableVersion.Should().Be("9.2.0");
+        check.Available.Should().BeTrue();
+        check.Detail.Should().Contain("pinned");
+        http.Requests.Should().BeEmpty("the durable override replaces the HYP request");
+    }
+
+    [Fact]
+    public async Task ASteamClientIsNeverComparedWithTheHypGlobalBranch()
+    {
+        using var tree = new TempTree();
+        var root = tree.Install(version: "8.0.0");
+        var settings = new HonkaiSettingsStore(new InMemoryStore());
+        var platform = new TestHonkaiPlatform { IsWindows = true }
+            .SetRegistry(HonkaiIdentity.SteamRegistryKey, root);
+        var http = new TestHttpHandler().Map(HonkaiIdentity.GameBranchesUrl, BranchResponse);
+        var update = new HonkaiClientUpdate(
+            new HonkaiDiscovery(platform, settings),
+            settings,
+            new HonkaiVersionSource(http.CreateClient()));
+
+        var check = await update.CheckAsync(null);
+
+        check.InstalledVersion.Should().Be("8.0.0");
+        check.AvailableVersion.Should().Be("9.1.0");
+        check.Available.Should().BeFalse("Steam builds are a separate account universe");
+        check.Summary.Should().Contain("not compared");
+    }
+
+    [Fact]
+    public async Task ASteamInstallWithAnUnknownVersionDoesNotBlockOnAGuessedClient()
+    {
+        var store = new InMemoryStore();
+        var settings = new HonkaiSettingsStore(store);
+        var platform = new TestHonkaiPlatform { IsWindows = true }
+            .SetRegistry(HonkaiIdentity.SteamRegistryKey, null);
+        var http = new TestHttpHandler().Map(HonkaiIdentity.GameBranchesUrl, BranchResponse);
+        var update = new HonkaiClientUpdate(
+            new HonkaiDiscovery(platform, settings),
+            settings,
+            new HonkaiVersionSource(http.CreateClient()));
+
+        var check = await update.CheckAsync(null);
+
+        check.InstalledVersion.Should().BeNull();
+        check.Available.Should().BeFalse("a Steam install without a path has no version to compare");
+        check.Mandatory.Should().BeTrue();
+        check.Detail.Should().Contain("Steam");
+    }
+}

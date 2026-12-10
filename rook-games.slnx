@@ -11,6 +11,17 @@
     <Project Path="games/drg/tests/Re.Eco.Drg.Tests/Re.Eco.Drg.Tests.csproj" />
     <Project Path="games/drg/tests/Re.Module.Drg.Tests/Re.Module.Drg.Tests.csproj" />
   </Folder>
+  <Folder Name="/games/honkai/" />
+  <Folder Name="/games/honkai/modules/">
+    <Project Path="games/honkai/modules/Re.Module.Honkai/Re.Module.Honkai.csproj" />
+  </Folder>
+  <Folder Name="/games/honkai/src/">
+    <Project Path="games/honkai/src/Re.Eco.Honkai/Re.Eco.Honkai.csproj" />
+  </Folder>
+  <Folder Name="/games/honkai/tests/">
+    <Project Path="games/honkai/tests/Re.Eco.Honkai.Tests/Re.Eco.Honkai.Tests.csproj" />
+    <Project Path="games/honkai/tests/Re.Module.Honkai.Tests/Re.Module.Honkai.Tests.csproj" />
+  </Folder>
   <Folder Name="/games/hytale/" />
   <Folder Name="/games/hytale/modules/">
     <Project Path="games/hytale/modules/Re.Module.Hytale/Re.Module.Hytale.csproj" />

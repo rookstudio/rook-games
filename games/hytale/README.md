@@ -190,6 +190,48 @@ published file is newer; it downloads nothing and writes neither a mod file nor 
 disagree. Local entries, disabled entries and game files are outside the surface: the client build
 is still an explicit `rl hytale install --force`.
 
+### Client update and repair
+
+The client build is its own platform surface:
+
+```text
+rl game update check --game eco:hytale [--instance NAME]
+rl game update apply --game eco:hytale [--instance NAME] --yes --allow-download
+rl game verify       --game eco:hytale [--instance NAME]
+rl game repair       --game eco:hytale [--instance NAME] --yes --allow-download
+```
+
+After every successful install or update the launcher writes `rook-client.json` beside the client
+tree at `install/<patchline>/package/game/rook-client.json` (a sibling of `latest`, so a promote
+swap does not delete it). It records the version, patchline, archive SHA-256 when known, source
+(`official`, `mirror` or `archive`), install time and a bounded file baseline: every file's
+relative path and size, with SHA-256 for files up to 8 MiB while at most 512 MiB are hashed. A
+missing or unreadable marker means "version unknown", never an error.
+
+`update check` compares the marker version with the official manifest or the newest full build of a
+stored mirror. The official source needs a downloader session; without one it reports
+`game-update.check-failed` and names `rl hytale install --allow-download` instead of guessing.
+Versions are compared as the exact strings their source publishes; when a numeric mirror build and
+a release label cannot be ordered, the check says so instead of inventing an order. It never claims
+a mandatory update: Hytale's launcher does not require one client version.
+
+`update apply` reuses the installer with the same patchline and `--force`: it replaces only the
+official client tree with the full archive, leaves `UserData` outside the replaced tree, and records
+the new marker. It is never a differential patch. Without confirmation or `--allow-download` it
+refuses before any write or request.
+
+`verify` is read-only and never reaches the network. With a marker it checks every recorded baseline
+file for presence, size and, where recorded, SHA-256, and reports `missing`, `mismatch` or
+`unreadable` findings. Without a marker it only checks presence (client executable,
+`Client/Assets` or `Assets.zip`, and `Server/HytaleServer.jar`) and says in its warnings that no
+file baseline exists.
+
+`repair` restores only the **recorded** version. It looks for the cached archive for that exact
+version under `downloads/`; when the cache is absent or its digest does not match the marker it
+refuses with `game-update.verify-failed` and names
+`rl game update apply --game eco:hytale --yes --allow-download`, because repair must not move the
+install to another build. Every finding it restores is marked repaired.
+
 ## Data layout
 
 Launcher-owned state lives under `<ProductPaths.Data>/hytale/`:
@@ -322,8 +364,9 @@ Check the output and the instance tree, not only the exit code:
   unknown dependency must be paired with that dependency by hand.
 - Hytale enables mods per world by design; the global `.disabled` rename is a launcher convenience,
   not a game setting.
-- No automatic game update. A new build is an explicit `rl hytale install --force`, a mirror
-  install, or the official launcher.
+- The client is never patched differentially. `rl game update apply --game eco:hytale` replaces
+  the official tree with a full archive; an explicit `rl hytale install --force` and the official
+  launcher remain equivalent routes. Nothing updates automatically.
 - A Hytale client is a native process that launches Java internally. The module supervises the
   native process, not the inner JVM, and reports its exit code.
 

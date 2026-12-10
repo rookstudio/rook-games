@@ -40,6 +40,16 @@ public sealed record HytaleInstallResult(
     bool HasAssets,
     long ArchiveBytes);
 
+/// <summary>One installable client build resolved from its source, before any bytes move. The
+/// official manifest or a mirror supplies the version, digest and download URI; an archive import
+/// supplies the local path instead.</summary>
+public sealed record HytaleClientRelease(
+    string Version,
+    string Patchline,
+    Uri DownloadUri,
+    string? Sha256,
+    string Source);
+
 /// <summary>Installs the stock Hytale package into the official launcher layout without running the
 /// launcher. It uses the same public downloader device-code flow and authenticated manifests as the
 /// official downloader, verifies the package SHA-256, and extracts atomically under
@@ -122,12 +132,16 @@ public sealed class HytaleInstaller
 
         string archive;
         string version;
+        string source;
+        string? sha256 = null;
         if (!string.IsNullOrWhiteSpace(request.ArchivePath))
         {
             archive = Path.GetFullPath(request.ArchivePath.Trim());
             if (!File.Exists(archive))
                 throw new HytaleInstallException($"Hytale archive '{archive}' does not exist.");
             version = Path.GetFileNameWithoutExtension(archive);
+            source = "archive";
+            sha256 = await TryHashAsync(archive, ct).ConfigureAwait(false);
             progress?.Report(new HytaleInstallProgress("archive", 0, 0));
         }
         else
@@ -146,11 +160,13 @@ public sealed class HytaleInstaller
                 authorization.UserCode,
                 authorization.ExpiresInSeconds)).ConfigureAwait(false);
             var token = await WaitForTokenAsync(authorization, ct).ConfigureAwait(false);
-            var package = await ResolvePackageAsync(patchline, token, ct).ConfigureAwait(false);
-            version = package.Version;
+            var release = await ResolveLatestAsync(patchline, token, ct).ConfigureAwait(false);
+            version = release.Version;
+            source = release.Source;
+            sha256 = release.Sha256;
             archive = await DownloadArchiveAsync(
                 patchline,
-                package,
+                release,
                 progress,
                 ct).ConfigureAwait(false);
         }
@@ -168,7 +184,7 @@ public sealed class HytaleInstaller
                 request.Force,
                 progress,
                 ct).ConfigureAwait(false);
-        return new HytaleInstallResult(
+        var result = new HytaleInstallResult(
             version,
             patchline,
             archive,
@@ -176,6 +192,114 @@ public sealed class HytaleInstaller
             client,
             hasAssets,
             new FileInfo(archive).Length);
+        await RecordAsync(result, source, sha256, ct).ConfigureAwait(false);
+        return result;
+    }
+
+    /// <summary>The official data root this installer writes under.</summary>
+    public string OfficialRoot => _officialRoot;
+
+    /// <summary>A token source for read-only official resolution; a null provider or a null token
+    /// is reported as "not signed in" rather than answered with a guess.</summary>
+    public Func<CancellationToken, Task<string?>>? AccessToken { get; set; }
+
+    /// <summary>The official `latest` client directory for one patchline.</summary>
+    public string GameDirectory(string patchline) => Path.Combine(
+        _officialRoot,
+        "install",
+        Patchline(patchline),
+        "package",
+        "game",
+        "latest");
+
+    /// <summary>The launcher marker for one patchline, beside the client tree.</summary>
+    public string MarkerPath(string patchline) => Path.Combine(
+        _officialRoot,
+        "install",
+        Patchline(patchline),
+        "package",
+        "game",
+        HytaleClientMarker.FileName);
+
+    /// <summary>Where a downloaded full build for one exact version is cached, if it exists. The
+    /// official downloader names a cache file by patchline and version; the mirror path names it by
+    /// its SHA-256, so both names are checked.</summary>
+    public string? FindCachedArchive(string patchline, string version, string? sha256 = null)
+    {
+        var cache = Path.Combine(_officialRoot, "downloads");
+        var safe = SafeName(version);
+        var names = new List<string>();
+        if (!string.IsNullOrWhiteSpace(sha256) && sha256.Length == 64
+            && sha256.All(char.IsAsciiHexDigit))
+        {
+            names.Add("sha256-" + sha256.ToLowerInvariant());
+        }
+
+        names.Add($"{Patchline(patchline)}-{safe}");
+        foreach (var name in names)
+        {
+            foreach (var extension in new[] { ".zip", ".pwr" })
+            {
+                var candidate = Path.Combine(cache, name + extension);
+                if (File.Exists(candidate))
+                    return candidate;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>Resolves the official latest build without downloading it. A device-signed
+    /// downloader session is required; without one this fails with the next command.</summary>
+    public async Task<HytaleClientRelease> ResolveLatestAsync(
+        string patchline,
+        CancellationToken ct = default)
+    {
+        var token = AccessToken is null
+            ? null
+            : await AccessToken(ct).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(token))
+        {
+            throw new HytaleInstallException(
+                "The official Hytale update source needs a signed-in downloader session. Run: "
+                + "rl hytale install --allow-download to sign in, or add a mirror with "
+                + "rl hytale mirror add and retry.");
+        }
+
+        return await ResolveLatestAsync(patchline, token, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Resolves the official latest build with an already acquired downloader token.</summary>
+    public async Task<HytaleClientRelease> ResolveLatestAsync(
+        string patchline,
+        string token,
+        CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(token);
+        var branch = Patchline(patchline);
+        return await ResolvePackageAsync(branch, token, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Resolves the newest full build a stored mirror advertises, without downloading it.</summary>
+    public async Task<HytaleClientRelease> ResolveLatestAsync(
+        HytaleMirror mirror,
+        string patchline,
+        string? version = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(mirror);
+        var branch = Patchline(patchline);
+        var build = await _mirrors.ResolveAsync(
+            mirror.DescriptorJson,
+            branch,
+            version,
+            ct).ConfigureAwait(false);
+        return new HytaleClientRelease(
+            build.Version,
+            branch,
+            build.DownloadUri,
+            build.Sha256,
+            "mirror");
     }
 
     /// <summary>Loads a descriptor for the mirror-add flow, with the same validation install uses.</summary>
@@ -197,72 +321,76 @@ public sealed class HytaleInstaller
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(mirror);
-        var build = await _mirrors.ResolveAsync(
-            mirror.DescriptorJson,
-            patchline,
-            version,
-            ct).ConfigureAwait(false);
-        if (string.IsNullOrWhiteSpace(build.Sha256))
+        var release = await ResolveLatestAsync(mirror, patchline, version, ct)
+            .ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(release.Sha256))
         {
             throw new HytaleInstallException(
                 "The mirror descriptor must declare Pattern.Sha256 for the resolved build; "
                 + "refusing to install unverified mirror bytes.");
         }
-        var target = Target(build.Branch);
+        var target = Target(release.Patchline);
         if (Directory.Exists(target) && !force)
         {
             throw new HytaleInstallException(
                 $"Hytale is already installed at '{target}'. Pass --force to replace it.");
         }
 
-        var archive = await DownloadMirrorArchiveAsync(build, progress, ct).ConfigureAwait(false);
+        var archive = await DownloadMirrorArchiveAsync(release, progress, ct)
+            .ConfigureAwait(false);
+        HytaleInstallResult result;
         if (LooksLikeZip(archive))
         {
             var (gameDirectory, client, hasAssets) = Extract(
                 archive,
-                build.Branch,
+                release.Patchline,
                 force,
                 progress,
                 ct);
-            return new HytaleInstallResult(
-                build.Version,
-                build.Branch,
+            result = new HytaleInstallResult(
+                release.Version,
+                release.Patchline,
                 archive,
                 gameDirectory,
                 client,
                 hasAssets,
                 new FileInfo(archive).Length);
         }
+        else
+        {
+            var (pwrGame, pwrClient, pwrAssets) = await ApplyPwrAsync(
+                archive,
+                release.Patchline,
+                force,
+                progress,
+                ct).ConfigureAwait(false);
+            result = new HytaleInstallResult(
+                release.Version,
+                release.Patchline,
+                archive,
+                pwrGame,
+                pwrClient,
+                pwrAssets,
+                new FileInfo(archive).Length);
+        }
 
-        var (pwrGame, pwrClient, pwrAssets) = await ApplyPwrAsync(
-            archive,
-            build.Branch,
-            force,
-            progress,
-            ct).ConfigureAwait(false);
-        return new HytaleInstallResult(
-            build.Version,
-            build.Branch,
-            archive,
-            pwrGame,
-            pwrClient,
-            pwrAssets,
-            new FileInfo(archive).Length);
+        await RecordAsync(result, release.Source, release.Sha256, ct).ConfigureAwait(false);
+        return result;
     }
 
     private async Task<string> DownloadMirrorArchiveAsync(
-        HytaleMirrorBuild build,
+        HytaleClientRelease release,
         IProgress<HytaleInstallProgress>? progress,
         CancellationToken ct)
     {
         var cache = Path.Combine(_officialRoot, "downloads");
-        var extension = build.DownloadUri.AbsolutePath.EndsWith(
+        var extension = release.DownloadUri.AbsolutePath.EndsWith(
             ".zip", StringComparison.OrdinalIgnoreCase) ? ".zip" : ".pwr";
         return (await _content.FetchAsync(
             new ContentRequest(
-                build.DownloadUri,
+                release.DownloadUri,
                 cache,
-                build.Sha256!,
+                release.Sha256!,
                 "sha256",
                 CacheExtension: extension),
             new Progress(progress),
@@ -368,13 +496,7 @@ public sealed class HytaleInstaller
         return patchline;
     }
 
-    private string Target(string patchline) => Path.Combine(
-        _officialRoot,
-        "install",
-        patchline,
-        "package",
-        "game",
-        "latest");
+    private string Target(string patchline) => GameDirectory(patchline);
 
     private async Task<DeviceAuthorization> BeginDeviceAuthorizationAsync(CancellationToken ct)
     {
@@ -462,7 +584,7 @@ public sealed class HytaleInstaller
             "Hytale sign-in expired before it was approved; run the command again.");
     }
 
-    private async Task<Package> ResolvePackageAsync(
+    private async Task<HytaleClientRelease> ResolvePackageAsync(
         string patchline,
         string token,
         CancellationToken ct)
@@ -488,12 +610,12 @@ public sealed class HytaleInstaller
         var packageUri = Absolute(
             assetUri,
             RequiredString(downloadDocument.RootElement, "url", "Hytale download response"));
-        return new Package(version, packageUri, sha256);
+        return new HytaleClientRelease(version, patchline, packageUri, sha256, "official");
     }
 
     private async Task<string> DownloadArchiveAsync(
         string patchline,
-        Package package,
+        HytaleClientRelease release,
         IProgress<HytaleInstallProgress>? progress,
         CancellationToken ct)
     {
@@ -501,11 +623,11 @@ public sealed class HytaleInstaller
         Directory.CreateDirectory(cache);
         var archive = Path.Combine(
             cache,
-            $"{patchline}-{SafeName(package.Version)}.zip");
+            $"{patchline}-{SafeName(release.Version)}.zip");
         if (File.Exists(archive)
             && string.Equals(
                 await HashFileAsync(archive, ct).ConfigureAwait(false),
-                package.Sha256,
+                release.Sha256,
                 StringComparison.OrdinalIgnoreCase))
         {
             progress?.Report(new HytaleInstallProgress("cached", 0, 0));
@@ -516,7 +638,7 @@ public sealed class HytaleInstaller
         try
         {
             using var response = await _downloadHttp.GetAsync(
-                package.DownloadUri,
+                release.DownloadUri,
                 HttpCompletionOption.ResponseHeadersRead,
                 ct).ConfigureAwait(false);
             EnsureSuccess(response, "download the Hytale package");
@@ -551,7 +673,7 @@ public sealed class HytaleInstaller
 
             await output.FlushAsync(ct).ConfigureAwait(false);
             var actual = Convert.ToHexString(hash.GetHashAndReset());
-            if (!string.Equals(actual, package.Sha256, StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(actual, release.Sha256, StringComparison.OrdinalIgnoreCase))
             {
                 throw new HytaleInstallException(
                     "The Hytale package checksum did not match the signed manifest; the download "
@@ -799,6 +921,38 @@ public sealed class HytaleInstaller
         return safe.Length == 0 ? "package" : safe[..Math.Min(safe.Length, 80)];
     }
 
+    private async Task RecordAsync(
+        HytaleInstallResult result,
+        string source,
+        string? sha256,
+        CancellationToken ct)
+    {
+        var marker = await HytaleClientMarker.CreateAsync(
+            result.GameDirectory,
+            result.Version,
+            result.Patchline,
+            sha256,
+            source,
+            ct).ConfigureAwait(false);
+        await HytaleClientMarker.WriteAsync(
+            MarkerPath(result.Patchline),
+            marker,
+            ct).ConfigureAwait(false);
+    }
+
+    private static async Task<string?> TryHashAsync(string path, CancellationToken ct)
+    {
+        try
+        {
+            return await AtomicFile.Sha256Async(path, ct).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
     private static async Task<string> HashFileAsync(string path, CancellationToken ct)
     {
         await using var stream = File.OpenRead(path);
@@ -855,8 +1009,6 @@ public sealed class HytaleInstaller
         string UserCode,
         int ExpiresInSeconds,
         int IntervalSeconds);
-
-    private sealed record Package(string Version, Uri DownloadUri, string Sha256);
 }
 
 /// <summary>One actionable install failure, never containing an access token or device code.</summary>

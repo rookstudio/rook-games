@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "kind": "game",
+  "distribution": "registry",
+  "version": "0.1.0-pre",
+  "id": "honkai",
+  "assembly": "Re.Module.Honkai.dll",
+  "entry": "Re.Module.Honkai.HonkaiModule",
+  "minHostApi": 3,
+  "settings": [
+    "RL_HONKAI_DIR",
+    "RL_HOYOPLAY_DIR"
+  ],
+  "capabilities": [
+    "honkai:install",
+    "honkai:update",
+    "honkai:verify",
+    "honkai:play",
+    "honkai:launcher"
+  ]
+}
