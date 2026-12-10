@@ -275,27 +275,40 @@ public sealed class RimWorldWorkshop
 
     private async Task<string> WaitForSettledItemAsync(ulong id, CancellationToken ct)
     {
-        var deadline = DateTimeOffset.UtcNow + _downloadTimeout;
-        (int Files, long Bytes)? previous = null;
-        while (DateTimeOffset.UtcNow < deadline)
-        {
-            ct.ThrowIfCancellationRequested();
-            var itemRoot = _steam!.WorkshopItem(AppId, id);
-            if (itemRoot is not null && FindModRoot(itemRoot) is { } modRoot)
-            {
-                var fingerprint = Fingerprint(modRoot);
-                if (fingerprint.Files > 0 && fingerprint == previous)
-                    return modRoot;
-                previous = fingerprint;
-            }
+        await SteamWorkshopSettle.WaitForStableAsync(
+                () => Sample(id),
+                _downloadTimeout,
+                "Steam did not finish Workshop item "
+                + id.ToString(CultureInfo.InvariantCulture)
+                + " in time. Check the Steam Downloads page, then run the command again.",
+                delay: _delay,
+                ct: ct)
+            .ConfigureAwait(false);
 
-            await _delay(TimeSpan.FromMilliseconds(500), ct).ConfigureAwait(false);
-        }
+        var itemRoot = _steam!.WorkshopItem(AppId, id)
+            ?? throw new TimeoutException(
+                "Steam reported Workshop item "
+                + id.ToString(CultureInfo.InvariantCulture)
+                + " but its directory is gone.");
+        return FindModRoot(itemRoot)
+            ?? throw new TimeoutException(
+                "Workshop item "
+                + id.ToString(CultureInfo.InvariantCulture)
+                + " downloaded without an About/About.xml.");
+    }
 
-        throw new TimeoutException(
-            "Steam did not finish Workshop item "
-            + id.ToString(CultureInfo.InvariantCulture)
-            + " in time. Check the Steam Downloads page, then run the command again.");
+    /// <summary>What one poll observes: the item is only sampled once its mod folder and About file
+    /// exist, so a half-extracted download never looks stable.</summary>
+    private (int Files, long Bytes)? Sample(ulong id)
+    {
+        var itemRoot = _steam!.WorkshopItem(AppId, id);
+        if (itemRoot is null)
+            return null;
+        var modRoot = FindModRoot(itemRoot);
+        if (modRoot is null)
+            return null;
+        var fingerprint = Fingerprint(modRoot);
+        return fingerprint.Files > 0 ? fingerprint : null;
     }
 
     /// <summary>Finds the folder that owns <c>About/About.xml</c>. One wrapper directory is

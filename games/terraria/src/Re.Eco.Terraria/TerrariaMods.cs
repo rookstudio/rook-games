@@ -238,7 +238,7 @@ public sealed class TerrariaMods(
         // A numeric id with an unavailable catalog still gets enabled from the downloaded filename.
         foreach (var id in ids)
         {
-            var item = FindWorkshopItem(id);
+            var item = environment?.WorkshopItem(TerrariaSteam.TModLoaderAppId, id);
             if (item is null)
                 continue;
             if (!requested.Any(mod => mod.WorkshopId == id)
@@ -340,45 +340,34 @@ public sealed class TerrariaMods(
         double span,
         CancellationToken ct)
     {
-        var deadline = DateTimeOffset.UtcNow + _downloadTimeout;
-        WorkshopFingerprint? previous = null;
-        var stable = 0;
-        while (DateTimeOffset.UtcNow < deadline)
-        {
-            ct.ThrowIfCancellationRequested();
-            var current = Fingerprint(id);
-            var settled = current is { Files: > 0, Bytes: > 0 }
-                && (before is null || current != before)
-                && current == previous;
-            if (settled)
-            {
-                stable++;
-                if (stable >= 2)
+        await Re.Steam.SteamWorkshopSettle.WaitForStableAsync(
+                () =>
                 {
-                    progress?.Report(new TerrariaProgress(
-                        $"Downloaded Workshop item {id}", Math.Min(0.95, start + span)));
-                    return;
-                }
-            }
-            else
-            {
-                stable = 0;
-            }
-            previous = current;
-            progress?.Report(new TerrariaProgress(
-                $"Waiting for Steam to download Workshop item {id}",
-                Math.Min(0.95, start + (span * 0.5))));
-            await Task.Delay(TimeSpan.FromMilliseconds(500), ct).ConfigureAwait(false);
-        }
-
-        throw new TimeoutException(
-            $"Steam did not finish downloading Workshop item {id} within three minutes. "
-            + "Check the Steam Downloads page, then run the command again.");
+                    var current = Fingerprint(id);
+                    // A download this command did not start may already be complete, so the first
+                    // observation is compared with what existed before the request.
+                    return current is { Files: > 0, Bytes: > 0 }
+                        && (before is null || current != before)
+                            ? current
+                            : null;
+                },
+                _downloadTimeout,
+                $"Steam did not finish downloading Workshop item {id} in time. "
+                + "Check the Steam Downloads page, then run the command again.",
+                onWaiting: () => progress?.Report(new TerrariaProgress(
+                    $"Waiting for Steam to download Workshop item {id}",
+                    Math.Min(0.95, start + (span * 0.5)))),
+                ct: ct)
+            .ConfigureAwait(false);
+        progress?.Report(new TerrariaProgress(
+            $"Downloaded Workshop item {id}", Math.Min(0.95, start + span)));
     }
 
     private bool HasSettledFile(TerrariaModInfo mod)
     {
-        var item = FindWorkshopItem(mod.WorkshopId);
+        var item = mod.WorkshopId is { } workshop
+            ? environment?.WorkshopItem(TerrariaSteam.TModLoaderAppId, workshop)
+            : null;
         return item is not null
             && TmodFiles(item).Any(file => string.Equals(
                 Path.GetFileNameWithoutExtension(file),
@@ -386,23 +375,9 @@ public sealed class TerrariaMods(
                 StringComparison.OrdinalIgnoreCase));
     }
 
-    private string? FindWorkshopItem(ulong itemId)
-    {
-        if (environment is null)
-            return null;
-        foreach (var content in environment.WorkshopContents(TerrariaSteam.TModLoaderAppId))
-        {
-            var path = Path.Combine(
-                content, itemId.ToString(CultureInfo.InvariantCulture));
-            if (Directory.Exists(path))
-                return path;
-        }
-        return null;
-    }
-
     private WorkshopFingerprint? Fingerprint(ulong itemId)
     {
-        var item = FindWorkshopItem(itemId);
+        var item = environment?.WorkshopItem(TerrariaSteam.TModLoaderAppId, itemId);
         if (item is null || HasTransientFiles(item))
             return null;
         var files = TmodFiles(item);
