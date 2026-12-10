@@ -10,7 +10,8 @@ namespace Re.Module.RimWorld;
 /// through <see cref="RimWorldWorkspace.SetActive"/> and rewrites the order through the existing
 /// sort path, so every byte still goes through the bound kernel journal. No network client exists:
 /// search only covers installed mods.</summary>
-internal sealed class RimWorldContentGame(RimWorldWorkspace workspace) : IContentGame, IContentApply
+internal sealed class RimWorldContentGame(RimWorldWorkspace workspace)
+    : IContentGame, IContentApply, IContentEdit
 {
     private static readonly ContentPolicy Policy = new(
         Install: ContentVersionPolicies.Exact,
@@ -25,12 +26,18 @@ internal sealed class RimWorldContentGame(RimWorldWorkspace workspace) : IConten
     public string GameId => RimWorldGameStatus.EcosystemId;
 
     /// <inheritdoc />
+    public ContentEditView Edits => new(Enabled: true, Order: true, Sort: true);
+
+    /// <inheritdoc />
     public Task<IReadOnlyList<ContentProfile>> ListProfilesAsync(CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
         var status = workspace.Status();
         if (!status.Found)
             return Task.FromResult<IReadOnlyList<ContentProfile>>([]);
+        var order = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        for (var index = 0; index < status.ActiveMods.Count; index++)
+            order.TryAdd(status.ActiveMods[index], index);
         return Task.FromResult<IReadOnlyList<ContentProfile>>(
         [
             new ContentProfile(
@@ -38,8 +45,17 @@ internal sealed class RimWorldContentGame(RimWorldWorkspace workspace) : IConten
                 ContentInstanceIds.Single,
                 "RimWorld",
                 status.GameVersion,
-                status.Mods.Select(Entry).ToArray(),
-                Policy),
+                status.Mods
+                    .Select(mod => Entry(
+                        mod,
+                        order.TryGetValue(mod.PackageId, out var position) ? position : null))
+                    .ToArray(),
+                Policy)
+            {
+                Conflicts = Conflicts(status),
+                Warnings = Warnings(status),
+                Edit = Edits,
+            },
         ]);
     }
 
@@ -154,6 +170,206 @@ internal sealed class RimWorldContentGame(RimWorldWorkspace workspace) : IConten
             NextCommand = PlayCommand,
         };
     }
+
+    /// <inheritdoc />
+    public async Task<ContentProfile> SetEnabledAsync(
+        ContentToggleRequest request,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        RequireInstance(request.InstanceId);
+        if (!request.Confirmed)
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.ConsentRequired,
+                "Changing enabled RimWorld mods rewrites ModsConfig.xml; re-run with --yes.");
+        }
+
+        if (request.EntryIds.Count == 0)
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.InvalidPackage,
+                "Add at least one installed package id from the profile.");
+        }
+
+        var status = RequireStatus();
+        var installed = status.Mods
+            .Select(mod => mod.PackageId)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var id in request.EntryIds)
+        {
+            if (!installed.Contains(id))
+            {
+                throw new ContentCapabilityException(
+                    ContentErrorCodes.InvalidPackage,
+                    $"No installed RimWorld mod has package id '{id}'. Run "
+                    + "'rl rimworld mods list --all' to see installed ids.");
+            }
+        }
+
+        try
+        {
+            workspace.SetActive(request.EntryIds, request.Enabled);
+        }
+        catch (InvalidOperationException exception)
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.Unresolvable, exception.Message);
+        }
+
+        return await ProfileAsync(ct).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task<ContentProfile> ReorderAsync(
+        ContentOrderRequest request,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        RequireInstance(request.InstanceId);
+        if (!request.Confirmed)
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.ConsentRequired,
+                "Writing a RimWorld load order rewrites ModsConfig.xml; re-run with --yes.");
+        }
+
+        ct.ThrowIfCancellationRequested();
+        var status = RequireStatus();
+        var installed = status.Mods
+            .Select(mod => mod.PackageId)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var active = status.ActiveMods.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (request.EntryIds.Count == 0)
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.InvalidPackage,
+                "Name every active entry, first to last.");
+        }
+
+        foreach (var id in request.EntryIds)
+        {
+            if (!installed.Contains(id))
+            {
+                throw new ContentCapabilityException(
+                    ContentErrorCodes.InvalidPackage,
+                    $"No installed RimWorld mod has package id '{id}'.");
+            }
+
+            if (!active.Contains(id))
+            {
+                throw new ContentCapabilityException(
+                    ContentErrorCodes.InvalidPackage,
+                    $"RimWorld mod '{id}' is installed but not active; enable it before ordering it.");
+            }
+        }
+
+        if (request.EntryIds.Count != status.ActiveMods.Count
+            || request.EntryIds.Distinct(StringComparer.OrdinalIgnoreCase).Count()
+                != request.EntryIds.Count)
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.InvalidPackage,
+                "The order must name every active entry exactly once; "
+                + $"this profile has {status.ActiveMods.Count} active entries.");
+        }
+
+        try
+        {
+            workspace.ApplyOrder(request.EntryIds);
+        }
+        catch (InvalidOperationException exception)
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.Unresolvable, exception.Message);
+        }
+
+        return await ProfileAsync(ct).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task<ContentProfile> SortAsync(
+        ContentSortRequest request,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        RequireInstance(request.InstanceId);
+        if (!request.Confirmed)
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.ConsentRequired,
+                "Writing a computed RimWorld load order rewrites ModsConfig.xml; re-run with --yes.");
+        }
+
+        ct.ThrowIfCancellationRequested();
+        RequireStatus();
+        try
+        {
+            workspace.ApplySort(request.Force);
+        }
+        catch (InvalidOperationException exception)
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.Unresolvable, exception.Message);
+        }
+
+        return await ProfileAsync(ct).ConfigureAwait(false);
+    }
+
+    /// <summary>The install status an edit mutates, or a typed refusal when there is nothing safe to
+    /// write: no install, an unreadable ModsConfig.xml, or a running game.</summary>
+    private RimWorldStatus RequireStatus()
+    {
+        var status = workspace.Status();
+        if (!status.Found)
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.NoInstance,
+                "RimWorld is not installed, so there is no content instance to edit.");
+        }
+
+        if (status.SortDiagnostics.Any(diagnostic =>
+            diagnostic.Code == RimWorldDiagnosticCodes.UnreadableModsConfig))
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.Unresolvable,
+                "ModsConfig.xml cannot be read. Fix or remove it before editing content.");
+        }
+
+        if (status.GameRunning)
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.Unresolvable,
+                "RimWorld is running. Close the game before changing mods.");
+        }
+
+        return status;
+    }
+
+    private async Task<ContentProfile> ProfileAsync(CancellationToken ct)
+    {
+        var profiles = await ListProfilesAsync(ct).ConfigureAwait(false);
+        return profiles.FirstOrDefault()
+            ?? throw new ContentCapabilityException(
+                ContentErrorCodes.NoInstance,
+                "RimWorld is not installed, so there is no content instance to edit.");
+    }
+
+    private static IReadOnlyList<ContentConflict> Conflicts(RimWorldStatus status) =>
+        status.SortDiagnostics
+            .Where(diagnostic =>
+                string.Equals(diagnostic.Severity, "error", StringComparison.Ordinal))
+            .Select(diagnostic => new ContentConflict(
+                diagnostic.PackageId ?? string.Empty, diagnostic.Code, diagnostic.Message))
+            .ToArray();
+
+    private static IReadOnlyList<string> Warnings(RimWorldStatus status) =>
+        status.SortDiagnostics
+            .Where(diagnostic =>
+                !string.Equals(diagnostic.Severity, "error", StringComparison.Ordinal))
+            .Select(diagnostic => diagnostic.Message)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
 
     private ContentPlan Plan(IReadOnlyList<ContentSelection> selections)
     {
@@ -308,7 +524,7 @@ internal sealed class RimWorldContentGame(RimWorldWorkspace workspace) : IConten
             .ToArray();
     }
 
-    private static ContentEntry Entry(RimWorldMod mod) => new(
+    private static ContentEntry Entry(RimWorldMod mod, int? order = null) => new(
         mod.PackageId,
         mod.Name,
         ContentKinds.Mod,
@@ -318,6 +534,7 @@ internal sealed class RimWorldContentGame(RimWorldWorkspace workspace) : IConten
     {
         Dependencies = mod.Dependencies,
         Facts = Facts(mod),
+        Order = order,
     };
 
     private static ContentPackage Package(RimWorldMod mod) => new(

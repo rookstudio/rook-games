@@ -281,7 +281,8 @@ internal sealed class ModOperationsAdapter(
         string instance,
         Func<MinecraftModRegistry, CancellationToken, Task<PendingModRevision>> change,
         bool background,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool materialize = true)
     {
         var registry = Registry();
         if (reconciliation is null)
@@ -296,6 +297,23 @@ internal sealed class ModOperationsAdapter(
             return unavailable;
 
         var pending = await change(registry, ct).ConfigureAwait(false);
+
+        // An instance whose install never sealed has no generated files to project yet: the desired
+        // revision is the whole effect, and the first install converges to it. Only a materialized
+        // instance needs the reconciliation apply.
+        if (!materialize)
+        {
+            var confirmed = await registry.ConfirmAppliedAsync(
+                instance, pending.Lock.Revision, pending.Recipe.Generation, ct).ConfigureAwait(false);
+            return new ProductCommandResult(true,
+            [
+                new ResultField("Instance", instance),
+                new ResultField("Operation", $"mod {operation}"),
+                new ResultField("Revision", confirmed.Revision.ToString()),
+                new ResultField("Generation", pending.Recipe.Generation),
+                new ResultField("Mods", pending.Lock.Mods.Count.ToString()),
+            ]);
+        }
 
         // A background submit hands the long apply to the daemon: the pending revision is durable in
         // the store, so the daemon reconciles the instance and confirms this exact revision itself.
@@ -405,6 +423,49 @@ internal sealed class ModOperationsAdapter(
             },
             background: false,
             ct);
+
+    /// <summary>Enables or disables the named requested roots through the same desired-revision and
+    /// reconciliation workflow a <c>mod enable</c> or <c>mod disable</c> uses. An instance whose
+    /// install never sealed has nothing to project, so the revision is confirmed without a
+    /// materializing apply and the first install converges to it.</summary>
+    internal async Task<ProductCommandResult> SetEnabledAsync(
+        string instance,
+        IReadOnlyList<string> entryIds,
+        bool enabled,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(entryIds);
+        if (entryIds.Count == 0)
+        {
+            return ProductCommandResult.Failure(
+                "Select at least one provider:project entry id from the profile.");
+        }
+
+        var selectors = entryIds.Select(Selector).ToArray();
+        var subject = await instances.GetAsync(instance, ct).ConfigureAwait(false)
+            ?? throw new MinecraftInstanceNotFoundException(instance);
+        return await ApplyAsync(
+            enabled ? "enable" : "disable",
+            instance,
+            async (registry, token) =>
+            {
+                PendingModRevision? pending = null;
+                foreach (var (provider, projectId) in selectors)
+                {
+                    pending = enabled
+                        ? await registry.EnableAsync(instance, provider, projectId, token)
+                            .ConfigureAwait(false)
+                        : await registry.DisableAsync(instance, provider, projectId, token)
+                            .ConfigureAwait(false);
+                }
+
+                return pending ?? throw new InvalidOperationException(
+                    "A mod edit needs at least one entry id.");
+            },
+            background: false,
+            ct,
+            materialize: subject.Install.ActiveSeal is not null).ConfigureAwait(false);
+    }
 
     private MinecraftModRegistry Registry() => mods
         ?? throw new InvalidOperationException(

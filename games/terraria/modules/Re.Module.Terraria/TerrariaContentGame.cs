@@ -13,7 +13,7 @@ namespace Re.Module.Terraria;
 internal sealed class TerrariaContentGame(
     TerrariaGame game,
     TerrariaMods mods,
-    TerrariaModCatalog catalog) : IContentGame, IContentApply
+    TerrariaModCatalog catalog) : IContentGame, IContentApply, IContentEdit
 {
     private static readonly ContentPolicy Policy = new(
         Install: ContentVersionPolicies.LatestCompatible,
@@ -31,6 +31,9 @@ internal sealed class TerrariaContentGame(
 
     /// <inheritdoc />
     public string GameId => TerrariaGameStatus.EcosystemId;
+
+    /// <inheritdoc />
+    public ContentEditView Edits => new(Enabled: true);
 
     /// <inheritdoc />
     public async Task<IReadOnlyList<ContentProfile>> ListProfilesAsync(
@@ -288,6 +291,100 @@ internal sealed class TerrariaContentGame(
             NextCommand = next,
         };
     }
+
+    /// <inheritdoc />
+    public async Task<ContentProfile> SetEnabledAsync(
+        ContentToggleRequest request,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        EnsureInstance(request.InstanceId);
+        if (!request.Confirmed)
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.ConsentRequired,
+                "Changing enabled tModLoader mods writes enabled.json; re-run with --yes.");
+        }
+
+        if (request.EntryIds.Count == 0)
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.InvalidPackage,
+                "Add at least one entry id from the profile.");
+        }
+
+        var before = await SingleProfileAsync(ct).ConfigureAwait(false);
+        var byId = before.Entries.ToDictionary(entry => entry.Id, StringComparer.Ordinal);
+        var names = new List<string>(request.EntryIds.Count);
+        foreach (var id in request.EntryIds)
+        {
+            if (!byId.TryGetValue(id, out var entry))
+            {
+                throw new ContentCapabilityException(
+                    ContentErrorCodes.InvalidPackage,
+                    $"'{id}' is not an installed tModLoader entry id; run 'rl content show "
+                    + $"--instance {ContentInstanceIds.Single}' for the ids this install lists.");
+            }
+
+            if (!entry.Facts.TryGetValue("internalName", out var name)
+                || string.IsNullOrWhiteSpace(name))
+            {
+                throw new ContentCapabilityException(
+                    ContentErrorCodes.Unresolvable,
+                    $"The installed entry '{id}' has no internal mod name to toggle.");
+            }
+
+            names.Add(name);
+        }
+
+        // One read and one write of enabled.json: the same file and the same running-game refusal
+        // the mod command uses, with no per-entry rewrite in between.
+        try
+        {
+            var enabled = await mods.ReadEnabledAsync(ct).ConfigureAwait(false);
+            foreach (var name in names)
+            {
+                if (request.Enabled)
+                    enabled.Add(name);
+                else
+                    enabled.Remove(name);
+            }
+
+            await mods.WriteEnabledAsync(enabled, ct).ConfigureAwait(false);
+        }
+        catch (InvalidOperationException exception)
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.Unresolvable, exception.Message);
+        }
+
+        var after = await SingleProfileAsync(ct).ConfigureAwait(false);
+        return after with { Edit = Edits };
+    }
+
+    /// <inheritdoc />
+    public Task<ContentProfile> ReorderAsync(
+        ContentOrderRequest request,
+        CancellationToken ct = default) =>
+        throw Unsupported(
+            "order",
+            "tModLoader's enabled.json is an enabled set, not a load order.");
+
+    /// <inheritdoc />
+    public Task<ContentProfile> SortAsync(
+        ContentSortRequest request,
+        CancellationToken ct = default) =>
+        throw Unsupported("sort", "tModLoader has no game-owned load order to compute.");
+
+    private static ContentCapabilityException Unsupported(string verb, string detail) =>
+        new(ContentErrorCodes.EditUnsupported,
+            $"Terraria does not let the launcher {verb} its content. {detail}");
+
+    private async Task<ContentProfile> SingleProfileAsync(CancellationToken ct) =>
+        (await ListProfilesAsync(ct).ConfigureAwait(false)).FirstOrDefault()
+        ?? throw new ContentCapabilityException(
+            ContentErrorCodes.NoInstance,
+            "tModLoader is not installed, so there is no content profile to edit.");
 
     private static string Spec(ContentSelection selection)
     {

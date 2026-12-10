@@ -165,6 +165,71 @@ public sealed class MinecraftCapabilityTests
         fixture.Http.Requests.Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task ContentEditDeclaresEnableOnlyAndRefusesOrdering()
+    {
+        await using var fixture = await MinecraftModuleFixture.StartAsync();
+        var instanceId = await fixture.CreateInstanceAsync("Demo");
+        var game = (await fixture.Host.ListGamesAsync())
+            .Single(status => status.Id == MinecraftPlugin.EcosystemId);
+        var edit = game.Should().BeAssignableTo<IContentEdit>().Subject;
+
+        edit.Edits.Should().Be(new ContentEditView(Enabled: true));
+
+        var order = () => edit.ReorderAsync(
+            new ContentOrderRequest(instanceId, ["modrinth:sodium"], Confirmed: true));
+        (await FluentActions.Awaiting(order)
+                .Should().ThrowAsync<ContentCapabilityException>())
+            .Which.Code.Should().Be(ContentErrorCodes.EditUnsupported);
+
+        var sort = () => edit.SortAsync(
+            new ContentSortRequest(instanceId, Confirmed: true));
+        (await FluentActions.Awaiting(sort)
+                .Should().ThrowAsync<ContentCapabilityException>())
+            .Which.Code.Should().Be(ContentErrorCodes.EditUnsupported);
+    }
+
+    [Fact]
+    public async Task SetEnabledRoundTripsTheProfileThroughTheDesiredState()
+    {
+        await using var fixture = await MinecraftModuleFixture.StartAsync();
+        var instanceId = await fixture.CreateInstanceAsync("Demo");
+        var entity = new EntityRef(MinecraftModDesiredState.ComponentId, instanceId);
+        await fixture.Host.ModuleStore.SetAsync(
+            entity,
+            new MinecraftModDesiredState
+            {
+                Requested = [new RequestedModRoot("modrinth", "sodium")],
+                Active = new ResolvedModLock(
+                    1,
+                    [new ModPin(Artifact())],
+                    new ModGenerationRecipe("generation", [])),
+            });
+
+        var game = (await fixture.Host.ListGamesAsync())
+            .Single(status => status.Id == MinecraftPlugin.EcosystemId);
+        var edit = game.Should().BeAssignableTo<IContentEdit>().Subject;
+
+        var unconfirmed = () => edit.SetEnabledAsync(
+            new ContentToggleRequest(instanceId, ["modrinth:sodium"], false));
+        (await FluentActions.Awaiting(unconfirmed)
+                .Should().ThrowAsync<ContentCapabilityException>())
+            .Which.Code.Should().Be(ContentErrorCodes.ConsentRequired);
+        var untouched = await fixture.Host.ModuleStore.GetAsync<MinecraftModDesiredState>(entity);
+        untouched!.Requested.Single().Enabled.Should().BeTrue(
+            "a refusal happens before the desired state is written");
+
+        var updated = await edit.SetEnabledAsync(
+            new ContentToggleRequest(instanceId, ["modrinth:sodium"], false, Confirmed: true));
+
+        updated.InstanceId.Should().Be(instanceId);
+        updated.Entries.Single(entry => entry.Id == "modrinth:sodium").Enabled.Should().BeFalse();
+        updated.Edit.Should().Be(new ContentEditView(Enabled: true));
+        var state = await fixture.Host.ModuleStore.GetAsync<MinecraftModDesiredState>(entity);
+        state!.Requested.Single().Enabled.Should().BeFalse();
+        fixture.Http.Requests.Should().BeEmpty("a disable is a durable state change");
+    }
+
     private sealed class CaptureContentProgress : IProgress<ContentApplyProgress>
     {
         public List<ContentApplyProgress> Values { get; } = [];

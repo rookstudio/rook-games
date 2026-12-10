@@ -242,6 +242,125 @@ public sealed class RimWorldContentTests
         ReadActive(fixture.ModsConfigPath).Should().Equal("ludeon.rimworld", "author.alpha");
     }
 
+    [Fact]
+    public async Task ContentEditDeclaresAllThreeEdits()
+    {
+        using var fixture = new RimWorldFixture();
+        var content = new RimWorldContentGame(Workspace(fixture));
+
+        content.Edits.Should().Be(new ContentEditView(Enabled: true, Order: true, Sort: true));
+    }
+
+    [Fact]
+    public async Task SetEnabledRoundTripsTheActiveListIntoTheProfile()
+    {
+        using var fixture = new RimWorldFixture();
+        fixture.CreateMod("Alpha", "author.alpha");
+        fixture.CreateMod("Beta", "author.beta");
+        fixture.WriteConfig(["ludeon.rimworld", "author.alpha"]);
+        var content = new RimWorldContentGame(Workspace(fixture));
+
+        var unconfirmed = () => content.SetEnabledAsync(new ContentToggleRequest(
+            ContentInstanceIds.Single, ["author.beta"], true));
+        (await FluentActions.Awaiting(unconfirmed)
+                .Should().ThrowAsync<ContentCapabilityException>())
+            .Which.Code.Should().Be(ContentErrorCodes.ConsentRequired);
+        ReadActive(fixture.ModsConfigPath).Should().Equal("ludeon.rimworld", "author.alpha");
+
+        var updated = await content.SetEnabledAsync(new ContentToggleRequest(
+            ContentInstanceIds.Single, ["author.beta"], true, Confirmed: true));
+
+        updated.Entries.Single(entry => entry.Id == "author.beta").Enabled.Should().BeTrue();
+        updated.Entries.Single(entry => entry.Id == "author.alpha").Order.Should().Be(1);
+        updated.Entries.Single(entry => entry.Id == "author.beta").Order.Should().Be(2);
+        updated.Edit.Should().Be(new ContentEditView(Enabled: true, Order: true, Sort: true));
+        ReadActive(fixture.ModsConfigPath).Should().Equal(
+            "ludeon.rimworld", "author.alpha", "author.beta");
+    }
+
+    [Fact]
+    public async Task ReorderWritesExactlyTheRequestedSequence()
+    {
+        using var fixture = new RimWorldFixture();
+        fixture.CreateMod("Alpha", "author.alpha");
+        fixture.CreateMod("Beta", "author.beta");
+        fixture.WriteConfig(["ludeon.rimworld", "author.alpha", "author.beta"]);
+        var content = new RimWorldContentGame(Workspace(fixture));
+
+        var updated = await content.ReorderAsync(new ContentOrderRequest(
+            ContentInstanceIds.Single,
+            ["author.beta", "author.alpha", "ludeon.rimworld"],
+            Confirmed: true));
+
+        ReadActive(fixture.ModsConfigPath).Should().Equal(
+            "author.beta", "author.alpha", "ludeon.rimworld");
+        updated.Entries.Single(entry => entry.Id == "author.beta").Order.Should().Be(0);
+        updated.Entries.Single(entry => entry.Id == "author.alpha").Order.Should().Be(1);
+        updated.Entries.Single(entry => entry.Id == "ludeon.rimworld").Order.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task ReorderRefusesAnIncompleteInactiveOrInstalledSequence()
+    {
+        using var fixture = new RimWorldFixture();
+        fixture.CreateMod("Alpha", "author.alpha");
+        fixture.CreateMod("Beta", "author.beta");
+        fixture.WriteConfig(["ludeon.rimworld", "author.alpha"]);
+        var content = new RimWorldContentGame(Workspace(fixture));
+        var before = File.ReadAllBytes(fixture.ModsConfigPath);
+
+        var omitted = () => content.ReorderAsync(new ContentOrderRequest(
+            ContentInstanceIds.Single, ["ludeon.rimworld"], Confirmed: true));
+        (await FluentActions.Awaiting(omitted)
+                .Should().ThrowAsync<ContentCapabilityException>())
+            .Which.Code.Should().Be(ContentErrorCodes.InvalidPackage);
+
+        var inactive = () => content.ReorderAsync(new ContentOrderRequest(
+            ContentInstanceIds.Single,
+            ["ludeon.rimworld", "author.alpha", "author.beta"],
+            Confirmed: true));
+        (await FluentActions.Awaiting(inactive)
+                .Should().ThrowAsync<ContentCapabilityException>())
+            .Which.Code.Should().Be(ContentErrorCodes.InvalidPackage);
+
+        var missing = () => content.ReorderAsync(new ContentOrderRequest(
+            ContentInstanceIds.Single,
+            ["ludeon.rimworld", "author.ghost"],
+            Confirmed: true));
+        (await FluentActions.Awaiting(missing)
+                .Should().ThrowAsync<ContentCapabilityException>())
+            .Which.Code.Should().Be(ContentErrorCodes.InvalidPackage);
+
+        File.ReadAllBytes(fixture.ModsConfigPath).Should().Equal(before);
+    }
+
+    [Fact]
+    public async Task SortHonoursForceAndReportsRealConflicts()
+    {
+        using var fixture = new RimWorldFixture();
+        fixture.CreateMod("Beta", "author.beta", dependencies: ["author.missing"]);
+        fixture.WriteConfig(["ludeon.rimworld", "author.beta"]);
+        var content = new RimWorldContentGame(Workspace(fixture));
+
+        var profile = (await content.ListProfilesAsync()).Should().ContainSingle().Subject;
+        profile.Conflicts.Should().Contain(conflict =>
+            conflict.Kind == RimWorldDiagnosticCodes.MissingDependency
+            && conflict.PackageId == "author.beta");
+
+        var refused = () => content.SortAsync(new ContentSortRequest(
+            ContentInstanceIds.Single, Confirmed: true));
+        (await FluentActions.Awaiting(refused)
+                .Should().ThrowAsync<ContentCapabilityException>())
+            .Which.Code.Should().Be(ContentErrorCodes.Unresolvable);
+        ReadActive(fixture.ModsConfigPath).Should().Equal("ludeon.rimworld", "author.beta");
+
+        var forced = await content.SortAsync(new ContentSortRequest(
+            ContentInstanceIds.Single, Confirmed: true, Force: true));
+
+        forced.Entries.Single(entry => entry.Id == "author.beta").Order.Should().Be(1);
+        ReadActive(fixture.ModsConfigPath).Should().Equal("ludeon.rimworld", "author.beta");
+    }
+
     private static RimWorldWorkspace Workspace(RimWorldFixture fixture, bool running = false)
     {
         var workspace = new RimWorldWorkspace(

@@ -9,7 +9,7 @@ internal sealed class TerrariaGameStatus(
     TerrariaGame game,
     IContentGame? content = null,
     IContentUpdate? updates = null)
-    : IGameStatus, IBackupGame, IContentGame, IContentApply, IContentUpdate
+    : IGameStatus, IBackupGame, IContentGame, IContentApply, IContentEdit, IContentUpdate
 {
     internal const string EcosystemId = "eco:terraria";
 
@@ -56,6 +56,35 @@ internal sealed class TerrariaGameStatus(
             : throw new ContentCapabilityException(
                 ContentErrorCodes.NoApply,
                 "This Terraria composition has no content apply adapter.");
+
+    /// <inheritdoc />
+    public ContentEditView Edits => content is IContentEdit edit
+        ? edit.Edits
+        : new ContentEditView();
+
+    /// <inheritdoc />
+    public Task<ContentProfile> SetEnabledAsync(
+        ContentToggleRequest request,
+        CancellationToken ct = default) =>
+        Edit.SetEnabledAsync(request, ct);
+
+    /// <inheritdoc />
+    public Task<ContentProfile> ReorderAsync(
+        ContentOrderRequest request,
+        CancellationToken ct = default) =>
+        Edit.ReorderAsync(request, ct);
+
+    /// <inheritdoc />
+    public Task<ContentProfile> SortAsync(
+        ContentSortRequest request,
+        CancellationToken ct = default) =>
+        Edit.SortAsync(request, ct);
+
+    private IContentEdit Edit => content as IContentEdit
+        ?? throw new ContentCapabilityException(
+            ContentErrorCodes.NoEdit,
+            "This Terraria composition has no content edit adapter.");
+
     /// <inheritdoc />
     public Task<ContentUpdateCheck> CheckAsync(
         string? instanceId,

@@ -207,6 +207,25 @@ public sealed class RimWorldWorkspace
         return new RimWorldSortOutcome(sort, Applied: true, write.Path);
     }
 
+    /// <summary>Writes exactly this active sequence through the same <c>ModsConfig.xml</c> plan,
+    /// backup and journal the sort command uses. The caller has already decided the sequence is a
+    /// complete permutation of the active set; the only refusal left here is a running game.</summary>
+    public RimWorldStatus ApplyOrder(IReadOnlyList<string> packageIds)
+    {
+        ArgumentNullException.ThrowIfNull(packageIds);
+        var install = RequireInstall();
+        if (_isRunning())
+            throw RunningMessage();
+        var issues = new List<RimWorldDiagnostic>();
+        var config = TryReadConfig(install, issues);
+        var catalog = CatalogFor(install, config, issues);
+        var active = CanonicalIds(packageIds, catalog.Mods);
+        var write = ConfigFile(install)
+            .PlanActive(active, OfficialMods(catalog), install.GameVersion);
+        Journal.Apply(write.Steps);
+        return Status();
+    }
+
     /// <summary>Enables or disables comma-separated package ids and writes immediately.</summary>
     public RimWorldModsView SetActive(IReadOnlyList<string> packageIds, bool enabled)
     {

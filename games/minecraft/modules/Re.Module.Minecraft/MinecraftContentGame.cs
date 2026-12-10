@@ -12,9 +12,12 @@ namespace Re.Module.Minecraft;
 /// consented set through the same mod adapter the <c>mod add</c> command exports.</summary>
 internal sealed class MinecraftContentGame(
     MinecraftPlugin minecraft,
-    ModProductPlugin? mods = null) : IContentGame, IContentApply
+    ModProductPlugin? mods = null) : IContentGame, IContentApply, IContentEdit
 {
     public string GameId => MinecraftReadiness.EcosystemId;
+
+    /// <inheritdoc />
+    public ContentEditView Edits => new(Enabled: true);
 
     public async Task<IReadOnlyList<ContentProfile>> ListProfilesAsync(
         CancellationToken ct = default)
@@ -365,6 +368,119 @@ internal sealed class MinecraftContentGame(
         progress?.Report(new ContentApplyProgress(
             ContentApplyStages.Complete, packages.Length, packages.Length, 1));
         return Applied(instance.Id, packages);
+    }
+
+    /// <inheritdoc />
+    public async Task<ContentProfile> SetEnabledAsync(
+        ContentToggleRequest request,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (string.IsNullOrWhiteSpace(request.InstanceId))
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.NoInstance, "A Minecraft content edit needs an instance id.");
+        }
+
+        if (!request.Confirmed)
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.ConsentRequired,
+                "Changing enabled Minecraft mods writes the instance; re-run with --yes.");
+        }
+
+        if (request.EntryIds.Count == 0)
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.InvalidPackage,
+                "Add at least one provider:project entry id from the profile.");
+        }
+
+        if (mods is null || !mods.Operations.CanApply)
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.EditUnsupported,
+                "This Minecraft build has no mod reconciliation workflow to write enabled state.");
+        }
+
+        var before = await ProfileAsync(request.InstanceId, ct).ConfigureAwait(false);
+        var known = before.Entries
+            .Where(entry => string.Equals(entry.Kind, ContentKinds.Mod, StringComparison.Ordinal))
+            .Select(entry => entry.Id)
+            .ToHashSet(StringComparer.Ordinal);
+        foreach (var id in request.EntryIds)
+        {
+            if (!known.Contains(id))
+            {
+                throw new ContentCapabilityException(
+                    ContentErrorCodes.InvalidPackage,
+                    $"'{id}' is not an installed Minecraft entry id; run 'rl content show "
+                    + $"--instance {request.InstanceId}' for the ids this instance lists.");
+            }
+        }
+
+        ProductCommandResult result;
+        try
+        {
+            result = await mods.Operations
+                .SetEnabledAsync(request.InstanceId, request.EntryIds, request.Enabled, ct)
+                .ConfigureAwait(false);
+        }
+        catch (MinecraftInstanceNotFoundException)
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.NoInstance,
+                $"Minecraft has no instance '{request.InstanceId}'.");
+        }
+        catch (ModResolutionException exception)
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.Unresolvable, exception.Message);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.Unresolvable, exception.Message);
+        }
+
+        if (!result.Succeeded)
+        {
+            var field = result.Fields.FirstOrDefault(item => item.Label == "Error");
+            throw new ContentCapabilityException(
+                ContentErrorCodes.Unresolvable,
+                result.Error?.Message
+                ?? field.Value
+                ?? "Minecraft could not change the enabled mods.");
+        }
+
+        var after = await ProfileAsync(request.InstanceId, ct).ConfigureAwait(false);
+        return after with { Edit = Edits };
+    }
+
+    /// <inheritdoc />
+    public Task<ContentProfile> ReorderAsync(
+        ContentOrderRequest request,
+        CancellationToken ct = default) =>
+        throw Unsupported("order", "Minecraft has no load order: its mods are an unordered set.");
+
+    /// <inheritdoc />
+    public Task<ContentProfile> SortAsync(
+        ContentSortRequest request,
+        CancellationToken ct = default) =>
+        throw Unsupported("sort", "Minecraft has no game-owned load order to compute.");
+
+    private static ContentCapabilityException Unsupported(string verb, string detail) =>
+        new(ContentErrorCodes.EditUnsupported,
+            $"Minecraft does not let the launcher {verb} its content. {detail}");
+
+    private async Task<ContentProfile> ProfileAsync(string instanceId, CancellationToken ct)
+    {
+        var profiles = await ListProfilesAsync(ct).ConfigureAwait(false);
+        return profiles.FirstOrDefault(profile =>
+                string.Equals(profile.InstanceId, instanceId, StringComparison.Ordinal))
+            ?? throw new ContentCapabilityException(
+                ContentErrorCodes.NoInstance,
+                $"Minecraft has no instance '{instanceId}'.");
     }
 
     /// <summary>The same continuation command in both shapes a consumer may read: the legacy prose

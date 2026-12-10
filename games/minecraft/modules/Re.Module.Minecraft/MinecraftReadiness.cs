@@ -83,7 +83,7 @@ internal sealed class MinecraftReadiness(
     ICaptureSource captures,
     IContentUpdate updates,
     MinecraftBackupGame backups)
-    : IGameStatus, IBackupGame, IContentGame, IContentApply, ISaveGame, IDiagnostics,
+    : IGameStatus, IBackupGame, IContentGame, IContentApply, IContentEdit, ISaveGame, IDiagnostics,
         ICaptureSource, IContentUpdate
 {
     /// <summary>The ecosystem id the platform status and instance payloads share.</summary>
@@ -189,6 +189,34 @@ internal sealed class MinecraftReadiness(
             : throw new ContentCapabilityException(
                 ContentErrorCodes.NoApply,
                 "This Minecraft composition has no content apply adapter.");
+
+    /// <inheritdoc />
+    public ContentEditView Edits => content is IContentEdit edit
+        ? edit.Edits
+        : new ContentEditView();
+
+    /// <inheritdoc />
+    public Task<ContentProfile> SetEnabledAsync(
+        ContentToggleRequest request,
+        CancellationToken ct = default) =>
+        Edit.SetEnabledAsync(request, ct);
+
+    /// <inheritdoc />
+    public Task<ContentProfile> ReorderAsync(
+        ContentOrderRequest request,
+        CancellationToken ct = default) =>
+        Edit.ReorderAsync(request, ct);
+
+    /// <inheritdoc />
+    public Task<ContentProfile> SortAsync(
+        ContentSortRequest request,
+        CancellationToken ct = default) =>
+        Edit.SortAsync(request, ct);
+
+    private IContentEdit Edit => content as IContentEdit
+        ?? throw new ContentCapabilityException(
+            ContentErrorCodes.NoEdit,
+            "This Minecraft composition has no content edit adapter.");
 
     /// <inheritdoc />
     public Task<IReadOnlyList<SaveSet>> ListAsync(CancellationToken ct = default) =>

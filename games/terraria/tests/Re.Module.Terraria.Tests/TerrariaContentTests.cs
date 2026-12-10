@@ -176,6 +176,80 @@ public sealed class TerrariaContentTests
         fixture.Http.Requests.Should().Be(0);
     }
 
+    [Fact]
+    public async Task ContentEditDeclaresEnableOnlyAndRefusesOrdering()
+    {
+        await using var fixture = await TerrariaModuleFixture.StartAsync();
+        var edit = fixture.Host.Games.Single()
+            .Should().BeAssignableTo<IContentEdit>().Subject;
+
+        edit.Edits.Should().Be(new ContentEditView(Enabled: true));
+
+        var order = () => edit.ReorderAsync(new ContentOrderRequest(
+            ContentInstanceIds.Single, ["tmodloader:CalamityModMusic"], Confirmed: true));
+        (await FluentActions.Awaiting(order)
+                .Should().ThrowAsync<ContentCapabilityException>())
+            .Which.Code.Should().Be(ContentErrorCodes.EditUnsupported);
+
+        var sort = () => edit.SortAsync(new ContentSortRequest(
+            ContentInstanceIds.Single, Confirmed: true));
+        (await FluentActions.Awaiting(sort)
+                .Should().ThrowAsync<ContentCapabilityException>())
+            .Which.Code.Should().Be(ContentErrorCodes.EditUnsupported);
+    }
+
+    [Fact]
+    public async Task SetEnabledWritesEnabledJsonAndReturnsTheFreshProfile()
+    {
+        await using var fixture = await TerrariaModuleFixture.StartAsync();
+        fixture.WriteLocalMod("CalamityModMusic");
+        fixture.WriteEnabled();
+        var edit = fixture.Host.Games.Single()
+            .Should().BeAssignableTo<IContentEdit>().Subject;
+
+        var unconfirmed = () => edit.SetEnabledAsync(new ContentToggleRequest(
+            ContentInstanceIds.Single,
+            ["tmodloader:CalamityModMusic"],
+            true));
+        (await FluentActions.Awaiting(unconfirmed)
+                .Should().ThrowAsync<ContentCapabilityException>())
+            .Which.Code.Should().Be(ContentErrorCodes.ConsentRequired);
+        (await File.ReadAllTextAsync(fixture.Layout.EnabledFile)).Should().NotContain("CalamityModMusic");
+
+        var updated = await edit.SetEnabledAsync(new ContentToggleRequest(
+            ContentInstanceIds.Single,
+            ["tmodloader:CalamityModMusic"],
+            true,
+            Confirmed: true));
+
+        updated.Entries.Single(entry => entry.Id == "tmodloader:CalamityModMusic")
+            .Enabled.Should().BeTrue();
+        updated.Edit.Should().Be(new ContentEditView(Enabled: true));
+        (await File.ReadAllTextAsync(fixture.Layout.EnabledFile))
+            .Should().Contain("CalamityModMusic");
+    }
+
+    [Fact]
+    public async Task SetEnabledRefusesAnEntryIdTheProfileDoesNotList()
+    {
+        await using var fixture = await TerrariaModuleFixture.StartAsync();
+        fixture.WriteLocalMod("CalamityModMusic");
+        fixture.WriteEnabled("CalamityModMusic");
+        var edit = fixture.Host.Games.Single()
+            .Should().BeAssignableTo<IContentEdit>().Subject;
+        var before = await File.ReadAllBytesAsync(fixture.Layout.EnabledFile);
+
+        var unknown = () => edit.SetEnabledAsync(new ContentToggleRequest(
+            ContentInstanceIds.Single,
+            ["tmodloader:NotInstalled"],
+            false,
+            Confirmed: true));
+        (await FluentActions.Awaiting(unknown)
+                .Should().ThrowAsync<ContentCapabilityException>())
+            .Which.Code.Should().Be(ContentErrorCodes.InvalidPackage);
+        (await File.ReadAllBytesAsync(fixture.Layout.EnabledFile)).Should().Equal(before);
+    }
+
     private sealed class ContentProgress : IProgress<ContentApplyProgress>
     {
         public List<ContentApplyProgress> Events { get; } = [];
