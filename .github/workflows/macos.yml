@@ -1,0 +1,73 @@
+name: macOS native
+
+# Builds the native game modules and runs the hermetic Minecraft suites on Apple silicon. No game
+# client is installed on the runner, so this is build/integration evidence, not a live claim.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  minecraft:
+    name: Minecraft on macOS
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      RookRoot: ${{ github.workspace }}/rook
+      CoreRoot: ${{ github.workspace }}/rook-core
+      RespectRoot: ${{ github.workspace }}/respect
+      ReLibRoot: ${{ github.workspace }}/libs/ReLib
+      ReLibMetaSourcesRoot: ${{ github.workspace }}/libs/ReLib
+      ReLibModsRoot: ${{ github.workspace }}/libs/ReLib
+      ReLibModrinthRoot: ${{ github.workspace }}/libs/ReLib
+      ReLibModsImportRoot: ${{ github.workspace }}/libs/ReLib
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/checkout@v4
+        with:
+          repository: rookstudio/rook
+          path: rook
+          ref: main
+
+      - uses: actions/checkout@v4
+        with:
+          repository: rookstudio/rook-core
+          path: rook-core
+          ref: main
+
+      - uses: actions/checkout@v4
+        with:
+          repository: Hoxiee/Respect.CommandLine
+          path: respect
+          ref: 592078ead1a78ce9e6d8c6fdae2446cb0abc5121
+
+      - uses: actions/checkout@v4
+        with:
+          repository: rookstudio/ReLib
+          path: libs/ReLib
+          ref: 643d04708804bd42cef5cb8a961ea88fbe0c8fb8
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Build the Minecraft module
+        run: >-
+          dotnet build games/minecraft/modules/Re.Module.Minecraft/Re.Module.Minecraft.csproj
+          --configuration Release --nologo -warnaserror
+
+      - name: Run the Minecraft ecosystem suite
+        run: >-
+          dotnet test games/minecraft/tests/Re.Eco.Minecraft.Tests/Re.Eco.Minecraft.Tests.csproj
+          --configuration Release --nologo
+
+      - name: Run the Minecraft module suite
+        run: >-
+          dotnet test games/minecraft/tests/Re.Module.Minecraft.Tests/Re.Module.Minecraft.Tests.csproj
+          --configuration Release --nologo
