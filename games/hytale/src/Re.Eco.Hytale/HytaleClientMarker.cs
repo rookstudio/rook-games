@@ -56,52 +56,20 @@ public sealed record HytaleClientMarker(
         CancellationToken ct = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(gameDirectory);
-        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(gameDirectory));
-        if (!Directory.Exists(root))
-            return [];
-
-        var files = new List<HytaleClientBaselineFile>();
-        long hashedBytes = 0;
-        foreach (var file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
-            .OrderBy(path => path, StringComparer.Ordinal))
-        {
-            ct.ThrowIfCancellationRequested();
-            var relative = Path.GetRelativePath(root, file).Replace('\\', '/');
-            if (!PathSafety.TryRelative(relative, out var safe))
-                continue;
-
-            long bytes;
-            try
+        var files = await FileBaseline.RecordAsync(
+            gameDirectory,
+            new BaselineOptions
             {
-                bytes = new FileInfo(file).Length;
-            }
-            catch (Exception exception) when (
-                exception is IOException or UnauthorizedAccessException)
-            {
-                continue;
-            }
-
-            string? sha256 = null;
-            var hashed = false;
-            if (bytes <= MaxHashedFileBytes && hashedBytes + bytes <= MaxHashedTotalBytes)
-            {
-                try
-                {
-                    sha256 = await AtomicFile.Sha256Async(file, ct).ConfigureAwait(false);
-                    hashed = true;
-                    hashedBytes += bytes;
-                }
-                catch (Exception exception) when (
-                    exception is IOException or UnauthorizedAccessException)
-                {
-                    // The size is still evidence; the digest remains unknown.
-                }
-            }
-
-            files.Add(new HytaleClientBaselineFile(safe, bytes, sha256, hashed));
-        }
-
-        return files;
+                MaxHashedFileBytes = MaxHashedFileBytes,
+                MaxHashedTotalBytes = MaxHashedTotalBytes,
+                MaxFiles = int.MaxValue,
+            },
+            ct).ConfigureAwait(false);
+        return [.. files.Select(file => new HytaleClientBaselineFile(
+            file.Path,
+            file.Bytes,
+            file.Sha256,
+            file.Hashed))];
     }
 
     /// <summary>Builds one marker over a freshly promoted client tree.</summary>

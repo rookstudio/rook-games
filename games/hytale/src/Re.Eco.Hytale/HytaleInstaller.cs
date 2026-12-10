@@ -1,8 +1,5 @@
-using System.Buffers;
 using System.Globalization;
-using System.IO.Compression;
 using System.Net.Http.Headers;
-using System.Security.Cryptography;
 using System.Text.Json;
 using Re.GameKit;
 
@@ -300,6 +297,37 @@ public sealed class HytaleInstaller
             build.DownloadUri,
             build.Sha256,
             "mirror");
+    }
+
+    /// <summary>Lists the full-build versions one stored mirror advertises for a patchline.</summary>
+    public Task<IReadOnlyList<string>> ListMirrorVersionsAsync(
+        HytaleMirror mirror,
+        string patchline,
+        CancellationToken ct = default) =>
+        _mirrors.ListVersionsAsync(mirror.DescriptorJson, Patchline(patchline), ct);
+
+    /// <summary>Downloads one resolved release into the cache and verifies its provider digest,
+    /// reusing a matching cached archive and resuming an interrupted <c>.part</c>. The version is
+    /// not installed; a caller that must keep a recorded build uses this and then installs the
+    /// returned archive.</summary>
+    public async Task<string> DownloadReleaseAsync(
+        HytaleClientRelease release,
+        IProgress<HytaleInstallProgress>? progress = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(release);
+        if (string.IsNullOrWhiteSpace(release.Sha256))
+        {
+            throw new HytaleInstallException(
+                $"The {release.Source} source published no SHA-256 for Hytale {release.Version}; "
+                + "refusing to download unverified bytes.");
+        }
+
+        return await DownloadArchiveAsync(
+            Patchline(release.Patchline),
+            release,
+            progress,
+            ct).ConfigureAwait(false);
     }
 
     /// <summary>Loads a descriptor for the mirror-add flow, with the same validation install uses.</summary>
@@ -621,72 +649,43 @@ public sealed class HytaleInstaller
     {
         var cache = Path.Combine(_officialRoot, "downloads");
         Directory.CreateDirectory(cache);
-        var archive = Path.Combine(
-            cache,
-            $"{patchline}-{SafeName(release.Version)}.zip");
-        if (File.Exists(archive)
-            && string.Equals(
-                await HashFileAsync(archive, ct).ConfigureAwait(false),
-                release.Sha256,
-                StringComparison.OrdinalIgnoreCase))
+        if (FindCachedArchive(patchline, release.Version, release.Sha256) is { } cached
+            && await MatchesAsync(cached, release.Sha256, ct).ConfigureAwait(false))
         {
             progress?.Report(new HytaleInstallProgress("cached", 0, 0));
-            return archive;
+            return cached;
         }
 
-        var temporary = archive + ".part-" + Guid.NewGuid().ToString("n");
+        var extension = release.DownloadUri.AbsolutePath.EndsWith(
+            ".zip", StringComparison.OrdinalIgnoreCase) ? ".zip" : ".pwr";
+        // The fetcher re-hashes a cache entry before reuse and continues an interrupted transfer
+        // from the bytes already on disk; it never installs bytes that did not match the digest.
+        return (await _content.FetchAsync(
+            new ContentRequest(
+                release.DownloadUri,
+                cache,
+                release.Sha256!,
+                "sha256",
+                CacheExtension: extension),
+            new Progress(progress),
+            ct).ConfigureAwait(false)).Path;
+    }
+
+    private static async Task<bool> MatchesAsync(string path, string? sha256, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(sha256))
+            return false;
         try
         {
-            using var response = await _downloadHttp.GetAsync(
-                release.DownloadUri,
-                HttpCompletionOption.ResponseHeadersRead,
-                ct).ConfigureAwait(false);
-            EnsureSuccess(response, "download the Hytale package");
-            var total = response.Content.Headers.ContentLength ?? 0;
-            await using var input = await response.Content.ReadAsStreamAsync(ct)
-                .ConfigureAwait(false);
-            await using var output = new FileStream(
-                temporary,
-                FileMode.CreateNew,
-                FileAccess.Write,
-                FileShare.None,
-                128 * 1024,
-                useAsync: true);
-            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            var buffer = ArrayPool<byte>.Shared.Rent(128 * 1024);
-            long completed = 0;
-            try
-            {
-                int read;
-                while ((read = await input.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
-                {
-                    await output.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
-                    hash.AppendData(buffer, 0, read);
-                    completed += read;
-                    progress?.Report(new HytaleInstallProgress("download", completed, total));
-                }
-            }
-            finally
-            {
-                ArrayPool<byte>.Shared.Return(buffer);
-            }
-
-            await output.FlushAsync(ct).ConfigureAwait(false);
-            var actual = Convert.ToHexString(hash.GetHashAndReset());
-            if (!string.Equals(actual, release.Sha256, StringComparison.OrdinalIgnoreCase))
-            {
-                throw new HytaleInstallException(
-                    "The Hytale package checksum did not match the signed manifest; the download "
-                    + "was discarded.");
-            }
-
-            File.Move(temporary, archive, overwrite: true);
-            return archive;
+            return string.Equals(
+                await AtomicFile.Sha256Async(path, ct).ConfigureAwait(false),
+                sha256,
+                StringComparison.OrdinalIgnoreCase);
         }
-        catch
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException)
         {
-            TryDelete(temporary);
-            throw;
+            return false;
         }
     }
 
@@ -783,15 +782,10 @@ public sealed class HytaleInstaller
 
     private static string? FindGameRoot(string staging)
     {
-        if (File.Exists(HytaleLayout.ClientExecutable(staging)))
-            return staging;
-        foreach (var child in Directory.GetDirectories(staging))
-        {
-            if (File.Exists(HytaleLayout.ClientExecutable(child)))
-                return child;
-        }
-
-        return null;
+        var probe = InstallProbe.Find(
+            staging,
+            new InstallProbeLayout(HytaleLayout.ClientExecutableRelative()));
+        return probe.Usable ? probe.Root : null;
     }
 
     private static void EnsureExecutable(string path)
@@ -951,25 +945,6 @@ public sealed class HytaleInstaller
         {
             return null;
         }
-    }
-
-    private static async Task<string> HashFileAsync(string path, CancellationToken ct)
-    {
-        await using var stream = File.OpenRead(path);
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        var buffer = ArrayPool<byte>.Shared.Rent(128 * 1024);
-        try
-        {
-            int read;
-            while ((read = await stream.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
-                hash.AppendData(buffer, 0, read);
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(buffer);
-        }
-
-        return Convert.ToHexString(hash.GetHashAndReset());
     }
 
     private static void TryDelete(string path)

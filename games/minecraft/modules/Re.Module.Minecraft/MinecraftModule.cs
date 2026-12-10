@@ -81,9 +81,12 @@ public sealed class MinecraftModule : ILauncherModule
             saves,
             options.Setting(MinecraftBackupGame.PrismInstancesSetting),
             http: http);
+        Task DeleteStorage(MinecraftInstance instance, CancellationToken ct) =>
+            InstanceStorageDeletion.DeleteAsync(workspace, instance, ct);
         var readiness = new MinecraftReadiness(
             accounts, () => minecraft.ActiveStore, content, saves, diagnostics, captures, updates,
-            backups);
+            backups, DeleteStorage,
+            new MinecraftGameVersions(() => minecraft.ActiveStore, minecraft.CreateVersionCatalog));
         builder.AddGame(readiness);
         var product = new MinecraftProductPlugin(
             accounts,
@@ -96,10 +99,10 @@ public sealed class MinecraftModule : ILauncherModule
             daemon: daemon,
             machineReadable: options.MachineReadable,
             promptBridge: options.PromptBridge,
-            deleteStorage: (instance, ct) =>
-                InstanceStorageDeletion.DeleteAsync(workspace, instance, ct),
+            deleteStorage: DeleteStorage,
             offlineIdentities: offlineIdentities,
             versionCatalog: minecraft.CreateVersionCatalog,
+            launchGate: services.Find<IGameLaunchGate>(),
             updateGate: services.Find<IContentUpdateGate>());
         builder.AddPlugin(MinecraftProductPlugin.Id, product);
         var netplay = services.Require<NetplayGameRegistry>();

@@ -68,6 +68,9 @@ public sealed class HytaleModule : ILauncherModule
         var mods = new HytaleModsService(game, catalog);
         var content = new HytaleContentGame(game, mods, catalog);
         var updates = new HytaleContentUpdateGame(mods);
+        var clientUpdate = new HytaleClientUpdate(game, installer, mirrors);
+        var clientVerify = new HytaleClientVerify(game, installer, mirrors);
+        var clientVersions = new HytaleClientVersions(game, installer, mirrors);
         var saves = new HytaleSaveGame(game);
         var diagnostics = new HytaleDiagnosticGame(game);
         var runtime = new HytaleRuntimeProvisioner(
@@ -85,7 +88,10 @@ public sealed class HytaleModule : ILauncherModule
             saves,
             diagnostics,
             accounts,
-            updates));
+            updates,
+            clientUpdate,
+            clientVerify,
+            clientVersions));
         builder.AddPlugin(HytalePlugin.Id, ecosystem);
         builder.AddPlugin(
             HytaleProductPlugin.Id,

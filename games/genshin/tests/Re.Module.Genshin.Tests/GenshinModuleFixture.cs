@@ -1,0 +1,283 @@
+using System.Text.Json;
+using FluentAssertions;
+using Re.Abi;
+using Re.Eco.HoYo;
+using Re.Module.Sdk;
+using Re.Module.Testing;
+using Re.Platform;
+using Re.Platform.Local;
+using Re.Product;
+using Re.Testing;
+
+namespace Re.Module.Genshin.Tests;
+
+internal sealed class ModulePlatform : IHoYoPlatform
+{
+    private readonly Dictionary<string, string> _environment = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string?> _registry = new(StringComparer.Ordinal);
+
+    public bool IsWindows { get; set; } = true;
+
+    public string? ProgramFiles { get; set; }
+
+    public string? ProgramFilesX86 { get; set; }
+
+    public string? LocalAppData { get; set; }
+
+    public bool StartResult { get; set; } = true;
+
+    public string? StartError { get; set; }
+
+    public List<HoYoProcessRequest> Started { get; } = [];
+
+    public ModulePlatform SetEnvironment(string name, string? value)
+    {
+        if (value is null)
+            _environment.Remove(name);
+        else
+            _environment[name] = value;
+        return this;
+    }
+
+    public ModulePlatform SetRegistry(string keyPath, string? installLocation)
+    {
+        _registry[keyPath] = installLocation;
+        return this;
+    }
+
+    public string? GetEnvironmentVariable(string name) =>
+        _environment.TryGetValue(name, out var value) ? value : null;
+
+    public bool MachineRegistryKeyExists(string keyPath) => _registry.ContainsKey(keyPath);
+
+    public string? ReadMachineRegistryString(string keyPath, string valueName) =>
+        _registry.TryGetValue(keyPath, out var value) ? value : null;
+
+    public HoYoProcessStart Start(HoYoProcessRequest request)
+    {
+        Started.Add(request);
+        return new HoYoProcessStart(StartResult, StartError);
+    }
+}
+
+internal sealed class FakeLaunchGate : IGameUpdateGate, IGameLaunchGate
+{
+    public GameUpdateGate Result { get; set; } = new(false, true);
+
+    public LaunchGateDecision? Decision { get; set; }
+
+    public string? LastGameId { get; private set; }
+
+    public string? LastInstanceId { get; private set; }
+
+    public Task<GameUpdateGate> PrepareLaunchAsync(
+        string gameId,
+        string? instanceId,
+        CancellationToken ct = default)
+    {
+        Record(gameId, instanceId);
+        return Task.FromResult(Result);
+    }
+
+    async Task<LaunchGateDecision> IGameLaunchGate.PrepareLaunchAsync(
+        string gameId,
+        string? instanceId,
+        CancellationToken ct)
+    {
+        await Task.CompletedTask;
+        Record(gameId, instanceId);
+        if (Decision is { } decision)
+            return decision;
+        return Result.Satisfied
+            ? new LaunchGateDecision(true)
+            : new LaunchGateDecision(false, Result.BlockingReason, Result.Next);
+    }
+
+    private void Record(string gameId, string? instanceId)
+    {
+        LastGameId = gameId;
+        LastInstanceId = instanceId;
+    }
+}
+
+internal sealed class GenshinModuleFixture : IAsyncDisposable
+{
+    private static readonly string[] SettingNames = ["RL_GENSHIN_DIR", "RL_HOYOPLAY_DIR"];
+
+    private readonly string _root;
+
+    private GenshinModuleFixture(
+        string root,
+        ProductPaths paths,
+        TestHttpHandler http,
+        ModulePlatform platform,
+        FakeLaunchGate gate)
+    {
+        _root = root;
+        Paths = paths;
+        Http = http;
+        Platform = platform;
+        Gate = gate;
+    }
+
+    public ProductPaths Paths { get; }
+
+    public TestHttpHandler Http { get; }
+
+    public ModulePlatform Platform { get; }
+
+    public FakeLaunchGate Gate { get; }
+
+    public ModuleTestHost Host { get; private set; } = null!;
+
+    public string Root => _root;
+
+    public string GameRoot => Path.Combine(_root, "HoYoPlay", "games", "Genshin Impact game");
+
+    public static async Task<GenshinModuleFixture> StartAsync(bool install = true)
+    {
+        var root = Path.Combine(
+            Path.GetTempPath(), "re-genshin-module-tests", Guid.NewGuid().ToString("n"));
+        Directory.CreateDirectory(root);
+        var paths = new ProductPaths(
+            Path.Combine(root, "data"),
+            Path.Combine(root, "config"),
+            Path.Combine(root, "cache"),
+            Path.Combine(root, "run"));
+        var http = new TestHttpHandler();
+        var platform = new ModulePlatform
+        {
+            IsWindows = true,
+            ProgramFiles = root,
+            LocalAppData = Path.Combine(root, "local"),
+        };
+        var gate = new FakeLaunchGate();
+
+        var services = new ModuleServices();
+        services.Provide(paths);
+        services.Provide(http.CreateClient());
+        services.Provide<IStore>(new InMemoryStore());
+        services.Provide<IPlatformEnvironment>(
+            new TestPlatformEnvironment().SetVariable("HOME", Path.Combine(root, "home")));
+        services.Provide<IHoYoPlatform>(platform);
+        services.Provide<IGameUpdateGate>(gate);
+        services.Provide<IGameLaunchGate>(gate);
+        services.Provide(new ModuleOptions(
+            true,
+            null,
+            new Dictionary<string, string>(StringComparer.Ordinal))
+            .WithSettings(SettingNames));
+
+        var fixture = new GenshinModuleFixture(root, paths, http, platform, gate);
+        if (install)
+            fixture.WriteInstall();
+        fixture.Host = await ModuleTestHost.StartAsync(
+            new GenshinModule(),
+            new ModuleTestHostOptions
+            {
+                Services = services,
+                MachineReadable = true,
+                Settings = SettingNames,
+            });
+        return fixture;
+    }
+
+    public string WriteInstall(
+        string? root = null,
+        string version = "7.1.0",
+        long executableBytes = 128 * 1024)
+    {
+        var installRoot = root ?? GameRoot;
+        Directory.CreateDirectory(installRoot);
+        Directory.CreateDirectory(Path.Combine(installRoot, "GenshinImpact_Data"));
+        if (executableBytes >= 0)
+        {
+            using var stream = File.Create(Path.Combine(installRoot, "GenshinImpact.exe"));
+            stream.SetLength(executableBytes);
+        }
+
+        File.WriteAllText(
+            Path.Combine(installRoot, "config.ini"),
+            "[general]\r\n"
+            + "channel = 1\r\n"
+            + "sub_channel = 0\r\n"
+            + "cps = hyp_hoyoverse\r\n"
+            + "game_version = " + version + "\r\n");
+        return installRoot;
+    }
+
+    public string WriteLauncher()
+    {
+        var directory = Path.Combine(_root, "HoYoPlay");
+        Directory.CreateDirectory(directory);
+        var path = Path.Combine(directory, "HYP.exe");
+        File.WriteAllText(path, "launcher");
+        return path;
+    }
+
+    public Task<ModuleRun> RunAsync(params string[] args) => Host.RunAsync(args);
+
+    public async Task<ModuleRun> Ok(params string[] args)
+    {
+        var run = await Host.RunAsync(args);
+        run.Succeeded.Should().BeTrue(
+            $"command '{string.Join(' ', args)}' failed: {run.StandardOutput}{run.StandardError}");
+        return run;
+    }
+
+    public async Task<ModuleRun> Fails(params string[] args)
+    {
+        var run = await Host.RunAsync(args);
+        run.Succeeded.Should().BeFalse(
+            $"command '{string.Join(' ', args)}' unexpectedly succeeded: {run.StandardOutput}");
+        return run;
+    }
+
+    public static JsonElement Data(ModuleRun run)
+    {
+        using var document = JsonDocument.Parse(run.StandardOutput.Trim());
+        return document.RootElement.GetProperty("data").Clone();
+    }
+
+    public static JsonElement Payload(ModuleRun run)
+    {
+        var data = Data(run);
+        return data.TryGetProperty("payload", out var payload) ? payload.Clone() : data.Clone();
+    }
+
+    public static string? PayloadType(ModuleRun run)
+    {
+        var data = Data(run);
+        return data.TryGetProperty("payloadType", out var type) ? type.GetString() : null;
+    }
+
+    public static string? ErrorCode(ModuleRun run) =>
+        Data(run).GetProperty("error").GetProperty("code").GetString();
+
+    public static string? ErrorMessage(ModuleRun run) =>
+        Data(run).GetProperty("error").GetProperty("message").GetString();
+
+    public static string? ErrorNext(ModuleRun run) =>
+        Data(run).GetProperty("error").TryGetProperty("next", out var next)
+            ? next.GetString()
+            : null;
+
+    public static string Field(ModuleRun run, string label) =>
+        Data(run).GetProperty("fields").EnumerateArray()
+            .Single(field => field.GetProperty("label").GetString() == label)
+            .GetProperty("value")
+            .GetString()!;
+
+    public async ValueTask DisposeAsync()
+    {
+        await Host.DisposeAsync();
+        try
+        {
+            Directory.Delete(_root, recursive: true);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // A leftover temp directory is not a test failure.
+        }
+    }
+}

@@ -128,14 +128,14 @@ public sealed partial class HytaleMirrorResolver
         var mappedOs = Map(pattern, "OsMapping", _os);
         var mappedArch = Map(pattern, "ArchMapping", _arch);
         var selected = string.IsNullOrWhiteSpace(version)
-            ? await DiscoverVersionAsync(
+            ? NewestFromStrings(await DiscoverVersionsAsync(
                 pattern,
                 baseUrl,
                 mappedOs,
                 mappedArch,
                 mappedBranch,
                 branch,
-                ct).ConfigureAwait(false)
+                ct).ConfigureAwait(false))
             : version.Trim();
         var template = Text(pattern, "FullBuildUrl")
             ?? throw new HytaleInstallException("The mirror descriptor has no Pattern.FullBuildUrl.");
@@ -191,7 +191,31 @@ public sealed partial class HytaleMirrorResolver
     private static bool IsSha256(string value) =>
         value.Length == 64 && value.All(char.IsAsciiHexDigit);
 
-    private async Task<string> DiscoverVersionAsync(
+    /// <summary>Lists every full-build version a stored mirror advertises for one branch, newest
+    /// first. The list is exactly what the descriptor's discovery method exposes: a static list or
+    /// an index yields its rows, while a head probe can only name the one build it found.</summary>
+    public async Task<IReadOnlyList<string>> ListVersionsAsync(
+        string descriptorJson,
+        string branch,
+        CancellationToken ct = default)
+    {
+        Validate(descriptorJson);
+        using var document = Parse(descriptorJson);
+        var root = document.RootElement;
+        var pattern = Object(root, "Pattern")
+            ?? throw new HytaleInstallException("The mirror descriptor has no Pattern section.");
+        var baseUrl = Text(pattern, "BaseUrl") ?? string.Empty;
+        return await DiscoverVersionsAsync(
+            pattern,
+            baseUrl,
+            Map(pattern, "OsMapping", _os),
+            Map(pattern, "ArchMapping", _arch),
+            Map(pattern, "BranchMapping", branch),
+            branch,
+            ct).ConfigureAwait(false);
+    }
+
+    private async Task<IReadOnlyList<string>> DiscoverVersionsAsync(
         JsonElement pattern,
         string baseUrl,
         string os,
@@ -204,7 +228,7 @@ public sealed partial class HytaleMirrorResolver
         var method = Text(discovery, "Method") ?? "json-api";
         if (string.Equals(method, "static-list", StringComparison.OrdinalIgnoreCase))
         {
-            return NewestFromElements(
+            return OrderedFromElements(
                 discovery is { } value && TryProperty(value, "StaticVersions", out var list)
                     ? Flatten(list)
                     : []);
@@ -231,7 +255,7 @@ public sealed partial class HytaleMirrorResolver
                 cancellationToken: ct).ConfigureAwait(false);
             var path = Text(discovery, "BuildJsonPath") ?? Text(discovery, "JsonPath");
             var values = Select(document.RootElement, path);
-            return NewestFromElements(values);
+            return OrderedFromElements(values);
         }
 
         if (string.Equals(method, "manifest", StringComparison.OrdinalIgnoreCase))
@@ -270,7 +294,7 @@ public sealed partial class HytaleMirrorResolver
                 if (full.Success)
                     versions.Add(full.Groups[1].Value);
             }
-            return NewestFromElements(versions);
+            return OrderedFromElements(versions);
         }
 
         if (string.Equals(method, "head-probe", StringComparison.OrdinalIgnoreCase))
@@ -299,7 +323,7 @@ public sealed partial class HytaleMirrorResolver
                     {
                         continue;
                     }
-                    return candidate.ToString(CultureInfo.InvariantCulture);
+                    return [candidate.ToString(CultureInfo.InvariantCulture)];
                 }
                 catch (HttpRequestException)
                 {
@@ -333,7 +357,7 @@ public sealed partial class HytaleMirrorResolver
                 match.Groups["version"].Success
                     ? match.Groups["version"].Value
                     : match.Groups[1].Value).ToArray();
-            return NewestFromElements(values);
+            return OrderedFromElements(values);
         }
 
         throw new HytaleInstallException(
@@ -341,24 +365,38 @@ public sealed partial class HytaleMirrorResolver
             + "manifest, head-probe or html-autoindex.");
     }
 
-    private static string NewestFromElements(IEnumerable<JsonElement> values) =>
-        NewestFromStrings(values.Select(ValueText));
+    private static IReadOnlyList<string> OrderedFromElements(IEnumerable<JsonElement> values) =>
+        OrderedFromStrings(values.Select(ValueText));
 
-    private static string NewestFromElements(IEnumerable<string> values) =>
-        NewestFromStrings(values);
+    private static IReadOnlyList<string> OrderedFromElements(IEnumerable<string> values) =>
+        OrderedFromStrings(values);
 
-    private static string NewestFromStrings(IEnumerable<string?> values)
+    private static IReadOnlyList<string> OrderedFromStrings(IEnumerable<string?> values)
     {
-        var numeric = values
+        var clean = values
+            .Where(value => !string.IsNullOrWhiteSpace(value))
+            .Select(value => value!.Trim())
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        var numeric = clean
             .Select(value => int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture,
                 out var parsed) ? parsed : (int?)null)
             .Where(value => value is not null)
             .Select(value => value!.Value)
             .ToArray();
-        return numeric.Length == 0
+        if (numeric.Length != 0)
+            return [.. numeric.Distinct().OrderDescending().Select(
+                value => value.ToString(CultureInfo.InvariantCulture))];
+        return [.. clean.OrderDescending(StringComparer.Ordinal)];
+    }
+
+    private static string NewestFromStrings(IEnumerable<string?> values)
+    {
+        var ordered = OrderedFromStrings(values);
+        return ordered.Count == 0
             ? throw new HytaleInstallException(
                 "The Hytale mirror did not publish a numeric build version.")
-            : numeric.Max().ToString(CultureInfo.InvariantCulture);
+            : ordered[0];
     }
 
     private static IReadOnlyList<JsonElement> Select(JsonElement root, string? path)

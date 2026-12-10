@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "kind": "game",
+  "distribution": "registry",
+  "version": "0.1.0-pre",
+  "id": "genshin",
+  "assembly": "Re.Module.Genshin.dll",
+  "entry": "Re.Module.Genshin.GenshinModule",
+  "minHostApi": 3,
+  "settings": [
+    "RL_GENSHIN_DIR",
+    "RL_HOYOPLAY_DIR"
+  ],
+  "capabilities": [
+    "genshin:install",
+    "genshin:update",
+    "genshin:verify",
+    "genshin:play",
+    "genshin:launcher"
+  ]
+}

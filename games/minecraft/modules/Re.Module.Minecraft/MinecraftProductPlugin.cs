@@ -30,6 +30,7 @@ internal sealed class MinecraftProductPlugin(
     Func<MinecraftInstance, CancellationToken, Task>? deleteStorage = null,
     IOfflineIdentities? offlineIdentities = null,
     Func<IMinecraftVersionCatalog>? versionCatalog = null,
+    IGameLaunchGate? launchGate = null,
     IContentUpdateGate? updateGate = null) : IPlugin
 {
     private IStore? _store;
@@ -101,6 +102,7 @@ internal sealed class MinecraftProductPlugin(
             versionCatalog,
             _store,
             progress,
+            launchGate,
             updateGate);
 
     /// <summary>Launches an instance selected for a netplay guest through the same product launch
@@ -425,6 +427,7 @@ internal sealed class InstanceOperationsAdapter(
     Func<IMinecraftVersionCatalog>? versionCatalog = null,
     IStore? store = null,
     IProgress<OperationProgress>? progress = null,
+    IGameLaunchGate? launchGate = null,
     IContentUpdateGate? updateGate = null)
     : IInstanceOperations
 {
@@ -537,10 +540,52 @@ internal sealed class InstanceOperationsAdapter(
     {
         var instance = await instances.GetAsync(input.Instance, ct)
             ?? throw new MinecraftInstanceNotFoundException(input.Instance);
+        LaunchGateDecision? decision = null;
         ContentUpdateGate? update = null;
-        if (input.AllowLaunch && updateGate is not null)
-            update = await updateGate.PrepareLaunchAsync(
-                MinecraftReadiness.EcosystemId, instance.Id, ct).ConfigureAwait(false);
+        if (input.AllowLaunch)
+        {
+            if (launchGate is not null)
+            {
+                decision = await launchGate.PrepareLaunchAsync(
+                    MinecraftReadiness.EcosystemId, instance.Id, ct).ConfigureAwait(false);
+            }
+            else if (updateGate is not null)
+            {
+                update = await updateGate.PrepareLaunchAsync(
+                    MinecraftReadiness.EcosystemId, instance.Id, ct).ConfigureAwait(false);
+            }
+        }
+
+        var warnings = new List<string>();
+        if (decision is not null)
+            warnings.AddRange(decision.Warnings);
+        if (update?.Warning is { Length: > 0 } legacyWarning)
+            warnings.Add(legacyWarning);
+        if (decision is { Allowed: false })
+        {
+            var next = string.IsNullOrWhiteSpace(decision.Next)
+                ? MinecraftSetup.PlayCommand
+                : decision.Next;
+            var reason = string.IsNullOrWhiteSpace(decision.BlockingReason)
+                ? "The installed Minecraft client is not the required version."
+                : decision.BlockingReason;
+            var error = new ProductError(
+                $"{MinecraftPlugin.EcosystemId}.update-required",
+                $"{reason} Run: {next}",
+                next);
+            return new ProductCommandResult(false,
+            [
+                new ResultField("Instance", instance.Id),
+                .. warnings.Select(warning => new ResultField("Warning", warning)),
+                new ResultField("Error code", error.Code),
+                new ResultField("Refusal", error.Message),
+                new ResultField("Next", next),
+            ])
+            {
+                Error = error,
+            };
+        }
+
         Account? account = null;
         if (input.Account is null && instance.SelectedAccountId is null)
         {
@@ -549,6 +594,7 @@ internal sealed class InstanceOperationsAdapter(
             {
                 return new ProductCommandResult(false,
                 [
+                    .. warnings.Select(warning => new ResultField("Warning", warning)),
                     new ResultField("Error", "No Minecraft account is selected."),
                     new ResultField("Next", "rl account login offline --name Player"),
                     new ResultField("Or", "rl minecraft play"),
@@ -606,18 +652,20 @@ internal sealed class InstanceOperationsAdapter(
         if (operationResult.Value is not { } result)
             return OperationFailure(operationResult);
 
-        var fields = new List<ResultField>
-        {
-            new("Operation", operationResult.OperationId),
-            new("Status", operationResult.Status.ToString()),
-            new("Instance", result.Subject.Id),
-            new("Account", account.Id),
-            new("Approval", result.Approved ? "approved" : "not approved"),
-            new("Process", result.Started
+        var fields = new List<ResultField>();
+        fields.AddRange(warnings.Select(warning => new ResultField("Warning", warning)));
+        fields.AddRange(
+        [
+            new ResultField("Operation", operationResult.OperationId),
+            new ResultField("Status", operationResult.Status.ToString()),
+            new ResultField("Instance", result.Subject.Id),
+            new ResultField("Account", account.Id),
+            new ResultField("Approval", result.Approved ? "approved" : "not approved"),
+            new ResultField("Process", result.Started
                 ? result.Successful ? "completed successfully" : "failed"
                 : "not started"),
-            new("Consent", result.Consent),
-        };
+            new ResultField("Consent", result.Consent),
+        ]);
         if (update is { Attempted: true })
         {
             fields.Add(new ResultField(

@@ -5,12 +5,23 @@ namespace Re.Eco.Hytale;
 
 /// <summary>Hytale's client update capability. The installed version comes from the launcher's
 /// marker, the available version from the official manifest or a stored mirror, and apply replaces
-/// the official tree with a full archive. It never patches the client and never moves mod content.</summary>
+/// the official tree with a full archive. It never patches the client and never moves mod content.
+/// An explicit <see cref="GameUpdateRequest.Version"/> is installed only when a configured source
+/// can serve that exact version; otherwise the request is refused with
+/// <c>game-update.version-unsupported</c>.</summary>
 public sealed class HytaleClientUpdate(
     HytaleGame game,
     HytaleInstaller installer,
     HytaleMirrors mirrors) : IGameUpdate
 {
+    /// <summary>Why this path always installs a full archive. The statement is factual and names
+    /// the endpoint and the missing input; it is shown as a result warning.</summary>
+    public const string DifferentialNotImplemented =
+        "Hytale differential updates are not implemented. The official patch endpoint "
+        + "(https://account-data.hytale.com/patches/{os}/{arch}/{branch}/{fromBuild}) returns "
+        + "wharf .pwr patches that must be applied over the installed numeric build, while the "
+        + "launcher marker records only the display version. This update installed a full archive.";
+
     /// <inheritdoc />
     public string GameId => HytaleClientLocation.GameId;
 
@@ -26,7 +37,7 @@ public sealed class HytaleClientUpdate(
                 "Hytale is not installed. Run: rl hytale install --allow-download");
 
         var installed = HytaleClientLocation.InstalledVersion(install);
-        var (release, detail) = await AvailableAsync(install, ct).ConfigureAwait(false);
+        var (release, _, detail) = await ResolveAsync(install, null, ct).ConfigureAwait(false);
         var available = release.Version;
         var differs = installed is null
             || !string.Equals(installed, available, StringComparison.Ordinal);
@@ -101,6 +112,17 @@ public sealed class HytaleClientUpdate(
                 "Hytale is running; close the client before updating its files.");
         }
 
+        // A null Version keeps the historic behaviour: the official device-code install signs in
+        // and resolves the current build itself. A requested version is only reachable when a
+        // configured source lists it, so it is resolved here or refused before any write.
+        HytaleClientRelease? release = null;
+        HytaleMirror? mirror = null;
+        if (request.Version is not null)
+        {
+            (release, mirror, _) = await ResolveAsync(install, request.Version, ct)
+                .ConfigureAwait(false);
+        }
+
         var from = HytaleClientLocation.InstalledVersion(install);
         var stages = new List<string>();
         var gate = new object();
@@ -108,23 +130,32 @@ public sealed class HytaleClientUpdate(
         HytaleInstallResult result;
         try
         {
-            result = await installer.InstallAsync(
-                new HytaleInstallRequest(install.Patchline, Force: true),
-                signIn =>
-                {
-                    lock (gate)
+            result = mirror is null
+                ? await installer.InstallAsync(
+                    new HytaleInstallRequest(install.Patchline, Force: true),
+                    signIn =>
                     {
-                        stages.Add("sign-in");
-                    }
+                        lock (gate)
+                        {
+                            stages.Add("sign-in");
+                        }
 
-                    progress?.Report(new GameUpdateProgress(
-                        string.Create(
-                            CultureInfo.InvariantCulture,
-                            $"sign-in: {signIn.VerificationUriComplete} (code {signIn.UserCode})")));
-                    return Task.CompletedTask;
-                },
-                installProgress,
-                ct).ConfigureAwait(false);
+                        progress?.Report(new GameUpdateProgress(
+                            string.Create(
+                                CultureInfo.InvariantCulture,
+                                $"sign-in: {signIn.VerificationUriComplete} "
+                                    + $"(code {signIn.UserCode})")));
+                        return Task.CompletedTask;
+                    },
+                    installProgress,
+                    ct).ConfigureAwait(false)
+                : await installer.InstallFromMirrorAsync(
+                    mirror,
+                    install.Patchline,
+                    release!.Version,
+                    force: true,
+                    installProgress,
+                    ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -143,17 +174,34 @@ public sealed class HytaleClientUpdate(
         }
 
         var steps = new List<string> { "resolved" };
+        var cached = false;
         lock (gate)
         {
             if (stages.Contains("sign-in"))
                 steps.Add("signed-in");
-            steps.Add(stages.Contains("cached") ? "cached" : "downloaded");
+            cached = stages.Contains("cached");
         }
 
-        steps.Add("extracted");
+        steps.Add(cached ? "cached" : "downloaded");
+        steps.Add(mirror is null || LooksLikeZip(result.ArchivePath)
+            ? "extracted"
+            : "butler-applied");
         steps.Add("promoted");
         steps.Add("recorded");
+        steps.Add("full-archive");
+
         var updated = !string.Equals(from, result.Version, StringComparison.Ordinal);
+        var source = mirror is null ? "official" : $"mirror '{mirror.Name}'";
+        var warnings = new List<string> { DifferentialNotImplemented };
+        if (request.Version is { Length: > 0 } requested
+            && !string.Equals(requested, result.Version, StringComparison.Ordinal))
+        {
+            warnings.Add(
+                $"The official source published {result.Version} after the requested version "
+                + $"{requested} was resolved; the tree now holds {result.Version}.");
+        }
+
+        warnings.Add("UserData is outside the replaced tree and is preserved.");
         return new GameUpdateResult(
             GameId,
             install.Instance?.Id,
@@ -162,43 +210,42 @@ public sealed class HytaleClientUpdate(
             result.Version,
             updated
                 ? $"Updated the Hytale {install.Patchline} client from {from ?? "an unknown build"} "
-                    + $"to {result.Version}."
+                    + $"to {result.Version} from the {source}."
                 : $"The Hytale {install.Patchline} client is already {result.Version}; the archive "
-                    + "was reinstalled.")
+                    + $"from the {source} was reinstalled.")
         {
             Steps = steps,
-            Warnings =
-            [
-                "The client is replaced as a full archive; Hytale does not publish a "
-                    + "differential patch through this path.",
-                "UserData is outside the replaced tree and is preserved.",
-            ],
+            Warnings = warnings,
         };
     }
 
-    private async Task<(HytaleClientRelease Release, string? Detail)> AvailableAsync(
-        HytaleClientInstall install,
-        CancellationToken ct)
+    private async Task<(HytaleClientRelease Release, HytaleMirror? Mirror, string? Detail)>
+        ResolveAsync(
+            HytaleClientInstall install,
+            string? requested,
+            CancellationToken ct)
     {
         var failures = new List<string>();
+        HytaleClientRelease? official = null;
         try
         {
-            var official = await installer.ResolveLatestAsync(install.Patchline, ct)
+            official = await installer.ResolveLatestAsync(install.Patchline, ct)
                 .ConfigureAwait(false);
-            return (official, null);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             throw;
         }
-        catch (HytaleException exception)
+        catch (Exception exception) when (
+            exception is HytaleException or HttpRequestException or IOException)
         {
             failures.Add(exception.Message);
         }
-        catch (Exception exception) when (
-            exception is HttpRequestException or IOException)
+
+        if (official is not null
+            && (requested is null || Same(requested, official.Version)))
         {
-            failures.Add($"The official Hytale source was unreachable: {exception.Message}");
+            return (official, null, null);
         }
 
         IReadOnlyList<HytaleMirror> stored;
@@ -218,24 +265,54 @@ public sealed class HytaleClientUpdate(
             ct.ThrowIfCancellationRequested();
             try
             {
+                if (requested is null)
+                {
+                    var latest = await installer.ResolveLatestAsync(
+                        mirror,
+                        install.Patchline,
+                        version: null,
+                        ct).ConfigureAwait(false);
+                    return (latest, mirror,
+                        $"The official source did not answer; the available version came from the "
+                        + $"stored mirror '{mirror.Name}'.");
+                }
+
+                var versions = await installer.ListMirrorVersionsAsync(
+                    mirror, install.Patchline, ct).ConfigureAwait(false);
+                if (!versions.Any(version => Same(version, requested)))
+                {
+                    failures.Add(
+                        $"Mirror '{mirror.Name}' does not list version '{requested}'.");
+                    continue;
+                }
+
                 var release = await installer.ResolveLatestAsync(
                     mirror,
                     install.Patchline,
-                    version: null,
+                    requested,
                     ct).ConfigureAwait(false);
-                return (release,
-                    $"The official source did not answer; the available version came from the "
-                    + $"stored mirror '{mirror.Name}'.");
+                return (release, mirror, null);
             }
-            catch (HytaleException exception)
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception) when (
+                exception is HytaleException or HttpRequestException or IOException)
             {
                 failures.Add($"Mirror '{mirror.Name}': {exception.Message}");
             }
-            catch (Exception exception) when (
-                exception is HttpRequestException or IOException)
-            {
-                failures.Add($"Mirror '{mirror.Name}' was unreachable: {exception.Message}");
-            }
+        }
+
+        if (requested is not null)
+        {
+            var known = official is null
+                ? "no configured source lists it"
+                : $"the official source offers {official.Version}";
+            throw new GameUpdateException(
+                GameUpdateErrorCodes.VersionUnsupported,
+                $"Hytale {install.Patchline} cannot install version '{requested}': {known}. "
+                + "Run: rl game versions list --game eco:hytale");
         }
 
         throw new GameUpdateException(
@@ -245,6 +322,12 @@ public sealed class HytaleClientUpdate(
             + " Run: rl hytale install --allow-download to sign in, or configure a mirror with "
             + "rl hytale mirror add.");
     }
+
+    private static bool Same(string left, string right) =>
+        string.Equals(left.Trim(), right.Trim(), StringComparison.OrdinalIgnoreCase);
+
+    private static bool LooksLikeZip(string path) =>
+        path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
 
     private static string Summary(
         HytaleClientInstall install,

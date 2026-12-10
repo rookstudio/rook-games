@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "kind": "game",
+  "distribution": "registry",
+  "version": "0.1.0-pre",
+  "id": "zzz",
+  "assembly": "Re.Module.Zzz.dll",
+  "entry": "Re.Module.Zzz.ZzzModule",
+  "minHostApi": 3,
+  "settings": [
+    "RL_ZZZ_DIR",
+    "RL_HOYOPLAY_DIR"
+  ],
+  "capabilities": [
+    "zzz:install",
+    "zzz:update",
+    "zzz:verify",
+    "zzz:play",
+    "zzz:launcher"
+  ]
+}

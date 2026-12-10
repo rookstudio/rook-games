@@ -34,16 +34,18 @@ public static class HytaleLayout
         return Path.Combine(data, "Hytale");
     }
 
+    /// <summary>The client executable relative to a game tree, for layout probes.</summary>
+    public static string ClientExecutableRelative() => OperatingSystem.IsMacOS()
+        ? "Client/Hytale.app/Contents/MacOS/HytaleClient"
+        : OperatingSystem.IsWindows()
+            ? "Client/HytaleClient.exe"
+            : "Client/HytaleClient";
+
     /// <summary>The client executable for the current platform.</summary>
     public static string ClientExecutable(string gameDirectory)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(gameDirectory);
-        var root = Path.GetFullPath(gameDirectory);
-        if (OperatingSystem.IsMacOS())
-            return Path.Combine(root, "Client", "Hytale.app", "Contents", "MacOS", "HytaleClient");
-        return OperatingSystem.IsWindows()
-            ? Path.Combine(root, "Client", "HytaleClient.exe")
-            : Path.Combine(root, "Client", "HytaleClient");
+        return Path.Combine(Path.GetFullPath(gameDirectory), ClientExecutableRelative());
     }
 
     /// <summary>The extracted client assets folder for the current platform.</summary>

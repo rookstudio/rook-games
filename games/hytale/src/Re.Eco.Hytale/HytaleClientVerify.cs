@@ -8,7 +8,8 @@ namespace Re.Eco.Hytale;
 /// recorded version from an already cached archive and refuses to move the install to another one.</summary>
 public sealed class HytaleClientVerify(
     HytaleGame game,
-    HytaleInstaller installer) : IGameVerify
+    HytaleInstaller installer,
+    HytaleMirrors? mirrors = null) : IGameVerify
 {
     private const int MaxFindings = 512;
 
@@ -79,12 +80,9 @@ public sealed class HytaleClientVerify(
         }
 
         var archive = installer.FindCachedArchive(
-            install.Patchline, marker.Version, marker.Sha256)
-            ?? throw new GameUpdateException(
-                GameUpdateErrorCodes.VerifyFailed,
-                $"No cached archive for the recorded Hytale {install.Patchline} client "
-                + $"{marker.Version}. Repair does not download because it must not move the "
-                + $"version. Run: {HytaleClientLocation.UpdateCommand}");
+            install.Patchline, marker.Version, marker.Sha256);
+        archive ??= await DownloadRecordedAsync(install, marker, progress, ct)
+            .ConfigureAwait(false);
         if (marker.Sha256 is { Length: > 0 } expected)
         {
             string? actual;
@@ -177,6 +175,114 @@ public sealed class HytaleClientVerify(
         };
     }
 
+    /// <summary>Downloads the recorded build when no cached archive exists, but only when the
+    /// configured sources still offer exactly that version. A newer build is never substituted:
+    /// repair restores a version, an update moves it.</summary>
+    private async Task<string> DownloadRecordedAsync(
+        HytaleClientInstall install,
+        HytaleClientMarker marker,
+        IProgress<GameUpdateProgress>? progress,
+        CancellationToken ct)
+    {
+        HytaleClientRelease? latest = null;
+        try
+        {
+            latest = await installer.ResolveLatestAsync(install.Patchline, ct)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception) when (
+            exception is HytaleException or HttpRequestException or IOException)
+        {
+            // No signed-in official source; the stored mirrors are tried below.
+        }
+
+        var storedMirrors = mirrors is null
+            ? []
+            : await mirrors.ListAsync(ct).ConfigureAwait(false);
+        foreach (var mirror in storedMirrors)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                latest = await installer.ResolveLatestAsync(
+                    mirror,
+                    install.Patchline,
+                    version: null,
+                    ct).ConfigureAwait(false);
+                break;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception) when (
+                exception is HytaleException or HttpRequestException or IOException)
+            {
+                // Try the next mirror; the refusal below carries the version evidence.
+            }
+        }
+
+        if (latest is null)
+        {
+            throw new GameUpdateException(
+                GameUpdateErrorCodes.VerifyFailed,
+                $"No cached archive for the recorded Hytale {install.Patchline} client "
+                + $"{marker.Version}, and no configured source can serve a build. Repair does not "
+                + "download in that case because it must not move the version. Run: "
+                + $"{HytaleClientLocation.UpdateCommand}");
+        }
+
+        if (!string.Equals(latest.Version, marker.Version, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new GameUpdateException(
+                GameUpdateErrorCodes.VerifyFailed,
+                $"The Hytale {install.Patchline} client records {marker.Version}, but the "
+                + $"{latest.Source} source now offers {latest.Version}; repair must not move the "
+                + "version. Run: rl game update apply --game eco:hytale --install-version "
+                + $"{latest.Version} --yes --allow-download");
+        }
+
+        if (marker.Sha256 is { Length: > 0 } recorded
+            && latest.Sha256 is { Length: > 0 } offered
+            && !string.Equals(recorded, offered, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new GameUpdateException(
+                GameUpdateErrorCodes.VerifyFailed,
+                $"The {latest.Source} source serves Hytale {latest.Version} with a digest that "
+                + "does not match the recorded build; repair will not guess another build. Run: "
+                + HytaleClientLocation.UpdateCommand);
+        }
+
+        try
+        {
+            return await installer.DownloadReleaseAsync(latest, progress: new InstallProgress(progress), ct)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (HytaleException exception)
+        {
+            throw new GameUpdateException(
+                GameUpdateErrorCodes.VerifyFailed,
+                $"Could not download the recorded Hytale {install.Patchline} client "
+                + $"{marker.Version}: {exception.Message} Run: {HytaleClientLocation.UpdateCommand}");
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or HttpRequestException)
+        {
+            throw new GameUpdateException(
+                GameUpdateErrorCodes.VerifyFailed,
+                $"Could not download the recorded Hytale {install.Patchline} client "
+                + $"{marker.Version}: {exception.Message} Run: {HytaleClientLocation.UpdateCommand}");
+        }
+    }
+
     private static async Task<GameVerifyResult> InspectAsync(
         HytaleClientInstall install,
         CancellationToken ct)
@@ -192,94 +298,42 @@ public sealed class HytaleClientVerify(
         HytaleClientMarker marker,
         CancellationToken ct)
     {
+        var comparison = await FileBaseline.CompareAsync(
+            install.GameDirectory,
+            [.. marker.Files.Select(file => new BaselineFile(
+                file.Path,
+                file.Bytes,
+                file.Sha256,
+                file.Hashed))],
+            ct).ConfigureAwait(false);
+
         var findings = new List<GameVerifyFinding>();
         var warnings = new List<string>();
-        var checkedFiles = 0;
-        foreach (var file in marker.Files)
+        foreach (var finding in comparison.Findings)
         {
-            ct.ThrowIfCancellationRequested();
-            string path;
-            try
-            {
-                path = PathSafety.CombineWithin(install.GameDirectory, file.Path);
-            }
-            catch (PathSafetyException)
-            {
-                Add(findings, warnings, new GameVerifyFinding(
-                    "unreadable",
-                    $"The recorded baseline path '{file.Path}' is not a safe relative path."));
-                continue;
-            }
-
-            checkedFiles++;
-            if (!File.Exists(path))
-            {
-                Add(findings, warnings, new GameVerifyFinding(
-                    "missing", $"{file.Path} is missing.", file.Path));
-                continue;
-            }
-
-            long length;
-            try
-            {
-                length = new FileInfo(path).Length;
-            }
-            catch (Exception exception) when (
-                exception is IOException or UnauthorizedAccessException)
-            {
-                Add(findings, warnings, new GameVerifyFinding(
-                    "unreadable", $"{file.Path} could not be read: {exception.Message}", file.Path));
-                continue;
-            }
-
-            if (length != file.Bytes)
-            {
-                Add(findings, warnings, new GameVerifyFinding(
-                    "mismatch",
-                    $"{file.Path} is {length} bytes; {file.Bytes} were recorded.",
-                    file.Path));
-                continue;
-            }
-
-            if (!file.Hashed || file.Sha256 is not { Length: > 0 } expected)
-                continue;
-            string actual;
-            try
-            {
-                actual = await AtomicFile.Sha256Async(path, ct).ConfigureAwait(false);
-            }
-            catch (Exception exception) when (
-                exception is IOException or UnauthorizedAccessException)
-            {
-                Add(findings, warnings, new GameVerifyFinding(
-                    "unreadable", $"{file.Path} could not be hashed: {exception.Message}",
-                    file.Path));
-                continue;
-            }
-
-            if (!string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
-            {
-                Add(findings, warnings, new GameVerifyFinding(
-                    "mismatch", $"{file.Path} does not match its recorded SHA-256.", file.Path));
-            }
+            Add(findings, warnings, new GameVerifyFinding(
+                finding.Kind,
+                finding.Message,
+                finding.Path));
         }
 
-        var missing = findings.Count(finding => finding.Kind == "missing");
+        var checkedFiles = comparison.Checked;
         return new GameVerifyResult(
             HytaleClientLocation.GameId,
             install.Instance?.Id,
-            findings.Count == 0,
+            comparison.Complete,
             checkedFiles,
-            missing,
+            comparison.Missing,
             0,
-            findings.Count == 0
+            comparison.Complete
                 ? $"Hytale {install.Patchline} client {marker.Version} matches its recorded "
                     + $"{checkedFiles}-file baseline."
-                : $"Hytale {install.Patchline} client {marker.Version}: {findings.Count} "
+                : $"Hytale {install.Patchline} client {marker.Version}: {comparison.Findings.Count} "
                     + $"issue(s) across {checkedFiles} recorded file(s).")
         {
             Findings = findings,
             Warnings = warnings,
+            ChecksKind = "files",
         };
     }
 
@@ -326,6 +380,7 @@ public sealed class HytaleClientVerify(
                     + "presence checks failed.")
         {
             Findings = findings,
+            ChecksKind = "presence",
             Warnings =
             [
                 "No launcher marker records this install's file baseline; verification is "

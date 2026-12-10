@@ -14,6 +14,14 @@ internal interface IMinecraftVersionCatalog
         string minecraftVersion,
         CancellationToken ct = default);
 
+    /// <summary>Lists the Minecraft game versions one exact loader release declares compatible, from
+    /// the same index a version listing reads. An empty list means the loader release is not in the
+    /// catalog, so compatibility is unknown rather than "nothing is compatible".</summary>
+    Task<IReadOnlyList<string>> CompatibleGameVersionsAsync(
+        string loaderUid,
+        string loaderVersion,
+        CancellationToken ct = default);
+
     /// <summary>Lists every loader release of one family, one row per release, from a single catalog
     /// read. The compatibility label is the loader's declared Minecraft version, range, or
     /// <c>all</c> when the loader is game-version independent; a catalog-wide listing must not
@@ -105,6 +113,27 @@ internal sealed class MinecraftVersionCatalog(
             ? MinecraftCatalog.ProjectLoaders(stored, minecraftVersion)
             : await catalog.ListLoadersAsync(minecraftVersion, ct).ConfigureAwait(false);
         return entries.Select(ToInfo).ToArray();
+    }
+
+    public async Task<IReadOnlyList<string>> CompatibleGameVersionsAsync(
+        string loaderUid,
+        string loaderVersion,
+        CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(loaderUid);
+        ArgumentException.ThrowIfNullOrWhiteSpace(loaderVersion);
+        var index = await StoredIndexAsync(ct).ConfigureAwait(false)
+            ?? await catalog.ReadIndexAsync(ct).ConfigureAwait(false);
+        var loader = index.FirstOrDefault(component =>
+            component.IsLoader
+            && string.Equals(component.Uid, loaderUid, StringComparison.Ordinal)
+            && string.Equals(component.Version, loaderVersion, StringComparison.Ordinal));
+        if (loader is null)
+            return [];
+        return MinecraftCatalog.ProjectVersions(index)
+            .Where(version => MinecraftCatalog.IsCompatible(loader, version.Version))
+            .Select(version => version.Version)
+            .ToArray();
     }
 
     public async Task<IReadOnlyList<MinecraftLoaderReleaseInfo>> ListLoaderVersionsAsync(

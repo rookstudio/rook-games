@@ -215,22 +215,45 @@ Versions are compared as the exact strings their source publishes; when a numeri
 a release label cannot be ordered, the check says so instead of inventing an order. It never claims
 a mandatory update: Hytale's launcher does not require one client version.
 
+`rl game versions list --game eco:hytale` lists only what Hytale's own sources expose: the installed
+marker version (`Source: installed`), the official latest when a downloader session can resolve it
+(`official`), and every full-build version a stored mirror's descriptor discovers (`mirror`). It is
+a one-row list when only one source answers; nothing is fabricated from a version string.
+
 `update apply` reuses the installer with the same patchline and `--force`: it replaces only the
 official client tree with the full archive, leaves `UserData` outside the replaced tree, and records
-the new marker. It is never a differential patch. Without confirmation or `--allow-download` it
-refuses before any write or request.
+the new marker. `--install-version V` is honoured when the official latest or a stored mirror lists
+`V`; otherwise the command refuses with `game-update.version-unsupported`. An archive already in
+`downloads/` is reused before any network read, and an interrupted transfer resumes from its
+`.part` instead of starting over.
 
 `verify` is read-only and never reaches the network. With a marker it checks every recorded baseline
 file for presence, size and, where recorded, SHA-256, and reports `missing`, `mismatch` or
-`unreadable` findings. Without a marker it only checks presence (client executable,
-`Client/Assets` or `Assets.zip`, and `Server/HytaleServer.jar`) and says in its warnings that no
-file baseline exists.
+`unreadable` findings (`ChecksKind: files`). Without a marker it only checks presence (client
+executable, `Client/Assets` or `Assets.zip`, and `Server/HytaleServer.jar`, `ChecksKind: presence`)
+and says in its warnings that no file baseline exists.
 
 `repair` restores only the **recorded** version. It looks for the cached archive for that exact
-version under `downloads/`; when the cache is absent or its digest does not match the marker it
-refuses with `game-update.verify-failed` and names
-`rl game update apply --game eco:hytale --yes --allow-download`, because repair must not move the
-install to another build. Every finding it restores is marked repaired.
+version under `downloads/`; when the cache is gone but a source still offers that same build, it
+downloads the package, verifies its digest against the marker, and restores it. When the source
+only offers a newer build it refuses with `game-update.verify-failed`, names both versions and
+`rl game update apply --game eco:hytale --install-version <new> --yes --allow-download`, because
+repair must not move the install to another build. Every finding it restores is marked repaired.
+
+#### Differential updates
+
+The module does **not** implement Hytale's differential update transport. The official patch
+endpoint is `https://account-data.hytale.com/patches/{os}/{arch}/{branch}/{fromBuild}`; it returns
+signed `.pwr` files (the [wharf patch format](https://itch.io/docs/wharf/file-formats/patches.html))
+applied with [`butler apply`](https://itch.io/docs/butler/offline.html) over the installed build.
+That needs the installed client's numeric official build id, which the launcher marker and the
+official manifest this module reads do not publish — the marker records the display version such as
+`2026.12.04-test`. `fromBuild = 0` is a patch from the empty container, i.e. another full build.
+HyPrism's implementation is the reference:
+[`PatchManager.ApplyDifferentialUpdateAsync`](https://github.com/hyprismteam/HyPrism/blob/9e498871/Sources/Hyprism.Core/Game/Download/PatchManager.cs)
+and [`HytaleVersionSource`](https://github.com/hyprismteam/HyPrism/blob/9e498871/Sources/Hyprism.Core/Game/Sources/HytaleVersionSource.cs).
+Rook therefore installs a full archive and every update result states this in `Warnings`
+(`HytaleClientUpdate.DifferentialNotImplemented`).
 
 ## Data layout
 
@@ -365,8 +388,10 @@ Check the output and the instance tree, not only the exit code:
 - Hytale enables mods per world by design; the global `.disabled` rename is a launcher convenience,
   not a game setting.
 - The client is never patched differentially. `rl game update apply --game eco:hytale` replaces
-  the official tree with a full archive; an explicit `rl hytale install --force` and the official
-  launcher remain equivalent routes. Nothing updates automatically.
+  the official tree with a full archive; the official `.pwr` endpoint needs the installed numeric
+  build id the marker does not record (see **Differential updates**). An explicit
+  `rl hytale install --force` and the official launcher remain equivalent routes. Nothing updates
+  automatically.
 - A Hytale client is a native process that launches Java internally. The module supervises the
   native process, not the inner JVM, and reports its exit code.
 

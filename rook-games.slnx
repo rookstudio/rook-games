@@ -11,16 +11,33 @@
     <Project Path="games/drg/tests/Re.Eco.Drg.Tests/Re.Eco.Drg.Tests.csproj" />
     <Project Path="games/drg/tests/Re.Module.Drg.Tests/Re.Module.Drg.Tests.csproj" />
   </Folder>
+  <Folder Name="/games/genshin/" />
+  <Folder Name="/games/genshin/modules/">
+    <Project Path="games/genshin/modules/Re.Module.Genshin/Re.Module.Genshin.csproj" />
+  </Folder>
+  <Folder Name="/games/genshin/tests/">
+    <Project Path="games/genshin/tests/Re.Module.Genshin.Tests/Re.Module.Genshin.Tests.csproj" />
+  </Folder>
   <Folder Name="/games/honkai/" />
   <Folder Name="/games/honkai/modules/">
     <Project Path="games/honkai/modules/Re.Module.Honkai/Re.Module.Honkai.csproj" />
   </Folder>
-  <Folder Name="/games/honkai/src/">
-    <Project Path="games/honkai/src/Re.Eco.Honkai/Re.Eco.Honkai.csproj" />
-  </Folder>
   <Folder Name="/games/honkai/tests/">
-    <Project Path="games/honkai/tests/Re.Eco.Honkai.Tests/Re.Eco.Honkai.Tests.csproj" />
     <Project Path="games/honkai/tests/Re.Module.Honkai.Tests/Re.Module.Honkai.Tests.csproj" />
+  </Folder>
+  <Folder Name="/games/hoyo/" />
+  <Folder Name="/games/hoyo/src/">
+    <Project Path="games/hoyo/src/Re.Eco.HoYo/Re.Eco.HoYo.csproj" />
+  </Folder>
+  <Folder Name="/games/hoyo/tests/">
+    <Project Path="games/hoyo/tests/Re.Eco.HoYo.Tests/Re.Eco.HoYo.Tests.csproj" />
+  </Folder>
+  <Folder Name="/games/hsr/" />
+  <Folder Name="/games/hsr/modules/">
+    <Project Path="games/hsr/modules/Re.Module.Hsr/Re.Module.Hsr.csproj" />
+  </Folder>
+  <Folder Name="/games/hsr/tests/">
+    <Project Path="games/hsr/tests/Re.Module.Hsr.Tests/Re.Module.Hsr.Tests.csproj" />
   </Folder>
   <Folder Name="/games/hytale/" />
   <Folder Name="/games/hytale/modules/">
@@ -86,6 +103,13 @@
   <Folder Name="/games/terraria/tests/">
     <Project Path="games/terraria/tests/Re.Eco.Terraria.Tests/Re.Eco.Terraria.Tests.csproj" />
     <Project Path="games/terraria/tests/Re.Module.Terraria.Tests/Re.Module.Terraria.Tests.csproj" />
+  </Folder>
+  <Folder Name="/games/zzz/" />
+  <Folder Name="/games/zzz/modules/">
+    <Project Path="games/zzz/modules/Re.Module.Zzz/Re.Module.Zzz.csproj" />
+  </Folder>
+  <Folder Name="/games/zzz/tests/">
+    <Project Path="games/zzz/tests/Re.Module.Zzz.Tests/Re.Module.Zzz.Tests.csproj" />
   </Folder>
   <Folder Name="/unofficial/" />
   <Folder Name="/unofficial/hytale-offline/" />
