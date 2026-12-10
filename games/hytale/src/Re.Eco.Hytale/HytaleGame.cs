@@ -1,5 +1,5 @@
-using System.Text.Json;
 using Re.GameKit;
+using Re.GameKit.Installs;
 using Re.Platform;
 using Re.Product;
 
@@ -318,22 +318,29 @@ public sealed class HytaleGame
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var addedProfiles = 0;
         var skippedProfiles = 0;
+        var import = new HytaleHyprismImportSource();
         foreach (var root in roots)
         {
-            foreach (var profile in ReadHyprismProfiles(root))
+            var imported = import.Read(new LauncherImportContext(
+                "hytale",
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                Root: root),
+                ct);
+            foreach (var profile in imported.Profiles)
             {
                 ct.ThrowIfCancellationRequested();
                 if (profile.IsOfficial
-                    || !profileNames.Add(profile.Name)
-                    || !profileUuids.Add(profile.Uuid))
+                    || !profileNames.Add(profile.DisplayName)
+                    || !profileUuids.Add(profile.ProfileId))
                 {
                     skippedProfiles++;
                     continue;
                 }
 
                 await State.AddProfileAsync(
-                    profile.Name,
-                    profile.Uuid,
+                    profile.DisplayName,
+                    profile.ProfileId,
                     select: document.Profiles.Count == 0 && addedProfiles == 0,
                     ct).ConfigureAwait(false);
                 addedProfiles++;
@@ -459,89 +466,6 @@ public sealed class HytaleGame
         }
     }
 
-    private static IEnumerable<(string Name, string Uuid, bool IsOfficial)> ReadHyprismProfiles(
-        string root)
-    {
-        var path = new[] { "Profiles.json", "profiles.json" }
-            .Select(name => Path.Combine(root, "Profiles", name))
-            .FirstOrDefault(File.Exists);
-        if (path is null)
-            yield break;
-
-        JsonDocument document;
-        try
-        {
-            document = JsonDocument.Parse(File.ReadAllText(path));
-        }
-        catch (Exception exception) when (
-            exception is IOException or UnauthorizedAccessException or JsonException)
-        {
-            yield break;
-        }
-
-        using (document)
-        {
-            if (document.RootElement.ValueKind != JsonValueKind.Array)
-                yield break;
-            foreach (var element in document.RootElement.EnumerateArray())
-            {
-                if (element.ValueKind != JsonValueKind.Object
-                    || !TryString(element, "Name", out var name)
-                    || !TryString(element, "UUID", out var uuid)
-                    || string.IsNullOrWhiteSpace(name)
-                    || string.IsNullOrWhiteSpace(uuid))
-                {
-                    continue;
-                }
-                string cleanName;
-                string cleanUuid;
-                try
-                {
-                    cleanName = HytaleNames.Profile(name);
-                    cleanUuid = HytaleNames.Uuid(uuid);
-                }
-                catch (HytaleException)
-                {
-                    continue;
-                }
-                yield return (cleanName, cleanUuid, TryBool(element, "IsOfficial", out var official)
-                    && official);
-            }
-        }
-    }
-
-    private static bool TryString(JsonElement element, string name, out string? value)
-    {
-        foreach (var property in element.EnumerateObject())
-        {
-            if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase)
-                && property.Value.ValueKind == JsonValueKind.String)
-            {
-                value = property.Value.GetString();
-                return true;
-            }
-        }
-
-        value = null;
-        return false;
-    }
-
-    private static bool TryBool(JsonElement element, string name, out bool value)
-    {
-        foreach (var property in element.EnumerateObject())
-        {
-            if (!string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
-                continue;
-            if (property.Value.ValueKind is JsonValueKind.True or JsonValueKind.False)
-            {
-                value = property.Value.GetBoolean();
-                return true;
-            }
-        }
-
-        value = false;
-        return false;
-    }
 }
 
 /// <summary>Chooses the one command a person should run next from local facts alone.</summary>

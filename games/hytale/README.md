@@ -289,6 +289,9 @@ Check the output and the instance tree, not only the exit code:
 - The launcher never patches Hytale's client and never runs a local auth server. Online play uses
   only the official account provider and official game-session endpoint; an account without game
   access is refused by Hytale.
+- Offline play is unverified against the current client. It passes a local name and UUID and never
+  patches the client or runs a local auth server; the client is reported to require an offline
+  token, so the path may refuse. `FR-0035` tracks the contract.
 - No public mirror is bundled. HyPrism also ships none: its official source needs an account and
   third-party mirrors are user-added. `mirror add` is the user-controlled equivalent; Rook does
   not vouch for a descriptor or its operator.
