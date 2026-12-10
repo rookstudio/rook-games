@@ -28,7 +28,12 @@ public sealed record HytaleModChange(
 public sealed record HytaleModsResult(
     IReadOnlyList<HytaleInstalledMod> Mods,
     IReadOnlyList<HytaleModChange> Changes,
-    IReadOnlyList<string> Warnings);
+    IReadOnlyList<string> Warnings)
+{
+    /// <summary>The exact dependency closure this operation resolved, empty when no catalog plan
+    /// ran. It is the same closure a read-only plan would return, not a replay of the selections.</summary>
+    public IReadOnlyList<HytaleResolvedMod> Packages { get; init; } = [];
+}
 
 /// <summary>Installs, updates, enables, disables and removes catalog mods in one instance's
 /// <c>UserData/Mods</c>. Every change is consented, batched and recorded in the content lock;
@@ -127,7 +132,10 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
         if (!plan.CanApply)
             throw new HytaleException(Explain(plan));
         var changes = await ApplyAsync(instance, document, plan.Packages, ct).ConfigureAwait(false);
-        return new HytaleModsResult(Installed(instance), changes, plan.Warnings);
+        return new HytaleModsResult(Installed(instance), changes, plan.Warnings)
+        {
+            Packages = plan.Packages,
+        };
     }
 
     /// <summary>Updates every managed enabled entry to the newest compatible file as one batch.
@@ -192,7 +200,10 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
             throw new HytaleException(Explain(plan));
         warnings.AddRange(plan.Warnings);
         var changes = await ApplyAsync(instance, document, plan.Packages, ct).ConfigureAwait(false);
-        return new HytaleModsResult(Installed(instance), changes, warnings);
+        return new HytaleModsResult(Installed(instance), changes, warnings)
+        {
+            Packages = plan.Packages,
+        };
     }
 
     /// <summary>Renames one mod file between its enabled and disabled names without touching its

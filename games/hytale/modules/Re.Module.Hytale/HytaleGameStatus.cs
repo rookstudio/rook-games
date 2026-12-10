@@ -15,7 +15,7 @@ internal sealed class HytaleGameStatus(
     ISaveGame? saves = null,
     IDiagnostics? diagnostics = null,
     HytaleAccounts? accounts = null)
-    : IGameStatus, IBackupGame, IContentGame, ISaveGame, IDiagnostics
+    : IGameStatus, IBackupGame, IContentGame, IContentApply, ISaveGame, IDiagnostics
 {
     internal const string EcosystemId = "eco:hytale";
 
@@ -55,6 +55,17 @@ internal sealed class HytaleGameStatus(
         content is null
             ? Task.FromResult(new ContentResolution(false, []))
             : content.ResolveAsync(request, ct);
+
+    /// <inheritdoc />
+    public Task<ContentApplyResult> ApplyAsync(
+        ContentApplyRequest request,
+        IProgress<ContentApplyProgress>? progress,
+        CancellationToken ct = default) =>
+        content is IContentApply apply
+            ? apply.ApplyAsync(request, progress, ct)
+            : throw new ContentCapabilityException(
+                ContentErrorCodes.NoApply,
+                "This Hytale composition has no content apply adapter.");
 
     /// <inheritdoc />
     public Task<IReadOnlyList<SaveSet>> ListAsync(CancellationToken ct = default) =>
@@ -148,6 +159,14 @@ internal sealed class HytaleGameStatus(
                 .ToArray(),
             SelectedInstanceId = status.SelectedInstanceId,
             SelectedAccountId = account?.Id,
+            SelectedIdentity = account is not null
+                ? new LauncherIdentityView(
+                    LauncherIdentityKinds.Account, account.Id, account.Username)
+                : status.SelectedProfile is { } profile
+                    ? new LauncherIdentityView(
+                        LauncherIdentityKinds.Profile, profile.Id, profile.Name)
+                    : null,
+            NextCommand = HytaleNext.TypedCommand(status),
             Capabilities = DeclaredCapabilities,
             InstallState = status.ClientInstalled
                 ? LauncherGameInstallState.Installed

@@ -1,5 +1,6 @@
 using Re.Abi;
 using Re.Contracts.Commands;
+using Re.Module.Sdk;
 
 namespace Re.Module.Hytale;
 
@@ -571,45 +572,8 @@ public static class HytaleCommandRegistration
     /// <summary>Registers the complete command surface.</summary>
     public static void AddHytaleCommands(this IPluginBuilder builder)
     {
-        builder.AddCommand<HytaleStatusCommand, HytaleStatusInput, ProductCommandResult>();
-        builder.AddCommand<HytaleSetupCommand, HytaleSetupInput, ProductCommandResult>();
-        builder.AddCommand<HytaleInstallCommand, HytaleInstallInput, ProductCommandResult>();
-        builder.AddCommand<HytaleMirrorAddCommand, HytaleMirrorAddInput,
-            ProductCommandResult>();
-        builder.AddCommand<HytaleMirrorListCommand, HytaleMirrorListInput,
-            ProductCommandResult>();
-        builder.AddCommand<HytaleMirrorRemoveCommand, HytaleMirrorRemoveInput,
-            ProductCommandResult>();
-        builder.AddCommand<HytalePlayCommand, HytalePlayInput, ProductCommandResult>();
-        builder.AddCommand<HytaleInstanceDiscoverCommand, HytaleInstanceDiscoverInput,
-            ProductCommandResult>();
-        builder.AddCommand<HytaleInstanceListCommand, HytaleInstanceListInput,
-            ProductCommandResult>();
-        builder.AddCommand<HytaleInstanceAddCommand, HytaleInstanceAddInput,
-            ProductCommandResult>();
-        builder.AddCommand<HytaleInstanceShowCommand, HytaleInstanceShowInput,
-            ProductCommandResult>();
-        builder.AddCommand<HytaleInstanceUseCommand, HytaleInstanceUseInput,
-            ProductCommandResult>();
-        builder.AddCommand<HytaleInstanceRemoveCommand, HytaleInstanceRemoveInput,
-            ProductCommandResult>();
-        builder.AddCommand<HytaleInstanceJavaCommand, HytaleInstanceJavaInput,
-            ProductCommandResult>();
-        builder.AddCommand<HytaleProfileListCommand, HytaleProfileListInput,
-            ProductCommandResult>();
-        builder.AddCommand<HytaleProfileCreateCommand, HytaleProfileCreateInput,
-            ProductCommandResult>();
-        builder.AddCommand<HytaleProfileUseCommand, HytaleProfileUseInput,
-            ProductCommandResult>();
-        builder.AddCommand<HytaleProfileDeleteCommand, HytaleProfileDeleteInput,
-            ProductCommandResult>();
-        builder.AddCommand<HytaleModsListCommand, HytaleModsListInput, ProductCommandResult>();
-        builder.AddCommand<HytaleModsAddCommand, HytaleModsAddInput, ProductCommandResult>();
-        builder.AddCommand<HytaleModsRemoveCommand, HytaleModsRemoveInput, ProductCommandResult>();
-        builder.AddCommand<HytaleWorldsListCommand, HytaleWorldsListInput,
-            ProductCommandResult>();
-        builder.AddCommand<HytaleImportHyprismCommand, HytaleImportHyprismInput,
-            ProductCommandResult>();
-        builder.AddCommand<HytaleDoctorCommand, HytaleDoctorInput, ProductCommandResult>();
+        builder.AddCommandsFromAssembly(
+            typeof(HytaleCommandRegistration).Assembly,
+            typeof(IHytaleOperations));
     }
 }

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Re.GameKit;
 using Re.Platform;
+using Re.Product;
 
 namespace Re.Eco.Hytale;
 
@@ -556,6 +557,27 @@ public static class HytaleNext
 
     /// <summary>The local offline launch.</summary>
     public const string Play = "rl hytale play --allow-launch";
+
+    /// <summary>The exact next command, when the status names one that a surface can dispatch
+    /// without parsing prose. Installation and the running-state advisory stay strings because
+    /// they offer an alternative or no action.</summary>
+    public static LauncherNextCommand? TypedCommand(HytaleStatus status)
+    {
+        ArgumentNullException.ThrowIfNull(status);
+        if (!status.ClientInstalled || status.Running)
+            return null;
+        if (status.Instances.Count == 0)
+            return new LauncherNextCommand("hytale setup", ["--name", "NAME"]);
+        if (status.SelectedInstance is null)
+            return new LauncherNextCommand("hytale instance use", ["NAME"]);
+        if (status.Profiles.Count == 0)
+            return new LauncherNextCommand("hytale profile create", ["NAME"]);
+        if (status.SelectedProfile is null)
+            return new LauncherNextCommand("hytale profile use", ["NAME"]);
+        if (!status.JavaFound)
+            return new LauncherNextCommand("hytale java install", ["--allow-download"]);
+        return new LauncherNextCommand("hytale play", ["--allow-launch"]);
+    }
 
     /// <summary>Plans the next step from the current status.</summary>
     public static string Command(HytaleStatus status)

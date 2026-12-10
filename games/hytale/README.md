@@ -87,7 +87,17 @@ rl hytale mods disable MOD --yes [--instance NAME]
 rl hytale worlds list [INSTANCE]
 rl hytale import-hyprism
 rl hytale doctor
+
+rl content list [--game eco:hytale] [--instance NAME]
+rl content search QUERY --game eco:hytale --instance NAME [--source modifold|curseforge]
+rl content plan SELECTORS --game eco:hytale --instance NAME
+rl content install SELECTORS --game eco:hytale --instance NAME --allow-download --yes
 ```
+
+The platform `content` commands and the Hytale-specific `mods` commands use the same catalog,
+resolver and content lock. `rl content install` is the game-neutral path: it requires `--yes`,
+passes `--allow-download` to Hytale's network gate, and returns the exact applied dependency
+closure. `rl hytale mods install` remains available for Hytale-specific options and diagnostics.
 
 `install` downloads through the official Hytale downloader protocol: it prints a device URL and
 code, waits for approval, verifies the package SHA-256, and extracts atomically into
@@ -243,7 +253,7 @@ openssl ecparam -name prime256v1 -genkey -noout -out /tmp/hytale-key.pem
 openssl ec -in /tmp/hytale-key.pem -pubout -out /tmp/hytale-pub.pem
 RL_MODULE_SIGNING_KEY=/tmp/hytale-key.pem ./scripts/package-module.sh
 RL_MODULE_TRUST_KEY=/tmp/hytale-pub.pem rl module install \
-  artifacts/modules/hytale-1.1.0.tar.gz
+  artifacts/modules/hytale-1.2.0.tar.gz
 ```
 
 ## Known limits

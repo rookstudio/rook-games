@@ -1,5 +1,6 @@
 using Re.Abi;
 using Re.Contracts.Commands;
+using Re.Module.Sdk;
 using Re.Product;
 
 namespace Re.Module.Hytale;
@@ -115,11 +116,8 @@ public static class HytaleRuntimeCommandRegistration
     /// <summary>Registers the managed-runtime and instance-package surface.</summary>
     public static void AddHytaleRuntimeCommands(this IPluginBuilder builder)
     {
-        builder.AddCommand<HytaleJavaInstallCommand, HytaleJavaInstallInput,
-            ProductCommandResult>();
-        builder.AddCommand<HytaleInstanceExportCommand, HytaleInstanceExportInput,
-            ProductCommandResult>();
-        builder.AddCommand<HytaleInstanceImportCommand, HytaleInstanceImportInput,
-            ProductCommandResult>();
+        builder.AddCommandsFromAssembly(
+            typeof(HytaleRuntimeCommandRegistration).Assembly,
+            typeof(IHytaleRuntimeOperations));
     }
 }

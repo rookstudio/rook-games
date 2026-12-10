@@ -89,6 +89,93 @@ public sealed class HytaleContentGameTests
     }
 
     [Fact]
+    public async Task ApplyInstallsTheResolvedClosureOnce()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var (_, game, instance) = TestTree.Instance(root);
+            var bytes = CatalogFixtures.Archive("Test", "Alpha", "1.0");
+            var sha = CatalogFixtures.Sha256(bytes);
+            var handler = CatalogFixtures.HandlerWithProject(
+                "alpha",
+                "Alpha",
+                ("a1", "1.0", "alpha.jar", bytes, sha));
+            using var http = new HttpClient(handler);
+            var catalog = new HytaleCatalogClient(http);
+            var content = new HytaleContentGame(
+                game,
+                new HytaleModsService(game, catalog),
+                catalog);
+            var progress = new CaptureProgress();
+
+            var result = await content.ApplyAsync(
+                new ContentApplyRequest(
+                    instance.Id,
+                    [new ContentSelection("modifold:alpha")],
+                    AllowDownload: true,
+                    Confirmed: true),
+                progress);
+
+            result.Applied.Should().BeTrue();
+            var package = result.Packages.Should().ContainSingle().Subject;
+            package.Id.Should().Be("modifold:alpha");
+            package.Version.Should().Be("1.0");
+            package.Facts["fileId"].Should().Be("a1");
+            File.Exists(Path.Combine(
+                HytaleLayout.Mods(instance.UserDataDirectory), "alpha.jar")).Should().BeTrue();
+            progress.Values.Should().Contain(entry => entry.Stage == "complete");
+            handler.Calls.Should().BeGreaterThan(0);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ApplyRefusesWithoutConsentBeforeAnyEffect()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var (_, game, instance) = TestTree.Instance(root);
+            var handler = new FakeHandler(_ => CatalogFixtures.Missing());
+            using var http = new HttpClient(handler);
+            var catalog = new HytaleCatalogClient(http);
+            var content = new HytaleContentGame(
+                game,
+                new HytaleModsService(game, catalog),
+                catalog);
+
+            var noConfirmation = () => content.ApplyAsync(
+                new ContentApplyRequest(
+                    instance.Id,
+                    [new ContentSelection("modifold:alpha")],
+                    AllowDownload: true),
+                progress: null);
+            var refused = await noConfirmation.Should()
+                .ThrowAsync<ContentCapabilityException>();
+            refused.Which.Code.Should().Be(ContentErrorCodes.ConsentRequired);
+
+            var noDownload = () => content.ApplyAsync(
+                new ContentApplyRequest(
+                    instance.Id,
+                    [new ContentSelection("modifold:alpha")],
+                    Confirmed: true),
+                progress: null);
+            var network = await noDownload.Should()
+                .ThrowAsync<ContentCapabilityException>();
+            network.Which.Code.Should().Be(ContentErrorCodes.DownloadNotAllowed);
+            handler.Calls.Should().Be(0);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task DependencyKindsReachTheNeutralPackage()
     {
         var root = TestTree.NewRoot();
@@ -134,5 +221,12 @@ public sealed class HytaleContentGameTests
         {
             Directory.Delete(root, recursive: true);
         }
+    }
+
+    private sealed class CaptureProgress : IProgress<ContentApplyProgress>
+    {
+        public List<ContentApplyProgress> Values { get; } = [];
+
+        public void Report(ContentApplyProgress value) => Values.Add(value);
     }
 }

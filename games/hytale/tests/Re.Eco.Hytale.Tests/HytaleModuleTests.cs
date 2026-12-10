@@ -31,44 +31,14 @@ public sealed class HytaleModuleTests
                     .Cast<Re.Abi.CommandAttribute>()
                     .Single().Id)
                 .ToArray();
-            routes.Should().BeEquivalentTo(
-            [
-                "re.product/hytale.status",
-                "re.product/hytale.setup",
-                "re.product/hytale.install",
-                "re.product/hytale.mirror.add",
-                "re.product/hytale.mirror.list",
-                "re.product/hytale.mirror.remove",
-                "re.product/hytale.play",
-                "re.product/hytale.instance.discover",
-                "re.product/hytale.instance.list",
-                "re.product/hytale.instance.add",
-                "re.product/hytale.instance.show",
-                "re.product/hytale.instance.use",
-                "re.product/hytale.instance.remove",
-                "re.product/hytale.instance.java",
-                "re.product/hytale.profile.list",
-                "re.product/hytale.profile.create",
-                "re.product/hytale.profile.use",
-                "re.product/hytale.profile.delete",
-                "re.product/hytale.mods.list",
-                "re.product/hytale.mods.add",
-                "re.product/hytale.mods.remove",
-                "re.product/hytale.mods.search",
-                "re.product/hytale.mods.info",
-                "re.product/hytale.mods.files",
-                "re.product/hytale.mods.plan",
-                "re.product/hytale.mods.install",
-                "re.product/hytale.mods.update",
-                "re.product/hytale.mods.enable",
-                "re.product/hytale.mods.disable",
-                "re.product/hytale.java.install",
-                "re.product/hytale.instance.export",
-                "re.product/hytale.instance.import",
-                "re.product/hytale.worlds.list",
-                "re.product/hytale.import-hyprism",
-                "re.product/hytale.doctor",
-            ]);
+            var declared = typeof(HytaleModule).Assembly.GetTypes()
+                .Select(type => type.GetCustomAttributes(
+                    typeof(Re.Abi.CommandAttribute), inherit: false))
+                .Where(attributes => attributes.Length != 0)
+                .Select(attributes => ((Re.Abi.CommandAttribute)attributes[0]).Id)
+                .ToArray();
+            routes.Should().BeEquivalentTo(declared,
+                "assembly scanning must register exactly the attributed commands");
             new HytaleModule().Groups.Should().ContainSingle()
                 .Which.Name.Should().Be("hytale");
             new HytaleModule().Groups[0].Rank.Should().Be(31);
@@ -193,6 +163,14 @@ public sealed class HytaleModuleTests
             status.InstallEvidence!.Source.Should().Be("hytale-client");
             status.SelectedInstanceId.Should().Be("default");
             status.SelectedAccountId.Should().BeNull();
+            status.SelectedIdentity.Should().NotBeNull();
+            status.SelectedIdentity!.Kind.Should().Be(LauncherIdentityKinds.Profile);
+            status.SelectedIdentity.Id.Should().Be("player");
+            status.SelectedIdentity.DisplayName.Should().Be("Player");
+            status.NextCommand.Should().NotBeNull();
+            status.NextCommand!.Route.Should().Be("hytale play");
+            status.NextCommand.Arguments.Should().Equal("--allow-launch");
+            (gameStatus as IContentApply).Should().NotBeNull();
 
             var instance = status.Instances.Should().ContainSingle().Subject;
             instance.Id.Should().Be("default");

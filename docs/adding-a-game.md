@@ -85,8 +85,15 @@ case.
 - Report `InstallState`, `InstallDetail` and `InstallEvidence` from a real source
   (`steam-appmanifest`, a verified manifest, a local discovery result), never a guess.
 - Select the subject the product surface should open (`SelectedSubject`).
+- Publish `SelectedIdentity` for the selected account or offline profile, and `NextCommand` when
+  the next step is an exact dispatchable command. Keep `Next` as the prose compatibility string.
 - Put stable machine facts in `Facts`; do not put presentation in them.
 - Never install, download, launch or write during inspection.
+
+Optional capabilities stay on the same status object. `IContentGame` lists, searches and plans;
+`IContentApply` is the consented mutation path and must refuse before any effect when `Confirmed`
+or a required network grant is absent. The platform commands are
+`rl content list|search|plan|install`; a game-specific command may remain over the same service.
 
 ## 4. Build the `rl <id> status` page
 

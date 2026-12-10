@@ -4,12 +4,13 @@ using Re.Product;
 namespace Re.Module.Hytale;
 
 /// <summary>Hytale's content capability over the catalog and mods service. It lists catalog-managed
-/// and local mods, searches Modifold, and previews an exact dependency closure. It never writes an
-/// instance: the catalog install command remains the only mutation path.</summary>
+/// and local mods, searches Modifold, previews an exact dependency closure and applies that closure
+/// only after the platform's explicit consent. Both the platform command and the Hytale-specific
+/// command call the same mods service.</summary>
 internal sealed class HytaleContentGame(
     HytaleGame game,
     HytaleModsService mods,
-    HytaleCatalogClient catalog) : IContentGame
+    HytaleCatalogClient catalog) : IContentGame, IContentApply
 {
     private static readonly ContentPolicy Policy = new(
         Install: ContentVersionPolicies.LatestCompatible,
@@ -112,19 +113,7 @@ internal sealed class HytaleContentGame(
                 ContentErrorCodes.NoInstance, "A Hytale plan needs an instance id.");
         }
 
-        var selections = new List<HytaleModSelection>();
-        foreach (var selection in request.Selections)
-        {
-            if (!HytaleModSelection.TryParse(selection.PackageId, out var parsed))
-            {
-                throw new ContentCapabilityException(
-                    ContentErrorCodes.InvalidPackage,
-                    $"'{selection.PackageId}' is not a source:project selection.");
-            }
-
-            var fileId = selection.Version ?? parsed.FileId;
-            selections.Add(parsed with { FileId = fileId });
-        }
+        var selections = Selections(request.Selections);
 
         HytaleModPlan plan;
         try
@@ -159,6 +148,90 @@ internal sealed class HytaleContentGame(
                 .ToArray(),
             Warnings = plan.Warnings,
         };
+    }
+
+    /// <inheritdoc />
+    public async Task<ContentApplyResult> ApplyAsync(
+        ContentApplyRequest request,
+        IProgress<ContentApplyProgress>? progress,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (string.IsNullOrWhiteSpace(request.InstanceId))
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.NoInstance, "A Hytale apply needs an instance id.");
+        }
+
+        if (!request.Confirmed)
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.ConsentRequired,
+                "Installing Hytale mods needs --yes.");
+        }
+
+        if (!request.AllowDownload)
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.DownloadNotAllowed,
+                "Installing Hytale mods downloads files; re-run with --allow-download.");
+        }
+
+        var selections = Selections(request.Selections);
+        progress?.Report(new ContentApplyProgress("resolve"));
+        HytaleModsResult result;
+        try
+        {
+            result = await mods.InstallAsync(
+                request.InstanceId, selections, request.AllowDownload, ct).ConfigureAwait(false);
+        }
+        catch (HytaleInstanceNotFoundException exception)
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.NoInstance, exception.Message);
+        }
+        catch (HytaleException exception)
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.Unresolvable, exception.Message);
+        }
+
+        var packages = result.Packages
+            .Select(resolved => Package(resolved.Project, resolved.File))
+            .ToArray();
+        progress?.Report(new ContentApplyProgress(
+            "complete", packages.Length, packages.Length, 1));
+        return new ContentApplyResult(
+            Applied: true,
+            packages,
+            result.Warnings,
+            "rl hytale mods list");
+    }
+
+    private static IReadOnlyList<HytaleModSelection> Selections(
+        IReadOnlyList<ContentSelection> selections)
+    {
+        if (selections.Count == 0)
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.InvalidPackage,
+                "Add at least one source:project selection.");
+        }
+
+        var parsed = new List<HytaleModSelection>(selections.Count);
+        foreach (var selection in selections)
+        {
+            if (!HytaleModSelection.TryParse(selection.PackageId, out var item))
+            {
+                throw new ContentCapabilityException(
+                    ContentErrorCodes.InvalidPackage,
+                    $"'{selection.PackageId}' is not a source:project selection.");
+            }
+
+            parsed.Add(item with { FileId = selection.Version ?? item.FileId });
+        }
+
+        return parsed;
     }
 
     private static ContentEntry Entry(HytaleInstalledMod mod)

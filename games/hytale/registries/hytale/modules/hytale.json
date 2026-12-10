@@ -1,11 +1,11 @@
 {
   "id": "hytale",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "kind": "game",
   "displayName": "Hytale",
   "summary": "Standalone Hytale install, official and offline identities, catalog mods with dependency resolution, managed Java 25, portable instances, saves, diagnostics and a supervised launch.",
   "package": {
-    "url": "packages/hytale-1.1.0.tar.gz"
+    "url": "packages/hytale-1.2.0.tar.gz"
   },
   "dependencies": [],
   "optional": false,

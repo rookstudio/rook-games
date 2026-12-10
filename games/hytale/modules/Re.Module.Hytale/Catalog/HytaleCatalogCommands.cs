@@ -1,6 +1,7 @@
 using Re.Abi;
 using Re.Eco.Hytale;
 using Re.Contracts.Commands;
+using Re.Module.Sdk;
 
 namespace Re.Module.Hytale;
 
@@ -177,17 +178,8 @@ public static class HytaleCatalogCommandRegistration
     /// <summary>Registers the complete catalog command surface.</summary>
     public static void AddHytaleCatalogCommands(this IPluginBuilder builder)
     {
-        builder.AddCommand<HytaleModsSearchCommand, HytaleModsSearchInput,
-            ProductCommandResult>();
-        builder.AddCommand<HytaleModsInfoCommand, HytaleModsInfoInput, ProductCommandResult>();
-        builder.AddCommand<HytaleModsFilesCommand, HytaleModsFilesInput, ProductCommandResult>();
-        builder.AddCommand<HytaleModsPlanCommand, HytaleModsPlanInput, ProductCommandResult>();
-        builder.AddCommand<HytaleModsInstallCommand, HytaleModsInstallInput,
-            ProductCommandResult>();
-        builder.AddCommand<HytaleModsUpdateCommand, HytaleModsUpdateInput, ProductCommandResult>();
-        builder.AddCommand<HytaleModsEnableCommand, HytaleModsToggleInput,
-            ProductCommandResult>();
-        builder.AddCommand<HytaleModsDisableCommand, HytaleModsToggleInput,
-            ProductCommandResult>();
+        builder.AddCommandsFromAssembly(
+            typeof(HytaleCatalogCommandRegistration).Assembly,
+            typeof(IHytaleCatalogOperations));
     }
 }
