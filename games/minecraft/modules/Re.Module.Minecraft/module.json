@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "game",
   "distribution": "registry",
-  "version": "1.1.0",
+  "version": "0.1.0-pre",
   "id": "minecraft",
   "assembly": "Re.Module.Minecraft.dll",
   "entry": "Re.Module.Minecraft.MinecraftModule",

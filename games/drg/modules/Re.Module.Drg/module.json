@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "kind": "game",
   "distribution": "registry",
-  "version": "1.1.0",
+  "version": "0.1.0-pre",
   "id": "drg",
   "assembly": "Re.Module.Drg.dll",
   "entry": "Re.Module.Drg.DrgModule",

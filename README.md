@@ -87,7 +87,7 @@ portable package. The archive name and the module assembly version come from the
 packaging fails if the registry source entry declares a different version or package filename.
 
 Every game module builds against host contract 3 (`ModuleContract.Version` 3; packages version
-2.0.0, assembly 3.0.0.0) and declares `"minHostApi": 3`. The loader reads the assembly's
+0.1.0-pre, assembly 3.0.0.0) and declares `"minHostApi": 3`. The loader reads the assembly's
 `Re.Module.Contracts` PE reference before load and checks the stamp after load; an older-contract
 binary is refused at admission, so rebuilding a game is part of a host contract bump, not an
 optional cleanup.

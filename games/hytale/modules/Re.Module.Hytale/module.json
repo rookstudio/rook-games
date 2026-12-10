@@ -2,7 +2,7 @@
   "schemaVersion": 2,
   "kind": "game",
   "distribution": "registry",
-  "version": "1.2.0",
+  "version": "0.1.0-pre",
   "id": "hytale",
   "assembly": "Re.Module.Hytale.dll",
   "entry": "Re.Module.Hytale.HytaleModule",

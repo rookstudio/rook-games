@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
   "kind": "extension",
-  "version": "0.1.0",
+  "version": "0.1.0-pre",
   "id": "hytale-offline",
   "assembly": "Re.Module.HytaleOffline.dll",
   "entry": "Re.Module.HytaleOffline.HytaleOfflineModule",

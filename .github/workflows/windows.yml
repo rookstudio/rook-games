@@ -17,13 +17,13 @@ jobs:
       RookRoot: ${{ github.workspace }}\rook
       CoreRoot: ${{ github.workspace }}\rook-core
       RespectRoot: ${{ github.workspace }}\respect
-      ReLibAuthMicrosoftRoot: ${{ github.workspace }}\libs\relib
-      ReLibAuthElyByRoot: ${{ github.workspace }}\libs\relib
-      ReLibRoot: ${{ github.workspace }}\libs\relib
-      ReLibMetaSourcesRoot: ${{ github.workspace }}\libs\relib
-      ReLibModsRoot: ${{ github.workspace }}\libs\relib
-      ReLibModrinthRoot: ${{ github.workspace }}\libs\relib
-      ReLibModsImportRoot: ${{ github.workspace }}\libs\relib
+      ReLibAuthMicrosoftRoot: ${{ github.workspace }}\libs\ReLib
+      ReLibAuthElyByRoot: ${{ github.workspace }}\libs\ReLib
+      ReLibRoot: ${{ github.workspace }}\libs\ReLib
+      ReLibMetaSourcesRoot: ${{ github.workspace }}\libs\ReLib
+      ReLibModsRoot: ${{ github.workspace }}\libs\ReLib
+      ReLibModrinthRoot: ${{ github.workspace }}\libs\ReLib
+      ReLibModsImportRoot: ${{ github.workspace }}\libs\ReLib
     steps:
       - uses: actions/checkout@v4
 
