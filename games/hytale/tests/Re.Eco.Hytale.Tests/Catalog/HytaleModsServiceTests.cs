@@ -371,4 +371,51 @@ public sealed class HytaleModsServiceTests
             Directory.Delete(root, recursive: true);
         }
     }
+
+    [Fact]
+    public async Task PlansAnUpdateWithoutDownloadingOrWriting()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var (state, game, instance) = TestTree.Instance(root);
+            var first = CatalogFixtures.Archive("Test", "Alpha", "1.0");
+            using (var http = new HttpClient(CatalogFixtures.HandlerWithProject(
+                       "alpha", "Alpha",
+                       ("a1", "1.0", "alpha.jar", first, CatalogFixtures.Sha256(first)),
+                       dependencies: "[]")))
+            {
+                var service = new HytaleModsService(game, new HytaleCatalogClient(http));
+                await service.InstallAsync(
+                    "play", [new HytaleModSelection("modifold", "alpha")], allowDownload: true);
+            }
+
+            var second = CatalogFixtures.Archive("Test", "Alpha", "2.0");
+            using var published = new HttpClient(CatalogFixtures.HandlerWithProject(
+                "alpha", "Alpha",
+                ("a2", "2.0", "alpha.jar", second, CatalogFixtures.Sha256(second)),
+                dependencies: "[]"));
+            var updating = new HytaleModsService(game, new HytaleCatalogClient(published));
+
+            var plan = await updating.PlanUpdateAsync("play");
+
+            plan.InstanceId.Should().Be("play");
+            plan.Changes.Should().ContainSingle();
+            plan.Changes[0].FromFileId.Should().Be("a1");
+            plan.Changes[0].ToFileId.Should().Be("a2");
+            plan.Selections.Should().ContainSingle()
+                .Which.FileId.Should().Be("a2");
+
+            // The check is read-only: the installed bytes and the lock still name the old file.
+            var installed = Path.Combine(
+                HytaleLayout.Mods(instance.UserDataDirectory), "alpha.jar");
+            (await File.ReadAllBytesAsync(installed)).Should().Equal(first);
+            new HytaleContentState(state).Read("play").Entries.Should().ContainSingle()
+                .Which.FileId.Should().Be("a1");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
 }

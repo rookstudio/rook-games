@@ -174,6 +174,22 @@ local and disabled entries are left alone. `enable` and `disable` rename between
 Hytale enables mods per world in its own world settings. This surface manages the files and the
 launcher's lock; it never rewrites a world's configuration or invents a global enabled flag.
 
+## Managed updates
+
+The catalog-managed mods of an instance are part of the platform update surface:
+
+```text
+rl updates policy eco:hytale --mode on-launch
+rl updates list --game eco:hytale --check [--instance NAME]
+rl updates apply eco:hytale --instance NAME --yes
+```
+
+`--check` runs `HytaleModsService.PlanUpdateAsync`, which names each enabled catalog entry whose
+published file is newer; it downloads nothing and writes neither a mod file nor the content lock.
+`apply` runs the same selection set through `mods update`, so a report and its apply cannot
+disagree. Local entries, disabled entries and game files are outside the surface: the client build
+is still an explicit `rl hytale install --force`.
+
 ## Data layout
 
 Launcher-owned state lives under `<ProductPaths.Data>/hytale/`:

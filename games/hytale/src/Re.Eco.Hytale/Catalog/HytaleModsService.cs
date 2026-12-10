@@ -35,6 +35,25 @@ public sealed record HytaleModsResult(
     public IReadOnlyList<HytaleResolvedMod> Packages { get; init; } = [];
 }
 
+/// <summary>One managed catalog mod that a reconcile would move to a newer published file.</summary>
+public sealed record HytaleModUpdateChange(
+    string Name,
+    string Source,
+    string ProjectId,
+    string FromFileId,
+    string ToFileId,
+    string FileName);
+
+/// <summary>The read-only answer to "what would a mod update do": the exact selection set, the
+/// per-mod file change and the entries that cannot move. It never downloads or writes.</summary>
+public sealed record HytaleModUpdatePlan(
+    string InstanceId,
+    string InstanceName,
+    string GameVersion,
+    IReadOnlyList<HytaleModSelection> Selections,
+    IReadOnlyList<HytaleModUpdateChange> Changes,
+    IReadOnlyList<string> Warnings);
+
 /// <summary>Installs, updates, enables, disables and removes catalog mods in one instance's
 /// <c>UserData/Mods</c>. Every change is consented, batched and recorded in the content lock;
 /// no game file, save or mod manifest is ever rewritten.</summary>
@@ -153,10 +172,57 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
 
         var instance = await game.ResolveInstanceAsync(instanceReference, ct)
             .ConfigureAwait(false);
-        var version = HytaleGameVersion.Detect(instance);
         var document = _state.Read(instance.Id);
+        var update = await PlanUpdateAsync(instance, document, ct).ConfigureAwait(false);
+        if (update.Selections.Count == 0)
+            return new HytaleModsResult(Installed(instance), [], update.Warnings);
+
+        var plan = await _resolver.ResolveAsync(
+            update.GameVersion, update.Selections, document.Entries, ct).ConfigureAwait(false);
+        if (!plan.CanApply)
+            throw new HytaleException(Explain(plan));
+        var warnings = update.Warnings.Concat(plan.Warnings).ToArray();
+        var changes = await ApplyAsync(instance, document, plan.Packages, ct).ConfigureAwait(false);
+        return new HytaleModsResult(Installed(instance), changes, warnings)
+        {
+            Packages = plan.Packages,
+        };
+    }
+
+    /// <summary>Names the managed entries a reconcile would move, without a download, a file write
+    /// or a lock change. The platform update check reads this; <see cref="UpdateAsync"/> applies the
+    /// same selection set.</summary>
+    public async Task<HytaleModUpdatePlan> PlanUpdateAsync(
+        string? instanceReference,
+        CancellationToken ct = default)
+    {
+        var instance = await game.ResolveInstanceAsync(instanceReference, ct)
+            .ConfigureAwait(false);
+        var document = _state.Read(instance.Id);
+        var plan = await PlanUpdateAsync(instance, document, ct).ConfigureAwait(false);
+        return new HytaleModUpdatePlan(
+            instance.Id, instance.Name, plan.GameVersion, plan.Selections, plan.Changes,
+            plan.Warnings);
+    }
+
+    private async Task<HytaleModUpdateDraft> PlanUpdateAsync(
+        HytaleInstance instance,
+        HytaleContentLock document,
+        CancellationToken ct)
+    {
+        var version = HytaleGameVersion.Detect(instance);
+        if (string.IsNullOrWhiteSpace(version))
+        {
+            return new HytaleModUpdateDraft(
+                string.Empty,
+                [],
+                [],
+                ["The instance has no detectable Hytale version; no mod file can be matched."]);
+        }
+
         var mods = HytaleLayout.Mods(instance.UserDataDirectory);
         var selections = new List<HytaleModSelection>();
+        var changes = new List<HytaleModUpdateChange>();
         var warnings = new List<string>();
         foreach (var entry in document.Entries)
         {
@@ -187,24 +253,22 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
                 continue;
             }
 
-            if (!string.Equals(file.Id, entry.FileId, StringComparison.Ordinal))
-                selections.Add(new HytaleModSelection(entry.Source, entry.ProjectId, file.Id));
+            if (string.Equals(file.Id, entry.FileId, StringComparison.Ordinal))
+                continue;
+            selections.Add(new HytaleModSelection(entry.Source, entry.ProjectId, file.Id));
+            changes.Add(new HytaleModUpdateChange(
+                entry.Name, entry.Source, entry.ProjectId, entry.FileId, file.Id,
+                file.FileName ?? entry.FileName));
         }
 
-        if (selections.Count == 0)
-            return new HytaleModsResult(Installed(instance), [], warnings);
-
-        var plan = await _resolver.ResolveAsync(
-            version, selections, document.Entries, ct).ConfigureAwait(false);
-        if (!plan.CanApply)
-            throw new HytaleException(Explain(plan));
-        warnings.AddRange(plan.Warnings);
-        var changes = await ApplyAsync(instance, document, plan.Packages, ct).ConfigureAwait(false);
-        return new HytaleModsResult(Installed(instance), changes, warnings)
-        {
-            Packages = plan.Packages,
-        };
+        return new HytaleModUpdateDraft(version, selections, changes, warnings);
     }
+
+    private sealed record HytaleModUpdateDraft(
+        string GameVersion,
+        IReadOnlyList<HytaleModSelection> Selections,
+        IReadOnlyList<HytaleModUpdateChange> Changes,
+        IReadOnlyList<string> Warnings);
 
     /// <summary>Renames one mod file between its enabled and disabled names without touching its
     /// content. The lock keeps the original name so the restore is exact.</summary>

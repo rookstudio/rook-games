@@ -17,6 +17,10 @@ public sealed class SunriseInstallerTests
                 <title>Mod SDK f8aa80e</title>
               </entry>
               <entry>
+                <id>tag:github.com,2008:Repository/1/v1.4.1</id>
+                <title>Sunrise v1.4.1</title>
+              </entry>
+              <entry>
                 <id>tag:github.com,2008:Repository/1/dev-2026-11-24-f8aa80e</id>
                 <title>Dev 2026-11-24</title>
                 <updated>2026-11-24T18:00:00Z</updated>
@@ -40,9 +44,12 @@ public sealed class SunriseInstallerTests
             var releases = await installer.ReleasesAsync(CancellationToken.None);
 
             releases.Select(release => release.Tag).Should().Equal(
+                "v1.4.1",
                 "dev-2026-11-24-f8aa80e",
                 "dev-2026-11-24-3d34bbe");
-            releases[0].Published.Should().Be("2026-11-24");
+            // A v-prefixed tag is a published release; the dev channel tags are pre-releases.
+            releases.Select(release => release.Prerelease).Should().Equal(false, true, true);
+            releases[1].Published.Should().Be("2026-11-24");
             releases.Should().OnlyContain(release =>
                 release.AssetUrl!.EndsWith("/" + SunriseInstaller.GameAsset(), StringComparison.Ordinal)
                 && release.SumsUrl!.EndsWith("/SHA256SUMS", StringComparison.Ordinal));

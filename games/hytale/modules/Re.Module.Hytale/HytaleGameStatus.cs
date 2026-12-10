@@ -14,8 +14,9 @@ internal sealed class HytaleGameStatus(
     IContentGame? content = null,
     ISaveGame? saves = null,
     IDiagnostics? diagnostics = null,
-    HytaleAccounts? accounts = null)
-    : IGameStatus, IBackupGame, IContentGame, IContentApply, ISaveGame, IDiagnostics
+    HytaleAccounts? accounts = null,
+    IGameUpdate? updates = null)
+    : IGameStatus, IBackupGame, IContentGame, IContentApply, ISaveGame, IDiagnostics, IGameUpdate
 {
     internal const string EcosystemId = "eco:hytale";
 
@@ -66,6 +67,27 @@ internal sealed class HytaleGameStatus(
             : throw new ContentCapabilityException(
                 ContentErrorCodes.NoApply,
                 "This Hytale composition has no content apply adapter.");
+
+    /// <inheritdoc />
+    public Task<GameUpdateCheck> CheckAsync(
+        string? instanceId,
+        CancellationToken ct = default) =>
+        updates is null
+            ? throw new UpdateException(
+                UpdateErrorCodes.NoCapability,
+                "This Hytale composition has no update adapter.")
+            : updates.CheckAsync(instanceId, ct);
+
+    /// <inheritdoc />
+    public Task<GameUpdateResult> ApplyAsync(
+        GameUpdateApplyRequest request,
+        IProgress<GameUpdateProgress>? progress = null,
+        CancellationToken ct = default) =>
+        updates is null
+            ? throw new UpdateException(
+                UpdateErrorCodes.NoCapability,
+                "This Hytale composition has no update adapter.")
+            : updates.ApplyAsync(request, progress, ct);
 
     /// <inheritdoc />
     public Task<IReadOnlyList<SaveSet>> ListAsync(CancellationToken ct = default) =>

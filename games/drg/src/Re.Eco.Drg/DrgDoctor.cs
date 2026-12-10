@@ -113,8 +113,9 @@ public static class DrgDoctor
                 issue.Code is "drg-library-missing" or "drg-library-corrupt"),
             audit is null
                 ? "No profile."
-                : $"{audit.Mods.Count(mod => mod.Entries > 0)} readable mod(s).",
-            "rl drg mods verify --repair"));
+                : $"{audit.Mods.Count(mod => mod.Entries > 0)} readable mod(s). "
+                    + "Re-add a corrupt mod from its source to replace the blob.",
+            "rl drg mods verify"));
         checks.Add(IntegrationCheck(status));
         checks.Add(HookCheck(status));
         checks.Add(HookLogCheck(status, game.Layout));

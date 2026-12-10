@@ -430,18 +430,18 @@ public sealed class TerrariaMods(
         }
     }
 
-    /// <summary>A tModLoader archive starts with the ASCII magic <c>TMOD</c>. A partial or
-    /// placeholder file is not eligible to be enabled, even if its size and timestamp are stable.
-    /// tModLoader itself is still the final reader; this is a corruption gate, not a parser.</summary>
-    private static bool HasTmodHeader(string file)
+    /// <summary>A tModLoader archive starts with the ASCII magic <c>TMOD</c>; the next byte is the
+    /// 7-bit length of the build-version string, not a delimiter, so only the magic is checked. A
+    /// partial or placeholder file is not eligible to be enabled, even if its size and timestamp
+    /// are stable. tModLoader itself is still the final reader; this is a corruption gate, not a
+    /// parser.</summary>
+    internal static bool HasTmodHeader(string file)
     {
         try
         {
             using var stream = File.OpenRead(file);
-            Span<byte> header = stackalloc byte[5];
-            return stream.Read(header) == 5
-                && header[..4].SequenceEqual("TMOD"u8)
-                && header[4] is (byte)'\r' or (byte)'\n';
+            Span<byte> header = stackalloc byte[4];
+            return stream.Read(header) == 4 && header.SequenceEqual("TMOD"u8);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {

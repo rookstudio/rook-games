@@ -111,6 +111,20 @@ until a server-owned lifecycle exists.
 a Workshop hint. On a pending first launch the hint says Workshop content becomes visible only after
 tModLoader completes its bootstrap; after that it names `workshop/content/1281930`.
 
+## Managed updates
+
+Rook schedules nothing for Terraria mods, and says so instead of guessing:
+
+```text
+rl updates list --game eco:terraria --check
+rl updates apply eco:terraria --yes
+```
+
+Steam owns the Workshop item versions and tModLoader publishes no installed-vs-latest pair, so the
+check reports how many Workshop mods exist and never claims an update is due. An explicit apply
+runs the same `workshop_download_item` refresh as `rl terraria mods update`. The game binary stays
+with Steam.
+
 ## GUI
 
 The desktop shell needs no Terraria-specific page. `rl commands` exposes the declarations and

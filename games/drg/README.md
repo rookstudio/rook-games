@@ -172,6 +172,21 @@ Rook's `-disablemodding` argument; `doctor` and `status` call that out. Launch t
   the bundled Mint hook do not use a mod.io account. A mod.io dependency that is only a UI hub is
   installed like any other pak.
 
+## Managed updates
+
+A profile's mod.io-backed entries are part of the platform update surface:
+
+```text
+rl updates policy eco:drg --mode on-launch
+rl updates list --game eco:drg --check
+rl updates apply eco:drg --yes
+```
+
+`--check` compares every recorded mod.io file id with the catalogue and downloads no content.
+`apply` refreshes those entries and then rebuilds `mods_P.pak`, so a reported update is mounted on
+the next launch instead of only sitting in the library. Steam still owns the game binary; a direct
+Steam launch keeps Steam's own update.
+
 ## Layout
 
 Launcher state (per user):

@@ -79,7 +79,7 @@ public sealed class SunriseInstaller(SunriseLayout layout, HttpClient http)
             releases.Add(new SunriseRelease(
                 tag,
                 title,
-                !tag.StartsWith('v'),
+                IsPrerelease(tag),
                 asset,
                 $"{baseUrl}/{asset}",
                 0,
@@ -99,6 +99,13 @@ public sealed class SunriseInstaller(SunriseLayout layout, HttpClient http)
         || tag.StartsWith("nightly", StringComparison.Ordinal)
         || tag.StartsWith("snapshot-", StringComparison.Ordinal)
         || (tag.Length > 1 && tag[0] == 'v' && char.IsAsciiDigit(tag[1]));
+
+    /// <summary>A tag a channel names after a moving branch is a pre-release regardless of its
+    /// spelling. A <c>v</c>-prefixed tag is a published release, not a pre-release.</summary>
+    private static bool IsPrerelease(string tag) =>
+        tag.StartsWith("dev-", StringComparison.Ordinal)
+        || tag.StartsWith("nightly", StringComparison.Ordinal)
+        || tag.StartsWith("snapshot-", StringComparison.Ordinal);
 
     /// <summary>A release tag becomes one folder under <c>versions</c>; it may not be a path.</summary>
     private static string ValidateTag(string tag)

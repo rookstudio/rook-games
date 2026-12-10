@@ -27,6 +27,30 @@ public sealed class TerrariaModsTests : IDisposable
     }
 
     [Fact]
+    public void TheHeaderGateAcceptsAnyBuildVersionLength()
+    {
+        // A .tmod starts with the magic, then a 7-bit string length for the build version. The
+        // length is not a delimiter, so every length must pass and only a missing magic must fail.
+        foreach (var version in new[] { "1.4.4", "2026.06.4", "2026.06.04.2" })
+        {
+            var file = Path.Combine(_root, $"gate-{version}.tmod");
+            Directory.CreateDirectory(_root);
+            var bytes = new List<byte>("TMOD"u8.ToArray()) { (byte)version.Length };
+            bytes.AddRange(Encoding.UTF8.GetBytes(version));
+            File.WriteAllBytes(file, [.. bytes]);
+            TerrariaMods.HasTmodHeader(file).Should().BeTrue(version);
+        }
+
+        var truncated = Path.Combine(_root, "gate-truncated.tmod");
+        File.WriteAllBytes(truncated, "TMO"u8.ToArray());
+        TerrariaMods.HasTmodHeader(truncated).Should().BeFalse();
+
+        var foreign = Path.Combine(_root, "gate-foreign.tmod");
+        File.WriteAllBytes(foreign, "PK\u0003\u0004"u8.ToArray());
+        TerrariaMods.HasTmodHeader(foreign).Should().BeFalse();
+    }
+
+    [Fact]
     public async Task ListsWorkshopAndLocalModsWithEnabledState()
     {
         var layout = TerrariaLayout.FromDataRoot(Path.Combine(_root, "save"));

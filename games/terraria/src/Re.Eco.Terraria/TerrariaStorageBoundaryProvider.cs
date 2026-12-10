@@ -24,6 +24,8 @@ internal sealed class TerrariaStorageBoundaryProvider(TerrariaLayout layout) : I
             [
                 Protected("Worlds", "terraria-user-worlds"),
                 Protected("Players", "terraria-user-players"),
+                Protected("tModLoader/Worlds", "terraria-user-worlds"),
+                Protected("tModLoader/Players", "terraria-user-players"),
             ]));
     }
 

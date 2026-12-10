@@ -641,4 +641,31 @@ public sealed class DrgModuleHostTests
             .Single(check => check.GetProperty("code").GetString() == code)
             .GetProperty("detail")
             .GetString()!;
+
+    [Fact]
+    public async Task UpdateCapabilityAnswersForAnEmptyProfileWithoutALie()
+    {
+        await using var fixture = await DrgModuleFixture.StartAsync(steam: false);
+
+        var update = fixture.Host.Games.Should().ContainSingle().Subject
+            .Should().BeAssignableTo<IGameUpdate>().Subject;
+
+        var check = await update.CheckAsync(null);
+
+        check.GameId.Should().Be("eco:drg");
+        check.Available.Should().BeFalse();
+        check.Changes.Should().BeEmpty();
+        check.Summary.Should().Contain("mod.io");
+
+        var applied = await update.ApplyAsync(
+            new GameUpdateApplyRequest("eco:drg", Confirmed: true));
+
+        applied.Updated.Should().BeFalse();
+        applied.Applied.Should().Be(0);
+
+        var wrongGame = () => update.ApplyAsync(
+            new GameUpdateApplyRequest("eco:terraria", Confirmed: true));
+        await wrongGame.Should().ThrowAsync<UpdateException>()
+            .Where(exception => exception.Code == UpdateErrorCodes.ApplyFailed);
+    }
 }

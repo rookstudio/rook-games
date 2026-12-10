@@ -9,6 +9,13 @@ public sealed record TerrariaLayout(
     string Mods,
     string EnabledFile)
 {
+    /// <summary>tModLoader's own worlds. It never reads the vanilla <c>Worlds</c> folder beside
+    /// <see cref="DataRoot"/>'s parent, so this launcher does not either.</summary>
+    public string Worlds => Path.Combine(TModLoaderRoot, "Worlds");
+
+    /// <summary>tModLoader's own players, separate from the vanilla <c>Players</c> folder.</summary>
+    public string Players => Path.Combine(TModLoaderRoot, "Players");
+
     /// <summary>Discovers the layout for the current user, with explicit roots for tests.</summary>
     public static TerrariaLayout Discover(
         string? home = null,

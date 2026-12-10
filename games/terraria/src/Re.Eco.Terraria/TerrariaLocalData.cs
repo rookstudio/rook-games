@@ -43,11 +43,11 @@ public static class TerrariaLocalData
 {
     /// <summary>Lists <c>.wld</c> worlds, newest first. A missing directory is an empty listing.</summary>
     public static IReadOnlyList<TerrariaLocalFile> Worlds(TerrariaLayout layout) =>
-        Files(Path.Combine(layout.DataRoot, "Worlds"), "*.wld");
+        Files(layout.Worlds, "*.wld");
 
     /// <summary>Lists <c>.plr</c> players, newest first.</summary>
     public static IReadOnlyList<TerrariaLocalFile> Players(TerrariaLayout layout) =>
-        Files(Path.Combine(layout.DataRoot, "Players"), "*.plr");
+        Files(layout.Players, "*.plr");
 
     /// <summary>Reads the tail of the most recent tModLoader log. Bounded so a huge log cannot
     /// flood the terminal or a payload.</summary>
@@ -178,7 +178,9 @@ public static class TerrariaLocalData
     }
 
     /// <summary>Renames one world/player file without leaving its save directory. The new name is
-    /// a stem, never a path; an existing target is never overwritten.</summary>
+    /// a stem, never a path; an existing target is never overwritten. tModLoader keeps its modded
+    /// half in a sibling <c>.twld</c>/<c>.tplr</c> file, so that file moves with the save or the
+    /// world loses its modded entities.</summary>
     public static TerrariaLocalFile Rename(
         TerrariaLayout layout,
         string kind,
@@ -186,12 +188,19 @@ public static class TerrariaLocalData
         string newName)
     {
         var source = Existing(layout, kind, name);
+        var stem = ValidateStem(newName);
         var target = Path.Combine(
             Path.GetDirectoryName(source.Path)!,
-            ValidateStem(newName) + Path.GetExtension(source.Path));
+            stem + Path.GetExtension(source.Path));
+        var companion = Companion(source.Path, kind);
+        var companionTarget = Companion(target, kind);
         if (File.Exists(target))
             throw new InvalidOperationException($"'{Path.GetFileName(target)}' already exists.");
+        if (File.Exists(companion) && File.Exists(companionTarget))
+            throw new InvalidOperationException($"'{Path.GetFileName(companionTarget)}' already exists.");
         File.Move(source.Path, target);
+        if (File.Exists(companion))
+            File.Move(companion, companionTarget);
         var info = new FileInfo(target);
         return new TerrariaLocalFile(
             Path.GetFileNameWithoutExtension(target),
@@ -200,15 +209,35 @@ public static class TerrariaLocalData
             info.LastWriteTimeUtc);
     }
 
-    /// <summary>Deletes one world/player file after the caller has obtained explicit consent.</summary>
+    /// <summary>Deletes one world/player file after the caller has obtained explicit consent. Its
+    /// modded sibling is deleted with it.</summary>
     public static void Delete(TerrariaLayout layout, string kind, string name)
     {
         var source = Existing(layout, kind, name);
-        var attributes = File.GetAttributes(source.Path);
+        var companion = Companion(source.Path, kind);
+        RefuseReparsePoint(source.Path);
+        if (File.Exists(companion))
+            RefuseReparsePoint(companion);
+        File.Delete(source.Path);
+        if (File.Exists(companion))
+            File.Delete(companion);
+    }
+
+    private static void RefuseReparsePoint(string path)
+    {
+        var attributes = File.GetAttributes(path);
         if ((attributes & FileAttributes.ReparsePoint) != 0)
             throw new InvalidOperationException("Refusing to delete a symbolic link or junction.");
-        File.Delete(source.Path);
     }
+
+    private static string Companion(string path, string kind) => Path.ChangeExtension(
+        path,
+        kind switch
+        {
+            "world" => ".twld",
+            "player" => ".tplr",
+            _ => throw new ArgumentException($"Unknown local kind '{kind}'.", nameof(kind)),
+        });
 
     private static TerrariaLocalFile Existing(TerrariaLayout layout, string kind, string name)
     {
@@ -219,7 +248,7 @@ public static class TerrariaLocalData
             _ => throw new ArgumentException($"Unknown local kind '{kind}'.", nameof(kind)),
         };
         var stem = ValidateStem(name);
-        var directory = Path.Combine(layout.DataRoot, kind == "world" ? "Worlds" : "Players");
+        var directory = kind == "world" ? layout.Worlds : layout.Players;
         var path = Path.Combine(directory, stem + extension);
         if (!File.Exists(path))
             throw new InvalidOperationException($"No {kind} named '{stem}' exists.");

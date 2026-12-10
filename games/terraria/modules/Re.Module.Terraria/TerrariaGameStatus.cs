@@ -7,8 +7,9 @@ namespace Re.Module.Terraria;
 /// status never fetches metadata and never launches Steam.</summary>
 internal sealed class TerrariaGameStatus(
     TerrariaGame game,
-    IContentGame? content = null)
-    : IGameStatus, IBackupGame, IContentGame, IContentApply
+    IContentGame? content = null,
+    IGameUpdate? updates = null)
+    : IGameStatus, IBackupGame, IContentGame, IContentApply, IGameUpdate
 {
     internal const string EcosystemId = "eco:terraria";
 
@@ -55,6 +56,26 @@ internal sealed class TerrariaGameStatus(
             : throw new ContentCapabilityException(
                 ContentErrorCodes.NoApply,
                 "This Terraria composition has no content apply adapter.");
+    /// <inheritdoc />
+    public Task<GameUpdateCheck> CheckAsync(
+        string? instanceId,
+        CancellationToken ct = default) =>
+        updates is null
+            ? throw new UpdateException(
+                UpdateErrorCodes.NoCapability,
+                "This Terraria composition has no update adapter.")
+            : updates.CheckAsync(instanceId, ct);
+
+    /// <inheritdoc />
+    public Task<GameUpdateResult> ApplyAsync(
+        GameUpdateApplyRequest request,
+        IProgress<GameUpdateProgress>? progress = null,
+        CancellationToken ct = default) =>
+        updates is null
+            ? throw new UpdateException(
+                UpdateErrorCodes.NoCapability,
+                "This Terraria composition has no update adapter.")
+            : updates.ApplyAsync(request, progress, ct);
 
     /// <inheritdoc />
     public Task<IReadOnlyList<BackupSet>> DescribeBackupAsync(CancellationToken ct = default) =>

@@ -61,11 +61,11 @@ internal sealed class ContentDbFileApi : IFileApi, IDisposable
         _version = version;
         _poolSize = Math.Max(2, Environment.ProcessorCount);
         _limiter = new SemaphoreSlim(_poolSize, _poolSize);
-        using var connection = Open();
+        RegisterRunningClient(version);
+        using var connection = Open(SqliteOpenMode.ReadOnly);
         LoadManifest(connection);
-        AddRunningClient(connection, version);
         for (var index = 0; index < _poolSize; index++)
-            _connections.Add(Open());
+            _connections.Add(Open(SqliteOpenMode.ReadOnly));
     }
 
     public bool TryOpen(string path, [NotNullWhen(true)] out Stream? stream)
@@ -77,7 +77,9 @@ internal sealed class ContentDbFileApi : IFileApi, IDisposable
         SqliteConnection? connection = null;
         try
         {
-            connection = _connections.TryTake(out var candidate) ? candidate : Open();
+            connection = _connections.TryTake(out var candidate)
+                ? candidate
+                : Open(SqliteOpenMode.ReadOnly);
             using var command = connection.CreateCommand();
             command.CommandText = "SELECT Data, Compression FROM Content WHERE Id=@Id";
             command.Parameters.AddWithValue("@Id", file.Id);
@@ -109,35 +111,43 @@ internal sealed class ContentDbFileApi : IFileApi, IDisposable
         if (_disposed)
             return;
         _disposed = true;
-        foreach (var connection in _connections)
+        try
         {
-            try
-            {
-                using var command = connection.CreateCommand();
-                command.CommandText = "DELETE FROM RunningClient WHERE ProcessId=@Pid";
-                command.Parameters.AddWithValue("@Pid", Environment.ProcessId);
-                command.ExecuteNonQuery();
-            }
-            catch (Exception exception) when (exception is SqliteException or InvalidOperationException)
-            {
-            }
-            connection.Dispose();
+            using var connection = Open(SqliteOpenMode.ReadWrite);
+            using var command = connection.CreateCommand();
+            command.CommandText = "DELETE FROM RunningClient WHERE ProcessId=@Pid";
+            command.Parameters.AddWithValue("@Pid", Environment.ProcessId);
+            command.ExecuteNonQuery();
         }
+        catch (Exception exception) when (exception is SqliteException or InvalidOperationException)
+        {
+        }
+        while (_connections.TryTake(out var connection))
+            connection.Dispose();
         _limiter.Dispose();
     }
 
-    private SqliteConnection Open()
+    private SqliteConnection Open(SqliteOpenMode mode)
     {
         var builder = new SqliteConnectionStringBuilder
         {
             DataSource = _path,
-            Mode = SqliteOpenMode.ReadOnly,
+            Mode = mode,
             Pooling = false,
             Cache = SqliteCacheMode.Private,
         };
         var connection = new SqliteConnection(builder.ToString());
         connection.Open();
         return connection;
+    }
+
+    /// <summary>Records this process as a consumer of the content version on a writable
+    /// connection. The pooled read connections stay read-only, so the registration is the one
+    /// write this API performs.</summary>
+    private void RegisterRunningClient(long version)
+    {
+        using var connection = Open(SqliteOpenMode.ReadWrite);
+        AddRunningClient(connection, version);
     }
 
     private void LoadManifest(SqliteConnection connection)

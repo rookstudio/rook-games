@@ -21,7 +21,7 @@ public sealed class TerrariaModuleTests
     public async Task BackupDeclaresWorldsPlayersModsAndExcludesLogs()
     {
         await using var fixture = await TerrariaModuleFixture.StartAsync();
-        var worlds = Path.Combine(fixture.Layout.DataRoot, "Worlds");
+        var worlds = fixture.Layout.Worlds;
         var logs = Path.Combine(fixture.Layout.DataRoot, "tModLoader-Logs");
         Directory.CreateDirectory(worlds);
         Directory.CreateDirectory(logs);
@@ -523,7 +523,7 @@ public sealed class TerrariaModuleTests
     public async Task LocalWorldsStayInsideTheSaveRootAndRequireDestructiveConsent()
     {
         await using var fixture = await TerrariaModuleFixture.StartAsync(withSteam: false);
-        var worlds = Path.Combine(fixture.Layout.DataRoot, "Worlds");
+        var worlds = fixture.Layout.Worlds;
         Directory.CreateDirectory(worlds);
         await File.WriteAllTextAsync(Path.Combine(worlds, "Main.wld"), "world");
 
@@ -543,7 +543,7 @@ public sealed class TerrariaModuleTests
             "terraria", "worlds", "rename", "Other", "--to", "../escape");
         escape.StandardOutput.Should().Contain("not a safe file name");
         File.Exists(Path.Combine(worlds, "Other.wld")).Should().BeTrue();
-        File.Exists(Path.Combine(fixture.Layout.DataRoot, "escape.wld")).Should().BeFalse();
+        File.Exists(Path.Combine(fixture.Layout.TModLoaderRoot, "escape.wld")).Should().BeFalse();
 
         var unconfirmed = await fixture.Fails(
             "terraria", "worlds", "delete", "Other");
@@ -593,4 +593,26 @@ public sealed class TerrariaModuleTests
         Attachments: [],
         Sources: [],
         ApproximateBytes: 0);
+
+    [Fact]
+    public async Task UpdateCapabilityNeverClaimsAClaimedSteamVersion()
+    {
+        await using var fixture = await TerrariaModuleFixture.StartAsync();
+        fixture.WriteLocalMod("Example");
+
+        var update = fixture.Host.Games.Should().ContainSingle().Subject
+            .Should().BeAssignableTo<IGameUpdate>().Subject;
+
+        var check = await update.CheckAsync(null);
+
+        check.GameId.Should().Be("eco:terraria");
+        check.InstanceId.Should().Be(ContentInstanceIds.Single);
+        check.Available.Should().BeFalse();
+        check.Changes.Should().BeEmpty();
+        check.Summary.Should().Contain("Workshop");
+
+        var unconfirmed = () => update.ApplyAsync(new GameUpdateApplyRequest("eco:terraria"));
+        await unconfirmed.Should().ThrowAsync<UpdateException>()
+            .Where(exception => exception.Code == UpdateErrorCodes.ConfirmationRequired);
+    }
 }

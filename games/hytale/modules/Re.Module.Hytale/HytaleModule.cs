@@ -67,6 +67,7 @@ public sealed class HytaleModule : ILauncherModule
             options.Setting(HytaleCatalogClient.CurseForgeKeyVariable));
         var mods = new HytaleModsService(game, catalog);
         var content = new HytaleContentGame(game, mods, catalog);
+        var updates = new HytaleUpdateGame(mods);
         var saves = new HytaleSaveGame(game);
         var diagnostics = new HytaleDiagnosticGame(game);
         var runtime = new HytaleRuntimeProvisioner(
@@ -83,7 +84,8 @@ public sealed class HytaleModule : ILauncherModule
             content,
             saves,
             diagnostics,
-            accounts));
+            accounts,
+            updates));
         builder.AddPlugin(HytalePlugin.Id, ecosystem);
         builder.AddPlugin(
             HytaleProductPlugin.Id,

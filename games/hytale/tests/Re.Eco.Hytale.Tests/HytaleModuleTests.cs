@@ -413,4 +413,37 @@ public sealed class HytaleModuleTests
             .GetProperty("payload")
             .Clone();
     }
+
+    [Fact]
+    public async Task TheGameContributionCarriesTheUpdateCapability()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var game = Path.Combine(root, "game");
+            TestTree.Client(game);
+            var javaHome = Path.Combine(root, "jre");
+            TestTree.Java(javaHome);
+            await using var host = await StartAsync(root, game);
+            await host.RunAsync(
+                "hytale", "setup", "--name", "Player", "--java", HytaleLayout.JavaIn(javaHome));
+
+            var contribution = host.Games.Should().ContainSingle().Subject;
+            var update = contribution.Should().BeAssignableTo<IGameUpdate>().Subject;
+
+            var check = await update.CheckAsync(null);
+
+            check.GameId.Should().Be("eco:hytale");
+            check.Available.Should().BeFalse();
+            // The fixture client carries no readable build, so the adapter refuses to guess a
+            // compatible file instead of claiming the mods are current.
+            check.Changes.Should().ContainSingle()
+                .Which.Should().Contain("no detectable Hytale version");
+            check.Summary.Should().Contain("No catalog mod can move");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
 }

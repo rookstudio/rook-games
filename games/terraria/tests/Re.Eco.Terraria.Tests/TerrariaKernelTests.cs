@@ -47,7 +47,8 @@ public sealed class TerrariaKernelTests : IDisposable
             .Which.Target.Should().Be(layout.DataRoot);
         declaration.WritableRoots[0].Custody.Should().Be(Custody.Owned);
         declaration.SealedSubtrees.Select(seal => seal.Prefix)
-            .Should().BeEquivalentTo(["Worlds", "Players"]);
+            .Should().BeEquivalentTo(
+                ["Worlds", "Players", "tModLoader/Worlds", "tModLoader/Players"]);
 
         var wrong = () => new TerrariaStorageBoundaryProvider(layout)
             .DescribeAsync(new EntityRef("eco:other/profile", "x"), default);
