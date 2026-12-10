@@ -1,7 +1,7 @@
 using System.Text.Json;
 using FluentAssertions;
 using Re.Abi;
-using Re.Eco.Honkai;
+using Re.Eco.HoYo;
 using Re.Module.Sdk;
 using Re.Module.Testing;
 using Re.Platform;
@@ -11,7 +11,7 @@ using Re.Testing;
 
 namespace Re.Module.Honkai.Tests;
 
-internal sealed class ModulePlatform : IHonkaiPlatform
+internal sealed class ModulePlatform : IHoYoPlatform
 {
     private readonly Dictionary<string, string> _environment =
         new(StringComparer.Ordinal);
@@ -30,7 +30,7 @@ internal sealed class ModulePlatform : IHonkaiPlatform
 
     public string? StartError { get; set; }
 
-    public List<HonkaiProcessRequest> Started { get; } = [];
+    public List<HoYoProcessRequest> Started { get; } = [];
 
     public ModulePlatform SetEnvironment(string name, string? value)
     {
@@ -55,16 +55,18 @@ internal sealed class ModulePlatform : IHonkaiPlatform
     public string? ReadMachineRegistryString(string keyPath, string valueName) =>
         _registry.TryGetValue(keyPath, out var value) ? value : null;
 
-    public HonkaiProcessStart Start(HonkaiProcessRequest request)
+    public HoYoProcessStart Start(HoYoProcessRequest request)
     {
         Started.Add(request);
-        return new HonkaiProcessStart(StartResult, StartError);
+        return new HoYoProcessStart(StartResult, StartError);
     }
 }
 
-internal sealed class FakeUpdateGate : IGameUpdateGate
+internal sealed class FakeUpdateGate : IGameUpdateGate, IGameLaunchGate
 {
     public GameUpdateGate Result { get; set; } = new(false, true);
+
+    public LaunchGateDecision? Decision { get; set; }
 
     public string? LastGameId { get; private set; }
 
@@ -75,9 +77,28 @@ internal sealed class FakeUpdateGate : IGameUpdateGate
         string? instanceId,
         CancellationToken ct = default)
     {
+        Record(gameId, instanceId);
+        return Task.FromResult(Result);
+    }
+
+    async Task<LaunchGateDecision> IGameLaunchGate.PrepareLaunchAsync(
+        string gameId,
+        string? instanceId,
+        CancellationToken ct)
+    {
+        await Task.CompletedTask;
+        Record(gameId, instanceId);
+        if (Decision is { } decision)
+            return decision;
+        return Result.Satisfied
+            ? new LaunchGateDecision(true)
+            : new LaunchGateDecision(false, Result.BlockingReason, Result.Next);
+    }
+
+    private void Record(string gameId, string? instanceId)
+    {
         LastGameId = gameId;
         LastInstanceId = instanceId;
-        return Task.FromResult(Result);
     }
 }
 
@@ -141,8 +162,9 @@ internal sealed class HonkaiModuleFixture : IAsyncDisposable
         services.Provide<IStore>(new InMemoryStore());
         services.Provide<IPlatformEnvironment>(
             new TestPlatformEnvironment().SetVariable("HOME", Path.Combine(root, "home")));
-        services.Provide<IHonkaiPlatform>(platform);
+        services.Provide<IHoYoPlatform>(platform);
         services.Provide<IGameUpdateGate>(gate);
+        services.Provide<IGameLaunchGate>(gate);
         services.Provide(new ModuleOptions(
             true,
             null,

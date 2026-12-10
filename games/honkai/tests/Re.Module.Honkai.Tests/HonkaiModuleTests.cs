@@ -2,7 +2,7 @@ using System.Reflection;
 using FluentAssertions;
 using Re.Abi;
 using Re.Contracts.Commands;
-using Re.Eco.Honkai;
+using Re.Eco.HoYo;
 using Re.Module.Sdk;
 using Re.Product;
 
@@ -71,7 +71,7 @@ public sealed class HonkaiModuleTests
         var payload = HonkaiModuleFixture.Payload(run);
         payload.GetProperty("installation").GetString().Should().Be(fixture.GameRoot);
         payload.GetProperty("version").GetString().Should().Be("9.0.0");
-        payload.GetProperty("branch").GetString().Should().Be(HonkaiIdentity.SupportedBranchId);
+        payload.GetProperty("branch").GetString().Should().Be(HonkaiGame.Descriptor.BranchGameId);
         payload.GetProperty("source").GetString().Should().Be("default");
         payload.GetProperty("steamInstall").GetBoolean().Should().BeFalse();
         fixture.Http.Requests.Should().BeEmpty("status is a local read");

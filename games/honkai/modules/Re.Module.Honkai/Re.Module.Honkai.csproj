@@ -14,7 +14,7 @@
     <ProjectReference Include="$(RookRoot)\src\Re.Module.Sdk\Re.Module.Sdk.csproj" />
     <ProjectReference Include="$(RookRoot)\src\Re.Product\Re.Product.csproj" />
     <ProjectReference Include="$(RookRoot)\src\Re.Application\Re.Application.csproj" />
-    <ProjectReference Include="..\..\src\Re.Eco.Honkai\Re.Eco.Honkai.csproj" />
+    <ProjectReference Include="..\..\..\hoyo\src\Re.Eco.HoYo\Re.Eco.HoYo.csproj" />
     <ProjectReference Include="$(CoreRoot)\src\Re.Abi\Re.Abi.csproj" />
     <ProjectReference Include="$(CoreRoot)\src\Re.Vocab.Core\Re.Vocab.Core.csproj" />
   </ItemGroup>

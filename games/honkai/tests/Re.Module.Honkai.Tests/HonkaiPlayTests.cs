@@ -1,5 +1,5 @@
 using FluentAssertions;
-using Re.Eco.Honkai;
+using Re.Eco.HoYo;
 using Re.Product;
 
 namespace Re.Module.Honkai.Tests;
@@ -28,13 +28,15 @@ public sealed class HonkaiPlayTests
     }
 
     [Fact]
-    public async Task PlayPreviewsWithoutConsentAndStartsTheClientWithIt()
+    public async Task PlayPreviewsWithoutConsentAndHandsOffToTheOfficialLauncher()
     {
         await using var fixture = await HonkaiModuleFixture.StartAsync();
+        var launcher = fixture.WriteLauncher();
 
         var preview = HonkaiModuleFixture.Payload(
             await fixture.Ok("--json", "honkai", "play"));
         preview.GetProperty("action").GetString().Should().Be("preview");
+        preview.GetProperty("command").GetString().Should().Be(launcher);
         preview.GetProperty("started").GetBoolean().Should().BeFalse();
         fixture.Platform.Started.Should().BeEmpty();
 
@@ -43,6 +45,22 @@ public sealed class HonkaiPlayTests
         launched.GetProperty("action").GetString().Should().Be("external-handoff");
         launched.GetProperty("started").GetBoolean().Should().BeTrue();
 
+        var start = fixture.Platform.Started.Should().ContainSingle().Subject;
+        start.FileName.Should().Be(launcher);
+        start.WorkingDirectory.Should().Be(Path.GetDirectoryName(launcher));
+        start.ShellExecute.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task DirectPlayStartsTheGameExecutableAndSaysWhatItBypasses()
+    {
+        await using var fixture = await HonkaiModuleFixture.StartAsync();
+
+        var launched = HonkaiModuleFixture.Payload(
+            await fixture.Ok("--json", "honkai", "play", "--allow-launch", "--direct"));
+
+        launched.GetProperty("started").GetBoolean().Should().BeTrue();
+        launched.GetProperty("detail").GetString().Should().Contain("bypass");
         var start = fixture.Platform.Started.Should().ContainSingle().Subject;
         start.FileName.Should().Be(Path.Combine(fixture.GameRoot, "BH3.exe"));
         start.WorkingDirectory.Should().Be(fixture.GameRoot);
@@ -55,24 +73,24 @@ public sealed class HonkaiPlayTests
         await using var fixture = await HonkaiModuleFixture.StartAsync(install: false);
         var steamRoot = Path.Combine(fixture.Root, "steam-game");
         fixture.WriteInstall(steamRoot, version: "9.0.0");
-        fixture.Platform.SetRegistry(HonkaiIdentity.SteamRegistryKey, steamRoot);
+        fixture.Platform.SetRegistry(HonkaiGame.Descriptor.SteamRegistryKey!, steamRoot);
 
         var play = HonkaiModuleFixture.Payload(
             await fixture.Ok("--json", "honkai", "play", "--allow-launch"));
-        play.GetProperty("command").GetString().Should().Be(HonkaiIdentity.SteamRunUrl);
+        play.GetProperty("command").GetString().Should().Be(HonkaiGame.Descriptor.SteamRunUrl!);
 
         var opened = HonkaiModuleFixture.Payload(
             await fixture.Ok("--json", "honkai", "update", "open"));
-        opened.GetProperty("command").GetString().Should().Be(HonkaiIdentity.SteamRunUrl);
+        opened.GetProperty("command").GetString().Should().Be(HonkaiGame.Descriptor.SteamRunUrl!);
 
         fixture.Platform.Started.Should().HaveCount(2);
         fixture.Platform.Started.Should().OnlyContain(start =>
-            start.FileName == HonkaiIdentity.SteamRunUrl && start.ShellExecute);
+            start.FileName == HonkaiGame.Descriptor.SteamRunUrl! && start.ShellExecute);
 
         var update = fixture.Host.Games.Single().Should().BeAssignableTo<IGameUpdate>().Subject;
         var exception = await Assert.ThrowsAsync<GameUpdateException>(() =>
             update.ApplyAsync(new GameUpdateRequest(
-                HonkaiIdentity.EcosystemId, Confirmed: true, AllowDownload: true)));
+                HonkaiGame.Descriptor.EcosystemId, Confirmed: true, AllowDownload: true)));
         exception.Code.Should().Be(GameUpdateErrorCodes.NotOwned);
         exception.Message.Should().Contain("Steam");
     }
@@ -114,6 +132,7 @@ public sealed class HonkaiPlayTests
         var healthy = await verify.VerifyAsync(null);
         healthy.Complete.Should().BeTrue();
         healthy.Checked.Should().Be(6);
+        healthy.ChecksKind.Should().Be("presence");
         Snapshot(fixture.GameRoot).Should().Equal(before);
 
         File.Delete(Path.Combine(fixture.GameRoot, "BH3.exe"));
@@ -125,7 +144,7 @@ public sealed class HonkaiPlayTests
 
         var exception = await Assert.ThrowsAsync<GameUpdateException>(() =>
             verify.RepairAsync(new GameRepairRequest(
-                HonkaiIdentity.EcosystemId, Confirmed: true)));
+                HonkaiGame.Descriptor.EcosystemId, Confirmed: true)));
         exception.Code.Should().Be(GameUpdateErrorCodes.NotOwned);
         exception.Message.Should().Contain("rl honkai update open");
     }

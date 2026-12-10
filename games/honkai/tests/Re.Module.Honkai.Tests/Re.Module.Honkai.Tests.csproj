@@ -10,7 +10,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\modules\Re.Module.Honkai\Re.Module.Honkai.csproj" />
-    <ProjectReference Include="..\..\src\Re.Eco.Honkai\Re.Eco.Honkai.csproj" />
+    <ProjectReference Include="..\..\..\hoyo\src\Re.Eco.HoYo\Re.Eco.HoYo.csproj" />
     <ProjectReference Include="$(RookRoot)\src\Re.Module.Sdk\Re.Module.Sdk.csproj" />
     <ProjectReference Include="$(RookRoot)\src\Re.Module.Testing\Re.Module.Testing.csproj" />
     <ProjectReference Include="$(RookRoot)\src\Re.Module.Contracts\Re.Module.Contracts.csproj" />

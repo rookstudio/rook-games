@@ -1,46 +1,58 @@
 # Honkai Impact 3rd
 
-Honkai Impact 3rd is a Windows HoYoPlay client with a global branch and a separate Steam
-edition. Rook owns **discovery**, the **mandatory-version check** and **read-only verification**;
-the official HoYoPlay launcher (or Steam for a Steam install) owns the client files, the Sophon
-patch transport and the launch process.
+Honkai Impact 3rd is a Windows HoYoPlay client with a global branch and a separate Steam edition.
+Rook owns **discovery**, the **mandatory-version check** and **read-only verification**; the
+official HoYoPlay launcher (or Steam for a Steam install) owns the client files, the Sophon patch
+transport and the launch process.
 
-The commands live in `Re.Module.Honkai` and are mounted under `rl honkai`; the launcher core does
-not reference the game. The ecosystem in `Re.Eco.Honkai` is independently testable and never
-downloads a client.
+The module is thin: `HonkaiGame.Descriptor` carries every HI3-specific fact and the behaviours live
+in the shared [`games/hoyo`](../hoyo/README.md) library. The commands are mounted under
+`rl honkai`; the launcher core does not reference the game.
+
+## Descriptor facts
+
+| Fact | Value |
+|---|---|
+| Ecosystem id | `eco:honkai` |
+| HYP `biz` / branch `game.id` | `bh3_global` / `5TIVvvcwtM` |
+| Launcher id | `VYTpXlbWo8` |
+| Executable / data folder | `BH3.exe` / `BH3_Data` |
+| Local version | `config.ini` `[General] game_version` (raw) |
+| Optional vendor document | `BH3_Data/app.info`, exactly two lines |
+| Default roots | `%ProgramFiles%\Honkai Impact 3rd glb\Games`, then `%ProgramFiles%\Honkai Impact 3rd\Games` |
+| Steam app | `1671200` |
+| Env override / settings namespace | `RL_HONKAI_DIR` / `honkai` |
+| User data | `%LOCALAPPDATA%Low\miHoYo\Honkai Impact 3rd` |
 
 ## What rl owns
 
 | Step | Behaviour |
 |---|---|
-| Setup | `rl honkai setup --game-dir DIR` validates and persists the explicit install root (the folder containing `BH3.exe`). `--clear` forgets it. Without one, discovery probes `%ProgramFiles%\Honkai Impact 3rd glb\Games`, then `%ProgramFiles%\Honkai Impact 3rd\Games`, then `RL_HONKAI_DIR`. It never invents a path. |
-| Local facts | `config.ini` `[General]` is read tolerantly: case-insensitive keys, CRLF, quoted values, duplicate keys keep the last value. `game_version` is kept raw, including a two-part `x.y`. `channel`, `sub_channel`, `cps` and `sdk_version` are reported as facts. `BH3_Data/app.info` is expected to have two lines; a mismatch is a warning, not a failure. |
-| Update check | `rl game update check --game eco:honkai` reads the newest global HI3 tag from the public HYP `getGameBranches` endpoint, selecting `game.id == 5TIVvvcwtM` (`bh3_global`). A response without that branch is a `CheckFailed` refusal, never a guessed regional branch. `rl honkai setup --latest-version VERSION` pins the available version durably and bypasses the request. |
-| Mandatory gate | The check is `Mandatory`: the official launcher updates before it starts the game, and online services refuse a stale client. `rl honkai play --allow-launch` calls the platform gate first and refuses with the gate's next command when the client is stale. |
-| Verify | `rl game verify --game eco:honkai` checks the executable (present and larger than 64 KiB), `BH3_Data/`, `config.ini` readability, the presence of `game_version`, and the two-line `app.info`. A missing user-data folder is a warning because the game creates it on first launch. Verification never writes. |
-| Play | `rl honkai play --allow-launch` starts `BH3.exe` on a Windows native install, or hands off to `steam://rungameid/1671200` for a Steam install. Without `--allow-launch` it only describes the process and does not run the network gate. |
-| Update open | `rl honkai update open` starts `HYP.exe` or `Launcher.exe` under the documented HoYoPlay roots (`RL_HOYOPLAY_DIR`, `%ProgramFiles%\HoYoPlay`, `%ProgramFiles(x86)%\HoYoPlay`, `%LOCALAPPDATA%\Programs\HoYoPlay`, `%LOCALAPPDATA%\HoYoPlay`). For a Steam install it opens the Steam client instead. When neither exists the command refuses with a named reason. |
+| Setup | `rl honkai setup --game-dir DIR` validates and persists the explicit install root (the folder containing `BH3.exe`). `--clear` forgets it. Without one, discovery probes the two default roots, then `RL_HONKAI_DIR`. It never invents a path. |
+| Local facts | The shared INI reader reports `game_version`, `channel`, `sub_channel`, `cps` and `sdk_version`. `app.info` shape is a warning, not a failure. |
+| Update check | `rl game update check --game eco:honkai` reads the newest global HI3 tag from the public HYP `getGameBranches` endpoint, selecting `game.id == 5TIVvvcwtM`. A response without that branch is a `CheckFailed` refusal. `rl honkai setup --latest-version VERSION` pins the available version durably. |
+| Mandatory gate | The check is `Mandatory` and the capability declares `RequiresCurrentVersion`, so the composed launch gate blocks a stale client under the strict policy and names the fix. |
+| Verify | `rl game verify --game eco:honkai` checks the executable (present and larger than 64 KiB), `BH3_Data/`, `config.ini` readability, `game_version` and the two-line `app.info`. It reports `ChecksKind = "presence"` and a presence-only warning; a missing user-data folder is a warning. Verification never writes. |
+| Play | `rl honkai play --allow-launch` runs the composed launch gate and hands off to the official HoYoPlay launcher, or to `steam://rungameid/1671200` for a Steam install. `--direct` starts `BH3.exe` itself and bypasses HoYoPlay's ACE/media setup. Without `--allow-launch` it only previews. |
+| Update open | `rl honkai update open` starts `HYP.exe`/`Launcher.exe` under the documented HoYoPlay roots, or the Steam client for a Steam install. A missing launcher is a named refusal. |
 
 ## What the official launcher owns
 
 Rook does **not** download, patch, repair or replace Honkai Impact 3rd files. The patch transport
-is Sophon chunks (the `asb` chunk set alone is roughly 32 GB), so:
+is Sophon chunks, so:
 
 - `rl game update apply --game eco:honkai` always refuses with `NotOwned` and names
-  `rl honkai update open`. It refuses `ConfirmationRequired` and `DownloadNotAllowed` first when the
-  caller omitted those grants.
+  `rl honkai update open` (after `ConfirmationRequired` / `DownloadNotAllowed` checks).
 - `rl game repair --game eco:honkai` refuses with `NotOwned` and names the official launcher (or
   Steam's "Verify integrity of game files" for a Steam install).
-- Opening the official launcher is the supported update path. Its own progress UI applies the patch
-  before it starts the game.
+- Opening the official launcher is the supported update path.
 
 ## Steam
 
 A Steam install is detected through
-`HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Steam App 1671200` (Windows only). It is a
-separate account universe: Rook reports it, never writes it, and hands launch and updates to
-Steam. Steam's build is not compared with the HYP global branch, so a Steam install is not blocked
-by a version Rook cannot authoritatively compare.
+`HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Steam App 1671200` (Windows only). Rook
+reports it, never writes it, and hands launch and updates to Steam. Steam's build is not compared
+with the HYP global branch.
 
 ## Commands
 
@@ -50,28 +62,29 @@ rl honkai setup --game-dir DIR
 rl honkai setup --clear
 rl honkai setup --latest-version VERSION
 rl honkai setup --clear-latest-version
-rl honkai play [--allow-launch]
+rl honkai play [--allow-launch [--direct]]
 rl honkai update open
 ```
 
 `rl game update list --check`, `rl game update check`, `rl game update apply`, `rl game verify` and
 `rl game repair` discover the same `IGameUpdate`/`IGameVerify` capability from the module's single
-`IGameStatus` contribution.
+`IGameStatus` contribution. There is no selectable version list, so `rl game versions list` answers
+`game-update.versions-unavailable` honestly.
 
 ## Durable state
 
 Only two settings are written, each as its own journal-backed store entity under
 `honkai.settings`: the explicit game directory and the latest-version override. No file in the
-game directory is created or changed by a command; verification is read-only.
+game directory is created or changed by a command.
 
 ## Tests
 
-- `Re.Eco.Honkai.Tests`: INI edge cases, discovery acceptance/rejection, default and environment
-  probing, Steam detection, HYP branch mapping and refusal, mandatory semantics, refusal codes and
-  verify findings.
-- `Re.Module.Honkai.Tests`: real module host conformance, the four routes, local status, setup,
-  the mandatory Play refusal carrying the gate's `Next`, native and Steam hand-offs, update open,
-  and read-only verification.
+- `games/hoyo/tests/Re.Eco.HoYo.Tests` (40 tests): shared INI, discovery, HYP branches/configs,
+  launcher finder, update semantics, refusal codes, presence verify, optional baseline and
+  per-game settings namespaces.
+- `Re.Module.Honkai.Tests` (15 tests): module conformance and routes, local status, setup, mandatory
+  Play refusal carrying the gate's `Next`, official-launcher hand-off, `--direct`, Steam hand-off,
+  update open and read-only verification.
 
 A live Windows client run, the actual Sophon patch and a real HoYoPlay installation are not
 recorded; the automated rows use fake installs, a fake registry and a fake process starter.

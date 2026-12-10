@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "kind": "game",
+  "distribution": "registry",
+  "version": "0.1.0-pre",
+  "id": "hsr",
+  "assembly": "Re.Module.Hsr.dll",
+  "entry": "Re.Module.Hsr.HsrModule",
+  "minHostApi": 3,
+  "settings": [
+    "RL_HSR_DIR",
+    "RL_HOYOPLAY_DIR"
+  ],
+  "capabilities": [
+    "hsr:install",
+    "hsr:update",
+    "hsr:verify",
+    "hsr:play",
+    "hsr:launcher"
+  ]
+}
