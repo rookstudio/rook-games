@@ -1,0 +1,348 @@
+using System.Globalization;
+using Re.Abi;
+using Re.Application.Launching;
+using Re.Contracts.Commands;
+using Re.Eco.Hytale;
+using Re.GameKit;
+using Re.Product;
+using Re.Vocab.Core;
+
+namespace Re.Module.HytaleOffline;
+
+internal sealed class HytaleOfflineOperations(
+    HytaleGame game,
+    HytaleOfflineLaunch launch,
+    LaunchWorkflow? workflow) : IHytaleOfflineOperations
+{
+    public async Task<ProductCommandResult> ExecuteAsync(
+        string operation,
+        object input,
+        IExecutionContext context,
+        CancellationToken ct)
+    {
+        try
+        {
+            return (operation, input) switch
+            {
+                ("hytale-offline.play", HytaleOfflinePlayInput value) =>
+                    await PlayAsync(value, ct).ConfigureAwait(false),
+                ("hytale-offline.status", HytaleOfflineStatusInput value) =>
+                    await StatusAsync(value, ct).ConfigureAwait(false),
+                ("hytale-offline.patch", HytaleOfflinePatchInput value) =>
+                    await PatchAsync(value, ct).ConfigureAwait(false),
+                ("hytale-offline.restore", HytaleOfflineRestoreInput value) =>
+                    await RestoreAsync(value, ct).ConfigureAwait(false),
+                _ => ProductCommandResult.Failure(
+                    $"Hytale local-test operation '{operation}' is not available in this build."),
+            };
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            return ProductCommandResult.Failure(exception.Message);
+        }
+    }
+
+    private async Task<ProductCommandResult> PlayAsync(
+        HytaleOfflinePlayInput input,
+        CancellationToken ct)
+    {
+        var instance = await game.ResolveInstanceAsync(input.Instance, ct).ConfigureAwait(false);
+        var profile = await game.ResolveProfileAsync(input.Profile, ct).ConfigureAwait(false);
+        var client = HytaleLayout.ClientExecutable(instance.GameDirectory);
+        var patch = HytaleClientPatch.Inspect(client);
+
+        if (input.AllowLaunch && !patch.Patched && !input.AcceptClientPatch)
+        {
+            return Refused(
+                "hytale-offline.patch-consent",
+                "The local test session needs the stock client's authentication hosts rewritten. "
+                + "Pass --accept-client-patch after reviewing the backup path.",
+                "rl hytale-offline patch --accept-client-patch");
+        }
+
+        if (input.AllowLaunch)
+        {
+            var java = await game.JavaForAsync(instance, ct).ConfigureAwait(false);
+            var info = await game.Java.InspectAsync(java, ct).ConfigureAwait(false);
+            if (!info.Compatible)
+            {
+                return ProductCommandResult.Failure(
+                    $"Hytale needs Java 25 or newer; {info.Detail ?? "no usable Java was found"}. "
+                    + "Run: rl hytale java install --allow-download");
+            }
+        }
+
+        if (workflow is null)
+        {
+            return Refused(
+                "hytale-offline.launch-unavailable",
+                "The platform launch workflow is not available in this build.");
+        }
+
+        launch.AcceptPatch = input.AcceptClientPatch;
+        launch.SetArguments(HytaleArguments.Split(input.Args));
+        if (!string.IsNullOrWhiteSpace(input.Agent))
+            launch.SetAgent(input.Agent);
+        LocalSecretVault? vault = null;
+        try
+        {
+            IReadOnlyList<LaunchSecretMaterial> materials = [];
+            if (input.AllowLaunch)
+            {
+                vault = new LocalSecretVault();
+                var session = launch.Tokens.CreateSession(profile.Uuid, profile.Name);
+                var identity = await vault.StoreAsync(session.IdentityToken, ct)
+                    .ConfigureAwait(false);
+                var sessionToken = await vault.StoreAsync(session.SessionToken, ct)
+                    .ConfigureAwait(false);
+                materials =
+                [
+                    new LaunchSecretMaterial(
+                        new PluginId("hytale-offline"),
+                        vault,
+                        identity,
+                        HytaleOfflineLaunch.IdentityTokenPlaceholder,
+                        session.ExpiresAt),
+                    new LaunchSecretMaterial(
+                        new PluginId("hytale-offline"),
+                        vault,
+                        sessionToken,
+                        HytaleOfflineLaunch.SessionTokenPlaceholder,
+                        session.ExpiresAt),
+                ];
+            }
+
+            var result = await workflow.LaunchAsync(
+                new ApplicationLaunchRequest(
+                    new LaunchTarget(instance.Id, HytaleOfflinePlugin.Kind),
+                    Identity: LaunchIdentity.Named(profile.Id),
+                    AllowLaunch: input.AllowLaunch,
+                    Offline: false),
+                materials,
+                ct).ConfigureAwait(false);
+
+            var description = result.Preview?.Description;
+            var fields = new List<ResultField>
+            {
+                new("Instance", $"{instance.Name} ({instance.Id})"),
+                new("Profile", $"{profile.Name} ({profile.Uuid})"),
+                new("Session", "local test"),
+                new(
+                    "Patch",
+                    patch.Patched
+                        ? "patched"
+                        : input.AcceptClientPatch && input.AllowLaunch && result.Started
+                            ? "patched (this launch)"
+                            : "not patched"),
+                new("Launch", result.Approved ? "approved" : "preview"),
+                new("Command",
+                    description is null ? "not described" : Render(description)),
+            };
+            if (result.Started)
+                fields.Add(new ResultField("Started", "yes"));
+            if (result.ExitCode is { } exit)
+            {
+                fields.Add(new ResultField(
+                    "Exit code",
+                    exit.ToString(CultureInfo.InvariantCulture)));
+            }
+            if (result.Refusal is { } refusal)
+            {
+                fields.Add(new ResultField("Error code", refusal.Code));
+                fields.Add(new ResultField("Refusal", refusal.Message));
+            }
+            if (result.Error is { } error)
+                fields.Add(new ResultField("Error", error));
+            if (result.Diagnostics is { } diagnostics)
+                fields.Add(new ResultField("Diagnostics", diagnostics));
+            fields.Add(new ResultField(
+                "Caveat",
+                result.Caveat ?? description?.Caveat ?? "no caveat"));
+            if (!result.Approved)
+                fields.Add(new ResultField("Consent", result.Consent));
+            fields.Add(new ResultField(
+                "Next",
+                result.Refusal?.Next
+                    ?? (result.Approved
+                        ? "rl hytale-offline status"
+                        : "rl hytale-offline play --allow-launch --accept-client-patch")));
+
+            var command = new ProductCommandResult(result.Succeeded, fields);
+            return result.Refusal is { } launchRefusal
+                ? command with
+                {
+                    Error = new ProductError(
+                        launchRefusal.Code,
+                        launchRefusal.Message,
+                        launchRefusal.Next),
+                }
+                : command;
+        }
+        finally
+        {
+            launch.AcceptPatch = false;
+            launch.SetArguments(null);
+            launch.SetAgent(null);
+            vault?.Dispose();
+        }
+    }
+
+    private async Task<ProductCommandResult> StatusAsync(
+        HytaleOfflineStatusInput input,
+        CancellationToken ct)
+    {
+        var instance = await game.ResolveInstanceAsync(input.Instance, ct).ConfigureAwait(false);
+        var client = HytaleLayout.ClientExecutable(instance.GameDirectory);
+        var patch = HytaleClientPatch.Inspect(client);
+        var java = await game.JavaForAsync(instance, ct).ConfigureAwait(false);
+        HytaleProfile? current = null;
+        try
+        {
+            current = await game.ResolveProfileAsync(null, ct).ConfigureAwait(false);
+        }
+        catch (HytaleException)
+        {
+        }
+        var next = !File.Exists(client)
+            ? "rl hytale install --allow-download"
+            : current is null
+                ? "rl hytale setup --name NAME"
+                : patch.Patched
+                    ? "rl hytale-offline play --allow-launch"
+                    : "rl hytale-offline patch --accept-client-patch";
+        return new ProductCommandResult(
+            true,
+            [
+                new ResultField("Instance", $"{instance.Name} ({instance.Id})"),
+                new ResultField("Client", DisplayText.Home(client)),
+                new ResultField("Patch", patch.Patched ? "patched" : "not patched"),
+                new ResultField("Backup", DisplayText.Home(patch.BackupPath)),
+                new ResultField("Flag", DisplayText.Home(patch.FlagPath)),
+                new ResultField("Java", DisplayText.Home(java ?? "not found")),
+                new ResultField(
+                    "Profile",
+                    current is null ? "none" : $"{current.Name} ({current.Uuid})"),
+                new ResultField("Port", launch.Tokens.Port.ToString(CultureInfo.InvariantCulture)),
+                new ResultField(
+                    "Agent",
+                    launch.AgentPath is null ? "not configured" : DisplayText.Home(launch.AgentPath)),
+                new ResultField("Issuer", launch.Tokens.Issuer),
+                new ResultField("Next", next),
+                new ResultField(
+                    "Caveat",
+                    "Unofficial local test path. It patches the stock client's authentication "
+                    + "hosts and mints local tokens; official servers are not supported."),
+            ]);
+    }
+
+    private async Task<ProductCommandResult> PatchAsync(
+        HytaleOfflinePatchInput input,
+        CancellationToken ct)
+    {
+        if (!input.AcceptClientPatch)
+        {
+            return Refused(
+                "hytale-offline.patch-consent",
+                "Patching the client rewrites its authentication hosts. Pass "
+                + "--accept-client-patch to continue.",
+                "rl hytale-offline patch --accept-client-patch");
+        }
+
+        var instance = await game.ResolveInstanceAsync(input.Instance, ct).ConfigureAwait(false);
+        var client = HytaleLayout.ClientExecutable(instance.GameDirectory);
+        var result = HytaleClientPatch.Patch(client);
+        return new ProductCommandResult(
+            true,
+            [
+                new ResultField("Client", DisplayText.Home(client)),
+                new ResultField("Patch", result.AlreadyPatched ? "already patched" : "patched"),
+                new ResultField(
+                    "Replacements",
+                    result.Replacements.ToString(CultureInfo.InvariantCulture)),
+                new ResultField("Backup", DisplayText.Home(result.BackupPath)),
+                new ResultField("Next", "rl hytale-offline play --allow-launch"),
+            ]);
+    }
+
+    private async Task<ProductCommandResult> RestoreAsync(
+        HytaleOfflineRestoreInput input,
+        CancellationToken ct)
+    {
+        if (!input.AcceptClientRestore)
+        {
+            return Refused(
+                "hytale-offline.restore-consent",
+                "Restoring copies the original client over the executable. Pass "
+                + "--accept-client-restore to continue.",
+                "rl hytale-offline restore --accept-client-restore");
+        }
+
+        var instance = await game.ResolveInstanceAsync(input.Instance, ct).ConfigureAwait(false);
+        var client = HytaleLayout.ClientExecutable(instance.GameDirectory);
+        var restored = HytaleClientPatch.Restore(client);
+        return restored
+            ? new ProductCommandResult(
+                true,
+                [
+                    new ResultField("Client", DisplayText.Home(client)),
+                    new ResultField("Restored", "yes"),
+                    new ResultField("Next", "rl hytale-offline status"),
+                ])
+            : ProductCommandResult.Failure(
+                $"No local-test backup exists for '{client}'. Nothing was restored.");
+    }
+
+    private static ProductCommandResult Refused(
+        string code,
+        string message,
+        string? next = null) =>
+        new(false, [new ResultField("Error code", code), new ResultField("Error", message)])
+        {
+            Error = new ProductError(code, message, next),
+        };
+
+    private static string Render(LaunchDescription description) =>
+        string.Join(
+            ' ',
+            new[] { Quote(description.Executable) }.Concat(description.Arguments.Select(Quote)));
+
+    private static string Quote(string value) =>
+        value.Length > 0 && value.All(character =>
+            char.IsAsciiLetterOrDigit(character)
+            || character is '/' or '\\' or '.' or '-' or '_' or ':' or '=' or '@' or '+')
+            ? value
+            : "\"" + value.Replace("\"", "\\\"", StringComparison.Ordinal) + "\"";
+}
+
+internal sealed class LocalSecretVault : ISecretVault, IDisposable
+{
+    private readonly Dictionary<string, string> _values = new(StringComparer.Ordinal);
+    private int _next;
+
+    public Task<SecretRef> StoreAsync(string value, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        var reference = new SecretRef($"hytale-offline:{++_next}");
+        _values[reference.Value] = value;
+        return Task.FromResult(reference);
+    }
+
+    public Task<T> UseAsync<T>(
+        SecretRef reference,
+        Func<string, Task<T>> use,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(use);
+        if (!_values.TryGetValue(reference.Value, out var value))
+            throw new InvalidOperationException("The local secret is unavailable.");
+        return use(value);
+    }
+
+    public Task DeleteAsync(SecretRef reference, CancellationToken ct = default)
+    {
+        _values.Remove(reference.Value);
+        return Task.CompletedTask;
+    }
+
+    public void Dispose() => _values.Clear();
+}

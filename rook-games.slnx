@@ -76,6 +76,14 @@
     <Project Path="games/terraria/tests/Re.Eco.Terraria.Tests/Re.Eco.Terraria.Tests.csproj" />
     <Project Path="games/terraria/tests/Re.Module.Terraria.Tests/Re.Module.Terraria.Tests.csproj" />
   </Folder>
+  <Folder Name="/unofficial/" />
+  <Folder Name="/unofficial/hytale-offline/" />
+  <Folder Name="/unofficial/hytale-offline/modules/">
+    <Project Path="unofficial/hytale-offline/modules/Re.Module.HytaleOffline/Re.Module.HytaleOffline.csproj" />
+  </Folder>
+  <Folder Name="/unofficial/hytale-offline/tests/">
+    <Project Path="unofficial/hytale-offline/tests/Re.Module.HytaleOffline.Tests/Re.Module.HytaleOffline.Tests.csproj" />
+  </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Re.Module.Packaging.Tests/Re.Module.Packaging.Tests.csproj" />
   </Folder>

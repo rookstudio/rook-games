@@ -113,6 +113,14 @@ leave a real client or service run unverified. The per-game detail is in
 | `games/ss14` | `ss14` | Space Station 14 | Automated; real server checks opt-in |
 | `games/drg` | `drg` | Deep Rock Galactic | Automated; live client unverified |
 
+## Unofficial modules
+
+`unofficial/` holds local-only experiments that are deliberately outside the official catalogue and
+the registry. They are not supported release artifacts. The first entry is
+[`unofficial/hytale-offline`](unofficial/hytale-offline/README.md): a separate local-auth Hytale
+module used for client testing without an account. The official `games/hytale` module remains the
+account-only path and never patches the client.
+
 ## Registries and signing
 
 Each `registries/<game>/source.json` and generated child `registry.json` is a release artifact.

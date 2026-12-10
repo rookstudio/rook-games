@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 2,
+  "kind": "extension",
+  "version": "0.1.0",
+  "id": "hytale-offline",
+  "assembly": "Re.Module.HytaleOffline.dll",
+  "entry": "Re.Module.HytaleOffline.HytaleOfflineModule",
+  "minHostApi": 3,
+  "settings": [
+    "RL_HYTALE_ROOT",
+    "RL_HYTALE_GAME_DIR",
+    "RL_HYTALE_USER_DATA",
+    "RL_HYTALE_JAVA",
+    "RL_HYTALE_OFFLINE_DATA",
+    "RL_HYTALE_OFFLINE_AGENT"
+  ],
+  "capabilities": [
+    "hytale-offline:launch",
+    "hytale-offline:client-patch"
+  ],
+  "afterOptional": [
+    "hytale"
+  ]
+}
