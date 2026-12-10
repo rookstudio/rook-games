@@ -19,6 +19,6 @@
     "catalog",
     "instances"
   ],
-  "license": "MIT",
+  "license": "MPL-2.0",
   "minHostApi": 3
 }

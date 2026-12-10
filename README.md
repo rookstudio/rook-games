@@ -126,3 +126,8 @@ only under permissive trust; the official release is not unsigned.
 Account providers such as Microsoft and Ely.by are separate official modules in
 [`rook-modules`](https://github.com/rookstudio/rook-modules), not games and not part of this
 repository. Community publishers can still host their own opt-in registries.
+
+## License
+
+[MPL-2.0](LICENSE) for the modules and registries, CC-BY-4.0 for documentation. Third-party
+notices remain in each game directory. See [LICENSING.md](LICENSING.md).

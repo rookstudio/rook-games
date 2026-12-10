@@ -1,6 +1,7 @@
 # Third-party notices
 
-This module bundles or links the following third-party work.
+This module bundles or links the following third-party work. Rook's own code in this module is
+MPL-2.0; the notices below cover the third-party parts only.
 
 ## Mint
 
