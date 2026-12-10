@@ -161,6 +161,11 @@ public sealed class SS14ModuleTests
         status.Capabilities.ManagesInstall.Should().BeTrue();
         status.Capabilities.ManagesLaunch.Should().BeTrue();
         status.Instances.Should().BeEmpty();
+        status.Targets.Should().ContainSingle()
+            .Which.Kind.Should().Be(GameTargetKind.Global);
+        status.Targets.Single().HasCapability(GameTargetCapabilities.Share).Should().BeTrue();
+        status.Targets.Single().HasCapability(GameTargetCapabilities.Backup).Should().BeTrue();
+        status.Targets.Single().Rules.AllowsAutoApply.Should().BeFalse();
         status.SelectedIdentity.Should().BeNull();
         status.NextCommand.Should().NotBeNull();
         status.NextCommand!.Route.Should().Be("module registry install");

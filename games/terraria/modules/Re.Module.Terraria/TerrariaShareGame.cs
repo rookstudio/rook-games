@@ -19,8 +19,11 @@ public sealed class TerrariaShareGame(
     /// <summary>The adapter's payload schema name.</summary>
     public const string PayloadKind = "terraria.mods.v1";
 
-    /// <summary>The only local target this adapter exposes: tModLoader's enabled mods.</summary>
-    public const string TargetId = "enabled";
+    /// <summary>The platform target id shared with the content profile.</summary>
+    public const string TargetId = "install";
+
+    /// <summary>The pre-target id retained for records written by earlier builds.</summary>
+    private const string LegacyTargetId = "enabled";
 
     private const string TargetName = "tModLoader enabled mods";
 
@@ -199,12 +202,17 @@ public sealed class TerrariaShareGame(
             .Where(mod => mod.WorkshopId is { } id && !installedIds.Contains(id))
             .Select(mod => mod.WorkshopId!.Value)
             .ToArray();
-        if (missing.Length > 0 && !request.AllowNetwork)
+        var granted = request.Sources.Any
+            ? request.Sources
+            : request.AllowNetwork
+                ? ShareSourceConsent.All
+                : ShareSourceConsent.None;
+        if (missing.Length > 0 && !granted.Allows("steam://"))
         {
             return new ShareApplyResult(
                 false,
                 null,
-                "Downloading missing Workshop mods requires network consent.",
+                "Downloading missing Workshop mods requires consent for steam://.",
                 [],
                 []);
         }
@@ -305,7 +313,8 @@ public sealed class TerrariaShareGame(
         string localTargetId,
         CancellationToken ct = default)
     {
-        if (!string.Equals(localTargetId, TargetId, StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(localTargetId, TargetId, StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(localTargetId, LegacyTargetId, StringComparison.OrdinalIgnoreCase))
         {
             return null;
         }
@@ -325,10 +334,14 @@ public sealed class TerrariaShareGame(
 
     /// <summary>Refuses a capture whose target belongs to another game or is not this adapter's
     /// one local target, instead of silently exporting the enabled set for the wrong profile.</summary>
+    private static bool IsLocalTarget(string targetId) =>
+        string.Equals(targetId, TargetId, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(targetId, LegacyTargetId, StringComparison.OrdinalIgnoreCase);
+
     private static void EnsureTarget(ShareLocalTarget target)
     {
         if (!string.Equals(target.GameId, GameIdentifier, StringComparison.Ordinal)
-            || !string.Equals(target.Id, TargetId, StringComparison.OrdinalIgnoreCase))
+            || !IsLocalTarget(target.Id))
         {
             throw new ShareException(
                 ShareCodes.ProfileNotFound,
@@ -341,8 +354,7 @@ public sealed class TerrariaShareGame(
     /// enabled set this adapter owns.</summary>
     private static void EnsureLocalTarget(string? localTargetId)
     {
-        if (!string.IsNullOrWhiteSpace(localTargetId)
-            && !string.Equals(localTargetId, TargetId, StringComparison.OrdinalIgnoreCase))
+        if (!string.IsNullOrWhiteSpace(localTargetId) && !IsLocalTarget(localTargetId))
         {
             throw new ShareException(
                 ShareCodes.ProfileNotFound,

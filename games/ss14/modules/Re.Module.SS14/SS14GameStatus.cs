@@ -108,6 +108,30 @@ internal sealed class SS14GameStatus(SS14Game game) : IGameStatus, IBackupGame
             steps,
             status.Next)
         {
+            Targets =
+            [
+                new GameTarget(
+                    EcosystemId,
+                    DisplayName,
+                    "servers",
+                    "Favorite servers and hubs",
+                    GameTargetKind.Global,
+                    GameTargetIsolation.GlobalMutation,
+                    null,
+                    status.State.Favorites.Count + status.State.Hubs.Count,
+                    Active: true,
+                    Installed: true)
+                {
+                    Detail = "shared server list; not a game build",
+                    Capabilities =
+                    [
+                        GameTargetCapabilities.Share,
+                        GameTargetCapabilities.Backup,
+                    ],
+                    CheckpointSets = ["state"],
+                    Rules = new GameTargetRules(CanSelect: false),
+                },
+            ],
             SelectedAccountId = status.Account?.Id,
             SelectedIdentity = status.Account is { } account
                 ? new LauncherIdentityView(

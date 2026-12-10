@@ -122,6 +122,25 @@ public sealed class SunriseModuleTests
     }
 
     [Fact]
+    public async Task TargetLifecycleCreatesAndDeletesAnInstance()
+    {
+        await using var fixture = await SunriseModuleFixture.StartAsync();
+        var game = fixture.Host.Games.Single();
+        await game.InspectAsync();
+        var lifecycle = game.Should().BeAssignableTo<IGameTargetLifecycle>().Subject;
+
+        var created = await lifecycle.CreateTargetAsync(new GameTargetCreateRequest("Second"));
+        var afterCreate = await game.InspectAsync();
+        afterCreate.Targets.Should().Contain(target => target.Id == created.Id);
+        afterCreate.Targets.Single(target => target.Id == created.Id)
+            .Rules.CanDelete.Should().BeTrue();
+
+        await lifecycle.DeleteTargetAsync(created.Id);
+        (await game.InspectAsync()).Targets
+            .Should().NotContain(target => target.Id == created.Id);
+    }
+
+    [Fact]
     public async Task GameStatusTracksAnInstalledButUnpreparedBuild()
     {
         await using var fixture = await SunriseModuleFixture.StartAsync();
@@ -134,6 +153,9 @@ public sealed class SunriseModuleTests
         installed.Summary.Should().Be("Build installed but not prepared");
         installed.InstallState.Should().Be(LauncherGameInstallState.Installed);
         installed.InstallDetail.Should().Be(SunriseModuleFixture.Tag);
+        installed.Targets.Should().ContainSingle()
+            .Which.Kind.Should().Be(GameTargetKind.Instance);
+        installed.Targets.Single().Active.Should().BeTrue();
         installed.Next.Should().Be(
             $"rl sunrise prepare --build {SunriseModuleFixture.Tag} --allow-network --allow-write");
         installed.NextCommand!.Route.Should().Be("sunrise prepare");

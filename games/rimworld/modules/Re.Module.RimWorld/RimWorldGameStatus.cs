@@ -11,7 +11,8 @@ internal sealed class RimWorldGameStatus(
     IContentGame? content = null,
     IContentUpdate? updates = null)
     : IGameStatus, ISaveGame, ICaptureSource, IBackupGame, IContentGame, IContentApply,
-        IContentUpdate
+        IContentEdit,
+        IContentUpdate, IGameTargetSwitch, IGameTargetLifecycle
 {
     internal const string EcosystemId = "eco:rimworld";
 
@@ -57,6 +58,34 @@ internal sealed class RimWorldGameStatus(
             : throw new ContentCapabilityException(
                 ContentErrorCodes.NoApply,
                 "This RimWorld composition has no content apply adapter.");
+
+    /// <inheritdoc />
+    public ContentEditView Edits => content is IContentEdit edit
+        ? edit.Edits
+        : new ContentEditView();
+
+    /// <inheritdoc />
+    public Task<ContentProfile> SetEnabledAsync(
+        ContentToggleRequest request,
+        CancellationToken ct = default) =>
+        Edit.SetEnabledAsync(request, ct);
+
+    /// <inheritdoc />
+    public Task<ContentProfile> ReorderAsync(
+        ContentOrderRequest request,
+        CancellationToken ct = default) =>
+        Edit.ReorderAsync(request, ct);
+
+    /// <inheritdoc />
+    public Task<ContentProfile> SortAsync(
+        ContentSortRequest request,
+        CancellationToken ct = default) =>
+        Edit.SortAsync(request, ct);
+
+    private IContentEdit Edit => content as IContentEdit
+        ?? throw new ContentCapabilityException(
+            ContentErrorCodes.NoEdit,
+            "This RimWorld composition has no content edit adapter.");
     /// <inheritdoc />
     public Task<ContentUpdateCheck> CheckAsync(
         string? instanceId,
@@ -139,6 +168,83 @@ internal sealed class RimWorldGameStatus(
                 ? $"{status.ModCount} mods installed, {status.ActiveCount} active; RimWorld is running"
                 : $"{status.ModCount} mods installed, {status.ActiveCount} active; "
                     + $"game {status.GameVersion ?? "version unknown"}";
+        var profiles = workspace.ListProfiles().Profiles;
+        var targets = new List<GameTarget>
+        {
+            new(
+                Id,
+                DisplayName,
+                "install",
+                "RimWorld install",
+                GameTargetKind.Global,
+                GameTargetIsolation.GlobalMutation,
+                status.GameVersion,
+                status.ModCount,
+                Active: false,
+                Installed: status.Found)
+            {
+                Detail = "one install; profiles are separate load orders",
+                Capabilities =
+                [
+                    GameTargetCapabilities.Content,
+                    GameTargetCapabilities.Backup,
+                ],
+                CheckpointSets = ["config"],
+                Rules = new GameTargetRules(CanSelect: false),
+            },
+        };
+        targets.AddRange(profiles.Select(profile => new GameTarget(
+            Id,
+            DisplayName,
+            profile.Name,
+            profile.Name,
+            GameTargetKind.Profile,
+            GameTargetIsolation.Switched,
+            profile.GameVersion,
+            profile.ModCount,
+            Active: false,
+            Installed: status.Found)
+        {
+            Detail = $"saved load order · {profile.SavedAt:yyyy-MM-dd}",
+            Capabilities =
+            [
+                GameTargetCapabilities.Share,
+                GameTargetCapabilities.Backup,
+            ],
+            CheckpointSets = ["config"],
+            Rules = new GameTargetRules(
+                CanCreate: true,
+                CanDelete: true,
+                AllowsAutoApply: false,
+                RequiresClosedGame: true),
+        }));
+        if (status.Found)
+        {
+            targets.Add(new GameTarget(
+                Id,
+                DisplayName,
+                "active",
+                "Active load order",
+                GameTargetKind.Global,
+                GameTargetIsolation.GlobalMutation,
+                status.GameVersion,
+                status.ActiveCount,
+                Active: true,
+                Installed: status.Found)
+            {
+                Detail = "current ModsConfig.xml order",
+                Capabilities =
+                [
+                    GameTargetCapabilities.Share,
+                    GameTargetCapabilities.Backup,
+                ],
+                CheckpointSets = ["config"],
+                Rules = new GameTargetRules(
+                    CanSelect: false,
+                    CanCreate: true,
+                    RequiresClosedGame: true),
+            });
+        }
         return Task.FromResult(new GameStatus(
             Id,
             DisplayName,
@@ -147,6 +253,7 @@ internal sealed class RimWorldGameStatus(
             steps,
             status.Next)
         {
+            Targets = targets,
             NextCommand = RimWorldWorkspace.NextStep(status) is { } next
                 ? new LauncherNextCommand(next.Route, next.Arguments)
                 : null,
@@ -159,6 +266,83 @@ internal sealed class RimWorldGameStatus(
                 : status.Detail,
         });
     }
+
+    /// <inheritdoc />
+    public Task<GameTarget> SelectTargetAsync(
+        string targetId, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (string.Equals(targetId, "active", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new GameTargetException(
+                GameTargetErrorCodes.NoSwitch,
+                "The active RimWorld order is already live; choose a saved profile instead.");
+        }
+        var applied = workspace.ApplyProfile(targetId);
+        return Task.FromResult(new GameTarget(
+            Id,
+            DisplayName,
+            applied.Profile.Name,
+            applied.Profile.Name,
+            GameTargetKind.Profile,
+            GameTargetIsolation.Switched,
+            applied.Profile.GameVersion,
+            applied.Profile.ActiveMods.Count,
+            Active: true,
+            Installed: true)
+        {
+            Detail = $"active load order · {applied.Profile.SavedAt:yyyy-MM-dd}",
+            Capabilities = [GameTargetCapabilities.Share],
+            Rules = new GameTargetRules(
+                AllowsAutoApply: false,
+                RequiresClosedGame: true),
+        });
+    }
+
+    /// <inheritdoc />
+    public Task<GameTarget> CreateTargetAsync(
+        GameTargetCreateRequest request, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ct.ThrowIfCancellationRequested();
+        var saved = workspace.SaveProfile(request.Name.Trim(), overwrite: false);
+        return Task.FromResult(FromProfile(saved.Profile, active: false));
+    }
+
+    /// <inheritdoc />
+    public Task DeleteTargetAsync(string targetId, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        workspace.DeleteProfile(targetId);
+        return Task.CompletedTask;
+    }
+
+    private GameTarget FromProfile(RimWorldProfile profile, bool active) =>
+        new(
+            Id,
+            DisplayName,
+            profile.Name,
+            profile.Name,
+            GameTargetKind.Profile,
+            GameTargetIsolation.Switched,
+            profile.GameVersion,
+            profile.ActiveMods.Count,
+            active,
+            Installed: true)
+        {
+            Detail = $"saved load order · {profile.SavedAt:yyyy-MM-dd}",
+            Capabilities =
+            [
+                GameTargetCapabilities.Share,
+                GameTargetCapabilities.Backup,
+            ],
+            CheckpointSets = ["config"],
+            Rules = new GameTargetRules(
+                CanCreate: true,
+                CanDelete: true,
+                AllowsAutoApply: false,
+                RequiresClosedGame: true),
+        };
 
     /// <inheritdoc />
     public Task<IReadOnlyList<SaveSet>> ListAsync(CancellationToken ct = default) =>

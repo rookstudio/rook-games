@@ -52,7 +52,7 @@ public sealed class SunriseModule : ILauncherModule
         var sessions = new SunrisePlatformSessions(accounts, accountSessions);
 
         builder.AddGame(new SunriseGameStatus(
-            launcher, sessions, new SunriseBackupGame(layout)));
+            launcher, sessions, new SunriseBackupGame(layout), state));
         builder.AddPlugin(
             SunrisePlugin.Id,
             new SunrisePlugin(

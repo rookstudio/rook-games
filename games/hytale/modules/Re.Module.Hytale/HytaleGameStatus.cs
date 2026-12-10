@@ -15,8 +15,13 @@ internal sealed class HytaleGameStatus(
     ISaveGame? saves = null,
     IDiagnostics? diagnostics = null,
     HytaleAccounts? accounts = null,
-    IContentUpdate? updates = null)
-    : IGameStatus, IBackupGame, IContentGame, IContentApply, ISaveGame, IDiagnostics, IContentUpdate
+    IContentUpdate? updates = null,
+    IGameUpdate? gameUpdate = null,
+    IGameVerify? gameVerify = null,
+    IGameVersions? gameVersions = null)
+    : IGameStatus, IBackupGame, IContentGame, IContentApply, ISaveGame, IDiagnostics,
+        IContentUpdate, IGameTargetSwitch, IGameTargetLifecycle, IGameUpdate, IGameVerify,
+        IGameVersions
 {
     internal const string EcosystemId = "eco:hytale";
 
@@ -35,6 +40,15 @@ internal sealed class HytaleGameStatus(
         ManagesLaunch = true,
         ExternalStore = "hytale",
     };
+
+    private static readonly string[] TargetCapabilities =
+    [
+        GameTargetCapabilities.Content,
+        GameTargetCapabilities.Saves,
+        GameTargetCapabilities.Launch,
+        GameTargetCapabilities.Diagnostics,
+        GameTargetCapabilities.Backup,
+    ];
 
     /// <summary>The content capability, implemented on this contribution.</summary>
     public string GameId => EcosystemId;
@@ -88,6 +102,56 @@ internal sealed class HytaleGameStatus(
                 ContentUpdateErrorCodes.NoCapability,
                 "This Hytale composition has no update adapter.")
             : updates.ApplyAsync(request, progress, ct);
+
+    /// <inheritdoc />
+    async Task<GameUpdateCheck> IGameUpdate.CheckAsync(
+        string? instanceId,
+        CancellationToken ct) =>
+        gameUpdate is null
+            ? throw new GameUpdateException(
+                GameUpdateErrorCodes.NoCapability,
+                "This Hytale composition has no client update adapter.")
+            : await gameUpdate.CheckAsync(instanceId, ct).ConfigureAwait(false);
+
+    /// <inheritdoc />
+    Task<GameUpdateResult> IGameUpdate.ApplyAsync(
+        GameUpdateRequest request,
+        IProgress<GameUpdateProgress>? progress,
+        CancellationToken ct) =>
+        gameUpdate is null
+            ? throw new GameUpdateException(
+                GameUpdateErrorCodes.NoCapability,
+                "This Hytale composition has no client update adapter.")
+            : gameUpdate.ApplyAsync(request, progress, ct);
+
+    /// <inheritdoc />
+    Task<GameVerifyResult> IGameVerify.VerifyAsync(
+        string? instanceId,
+        CancellationToken ct) =>
+        gameVerify is null
+            ? throw new GameUpdateException(
+                GameUpdateErrorCodes.NoCapability,
+                "This Hytale composition has no client verify adapter.")
+            : gameVerify.VerifyAsync(instanceId, ct);
+
+    /// <inheritdoc />
+    Task<GameVerifyResult> IGameVerify.RepairAsync(
+        GameRepairRequest request,
+        IProgress<GameUpdateProgress>? progress,
+        CancellationToken ct) =>
+        gameVerify is null
+            ? throw new GameUpdateException(
+                GameUpdateErrorCodes.NoCapability,
+                "This Hytale composition has no client verify adapter.")
+            : gameVerify.RepairAsync(request, progress, ct);
+
+    /// <inheritdoc />
+    Task<IReadOnlyList<GameVersionInfo>> IGameVersions.ListAsync(
+        string? instanceId,
+        CancellationToken ct) =>
+        gameVersions is null
+            ? Task.FromResult<IReadOnlyList<GameVersionInfo>>([])
+            : gameVersions.ListAsync(instanceId, ct);
 
     /// <inheritdoc />
     public Task<IReadOnlyList<SaveSet>> ListAsync(CancellationToken ct = default) =>
@@ -163,6 +227,14 @@ internal sealed class HytaleGameStatus(
                 // Play-time is display evidence; a broken ledger must not hide the game.
             }
         }
+        var instances = status.Instances
+            .Select(instance => Instance(
+                instance,
+                status,
+                account,
+                play?.Instances.FirstOrDefault(item =>
+                    string.Equals(item.InstanceId, instance.Id, StringComparison.Ordinal))))
+            .ToArray();
         return new GameStatus(
             EcosystemId,
             DisplayName,
@@ -171,13 +243,12 @@ internal sealed class HytaleGameStatus(
             snapshot.Steps,
             status.Next)
         {
-            Instances = status.Instances
-                .Select(instance => Instance(
-                    instance,
-                    status,
-                    account,
-                    play?.Instances.FirstOrDefault(item =>
-                        string.Equals(item.InstanceId, instance.Id, StringComparison.Ordinal))))
+            Instances = instances,
+            Targets = instances.Select(instance => GameTargetProjection.FromInstance(
+                instance,
+                DisplayName,
+                TargetCapabilities,
+                TargetRules))
                 .ToArray(),
             SelectedInstanceId = status.SelectedInstanceId,
             SelectedAccountId = account?.Id,
@@ -197,6 +268,63 @@ internal sealed class HytaleGameStatus(
             InstallEvidence = Evidence(status),
         };
     }
+
+    /// <inheritdoc />
+    public async Task<GameTarget> SelectTargetAsync(
+        string targetId, CancellationToken ct = default)
+    {
+        var instance = await game.State.SelectInstanceAsync(targetId, ct).ConfigureAwait(false);
+        var status = await game.StatusAsync(ct).ConfigureAwait(false);
+        var view = Instance(instance, status, account: null, stats: null);
+        return GameTargetProjection.FromInstance(
+            view,
+            DisplayName,
+            TargetCapabilities,
+            TargetRules);
+    }
+
+    /// <inheritdoc />
+    public async Task<GameTarget> CreateTargetAsync(
+        GameTargetCreateRequest request, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var options = request.Options
+            ?? new Dictionary<string, string>(StringComparer.Ordinal);
+        var instance = await game.AddInstanceAsync(
+            request.Name.Trim(),
+            options.GetValueOrDefault("source"),
+            options.GetValueOrDefault("gameDirectory"),
+            options.GetValueOrDefault("userData"),
+            options.GetValueOrDefault("java"),
+            IsTrue(options.GetValueOrDefault("isolated")),
+            ct).ConfigureAwait(false);
+        var status = await game.StatusAsync(ct).ConfigureAwait(false);
+        return GameTargetProjection.FromInstance(
+            Instance(instance, status, account: null, stats: null),
+            DisplayName,
+            TargetCapabilities,
+            TargetRules);
+    }
+
+    /// <inheritdoc />
+    public async Task DeleteTargetAsync(string targetId, CancellationToken ct = default)
+    {
+        if (!await game.State.RemoveInstanceAsync(targetId, deleteUserData: false, ct)
+                .ConfigureAwait(false))
+        {
+            throw new GameTargetException(
+                GameTargetErrorCodes.NoTarget,
+                $"Hytale instance '{targetId}' does not exist.");
+        }
+    }
+
+    private static bool IsTrue(string? value) =>
+        string.Equals(value, "true", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(value, "yes", StringComparison.OrdinalIgnoreCase);
+
+    private static readonly GameTargetRules TargetRules = new(
+        CanCreate: true,
+        CanDelete: true);
 
     private LauncherInstanceView Instance(
         HytaleInstance instance,

@@ -163,6 +163,13 @@ public sealed class HytaleModuleTests
             status.InstallEvidence!.Source.Should().Be("hytale-client");
             status.SelectedInstanceId.Should().Be("default");
             status.SelectedAccountId.Should().BeNull();
+            var target = status.Targets.Should().ContainSingle().Subject;
+            target.Id.Should().Be("default");
+            target.Kind.Should().Be(GameTargetKind.Instance);
+            target.Rules.CanCreate.Should().BeTrue();
+            target.Rules.CanDelete.Should().BeTrue();
+            target.HasCapability(GameTargetCapabilities.Content).Should().BeTrue();
+            target.Rules.AllowsAutoApply.Should().BeFalse();
             status.SelectedIdentity.Should().NotBeNull();
             status.SelectedIdentity!.Kind.Should().Be(LauncherIdentityKinds.Profile);
             status.SelectedIdentity.Id.Should().Be("player");

@@ -108,6 +108,13 @@ public sealed class MinecraftModuleTests
         after.SelectedIdentity.Should().NotBeNull();
         after.SelectedIdentity!.Kind.Should().Be(LauncherIdentityKinds.Account);
         after.SelectedIdentity.Id.Should().Be(account!.Id);
+        after.Targets.Should().ContainSingle()
+            .Which.Kind.Should().Be(GameTargetKind.Instance);
+        after.Targets.Single().Rules.AllowsAutoApply.Should().BeTrue();
+        after.Targets.Single().Rules.CanCreate.Should().BeTrue();
+        after.Targets.Single().Rules.CanDelete.Should().BeTrue();
+        after.Targets.Single().HasCapability(GameTargetCapabilities.Backup).Should().BeTrue();
+        after.Targets.Single().HasCapability(GameTargetCapabilities.Share).Should().BeTrue();
         after.SelectedIdentity.DisplayName.Should().Be("Steve");
         after.Next.Should().Be("rl minecraft play");
         after.NextCommand!.Route.Should().Be("minecraft play");

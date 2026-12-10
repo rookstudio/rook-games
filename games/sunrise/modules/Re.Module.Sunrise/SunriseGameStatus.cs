@@ -8,7 +8,9 @@ namespace Re.Module.Sunrise;
 internal sealed class SunriseGameStatus(
     ISunriseLauncher launcher,
     ISunriseSessionSource sessions,
-    SunriseBackupGame backups) : IGameStatus, IBackupGame
+    SunriseBackupGame backups,
+    SunriseState? state = null)
+    : IGameStatus, IBackupGame, IGameTargetSwitch, IGameTargetLifecycle
 {
     internal const string EcosystemId = "eco:sunrise";
 
@@ -75,9 +77,35 @@ internal sealed class SunriseGameStatus(
                 : "Build installed but not prepared";
         var account = await sessions.SelectedAccountAsync(ct).ConfigureAwait(false);
         var next = NextCommand(status, online);
+        var targets = status.Instances.Select(instance => new GameTarget(
+            Id,
+            DisplayName,
+            instance.Id,
+            instance.Name,
+            GameTargetKind.Instance,
+            GameTargetIsolation.Isolated,
+            instance.SunriseVersion,
+            0,
+            instance.Selected,
+            Installed: tag is not null)
+        {
+            Detail = $"{instance.Kind} · {instance.SunriseVersion}",
+            Facts = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["kind"] = instance.Kind,
+                ["version"] = instance.SunriseVersion,
+            },
+            Capabilities =
+            [
+                GameTargetCapabilities.Launch,
+                GameTargetCapabilities.Backup,
+            ],
+            Rules = new GameTargetRules(CanCreate: true, CanDelete: true),
+        }).ToArray();
         return new GameStatus(
             Id, DisplayName, ready, summary, steps, Prose(next))
         {
+            Targets = targets,
             SelectedIdentity = account is null
                 ? null
                 : new LauncherIdentityView(
@@ -89,6 +117,98 @@ internal sealed class SunriseGameStatus(
                 : LauncherGameInstallState.Installed,
             InstallDetail = tag,
         };
+    }
+
+    /// <inheritdoc />
+    public async Task<GameTarget> SelectTargetAsync(
+        string targetId, CancellationToken ct = default)
+    {
+        if (state is null)
+        {
+            throw new GameTargetException(
+                GameTargetErrorCodes.NoSwitch,
+                "This Sunrise composition has no writable instance state.");
+        }
+        var instance = await state.SelectAsync(targetId, ct).ConfigureAwait(false);
+        return new GameTarget(
+            Id,
+            DisplayName,
+            instance.Id,
+            instance.Name,
+            GameTargetKind.Instance,
+            GameTargetIsolation.Isolated,
+            null,
+            0,
+            Active: true,
+            Installed: true)
+        {
+            Detail = $"{instance.Kind} · selected",
+            Facts = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["kind"] = instance.Kind,
+            },
+            Capabilities =
+            [
+                GameTargetCapabilities.Launch,
+                GameTargetCapabilities.Backup,
+            ],
+            Rules = new GameTargetRules(CanCreate: true, CanDelete: true),
+        };
+    }
+
+    /// <inheritdoc />
+    public async Task<GameTarget> CreateTargetAsync(
+        GameTargetCreateRequest request, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (state is null)
+        {
+            throw new GameTargetException(
+                GameTargetErrorCodes.NoCreate,
+                "This Sunrise composition has no writable instance state.");
+        }
+        var instance = await state.CreateAsync(request.Name.Trim(), ct).ConfigureAwait(false);
+        return new GameTarget(
+            Id,
+            DisplayName,
+            instance.Id,
+            instance.Name,
+            GameTargetKind.Instance,
+            GameTargetIsolation.Isolated,
+            null,
+            0,
+            Active: true,
+            Installed: true)
+        {
+            Detail = $"{instance.Kind} · selected",
+            Facts = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["kind"] = instance.Kind,
+            },
+            Capabilities =
+            [
+                GameTargetCapabilities.Launch,
+                GameTargetCapabilities.Backup,
+            ],
+            Rules = new GameTargetRules(CanCreate: true, CanDelete: true),
+        };
+    }
+
+    /// <inheritdoc />
+    public async Task DeleteTargetAsync(string targetId, CancellationToken ct = default)
+    {
+        if (state is null)
+        {
+            throw new GameTargetException(
+                GameTargetErrorCodes.NoDelete,
+                "This Sunrise composition has no writable instance state.");
+        }
+        if (!await state.RemoveAsync(targetId, ct).ConfigureAwait(false))
+        {
+            throw new GameTargetException(
+                GameTargetErrorCodes.NoTarget,
+                $"Sunrise instance '{targetId}' does not exist.");
+        }
     }
 
     /// <summary>The shortest command sequence that takes this local state to a first Play, as

@@ -109,6 +109,27 @@ public sealed class DrgModuleHostTests
         status.NextCommand.Should().NotBeNull();
         status.NextCommand!.Route.Should().Be("drg mods add");
         status.NextCommand.Arguments.Should().Equal("<path-or-url>");
+        var target = status.Targets.Should().ContainSingle().Subject;
+        target.Id.Should().Be("default");
+        target.Kind.Should().Be(GameTargetKind.Profile);
+        target.Active.Should().BeTrue();
+        target.HasCapability(GameTargetCapabilities.Content).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task TargetLifecycleCreatesAndDeletesAProfile()
+    {
+        await using var fixture = await DrgModuleFixture.StartAsync();
+        var game = fixture.Host.Games.Single(contribution => contribution.Id == "eco:drg");
+        var lifecycle = game.Should().BeAssignableTo<IGameTargetLifecycle>().Subject;
+
+        var created = await lifecycle.CreateTargetAsync(new GameTargetCreateRequest("second"));
+        var after = await game.InspectAsync();
+        after.Targets.Should().Contain(target => target.Id == created.Id);
+
+        await lifecycle.DeleteTargetAsync(created.Id);
+        (await game.InspectAsync()).Targets
+            .Should().NotContain(target => target.Id == created.Id);
     }
 
     [Fact]

@@ -17,6 +17,9 @@ public sealed class DrgGame(
     /// <summary>The launcher and game layout this status reads.</summary>
     public DrgLayout Layout { get; } = layout;
 
+    /// <summary>The named profile store this status and the commands share.</summary>
+    public DrgProfiles Profiles => profiles;
+
     /// <summary>The discovered Steam environment, or null when Steam is absent.</summary>
     public SteamEnvironment? Environment { get; } = environment;
 

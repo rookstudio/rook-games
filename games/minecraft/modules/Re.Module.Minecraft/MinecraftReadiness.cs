@@ -82,9 +82,11 @@ internal sealed class MinecraftReadiness(
     IDiagnostics diagnostics,
     ICaptureSource captures,
     IContentUpdate updates,
-    MinecraftBackupGame backups)
+    MinecraftBackupGame backups,
+    Func<MinecraftInstance, CancellationToken, Task>? deleteStorage = null,
+    IGameVersions? versions = null)
     : IGameStatus, IBackupGame, IContentGame, IContentApply, IContentEdit, ISaveGame, IDiagnostics,
-        ICaptureSource, IContentUpdate
+        ICaptureSource, IContentUpdate, IGameTargetSwitch, IGameTargetLifecycle, IGameVersions
 {
     /// <summary>The ecosystem id the platform status and instance payloads share.</summary>
     internal const string EcosystemId = MinecraftPlugin.EcosystemId;
@@ -110,6 +112,30 @@ internal sealed class MinecraftReadiness(
     };
 
     /// <inheritdoc />
+    Task<IReadOnlyList<GameVersionInfo>> IGameVersions.ListAsync(
+        string? instanceId,
+        CancellationToken ct) =>
+        versions is null
+            ? Task.FromResult<IReadOnlyList<GameVersionInfo>>([])
+            : versions.ListAsync(instanceId, ct);
+
+    private static readonly GameTargetRules TargetRules = new(
+        CanCreate: true,
+        CanDelete: true,
+        AllowsAutoApply: true);
+
+    private static readonly string[] TargetCapabilities =
+    [
+        GameTargetCapabilities.Share,
+        GameTargetCapabilities.Content,
+        GameTargetCapabilities.Saves,
+        GameTargetCapabilities.Launch,
+        GameTargetCapabilities.Diagnostics,
+        GameTargetCapabilities.Capture,
+        GameTargetCapabilities.Backup,
+    ];
+
+    /// <inheritdoc />
     public async Task<GameStatus> InspectAsync(CancellationToken ct = default)
     {
         var setup = await MinecraftSetupReader.ReadAsync(
@@ -133,12 +159,19 @@ internal sealed class MinecraftReadiness(
                 : setup.Selected is null
                     ? "No instance"
                     : "Selected instance is not installed";
+        var instances = setup.Instances
+            .Select(instance => MinecraftLauncherView.Instance(
+                instance, instance.Id == setup.Selected?.Id))
+            .ToArray();
         return new GameStatus(
             EcosystemId, DisplayName, setup.Ready, summary, steps, setup.Next)
         {
-            Instances = setup.Instances
-                .Select(instance => MinecraftLauncherView.Instance(
-                    instance, instance.Id == setup.Selected?.Id))
+            Instances = instances,
+            Targets = instances.Select(instance => GameTargetProjection.FromInstance(
+                instance,
+                DisplayName,
+                TargetCapabilities,
+                TargetRules))
                 .ToArray(),
             SelectedInstanceId = setup.Selected?.Id,
             SelectedAccountId = setup.Account?.Id,
@@ -154,6 +187,84 @@ internal sealed class MinecraftReadiness(
             InstallDetail = setup.Selected?.DisplayName,
         };
     }
+
+    /// <inheritdoc />
+    public async Task<GameTarget> SelectTargetAsync(
+        string targetId, CancellationToken ct = default)
+    {
+        var registry = new MinecraftInstanceRegistry(store());
+        var instance = await registry.SelectAsync(targetId, ct).ConfigureAwait(false);
+        var view = MinecraftLauncherView.Instance(instance, selected: true);
+        return GameTargetProjection.FromInstance(
+            view,
+            DisplayName,
+            TargetCapabilities,
+            TargetRules);
+    }
+
+    /// <inheritdoc />
+    public async Task<GameTarget> CreateTargetAsync(
+        GameTargetCreateRequest request, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var name = request.Name.Trim();
+        if (string.IsNullOrWhiteSpace(name))
+            throw new GameTargetException(
+                GameTargetErrorCodes.NoCreate, "An instance name is required.");
+        var options = request.Options
+            ?? new Dictionary<string, string>(StringComparer.Ordinal);
+        if (!options.TryGetValue("version", out var version)
+            || string.IsNullOrWhiteSpace(version))
+        {
+            throw new GameTargetException(
+                GameTargetErrorCodes.NoCreate,
+                "Creating a Minecraft instance needs --options version=<game-version>.");
+        }
+        MinecraftLoader? loader = null;
+        if (options.TryGetValue("loaderUid", out var loaderUid)
+            && !string.IsNullOrWhiteSpace(loaderUid))
+        {
+            if (!options.TryGetValue("loaderVersion", out var loaderVersion)
+                || string.IsNullOrWhiteSpace(loaderVersion))
+            {
+                throw new GameTargetException(
+                    GameTargetErrorCodes.NoCreate,
+                    "A loader needs both loaderUid and loaderVersion.");
+            }
+            loader = new MinecraftLoader(loaderUid.Trim(), loaderVersion.Trim());
+        }
+        var registry = new MinecraftInstanceRegistry(store());
+        var instance = await registry.CreateAsync(
+            new CreateMinecraftInstance(name, name, version.Trim(), loader), ct)
+            .ConfigureAwait(false);
+        var selected = await registry.SelectedAsync(ct).ConfigureAwait(false);
+        if (selected is null)
+        {
+            await registry.SelectAsync(instance.Id, ct).ConfigureAwait(false);
+            selected = instance;
+        }
+        return ProjectTarget(instance, selected.Id == instance.Id);
+    }
+
+    /// <inheritdoc />
+    public async Task DeleteTargetAsync(string targetId, CancellationToken ct = default)
+    {
+        var registry = new MinecraftInstanceRegistry(store());
+        var instance = await registry.GetAsync(targetId, ct).ConfigureAwait(false)
+            ?? throw new GameTargetException(
+                GameTargetErrorCodes.NoTarget,
+                $"Minecraft instance '{targetId}' does not exist.");
+        await registry.DeleteAsync(instance.Id, ct).ConfigureAwait(false);
+        if (deleteStorage is not null)
+            await deleteStorage(instance, ct).ConfigureAwait(false);
+    }
+
+    private GameTarget ProjectTarget(MinecraftInstance instance, bool selected) =>
+        GameTargetProjection.FromInstance(
+            MinecraftLauncherView.Instance(instance, selected),
+            DisplayName,
+            TargetCapabilities,
+            TargetRules);
 
     /// <inheritdoc />
     public Task<IReadOnlyList<BackupSet>> DescribeBackupAsync(CancellationToken ct = default) =>

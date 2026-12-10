@@ -93,6 +93,13 @@ public sealed class TerrariaModuleTests
         status.NextCommand.Should().NotBeNull();
         status.NextCommand!.Route.Should().Be("terraria play");
         status.NextCommand!.Arguments.Should().Equal("--allow-launch");
+        var target = status.Targets.Should().ContainSingle().Subject;
+        target.Id.Should().Be("install");
+        target.Kind.Should().Be(GameTargetKind.Global);
+        target.HasCapability(GameTargetCapabilities.Share).Should().BeTrue();
+        target.HasCapability(GameTargetCapabilities.Content).Should().BeTrue();
+        target.HasCapability(GameTargetCapabilities.Backup).Should().BeTrue();
+        target.Rules.AllowsAutoApply.Should().BeFalse();
     }
 
     [Fact]

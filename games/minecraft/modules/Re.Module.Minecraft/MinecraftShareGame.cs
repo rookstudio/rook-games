@@ -10,6 +10,7 @@ using Re.Eco.Minecraft.Mods;
 using Re.Eco.Minecraft.Packs;
 using Re.GameKit;
 using Re.Kernel;
+using Re.Product;
 using Re.Product.Sharing;
 
 namespace Re.Module.Minecraft;
@@ -286,7 +287,33 @@ internal sealed class MinecraftShareGame(
             warnings)
         {
             Files = await FileChangesAsync(request, ct).ConfigureAwait(false),
+            Stage = canApply
+                && payload is not null
+                && string.IsNullOrWhiteSpace(request.LocalTargetId)
+                ? new ShareStagePlan(
+                    GameTargetKind.Instance,
+                    SuggestedTargetId(request.Profile),
+                    StageOptions(payload))
+                : null,
         };
+    }
+
+    /// <summary>The platform creates the staging instance from the profile's own version and
+    /// loader, so the adapter reuses it instead of inventing a second target.</summary>
+    private static IReadOnlyDictionary<string, string> StageOptions(
+        MinecraftSharePayload payload)
+    {
+        var options = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["version"] = payload.GameVersion,
+        };
+        if (!string.IsNullOrWhiteSpace(payload.LoaderUid)
+            && !string.IsNullOrWhiteSpace(payload.LoaderVersion))
+        {
+            options["loaderUid"] = payload.LoaderUid;
+            options["loaderVersion"] = payload.LoaderVersion;
+        }
+        return options;
     }
 
     /// <inheritdoc />
@@ -378,9 +405,14 @@ internal sealed class MinecraftShareGame(
                     applied.Add($"overrides:{staged.Applied}");
                 }
 
-                var consent = request.AllowNetwork
+                var granted = request.Sources.Any
+                    ? request.Sources
+                    : request.AllowNetwork
+                        ? ShareSourceConsent.All
+                        : ShareSourceConsent.None;
+                var consent = granted.AllDeclared
                     ? ReconciliationSourceConsent.All
-                    : ReconciliationSourceConsent.None;
+                    : new ReconciliationSourceConsent(false, granted.Prefixes.ToArray());
                 var result = await reconciliation.InstallAsync(
                     new ReconciliationApplyRequest(
                         new ReconciliationTarget(instance.Id, MinecraftPlugin.Kind),

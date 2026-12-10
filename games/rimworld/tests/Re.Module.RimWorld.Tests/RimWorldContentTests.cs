@@ -27,6 +27,13 @@ public sealed class RimWorldContentTests
         status.NextCommand!.Route.Should().Be("rimworld mods sort");
         status.NextCommand.Arguments.Should().Equal("--apply");
         status.SelectedIdentity.Should().BeNull();
+        status.Targets.Should().Contain(target =>
+            target.Id == "install"
+            && target.HasCapability(GameTargetCapabilities.Content));
+        status.Targets.Should().Contain(target =>
+            target.Id == "active"
+            && target.HasCapability(GameTargetCapabilities.Share)
+            && target.HasCapability(GameTargetCapabilities.Backup));
     }
 
     [Fact]

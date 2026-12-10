@@ -1,6 +1,7 @@
 using FluentAssertions;
 using Re.Abi;
 using Re.Eco.Minecraft.Mods;
+using Re.Product;
 using Re.Product.Sharing;
 
 namespace Re.Module.Minecraft.Tests;
@@ -58,6 +59,9 @@ public sealed class MinecraftShareNetplayTests
             new SharePreviewRequest(profile, LocalTargetId: null, Replace: false));
         preview.CanApply.Should().BeTrue(string.Join("; ", preview.Conflicts));
         preview.Conflicts.Should().BeEmpty();
+        preview.Stage.Should().NotBeNull();
+        preview.Stage!.Kind.Should().Be(GameTargetKind.Instance);
+        preview.Stage.Options!["version"].Should().NotBeNullOrWhiteSpace();
 
         // A full apply plans the imported instance's game files, which needs live Mojang metadata;
         // the adapter's own write-consent refusal is the hermetic half of that path.

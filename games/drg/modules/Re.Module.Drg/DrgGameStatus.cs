@@ -10,7 +10,8 @@ internal sealed class DrgGameStatus(
     DrgBackupGame backups,
     IContentGame? content = null,
     IContentUpdate? updates = null)
-    : IGameStatus, IBackupGame, IContentGame, IContentApply, IContentUpdate
+    : IGameStatus, IBackupGame, IContentGame, IContentApply, IContentUpdate, IGameTargetSwitch,
+        IGameTargetLifecycle
 {
     internal const string EcosystemId = "eco:drg";
 
@@ -160,8 +161,41 @@ internal sealed class DrgGameStatus(
                             _ => integration.Detail ?? "The mod pak cannot be inspected",
                         };
         var install = InstallState(status);
+        var targets = game.Profiles.List()
+            .Select(item => new GameTarget(
+                Id,
+                DisplayName,
+                item.Name,
+                item.Name,
+                GameTargetKind.Profile,
+                GameTargetIsolation.Switched,
+                null,
+                item.Mods,
+                item.Name == (status.ActiveProfile?.Name ?? DrgProfiles.DefaultName),
+                item.Readable)
+            {
+                Detail = $"{item.Enabled} of {item.Mods} mods enabled",
+                Facts = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["enabled"] = item.Enabled.ToString(
+                        System.Globalization.CultureInfo.InvariantCulture),
+                    ["readable"] = item.Readable ? "yes" : "no",
+                },
+                Capabilities =
+                [
+                    GameTargetCapabilities.Content,
+                    GameTargetCapabilities.Backup,
+                ],
+                CheckpointSets = ["state"],
+                Rules = new GameTargetRules(
+                    CanCreate: true,
+                    CanDelete: true,
+                    AllowsAutoApply: false),
+            })
+            .ToArray();
         return new GameStatus(Id, DisplayName, ready, summary, steps, status.Next)
         {
+            Targets = targets,
             Capabilities = Capabilities,
             InstallState = install.State,
             InstallDetail = install.Detail,
@@ -186,6 +220,59 @@ internal sealed class DrgGameStatus(
             },
         };
     }
+
+    /// <inheritdoc />
+    public Task<GameTarget> SelectTargetAsync(
+        string targetId, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        var result = game.Profiles.Use(targetId);
+        return Task.FromResult(FromProfile(result.Profile, active: true));
+    }
+
+    /// <inheritdoc />
+    public Task<GameTarget> CreateTargetAsync(
+        GameTargetCreateRequest request, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ct.ThrowIfCancellationRequested();
+        var created = game.Profiles.Create(request.Name.Trim());
+        return Task.FromResult(FromProfile(created, active: false));
+    }
+
+    /// <inheritdoc />
+    public Task DeleteTargetAsync(string targetId, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        game.Profiles.Delete(targetId);
+        return Task.CompletedTask;
+    }
+
+    private GameTarget FromProfile(DrgProfileSummary profile, bool active) =>
+        new(
+            Id,
+            DisplayName,
+            profile.Name,
+            profile.Name,
+            GameTargetKind.Profile,
+            GameTargetIsolation.Switched,
+            null,
+            profile.Mods,
+            active,
+            profile.Readable)
+        {
+            Detail = $"{profile.Enabled} of {profile.Mods} mods enabled",
+            Capabilities =
+            [
+                GameTargetCapabilities.Content,
+                GameTargetCapabilities.Backup,
+            ],
+            CheckpointSets = ["state"],
+            Rules = new GameTargetRules(
+                CanCreate: true,
+                CanDelete: true,
+                AllowsAutoApply: false),
+        };
 
     private static (string State, string Detail, LauncherGameInstallEvidence Evidence)
         InstallState(DrgStatus status)

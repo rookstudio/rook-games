@@ -160,6 +160,34 @@ internal sealed class TerrariaGameStatus(
         return new GameStatus(
             Id, DisplayName, status.SteamFound && tmodReady, summary, steps, next)
         {
+            Targets =
+            [
+                new GameTarget(
+                    Id,
+                    DisplayName,
+                    "install",
+                    "tModLoader enabled set",
+                    GameTargetKind.Global,
+                    GameTargetIsolation.GlobalMutation,
+                    null,
+                    status.Mods.Count,
+                    Active: true,
+                    Installed: install.State
+                        is not LauncherGameInstallState.NotInstalled)
+                {
+                    Detail = $"{enabled} of {status.Mods.Count} installed mods enabled",
+                    Capabilities =
+                    [
+                        GameTargetCapabilities.Share,
+                        GameTargetCapabilities.Content,
+                        GameTargetCapabilities.Backup,
+                    ],
+                    CheckpointSets = ["state"],
+                    Rules = new GameTargetRules(
+                        CanSelect: false,
+                        RequiresClosedGame: true),
+                },
+            ],
             Capabilities = Capabilities,
             InstallState = install.State,
             InstallDetail = install.Detail,
