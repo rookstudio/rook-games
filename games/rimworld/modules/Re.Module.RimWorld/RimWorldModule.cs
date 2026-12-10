@@ -55,7 +55,9 @@ public sealed class RimWorldModule : ILauncherModule
         var storage = new RimWorldStorage(workspace);
         workspace.Bind(new RimWorldKernelJournal(storage, kernel));
 
-        builder.AddGame(new RimWorldGameStatus(workspace));
+        builder.AddGame(new RimWorldGameStatus(
+            workspace,
+            new RimWorldContentGame(workspace)));
         builder.AddPlugin(
             RimWorldProductPlugin.Id,
             new RimWorldProductPlugin(

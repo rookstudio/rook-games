@@ -3,6 +3,7 @@ using Re.GameKit;
 using Re.Abi;
 using Re.Application.Launching;
 using Re.Eco.RimWorld;
+using Re.Module.Sdk;
 using Re.Product;
 using Re.Vocab.Core;
 
@@ -39,7 +40,9 @@ internal sealed class RimWorldProductPlugin(
         builder.Export<IStorageBoundaryProvider>(_ => storage);
         builder.Export<IReconcilable>(_ => plan);
         builder.Export<ILaunchable>(_ => launch);
-        builder.AddRimWorldCommands();
+        builder.AddCommandsFromAssembly(
+            typeof(RimWorldProductPlugin).Assembly,
+            typeof(IRimWorldOperations));
     }
 
     public Task ActivateAsync(IActivationContext context, CancellationToken ct) =>

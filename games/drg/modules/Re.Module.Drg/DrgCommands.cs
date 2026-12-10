@@ -1,6 +1,5 @@
 using Re.Abi;
 using Re.Contracts.Commands;
-using Re.Eco.Drg;
 
 namespace Re.Module.Drg;
 
@@ -460,37 +459,3 @@ public sealed record DrgProfilesDeleteInput(
     [property: Flag("--yes", help: "Confirm deleting the profile document.",
         Effect = ParamEffect.Delete)]
     bool Yes = false);
-
-/// <summary>Adds every DRG command to a plugin.</summary>
-public static class DrgCommandRegistration
-{
-    /// <summary>Registers status, launch, mod and profile commands.</summary>
-    public static void AddDrgCommands(this IPluginBuilder builder)
-    {
-        builder.AddCommand<DrgStatusCommand, DrgStatusInput, ProductCommandResult>();
-        builder.AddCommand<DrgDoctorCommand, DrgDoctorInput, ProductCommandResult>();
-        builder.AddCommand<DrgModsLintCommand, DrgModsLintInput, ProductCommandResult>();
-        builder.AddCommand<DrgModsVerifyCommand, DrgModsVerifyInput, ProductCommandResult>();
-        builder.AddCommand<DrgModsGcCommand, DrgModsGcInput, ProductCommandResult>();
-        builder.AddCommand<DrgModsBackupsCommand, DrgModsBackupsInput, ProductCommandResult>();
-        builder.AddCommand<DrgModsRollbackCommand, DrgModsRollbackInput, ProductCommandResult>();
-        builder.AddCommand<DrgInstallCommand, DrgInstallInput, ProductCommandResult>();
-        builder.AddCommand<DrgPlayCommand, DrgPlayInput, ProductCommandResult>();
-        builder.AddCommand<DrgModsAddCommand, DrgModsAddInput, ProductCommandResult>();
-        builder.AddCommand<DrgModsInstallCommand, DrgModsInstallInput, ProductCommandResult>();
-        builder.AddCommand<DrgModsListCommand, DrgModsListInput, ProductCommandResult>();
-        builder.AddCommand<DrgModsEnableCommand, DrgModsEnableInput, ProductCommandResult>();
-        builder.AddCommand<DrgModsDisableCommand, DrgModsDisableInput, ProductCommandResult>();
-        builder.AddCommand<DrgModsRemoveCommand, DrgModsRemoveInput, ProductCommandResult>();
-        builder.AddCommand<DrgModsOrderCommand, DrgModsOrderInput, ProductCommandResult>();
-        builder.AddCommand<DrgModsUpdateCommand, DrgModsUpdateInput, ProductCommandResult>();
-        builder.AddCommand<DrgModsOutdatedCommand, DrgModsOutdatedInput, ProductCommandResult>();
-        builder.AddCommand<DrgModsApplyCommand, DrgModsApplyInput, ProductCommandResult>();
-        builder.AddCommand<DrgModsUninstallCommand, DrgModsUninstallInput, ProductCommandResult>();
-        builder.AddCommand<DrgProfilesListCommand, DrgProfilesListInput, ProductCommandResult>();
-        builder.AddCommand<DrgProfilesCreateCommand, DrgProfilesCreateInput, ProductCommandResult>();
-        builder.AddCommand<DrgProfilesCloneCommand, DrgProfilesCloneInput, ProductCommandResult>();
-        builder.AddCommand<DrgProfilesUseCommand, DrgProfilesUseInput, ProductCommandResult>();
-        builder.AddCommand<DrgProfilesDeleteCommand, DrgProfilesDeleteInput, ProductCommandResult>();
-    }
-}

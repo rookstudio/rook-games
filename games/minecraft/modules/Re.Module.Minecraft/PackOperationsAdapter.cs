@@ -9,15 +9,17 @@ using Re.Eco.Minecraft.Packs;
 using Re.GameKit;
 using Re.Kernel;
 using Re.Kernel.Contracts;
+using Re.Module.Sdk;
 using Re.Vocab.Core;
 using ReLib.Meta.Abstractions;
 
 namespace Re.Module.Minecraft;
 
 /// <summary>Modpack operations backed by one Minecraft plugin. Inspection is always available and
-/// mutates nothing; import and export ship only when this build wired a reconciliation workflow,
-/// because an import records a pending desired revision and then materializes its declared downloads
-/// as governed kernel fetches — never a direct-FS unpack.</summary>
+/// mutates nothing; every command is registered from its attribute, while import, export, install
+/// and search refuse at execution time when this build wired no reconciliation workflow or HTTP
+/// browser, because an import records a pending desired revision and then materializes its declared
+/// downloads as governed kernel fetches — never a direct-FS unpack.</summary>
 internal sealed class PackProductPlugin(
     MinecraftPlugin minecraft,
     ReconciliationWorkflow? reconciliation = null,
@@ -55,19 +57,11 @@ internal sealed class PackProductPlugin(
         builder.Export<Re.Module.Minecraft.IInstanceListing>(_ =>
             new MinecraftInstanceListing(new MinecraftInstanceRegistry(Store())));
 
-        // Inspection reads an archive and reports what it declares, needing no store or workflow.
-        // Import and export materialize or read a durable generation, which needs a reconciliation
-        // workflow; without one only inspection ships, exactly as search does for mods. The Modrinth
-        // browser needs an HTTP transport and, for install, the same import path; search alone is
-        // still useful without a reconciliation workflow.
-        if (browser is not null && reconciliation is not null)
-            builder.AddPackBrowserCommands();
-        else if (browser is not null)
-            builder.AddPackSearchCommand();
-        if (reconciliation is null)
-            builder.AddAvailablePackCommands();
-        else
-            builder.AddPackCommands();
+        // The assembly scan registers every attributed pack command exactly once. An import,
+        // export, install or search still refuses at execution time when this build wired no
+        // reconciliation workflow or HTTP browser.
+        builder.AddCommandsFromAssembly(
+            typeof(PackProductPlugin).Assembly, typeof(IPackOperations));
     }
 
     public Task ActivateAsync(IActivationContext context, CancellationToken ct)

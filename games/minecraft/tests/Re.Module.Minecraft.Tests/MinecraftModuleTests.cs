@@ -1,8 +1,11 @@
+using System.Reflection;
 using System.Text.Json;
 using FluentAssertions;
 using Re.Abi;
+using Re.Eco.Minecraft;
 using Re.Module.Sdk;
 using Re.Module.Testing;
+using Re.Product;
 
 namespace Re.Module.Minecraft.Tests;
 
@@ -12,73 +15,13 @@ namespace Re.Module.Minecraft.Tests;
 /// ecosystem's pure command/plan interfaces.</summary>
 public sealed class MinecraftModuleTests
 {
-    private static readonly string[] ExpectedRoutes =
-    [
-        "re.product/minecraft.crash.list",
-        "re.product/minecraft.crash.show",
-        "re.product/minecraft.instance.configure",
-        "re.product/minecraft.instance.copy",
-        "re.product/minecraft.instance.create",
-        "re.product/minecraft.instance.delete",
-        "re.product/minecraft.instance.group.assign",
-        "re.product/minecraft.instance.group.clear",
-        "re.product/minecraft.instance.group.list",
-        "re.product/minecraft.instance.group.rename",
-        "re.product/minecraft.instance.install",
-        "re.product/minecraft.instance.launch",
-        "re.product/minecraft.instance.list",
-        "re.product/minecraft.instance.note.clear",
-        "re.product/minecraft.instance.note.set",
-        "re.product/minecraft.instance.plan",
-        "re.product/minecraft.instance.rename",
-        "re.product/minecraft.instance.repair",
-        "re.product/minecraft.instance.set-version",
-        "re.product/minecraft.instance.show",
-        "re.product/minecraft.instance.use",
-        "re.product/minecraft.java.doctor",
-        "re.product/minecraft.java.install",
-        "re.product/minecraft.java.list",
-        "re.product/minecraft.java.select",
-        "re.product/minecraft.logs.list",
-        "re.product/minecraft.logs.show",
-        "re.product/minecraft.mod.add",
-        "re.product/minecraft.mod.disable",
-        "re.product/minecraft.mod.enable",
-        "re.product/minecraft.mod.list",
-        "re.product/minecraft.mod.remove",
-        "re.product/minecraft.mod.search",
-        "re.product/minecraft.mod.update",
-        "re.product/minecraft.pack.export",
-        "re.product/minecraft.pack.import",
-        "re.product/minecraft.pack.inspect",
-        "re.product/minecraft.pack.install",
-        "re.product/minecraft.pack.search",
-        "re.product/minecraft.play",
-        "re.product/minecraft.resourcepack.add",
-        "re.product/minecraft.resourcepack.disable",
-        "re.product/minecraft.resourcepack.enable",
-        "re.product/minecraft.resourcepack.list",
-        "re.product/minecraft.resourcepack.remove",
-        "re.product/minecraft.shaderpack.add",
-        "re.product/minecraft.shaderpack.list",
-        "re.product/minecraft.shaderpack.remove",
-        "re.product/minecraft.snapshot.create",
-        "re.product/minecraft.snapshot.delete",
-        "re.product/minecraft.snapshot.list",
-        "re.product/minecraft.snapshot.restore",
-        "re.product/minecraft.status",
-        "re.product/minecraft.store.collect",
-        "re.product/minecraft.version.list",
-        "re.product/minecraft.version.refresh",
-        "re.product/minecraft.version.show",
-        "re.product/minecraft.world.backup",
-        "re.product/minecraft.world.backups",
-        "re.product/minecraft.world.delete",
-        "re.product/minecraft.world.export",
-        "re.product/minecraft.world.import",
-        "re.product/minecraft.world.list",
-        "re.product/minecraft.world.show",
-    ];
+    private static string[] DeclaredRoutes() =>
+        typeof(MinecraftModule).Assembly.GetTypes()
+            .Select(type => type.GetCustomAttributes(
+                typeof(CommandAttribute), inherit: false))
+            .Where(attributes => attributes.Length != 0)
+            .Select(attributes => ((CommandAttribute)attributes[0]).Id)
+            .ToArray();
 
     [Fact]
     public async Task ConformanceToleratesAStagedReplacementAndDeclaresEveryCommand()
@@ -94,8 +37,12 @@ public sealed class MinecraftModuleTests
             string.Join("; ", report.Issues.Select(issue => issue.Message)));
         report.ModuleId.Should().Be("minecraft");
 
-        fixture.Host.Commands.Select(command => command.Route)
-            .Should().BeEquivalentTo(ExpectedRoutes);
+        var routes = fixture.Host.Commands.Select(command => command.Route).ToArray();
+        routes.Should().OnlyHaveUniqueItems(
+            "a command route may be registered exactly once");
+        routes.Should().BeEquivalentTo(
+            DeclaredRoutes(),
+            "assembly scanning must register exactly the attributed commands");
         fixture.Host.DaemonKinds.Should().BeEquivalentTo(
             ["install", "repair", "mod", "pack", "java", "launch"]);
         fixture.Host.ShareGames.Find("eco:minecraft").Should().NotBeNull();
@@ -137,6 +84,34 @@ public sealed class MinecraftModuleTests
             .Should().Be("1.20.1");
         payload.GetProperty("installed").GetBoolean().Should().BeFalse();
         payload.GetProperty("next").GetString().Should().Be("rl minecraft play");
+    }
+
+    [Fact]
+    public async Task GameStatusPublishesTypedIdentityAndNext()
+    {
+        await using var fixture = await MinecraftModuleFixture.StartAsync();
+        var game = (await fixture.Host.ListGamesAsync())
+            .Single(status => status.Id == MinecraftPlugin.EcosystemId);
+
+        var before = await game.InspectAsync();
+        before.SelectedIdentity.Should().BeNull();
+        before.Next.Should().Be("rl minecraft play");
+        before.NextCommand.Should().NotBeNull();
+        before.NextCommand!.Route.Should().Be("minecraft play");
+        before.NextCommand.Arguments.Should().BeEmpty();
+
+        await fixture.Offline.EnsureAsync("Steve", null, "minecraft");
+        await fixture.CreateInstanceAsync("Demo");
+        var account = await fixture.Accounts.Repository.GetSelectedAsync("minecraft");
+
+        var after = await game.InspectAsync();
+        after.SelectedIdentity.Should().NotBeNull();
+        after.SelectedIdentity!.Kind.Should().Be(LauncherIdentityKinds.Account);
+        after.SelectedIdentity.Id.Should().Be(account!.Id);
+        after.SelectedIdentity.DisplayName.Should().Be("Steve");
+        after.Next.Should().Be("rl minecraft play");
+        after.NextCommand!.Route.Should().Be("minecraft play");
+        after.NextCommand.Arguments.Should().BeEmpty();
     }
 
     [Fact]

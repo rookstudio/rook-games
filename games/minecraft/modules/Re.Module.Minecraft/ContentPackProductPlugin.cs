@@ -3,6 +3,7 @@ using Re.Eco.Minecraft.Content;
 using Re.Eco.Minecraft.Instances;
 using Re.GameKit;
 using Re.Kernel;
+using Re.Module.Sdk;
 using Re.Vocab.Core;
 
 namespace Re.Module.Minecraft;
@@ -17,7 +18,8 @@ internal sealed class ContentPackProductPlugin(
     {
         builder.Export<IContentPackOperations>(_ =>
             new ContentPackOperationsAdapter(Store(), workspace));
-        builder.AddContentPackCommands();
+        builder.AddCommandsFromAssembly(
+            typeof(ContentPackProductPlugin).Assembly, typeof(IContentPackOperations));
     }
 
     public Task ActivateAsync(IActivationContext context, CancellationToken ct)

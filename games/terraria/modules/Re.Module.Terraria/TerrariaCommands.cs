@@ -304,32 +304,3 @@ public sealed class TerrariaModsDisableCommand(ITerrariaOperations service)
 public sealed record TerrariaModsDisableInput(
     [property: Argument("mod", help: "The mod's internal name.")]
     string Mod);
-
-/// <summary>Adds the Terraria commands to a plugin.</summary>
-public static class TerrariaCommandRegistration
-{
-    /// <summary>Registers status, Steam install/play and mod management.</summary>
-    public static void AddTerrariaCommands(this IPluginBuilder builder)
-    {
-        builder.AddCommand<TerrariaStatusCommand, TerrariaStatusInput, ProductCommandResult>();
-        builder.AddCommand<TerrariaInstallCommand, TerrariaInstallInput, ProductCommandResult>();
-        builder.AddCommand<TerrariaPlayCommand, TerrariaPlayInput, ProductCommandResult>();
-        builder.AddCommand<TerrariaModsListCommand, TerrariaModsListInput, ProductCommandResult>();
-        builder.AddCommand<TerrariaModsSearchCommand, TerrariaModsSearchInput, ProductCommandResult>();
-        builder.AddCommand<TerrariaModsInstallCommand, TerrariaModsInstallInput, ProductCommandResult>();
-        builder.AddCommand<TerrariaModsUpdateCommand, TerrariaModsUpdateInput, ProductCommandResult>();
-        builder.AddCommand<TerrariaWorldsCommand, TerrariaWorldsInput, ProductCommandResult>();
-        builder.AddCommand<TerrariaPlayersCommand, TerrariaPlayersInput, ProductCommandResult>();
-        builder.AddCommand<TerrariaWorldRenameCommand, TerrariaWorldRenameInput, ProductCommandResult>();
-        builder.AddCommand<TerrariaWorldDeleteCommand, TerrariaWorldDeleteInput, ProductCommandResult>();
-        builder.AddCommand<TerrariaPlayerRenameCommand, TerrariaPlayerRenameInput, ProductCommandResult>();
-        builder.AddCommand<TerrariaPlayerDeleteCommand, TerrariaPlayerDeleteInput, ProductCommandResult>();
-        builder.AddCommand<TerrariaServerConfigCommand, TerrariaServerConfigInput, ProductCommandResult>();
-        builder.AddCommand<TerrariaServerCommandCommand, TerrariaServerCommandInput, ProductCommandResult>();
-        builder.AddCommand<TerrariaLogsCommand, TerrariaLogsInput, ProductCommandResult>();
-        builder.AddCommand<TerrariaModsExportCommand, TerrariaModsExportInput, ProductCommandResult>();
-        builder.AddCommand<TerrariaModsImportCommand, TerrariaModsImportInput, ProductCommandResult>();
-        builder.AddCommand<TerrariaModsEnableCommand, TerrariaModsEnableInput, ProductCommandResult>();
-        builder.AddCommand<TerrariaModsDisableCommand, TerrariaModsDisableInput, ProductCommandResult>();
-    }
-}

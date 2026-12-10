@@ -1,8 +1,11 @@
+using System.Reflection;
 using System.Text.Json;
 using FluentAssertions;
+using Re.Abi;
 using Re.Eco.Drg;
 using Re.Module.Sdk;
 using Re.Module.Testing;
+using Re.Product;
 
 namespace Re.Module.Drg.Tests;
 
@@ -11,33 +14,18 @@ namespace Re.Module.Drg.Tests;
 /// as the shipping launcher composes them.</summary>
 public sealed class DrgModuleHostTests
 {
-    private static readonly string[] ExpectedRoutes =
+    /// <summary>The routes the assembly declares for <see cref="IDrgOperations"/>. The scanner, not
+    /// a hand list, owns the surface, so this derives from <see cref="CommandAttribute"/>.</summary>
+    private static IReadOnlyList<string> DeclaredRoutes() =>
     [
-        "re.product/drg.status",
-        "re.product/drg.doctor",
-        "re.product/drg.mods.lint",
-        "re.product/drg.mods.verify",
-        "re.product/drg.mods.gc",
-        "re.product/drg.mods.backups",
-        "re.product/drg.mods.rollback",
-        "re.product/drg.install",
-        "re.product/drg.play",
-        "re.product/drg.mods.add",
-        "re.product/drg.mods.install",
-        "re.product/drg.mods.list",
-        "re.product/drg.mods.enable",
-        "re.product/drg.mods.disable",
-        "re.product/drg.mods.remove",
-        "re.product/drg.mods.order",
-        "re.product/drg.mods.update",
-        "re.product/drg.mods.outdated",
-        "re.product/drg.mods.apply",
-        "re.product/drg.mods.uninstall",
-        "re.product/drg.profiles.list",
-        "re.product/drg.profiles.create",
-        "re.product/drg.profiles.clone",
-        "re.product/drg.profiles.use",
-        "re.product/drg.profiles.delete",
+        .. typeof(IDrgOperations).Assembly.GetTypes()
+            .Where(type => type.GetCustomAttribute<CommandAttribute>() is not null
+                && type.GetConstructors(
+                        BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+                    .Any(constructor => constructor.GetParameters()
+                        .Any(parameter => parameter.ParameterType == typeof(IDrgOperations))))
+            .Select(type => type.GetCustomAttribute<CommandAttribute>()!.Id)
+            .OrderBy(route => route, StringComparer.Ordinal),
     ];
 
     private static readonly Dictionary<string, string?> ExpectedPayloads =
@@ -91,13 +79,46 @@ public sealed class DrgModuleHostTests
     {
         await using var fixture = await DrgModuleFixture.StartAsync(steam: false);
 
+        var declared = DeclaredRoutes();
+        fixture.Host.Commands.Should().OnlyHaveUniqueItems(command => command.Route);
         fixture.Host.Commands.Select(command => command.Route)
-            .Should().BeEquivalentTo(ExpectedRoutes);
+            .Should().BeEquivalentTo(declared);
+        fixture.Host.Commands.Should().HaveCount(declared.Count);
         foreach (var (route, payloadType) in ExpectedPayloads)
         {
             fixture.Host.Commands.Single(command => command.Route == route)
                 .Declaration.PayloadType.Should().Be(payloadType, route);
         }
+    }
+
+    [Fact]
+    public async Task StatusPublishesTypedProfileIdentityAndExactNext()
+    {
+        await using var fixture = await DrgModuleFixture.StartAsync();
+        await fixture.Ok("--json", "drg", "profiles", "create", "default");
+
+        var status = await fixture.Host.Games
+            .Single(game => game.Id == "eco:drg")
+            .InspectAsync();
+
+        status.SelectedIdentity.Should().NotBeNull();
+        status.SelectedIdentity!.Kind.Should().Be(LauncherIdentityKinds.Profile);
+        status.SelectedIdentity.Id.Should().Be("default");
+        status.SelectedIdentity.DisplayName.Should().Be("default");
+        status.Next.Should().StartWith("rl drg mods add");
+        status.NextCommand.Should().NotBeNull();
+        status.NextCommand!.Route.Should().Be("drg mods add");
+        status.NextCommand.Arguments.Should().Equal("<path-or-url>");
+    }
+
+    [Fact]
+    public async Task GamesContributionCarriesTheContentCapabilities()
+    {
+        await using var fixture = await DrgModuleFixture.StartAsync();
+
+        var game = fixture.Host.Games.Single(contribution => contribution.Id == "eco:drg");
+        game.Should().BeAssignableTo<IContentGame>();
+        game.Should().BeAssignableTo<IContentApply>();
     }
 
     [Fact]

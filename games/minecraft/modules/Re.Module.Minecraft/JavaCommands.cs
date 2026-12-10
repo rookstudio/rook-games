@@ -65,22 +65,3 @@ public sealed record JavaDoctorInput(
         "Check the Java resolved for this instance (name or id); defaults to the selected instance."),
         Completer(typeof(InstanceCompleter))]
     string? Instance = null);
-
-/// <summary>Adds all Java commands to a plugin.</summary>
-public static class JavaCommandRegistration
-{
-    /// <summary>Registers the full Java command declaration surface.</summary>
-    public static void AddJavaCommands(this IPluginBuilder builder)
-    {
-        builder.AddCommand<JavaListCommand, JavaListInput, ProductCommandResult>();
-        builder.AddCommand<JavaInstallCommand, JavaInstallInput, ProductCommandResult>();
-        builder.AddAvailableJavaCommands();
-    }
-
-    /// <summary>Registers Java commands backed by available operations.</summary>
-    public static void AddAvailableJavaCommands(this IPluginBuilder builder)
-    {
-        builder.AddCommand<JavaSelectCommand, JavaSelectInput, ProductCommandResult>();
-        builder.AddCommand<JavaDoctorCommand, JavaDoctorInput, ProductCommandResult>();
-    }
-}

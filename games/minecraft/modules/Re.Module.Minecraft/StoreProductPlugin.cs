@@ -1,6 +1,7 @@
 using Re.Abi;
 using Re.Eco.Minecraft;
 using Re.Kernel;
+using Re.Module.Sdk;
 using Re.Vocab.Core;
 
 namespace Re.Module.Minecraft;
@@ -22,7 +23,8 @@ internal sealed class StoreProductPlugin(
     {
         builder.Export<IStoreOperations>(
             _ => new StoreOperationsAdapter(minecraft, workspace, references));
-        builder.AddStoreCommands();
+        builder.AddCommandsFromAssembly(
+            typeof(StoreProductPlugin).Assembly, typeof(IStoreOperations));
     }
 
     public Task ActivateAsync(IActivationContext context, CancellationToken ct) =>

@@ -4,6 +4,7 @@ using Re.Contracts.Commands;
 using Re.Eco.Minecraft.Instances;
 using Re.Eco.Minecraft.Mods;
 using Re.Accounts;
+using Re.Module.Sdk;
 using Re.Vocab.Core;
 using ReLib.Meta.Abstractions;
 
@@ -26,13 +27,6 @@ internal sealed class StatusCommand(IStatusSource source) : ICommand<StatusInput
 /// <summary>Input for the status overview: it takes none.</summary>
 public sealed record StatusInput();
 
-/// <summary>Registers the status command on a plugin.</summary>
-internal static class StatusCommandRegistration
-{
-    public static void AddStatusCommand(this IPluginBuilder builder) =>
-        builder.AddCommand<StatusCommand, StatusInput, StatusView>();
-}
-
 /// <summary>The at-a-glance overview command, in the spirit of a system fetch tool: the launcher and
 /// library on top, the selected instance a launch would run below, and the next command at the
 /// bottom. The page's layout lives in the core's fetch renderer; this plugin only names facts and
@@ -52,7 +46,8 @@ internal sealed class StatusProductPlugin(IAccountDirectory accounts, string dat
             return new MinecraftStatusSource(
                 accounts, new MinecraftInstanceRegistry(store), store, dataDir);
         });
-        builder.AddStatusCommand();
+        builder.AddCommandsFromAssembly(
+            typeof(StatusProductPlugin).Assembly, typeof(IStatusSource));
     }
 
     public Task ActivateAsync(IActivationContext context, CancellationToken ct)
@@ -180,7 +175,7 @@ internal sealed class MinecraftStatusSource(
             setup.Instances.Count,
             allAccounts.Count,
             setup.Installed,
-            setup.NextCommand);
+            setup.Next);
     }
 
     private async Task<StatusInstance> InstanceAsync(MinecraftInstance instance, CancellationToken ct)

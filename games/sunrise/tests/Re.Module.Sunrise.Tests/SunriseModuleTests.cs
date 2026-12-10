@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Text;
 using FluentAssertions;
 using Re.Abi;
@@ -39,25 +40,13 @@ public sealed class SunriseModuleTests
             item.SourcePath == logs && item.Class == BackupContentClass.Excluded);
     }
 
-    private static readonly string[] ExpectedRoutes =
-    [
-        "re.product/sunrise.accounts",
-        "re.product/sunrise.create",
-        "re.product/sunrise.import",
-        "re.product/sunrise.instances",
-        "re.product/sunrise.install",
-        "re.product/sunrise.mods",
-        "re.product/sunrise.packs",
-        "re.product/sunrise.play",
-        "re.product/sunrise.prepare",
-        "re.product/sunrise.remove",
-        "re.product/sunrise.select",
-        "re.product/sunrise.server.command",
-        "re.product/sunrise.setup",
-        "re.product/sunrise.show",
-        "re.product/sunrise.status",
-        "re.product/sunrise.versions",
-    ];
+    private static readonly string[] ExpectedRoutes = typeof(ISunriseOperations).Assembly
+        .GetTypes()
+        .Select(type => type.GetCustomAttribute<CommandAttribute>()?.Id)
+        .Where(route => route is not null)
+        .Select(route => route!)
+        .Order(StringComparer.Ordinal)
+        .ToArray();
 
     private static readonly Dictionary<string, string> ExpectedPayloadTypes =
         new(StringComparer.Ordinal)
@@ -126,6 +115,9 @@ public sealed class SunriseModuleTests
         initial.Summary.Should().Be("No build installed");
         initial.Steps.Should().HaveCount(3);
         initial.Next.Should().Be("rl sunrise setup --allow-network --allow-write");
+        initial.NextCommand!.Route.Should().Be("sunrise setup");
+        initial.NextCommand.Arguments.Should().Equal("--allow-network", "--allow-write");
+        initial.SelectedIdentity.Should().BeNull();
         initial.InstallState.Should().Be(LauncherGameInstallState.NotInstalled);
     }
 
@@ -144,6 +136,10 @@ public sealed class SunriseModuleTests
         installed.InstallDetail.Should().Be(SunriseModuleFixture.Tag);
         installed.Next.Should().Be(
             $"rl sunrise prepare --build {SunriseModuleFixture.Tag} --allow-network --allow-write");
+        installed.NextCommand!.Route.Should().Be("sunrise prepare");
+        installed.NextCommand.Arguments.Should().Equal(
+            "--build", SunriseModuleFixture.Tag, "--allow-network", "--allow-write");
+        installed.SelectedIdentity.Should().BeNull();
         installed.Steps[0].Done.Should().BeTrue();
         installed.Steps[1].Done.Should().BeFalse();
 
@@ -156,6 +152,28 @@ public sealed class SunriseModuleTests
         ready.Ready.Should().BeTrue();
         ready.Summary.Should().Be("Ready to play");
         ready.Next.Should().Be("rl sunrise play --offline --username NAME --allow-launch");
+        ready.NextCommand!.Route.Should().Be("sunrise play");
+        ready.NextCommand.Arguments.Should().Equal(
+            "--offline", "--username", "NAME", "--allow-launch");
+    }
+
+    [Fact]
+    public async Task ReadyStatusPublishesTheSelectedAccountAndOnlinePlayNext()
+    {
+        await using var fixture = await SunriseModuleFixture.StartAsync();
+        await fixture.SelectOnlineAccountAsync();
+        fixture.WriteFakeBuild();
+
+        var ready = await fixture.Host.Games.Single().InspectAsync();
+
+        ready.Ready.Should().BeTrue();
+        ready.SelectedIdentity.Should().NotBeNull();
+        ready.SelectedIdentity!.Kind.Should().Be(LauncherIdentityKinds.Account);
+        ready.SelectedIdentity.Id.Should().Be(SunriseModuleFixture.AccountId);
+        ready.SelectedIdentity.DisplayName.Should().Be(SunriseModuleFixture.AccountName);
+        ready.Next.Should().Be("rl sunrise play --allow-launch");
+        ready.NextCommand!.Route.Should().Be("sunrise play");
+        ready.NextCommand.Arguments.Should().Equal("--allow-launch");
     }
 
     [Fact]

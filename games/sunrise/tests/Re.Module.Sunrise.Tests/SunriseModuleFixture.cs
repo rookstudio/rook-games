@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using FluentAssertions;
+using Re.Accounts;
 using Re.Eco.Sunrise;
 using Re.Module.Sdk;
 using Re.Module.Testing;
@@ -19,6 +20,8 @@ namespace Re.Module.Sunrise.Tests;
 internal sealed class SunriseModuleFixture : IAsyncDisposable
 {
     public const string Tag = "v-test.1";
+    public const string AccountId = "microsoft:sunrise";
+    public const string AccountName = "Alex";
 
     private readonly string _root;
 
@@ -139,6 +142,21 @@ internal sealed class SunriseModuleFixture : IAsyncDisposable
         return data.TryGetProperty("error", out var error)
             ? error.GetProperty("code").GetString()
             : null;
+    }
+
+    /// <summary>Seeds a selected online account whose provider advertises the Minecraft Java
+    /// session capability, without acquiring a token.</summary>
+    public async Task SelectOnlineAccountAsync()
+    {
+        if (Accounts.Providers.Find("microsoft") is null)
+            Accounts.Providers.Register(new SunriseAccountProvider());
+        await Accounts.Repository.SaveAsync(new Account
+        {
+            Id = AccountId,
+            Provider = "microsoft",
+            Username = AccountName,
+        });
+        await Accounts.Repository.SelectAsync(AccountId, "sunrise");
     }
 
     /// <summary>Writes the version folder an installed+prepared build leaves behind, without any
@@ -341,5 +359,23 @@ internal sealed class SunriseModuleFixture : IAsyncDisposable
             }
         }
         return output.ToArray();
+    }
+
+    private sealed class SunriseAccountProvider : IAccountProvider
+    {
+        public string Id => "microsoft";
+
+        public string DisplayName => "Microsoft";
+
+        public IReadOnlyCollection<string> Capabilities => ["minecraft:java-session"];
+
+        public Task<AccountLoginResult> LoginAsync(
+            AccountLoginRequest request,
+            CancellationToken ct = default) => throw new NotSupportedException();
+
+        public Task<AccountLoginResult> RefreshAsync(
+            Account account,
+            AccountCredential current,
+            CancellationToken ct = default) => throw new NotSupportedException();
     }
 }

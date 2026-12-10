@@ -8,9 +8,11 @@ namespace Re.Module.Minecraft;
 
 /// <summary>Minecraft's content capability over the existing mod desired state. It reads what an
 /// instance requests and which exact artifact the active or pending lock resolved, searches the
-/// same providers the mod command uses, and plans a desired set through the pure planner. It never
-/// writes an instance: the mod and pack commands remain the only mutation paths.</summary>
-internal sealed class MinecraftContentGame(MinecraftPlugin minecraft) : IContentGame
+/// same providers the mod command uses, plans a desired set through the pure planner, and applies a
+/// consented set through the same mod adapter the <c>mod add</c> command exports.</summary>
+internal sealed class MinecraftContentGame(
+    MinecraftPlugin minecraft,
+    ModProductPlugin? mods = null) : IContentGame, IContentApply
 {
     public string GameId => MinecraftReadiness.EcosystemId;
 
@@ -245,6 +247,205 @@ internal sealed class MinecraftContentGame(MinecraftPlugin minecraft) : IContent
             };
         }
     }
+
+    /// <inheritdoc />
+    public async Task<ContentApplyResult> ApplyAsync(
+        ContentApplyRequest request,
+        IProgress<ContentApplyProgress>? progress,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (string.IsNullOrWhiteSpace(request.InstanceId))
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.NoInstance, "A Minecraft apply needs an instance id.");
+        }
+
+        var roots = Selectors(request.Selections, request.Policy);
+        if (!request.Confirmed)
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.ConsentRequired,
+                "Installing Minecraft mods writes the instance; re-run with --yes.");
+        }
+
+        if (!request.AllowDownload)
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.DownloadNotAllowed,
+                "Installing Minecraft mods needs network access; re-run with --allow-download.");
+        }
+
+        MinecraftInstance? instance;
+        try
+        {
+            instance = await new MinecraftInstanceRegistry(minecraft.ActiveStore)
+                .GetAsync(request.InstanceId, ct)
+                .ConfigureAwait(false);
+        }
+        catch (MinecraftInstanceNotFoundException)
+        {
+            instance = null;
+        }
+
+        if (instance is null)
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.NoInstance,
+                $"Minecraft has no instance '{request.InstanceId}'.");
+        }
+
+        var registry = minecraft.CreateModRegistry(minecraft.ActiveStore);
+        progress?.Report(new ContentApplyProgress(ContentApplyStages.Resolve));
+        var current = await registry.GetAsync(instance.Id, ct).ConfigureAwait(false);
+        if (AlreadyActive(current.Active, roots))
+        {
+            var existing = Closure(current.Active);
+            progress?.Report(new ContentApplyProgress(
+                ContentApplyStages.Verify, existing.Length, existing.Length));
+            progress?.Report(new ContentApplyProgress(
+                ContentApplyStages.Complete, existing.Length, existing.Length, 1));
+            return Applied(instance.Id, existing);
+        }
+
+        if (mods is null || !mods.Operations.CanApply)
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.NoApply,
+                "This Minecraft build has no reconciliation workflow to apply mods.");
+        }
+
+        progress?.Report(new ContentApplyProgress(ContentApplyStages.Download));
+        ProductCommandResult applied;
+        try
+        {
+            applied = await mods.Operations
+                .ApplySelectionsAsync(instance.Id, roots, ct)
+                .ConfigureAwait(false);
+        }
+        catch (MinecraftInstanceNotFoundException)
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.NoInstance,
+                $"Minecraft has no instance '{request.InstanceId}'.");
+        }
+        catch (ModResolutionException exception)
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.Unresolvable, exception.Message);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.Unresolvable, exception.Message);
+        }
+
+        if (!applied.Succeeded)
+        {
+            var error = applied.Fields.FirstOrDefault(field => field.Label == "Error");
+            throw new ContentCapabilityException(
+                ContentErrorCodes.Unresolvable,
+                applied.Error?.Message
+                ?? error.Value
+                ?? "Minecraft could not apply the requested content.");
+        }
+
+        progress?.Report(new ContentApplyProgress(ContentApplyStages.Write));
+        var active = await registry.GetAsync(instance.Id, ct).ConfigureAwait(false);
+        if (active.Active is null)
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.Unresolvable,
+                "Minecraft did not activate a mod generation for this apply.");
+        }
+
+        var packages = Closure(active.Active);
+        progress?.Report(new ContentApplyProgress(
+            ContentApplyStages.Verify, packages.Length, packages.Length));
+        progress?.Report(new ContentApplyProgress(
+            ContentApplyStages.Complete, packages.Length, packages.Length, 1));
+        return Applied(instance.Id, packages);
+    }
+
+    /// <summary>The same continuation command in both shapes a consumer may read: the legacy prose
+    /// string and the typed route a surface can dispatch without parsing it.</summary>
+    private static ContentApplyResult Applied(string instanceId, ContentPackage[] packages)
+    {
+        var next = new LauncherNextCommand("minecraft mod list", [instanceId]);
+        return new ContentApplyResult(true, packages, [], next.ToCommandLine())
+        {
+            NextCommand = next,
+        };
+    }
+
+    private static IReadOnlyList<RequestedModRoot> Selectors(
+        IReadOnlyList<ContentSelection> selections,
+        string policy)
+    {
+        if (selections.Count == 0)
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.InvalidPackage,
+                "Add at least one provider:project selection.");
+        }
+
+        var exact = string.Equals(policy, ContentVersionPolicies.Exact, StringComparison.Ordinal);
+        var roots = new List<RequestedModRoot>(selections.Count);
+        foreach (var selection in selections)
+        {
+            if (!TrySplit(selection.PackageId, out var provider, out var projectId))
+            {
+                throw new ContentCapabilityException(
+                    ContentErrorCodes.InvalidPackage,
+                    $"'{selection.PackageId}' does not name a provider and a project.");
+            }
+
+            if (exact && string.IsNullOrWhiteSpace(selection.Version))
+            {
+                throw new ContentCapabilityException(
+                    ContentErrorCodes.InvalidPackage,
+                    "An exact policy requires a version for every selection.");
+            }
+
+            roots.Add(new RequestedModRoot(
+                provider, projectId, selection.Enabled, selection.Version));
+        }
+
+        return roots;
+    }
+
+    /// <summary>True when the active lock already contains every selected root at the requested
+    /// pin and enablement, so a consenting apply is a no-op that still returns the exact closure.</summary>
+    private static bool AlreadyActive(
+        ResolvedModLock? active,
+        IReadOnlyList<RequestedModRoot> roots)
+    {
+        if (active is null)
+            return false;
+        foreach (var root in roots)
+        {
+            var pin = active.Mods.FirstOrDefault(candidate =>
+                string.Equals(candidate.Artifact.Provider, root.Provider, StringComparison.Ordinal)
+                && string.Equals(
+                    candidate.Artifact.ProjectId, root.ProjectId, StringComparison.Ordinal));
+            if (pin is null || pin.Enabled != root.Enabled)
+                return false;
+            if (!string.IsNullOrWhiteSpace(root.PinnedFileId)
+                && !string.Equals(root.PinnedFileId, pin.Artifact.FileId, StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static ContentPackage[] Closure(ResolvedModLock? state) =>
+        (state?.Mods ?? [])
+            .Where(pin => pin.Enabled)
+            .Select(pin => Package(pin.Artifact))
+            .OrderBy(package => package.Id, StringComparer.Ordinal)
+            .ToArray();
 
     private static ContentPackage Package(ModArtifact artifact)
     {

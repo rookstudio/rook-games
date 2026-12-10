@@ -87,18 +87,3 @@ public sealed record ContentPackToggleInput(
     [property: Option("--instance", help: "Instance that owns the pack; defaults to the selected one."),
         Completer(typeof(InstanceCompleter))]
     string? Instance = null);
-
-internal static class ContentPackCommandRegistration
-{
-    public static void AddContentPackCommands(this IPluginBuilder builder)
-    {
-        builder.AddCommand<ResourcePackListCommand, ContentPackListInput, ProductCommandResult>();
-        builder.AddCommand<ShaderPackListCommand, ContentPackListInput, ProductCommandResult>();
-        builder.AddCommand<ResourcePackAddCommand, ContentPackAddInput, ProductCommandResult>();
-        builder.AddCommand<ShaderPackAddCommand, ContentPackAddInput, ProductCommandResult>();
-        builder.AddCommand<ResourcePackRemoveCommand, ContentPackRemoveInput, ProductCommandResult>();
-        builder.AddCommand<ShaderPackRemoveCommand, ContentPackRemoveInput, ProductCommandResult>();
-        builder.AddCommand<ResourcePackEnableCommand, ContentPackToggleInput, ProductCommandResult>();
-        builder.AddCommand<ResourcePackDisableCommand, ContentPackToggleInput, ProductCommandResult>();
-    }
-}

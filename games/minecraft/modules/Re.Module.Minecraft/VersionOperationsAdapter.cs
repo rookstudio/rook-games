@@ -1,6 +1,7 @@
 using Re.Abi;
 using Re.Eco.Minecraft;
 using Re.Eco.Minecraft.Catalog;
+using Re.Module.Sdk;
 using Re.Vocab.Core;
 
 namespace Re.Module.Minecraft;
@@ -14,7 +15,8 @@ internal sealed class VersionProductPlugin(MinecraftPlugin minecraft) : IPlugin
     {
         builder.Export<IVersionOperations>(_ =>
             new VersionOperationsAdapter(minecraft.CreateVersionCatalog()));
-        builder.AddVersionCommands();
+        builder.AddCommandsFromAssembly(
+            typeof(VersionProductPlugin).Assembly, typeof(IVersionOperations));
     }
 
     public Task ActivateAsync(IActivationContext context, CancellationToken ct) =>

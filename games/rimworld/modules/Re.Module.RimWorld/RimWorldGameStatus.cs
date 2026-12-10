@@ -3,10 +3,13 @@ using Re.Product;
 
 namespace Re.Module.RimWorld;
 
-/// <summary>First-run facts read only from local install, configuration and mod files. The report
-/// never fetches metadata, never launches the game and never writes.</summary>
-internal sealed class RimWorldGameStatus(RimWorldWorkspace workspace)
-    : IGameStatus, ISaveGame, ICaptureSource, IBackupGame
+/// <summary>First-run facts read only from local install, configuration and mod files. The status
+/// report never fetches metadata, never launches the game and never writes; the content capability
+/// it delegates to mutates only through the workspace's journaled mod and sort paths.</summary>
+internal sealed class RimWorldGameStatus(
+    RimWorldWorkspace workspace,
+    IContentGame? content = null)
+    : IGameStatus, ISaveGame, ICaptureSource, IBackupGame, IContentGame, IContentApply
 {
     internal const string EcosystemId = "eco:rimworld";
 
@@ -19,6 +22,39 @@ internal sealed class RimWorldGameStatus(RimWorldWorkspace workspace)
 
     /// <inheritdoc />
     public string GameId => EcosystemId;
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<ContentProfile>> ListProfilesAsync(CancellationToken ct = default) =>
+        content is null
+            ? Task.FromResult<IReadOnlyList<ContentProfile>>([])
+            : content.ListProfilesAsync(ct);
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<ContentPackage>> SearchAsync(
+        ContentQuery query,
+        CancellationToken ct = default) =>
+        content is null
+            ? Task.FromResult<IReadOnlyList<ContentPackage>>([])
+            : content.SearchAsync(query, ct);
+
+    /// <inheritdoc />
+    public Task<ContentResolution> ResolveAsync(
+        ContentPlanRequest request,
+        CancellationToken ct = default) =>
+        content is null
+            ? Task.FromResult(new ContentResolution(false, []))
+            : content.ResolveAsync(request, ct);
+
+    /// <inheritdoc />
+    public Task<ContentApplyResult> ApplyAsync(
+        ContentApplyRequest request,
+        IProgress<ContentApplyProgress>? progress,
+        CancellationToken ct = default) =>
+        content is IContentApply apply
+            ? apply.ApplyAsync(request, progress, ct)
+            : throw new ContentCapabilityException(
+                ContentErrorCodes.NoApply,
+                "This RimWorld composition has no content apply adapter.");
 
     /// <inheritdoc />
     public Task<IReadOnlyList<BackupSet>> DescribeBackupAsync(CancellationToken ct = default) =>
@@ -89,6 +125,9 @@ internal sealed class RimWorldGameStatus(RimWorldWorkspace workspace)
             steps,
             status.Next)
         {
+            NextCommand = RimWorldWorkspace.NextStep(status) is { } next
+                ? new LauncherNextCommand(next.Route, next.Arguments)
+                : null,
             Capabilities = Capabilities,
             InstallState = status.Found
                 ? LauncherGameInstallState.Installed

@@ -12,6 +12,14 @@ internal sealed class SunrisePlatformSessions(
 {
     private const string Capability = "minecraft:java-session";
 
+    public async Task<SunriseSharedAccount?> SelectedAccountAsync(CancellationToken ct)
+    {
+        var account = await accounts.GetSelectedAsync("sunrise", ct).ConfigureAwait(false);
+        return account is null || account.IsOffline
+            ? null
+            : new SunriseSharedAccount(account.Id, account.Username);
+    }
+
     public async Task<bool> CanProvideAsync(CancellationToken ct)
     {
         var account = await accounts.GetSelectedAsync("sunrise", ct).ConfigureAwait(false);

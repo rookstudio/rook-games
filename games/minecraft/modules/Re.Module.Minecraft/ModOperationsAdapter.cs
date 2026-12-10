@@ -6,15 +6,17 @@ using Re.Application.Reconciliation;
 using Re.Eco.Minecraft;
 using Re.Eco.Minecraft.Instances;
 using Re.Eco.Minecraft.Mods;
+using Re.Module.Sdk;
 using Re.Product;
 using Re.Vocab.Core;
 
 namespace Re.Module.Minecraft;
 
 /// <summary>Instance-aware mod desired-state operations backed by one Minecraft plugin. Search is
-/// always available; the write surface (add/remove/enable/disable/update) ships only when this build
-/// wired a reconciliation workflow, because every mod change records a pending desired revision and
-/// then materializes it as governed kernel fetches — never a direct-FS install.</summary>
+/// always available; every command is registered from its attribute, while a write refuses at
+/// execution time when this build wired no reconciliation workflow, because every mod change records
+/// a pending desired revision and then materializes it as governed kernel fetches — never a
+/// direct-FS install.</summary>
 internal sealed class ModProductPlugin(
     MinecraftPlugin minecraft,
     ReconciliationWorkflow? reconciliation = null,
@@ -25,33 +27,36 @@ internal sealed class ModProductPlugin(
     internal static readonly PluginId Id = new("re.product.mod");
     private IStore? _store;
     private IJobs? _jobs;
+    private ModOperationsAdapter? _operations;
 
     public void Configure(IPluginBuilder builder)
     {
-        builder.Export<IModOperations>(_ => new ModOperationsAdapter(
-            minecraft.CreateModSearch(Store()),
-            new MinecraftInstanceRegistry(Store()),
-            reconciliation is null ? null : minecraft.CreateModRegistry(Store()),
-            reconciliation,
-            reconciliation is null || _jobs is null
-                ? null
-                : new ReconciliationOperationWorkflow(
-                    new OperationOrchestrator(_jobs, progress: progress), reconciliation),
-            daemon,
-            machineReadable,
-            progress));
+        builder.Export<IModOperations>(_ => Operations);
         builder.Export<Re.Module.Minecraft.IInstanceListing>(_ =>
             new MinecraftInstanceListing(new MinecraftInstanceRegistry(Store())));
         builder.Export<Re.Module.Minecraft.IInstalledModListing>(_ =>
             new MinecraftInstalledModListing(minecraft.CreateModRegistry(Store())));
 
-        // The write commands materialize a mods generation, which needs a reconciliation workflow;
-        // without one only read-only search ships, exactly as list and install do for Java.
-        if (reconciliation is null)
-            builder.AddAvailableModCommands();
-        else
-            builder.AddModCommands();
+        // The assembly scan registers every attributed mod command exactly once. The adapter still
+        // refuses a write at execution time when this build wired no reconciliation workflow.
+        builder.AddCommandsFromAssembly(
+            typeof(ModProductPlugin).Assembly, typeof(IModOperations));
     }
+
+    /// <summary>The same adapter the plugin exports, so the game's content apply can delegate to the
+    /// one install path instead of maintaining a second reconciliation implementation.</summary>
+    internal ModOperationsAdapter Operations => _operations ??= new ModOperationsAdapter(
+        minecraft.CreateModSearch(Store()),
+        new MinecraftInstanceRegistry(Store()),
+        reconciliation is null ? null : minecraft.CreateModRegistry(Store()),
+        reconciliation,
+        reconciliation is null || _jobs is null
+            ? null
+            : new ReconciliationOperationWorkflow(
+                new OperationOrchestrator(_jobs, progress: progress), reconciliation),
+        daemon,
+        machineReadable,
+        progress);
 
     public Task ActivateAsync(IActivationContext context, CancellationToken ct)
     {
@@ -365,6 +370,41 @@ internal sealed class ModOperationsAdapter(
             new ResultField("Applied", applied.Applied.ToString()),
         ]);
     }
+
+    /// <summary>True when this build can materialize a mod generation; a content apply delegates
+    /// here and must refuse with a stable code when it is false.</summary>
+    internal bool CanApply => reconciliation is not null;
+
+    /// <summary>Records every requested root in one pending revision and applies it once through the
+    /// same reconciliation-and-confirm flow a <c>mod add</c> uses. The content capability calls this
+    /// instead of opening a second mutation path.</summary>
+    internal Task<ProductCommandResult> ApplySelectionsAsync(
+        string instance,
+        IReadOnlyList<RequestedModRoot> roots,
+        CancellationToken ct) =>
+        ApplyAsync(
+            "add",
+            instance,
+            async (registry, token) =>
+            {
+                PendingModRevision? pending = null;
+                foreach (var root in roots)
+                {
+                    pending = await registry.AddAsync(
+                        instance, root.Provider, root.ProjectId, root.PinnedFileId, token)
+                        .ConfigureAwait(false);
+                    if (!root.Enabled)
+                    {
+                        pending = await registry.DisableAsync(
+                            instance, root.Provider, root.ProjectId, token).ConfigureAwait(false);
+                    }
+                }
+
+                return pending ?? throw new InvalidOperationException(
+                    "A content apply needs at least one package selection.");
+            },
+            background: false,
+            ct);
 
     private MinecraftModRegistry Registry() => mods
         ?? throw new InvalidOperationException(

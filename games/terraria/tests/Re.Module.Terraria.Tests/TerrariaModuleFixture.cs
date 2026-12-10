@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using System.Text.Json;
 using FluentAssertions;
 using Re.Eco.Terraria;
 using Re.Kernel;
@@ -7,6 +8,7 @@ using Re.Module.Sdk;
 using Re.Module.Testing;
 using Re.Platform;
 using Re.Platform.Local;
+using Re.Product;
 
 namespace Re.Module.Terraria.Tests;
 
@@ -45,6 +47,12 @@ internal sealed class TerrariaModuleFixture : IAsyncDisposable
 
     public TestProcessQuery Processes =>
         (TestProcessQuery)Host.Services.Find<IProcessQuery>()!;
+
+    /// <summary>The game contribution as the platform's content surface sees it.</summary>
+    public IContentGame Content => (IContentGame)Host.Games.Single();
+
+    /// <summary>The same contribution's consented apply capability.</summary>
+    public IContentApply ContentApply => (IContentApply)Host.Games.Single();
 
     public string WorkshopContent =>
         Path.Combine(SteamRoot, "steamapps", "workshop", "content", "1281930");
@@ -274,13 +282,43 @@ internal sealed class FakeTerrariaHttp(bool allowNetwork) : HttpMessageHandler
         Paths = paths;
         if (!AllowNetwork)
             throw new HttpRequestException("The test forbids network access.");
-        if (request.RequestUri!.AbsolutePath.EndsWith("/list", StringComparison.Ordinal))
+        var path = request.RequestUri!.AbsolutePath;
+        if (path.EndsWith("/list", StringComparison.Ordinal))
         {
             return Task.FromResult(new HttpResponseMessage(ListStatus)
             {
                 Content = new StringContent(ListJson, Encoding.UTF8, "application/json"),
             });
         }
+        if (path.Contains("/mod/", StringComparison.Ordinal))
+        {
+            return Task.FromResult(ModResponse(path[(path.LastIndexOf("/mod/", StringComparison.Ordinal) + 5)..]));
+        }
         return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+    }
+
+    private HttpResponseMessage ModResponse(string key)
+    {
+        using var document = JsonDocument.Parse(ListJson);
+        foreach (var item in document.RootElement.EnumerateArray())
+        {
+            if (string.Equals(
+                    item.GetProperty("mod_id").ToString(),
+                    key,
+                    StringComparison.Ordinal)
+                || string.Equals(
+                    item.GetProperty("internal_name").GetString(),
+                    key,
+                    StringComparison.Ordinal))
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        item.GetRawText(), Encoding.UTF8, "application/json"),
+                };
+            }
+        }
+
+        return new HttpResponseMessage(HttpStatusCode.NotFound);
     }
 }

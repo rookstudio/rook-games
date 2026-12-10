@@ -72,19 +72,7 @@ public sealed record TerrariaStatus(
         Vanilla.Installed && TModLoader.Installed && !Bootstrap.Pending;
 
     /// <summary>The exact next command a newcomer should run.</summary>
-    public string Next
-    {
-        get
-        {
-            if (!SteamFound)
-                return "Install Steam, then run: rl terraria status";
-            if (!TModLoader.Installed)
-                return "rl terraria install --edition tmodloader --allow-launch";
-            if (Bootstrap.Pending)
-                return "rl terraria play --edition tmodloader --allow-launch  # first launch bootstraps";
-            return "rl terraria play --allow-launch";
-        }
-    }
+    public string Next => TerrariaNext.Command(this);
 }
 
 /// <summary>One mod file discovered locally or in Steam Workshop content.</summary>

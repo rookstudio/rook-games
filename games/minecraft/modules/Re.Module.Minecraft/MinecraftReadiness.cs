@@ -44,9 +44,15 @@ internal sealed record MinecraftSetup(
         ? PlayCommand
         : $"rl minecraft instance launch {Selected.Id} --allow-launch";
 
-    /// <summary>The one command a person should run next. Before the instance is installed the
-    /// guided command fills every gap; once it is installed the next step is the actual launch.</summary>
-    public string NextCommand => Ready ? LaunchCommand : PlayCommand;
+    /// <summary>The one command a person should run next, as prose for a terminal.</summary>
+    public string Next => Ready ? LaunchCommand : PlayCommand;
+
+    /// <summary>The same next step as a typed route a surface can dispatch without parsing prose.
+    /// The launch route carries the selected instance; the guided route needs no arguments.</summary>
+    public LauncherNextCommand NextCommand => Ready && Selected is not null
+        ? new LauncherNextCommand(
+            "minecraft instance launch", [Selected.Id, "--allow-launch"])
+        : new LauncherNextCommand("minecraft play", []);
 }
 
 /// <summary>Reads first-run facts from durable local state only.</summary>
@@ -77,7 +83,8 @@ internal sealed class MinecraftReadiness(
     ICaptureSource captures,
     IGameUpdate updates,
     MinecraftBackupGame backups)
-    : IGameStatus, IBackupGame, IContentGame, ISaveGame, IDiagnostics, ICaptureSource, IGameUpdate
+    : IGameStatus, IBackupGame, IContentGame, IContentApply, ISaveGame, IDiagnostics,
+        ICaptureSource, IGameUpdate
 {
     /// <summary>The ecosystem id the platform status and instance payloads share.</summary>
     internal const string EcosystemId = MinecraftPlugin.EcosystemId;
@@ -127,7 +134,7 @@ internal sealed class MinecraftReadiness(
                     ? "No instance"
                     : "Selected instance is not installed";
         return new GameStatus(
-            EcosystemId, DisplayName, setup.Ready, summary, steps, setup.NextCommand)
+            EcosystemId, DisplayName, setup.Ready, summary, steps, setup.Next)
         {
             Instances = setup.Instances
                 .Select(instance => MinecraftLauncherView.Instance(
@@ -135,6 +142,11 @@ internal sealed class MinecraftReadiness(
                 .ToArray(),
             SelectedInstanceId = setup.Selected?.Id,
             SelectedAccountId = setup.Account?.Id,
+            SelectedIdentity = setup.Account is { } account
+                ? new LauncherIdentityView(
+                    LauncherIdentityKinds.Account, account.Id, account.Username)
+                : null,
+            NextCommand = setup.NextCommand,
             Capabilities = Capabilities,
             InstallState = setup.Installed
                 ? LauncherGameInstallState.Installed
@@ -166,6 +178,17 @@ internal sealed class MinecraftReadiness(
     public Task<ContentResolution> ResolveAsync(
         ContentPlanRequest request, CancellationToken ct = default) =>
         content.ResolveAsync(request, ct);
+
+    /// <inheritdoc />
+    public Task<ContentApplyResult> ApplyAsync(
+        ContentApplyRequest request,
+        IProgress<ContentApplyProgress>? progress,
+        CancellationToken ct = default) =>
+        content is IContentApply apply
+            ? apply.ApplyAsync(request, progress, ct)
+            : throw new ContentCapabilityException(
+                ContentErrorCodes.NoApply,
+                "This Minecraft composition has no content apply adapter.");
 
     /// <inheritdoc />
     public Task<IReadOnlyList<SaveSet>> ListAsync(CancellationToken ct = default) =>

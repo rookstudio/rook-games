@@ -1,5 +1,6 @@
 using Re.Abi;
 using Re.Accounts;
+using Re.Product;
 
 namespace Re.Eco.SS14;
 
@@ -408,21 +409,15 @@ public sealed class SS14Game
             {
             }
         }
-        var next = !accountsAvailable
-            ? "install the accounts module: rl module registry install accounts"
-            : engines.Count == 0
-                ? "rl ss14 servers"
-                : string.IsNullOrWhiteSpace(document.LastServerAddress)
-                    ? "rl ss14 servers"
-                    : "rl ss14 play " + document.LastServerAddress;
-        return new SS14LocalStatus(
+        var snapshot = new SS14LocalStatus(
             document,
             engines,
             versions,
             account,
             accountsAvailable,
             _isRunning(),
-            next);
+            string.Empty);
+        return snapshot with { Next = SS14Next.Command(snapshot) };
     }
 
     /// <summary>Resolves one bundle path and returns its inspection.</summary>
@@ -459,5 +454,33 @@ public sealed class SS14Game
         {
             return null;
         }
+    }
+}
+
+/// <summary>Chooses the one command a person should run next from the local status snapshot.</summary>
+public static class SS14Next
+{
+    /// <summary>The prose next step, kept for text surfaces.</summary>
+    public static string Command(SS14LocalStatus status)
+    {
+        ArgumentNullException.ThrowIfNull(status);
+        if (!status.AccountsAvailable)
+            return "install the accounts module: rl module registry install accounts";
+        return string.IsNullOrWhiteSpace(status.State.LastServerAddress)
+            || status.Engines.Count == 0
+            ? "rl ss14 servers"
+            : "rl ss14 play " + status.State.LastServerAddress;
+    }
+
+    /// <summary>The exact next command for the same state.</summary>
+    public static LauncherNextCommand TypedCommand(SS14LocalStatus status)
+    {
+        ArgumentNullException.ThrowIfNull(status);
+        if (!status.AccountsAvailable)
+            return new LauncherNextCommand("module registry install", ["accounts"]);
+        return string.IsNullOrWhiteSpace(status.State.LastServerAddress)
+            || status.Engines.Count == 0
+            ? new LauncherNextCommand("ss14 servers", [])
+            : new LauncherNextCommand("ss14 play", [status.State.LastServerAddress]);
     }
 }

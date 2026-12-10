@@ -1,6 +1,5 @@
 using Re.Abi;
 using Re.Contracts.Commands;
-using Re.Eco.RimWorld;
 
 namespace Re.Module.RimWorld;
 
@@ -255,29 +254,3 @@ public sealed record RimWorldProfileImportInput(
     [property: Option("--name", help: "Store the profile under this name.")] string? Name = null,
     [property: Flag("--overwrite", help: "Replace an existing profile.",
         Effect = ParamEffect.Write)] bool Overwrite = false);
-
-/// <summary>Adds the RimWorld commands to a plugin.</summary>
-public static class RimWorldCommandRegistration
-{
-    /// <summary>Registers status, setup, play, mods and profile commands.</summary>
-    public static void AddRimWorldCommands(this IPluginBuilder builder)
-    {
-        ArgumentNullException.ThrowIfNull(builder);
-        builder.AddCommand<RimWorldStatusCommand, RimWorldStatusInput, ProductCommandResult>();
-        builder.AddCommand<RimWorldSetupCommand, RimWorldSetupInput, ProductCommandResult>();
-        builder.AddCommand<RimWorldPlayCommand, RimWorldPlayInput, ProductCommandResult>();
-        builder.AddCommand<RimWorldModsListCommand, RimWorldModsListInput, ProductCommandResult>();
-        builder.AddCommand<RimWorldModsSearchCommand, RimWorldModsSearchInput, ProductCommandResult>();
-        builder.AddCommand<RimWorldModsEnableCommand, RimWorldModsToggleInput, ProductCommandResult>();
-        builder.AddCommand<RimWorldModsDisableCommand, RimWorldModsToggleInput, ProductCommandResult>();
-        builder.AddCommand<RimWorldSortCommand, RimWorldSortInput, ProductCommandResult>();
-        builder.AddCommand<RimWorldValidateCommand, RimWorldValidateInput, ProductCommandResult>();
-        builder.AddCommand<RimWorldImportCommand, RimWorldImportInput, ProductCommandResult>();
-        builder.AddCommand<RimWorldProfilesListCommand, RimWorldProfilesListInput, ProductCommandResult>();
-        builder.AddCommand<RimWorldProfileSaveCommand, RimWorldProfileSaveInput, ProductCommandResult>();
-        builder.AddCommand<RimWorldProfileApplyCommand, RimWorldProfileApplyInput, ProductCommandResult>();
-        builder.AddCommand<RimWorldProfileDeleteCommand, RimWorldProfileDeleteInput, ProductCommandResult>();
-        builder.AddCommand<RimWorldProfileExportCommand, RimWorldProfileExportInput, ProductCommandResult>();
-        builder.AddCommand<RimWorldProfileImportCommand, RimWorldProfileImportInput, ProductCommandResult>();
-    }
-}

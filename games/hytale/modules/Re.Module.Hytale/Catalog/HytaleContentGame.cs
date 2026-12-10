@@ -178,7 +178,7 @@ internal sealed class HytaleContentGame(
         }
 
         var selections = Selections(request.Selections);
-        progress?.Report(new ContentApplyProgress("resolve"));
+        progress?.Report(new ContentApplyProgress(ContentApplyStages.Resolve));
         HytaleModsResult result;
         try
         {
@@ -200,12 +200,15 @@ internal sealed class HytaleContentGame(
             .Select(resolved => Package(resolved.Project, resolved.File))
             .ToArray();
         progress?.Report(new ContentApplyProgress(
-            "complete", packages.Length, packages.Length, 1));
+            ContentApplyStages.Complete, packages.Length, packages.Length, 1));
         return new ContentApplyResult(
             Applied: true,
             packages,
             result.Warnings,
-            "rl hytale mods list");
+            "rl hytale mods list")
+        {
+            NextCommand = new LauncherNextCommand("hytale mods list", []),
+        };
     }
 
     private static IReadOnlyList<HytaleModSelection> Selections(

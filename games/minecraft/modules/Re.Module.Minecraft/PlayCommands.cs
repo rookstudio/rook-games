@@ -67,11 +67,3 @@ public sealed record PlayInput(
         "Consent to every declared download source and to starting the game. Never prompts.",
         Effect = ParamEffect.Network | ParamEffect.Process)]
     bool Yes = false);
-
-/// <summary>Adds the guided play command to a plugin.</summary>
-public static class PlayCommandRegistration
-{
-    /// <summary>Registers the guided play command.</summary>
-    public static void AddPlayCommand(this IPluginBuilder builder) =>
-        builder.AddCommand<PlayCommand, PlayInput, ProductCommandResult>();
-}

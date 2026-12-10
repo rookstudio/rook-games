@@ -188,6 +188,33 @@ public sealed class DrgMods
         return Listing(active, document);
     }
 
+    /// <summary>Searches the public DRG mod.io catalogue. Discovery metadata only: it downloads
+    /// nothing and changes no profile.</summary>
+    public Task<IReadOnlyList<DrgModIoHit>> SearchAsync(
+        string query,
+        int limit,
+        int offset,
+        CancellationToken ct = default) =>
+        _modIo.SearchAsync(query, limit, offset, ct);
+
+    /// <summary>Resolves one mod.io source or catalogue link to its exact file and dependency
+    /// closure without downloading or changing a profile.</summary>
+    public Task<DrgModIoResolution> ResolveAsync(string source, CancellationToken ct = default)
+    {
+        if (!DrgModIoLink.TryParse(source, out var link))
+        {
+            throw new InvalidOperationException(
+                $"'{source}' is not a Deep Rock Galactic mod.io catalogue link.");
+        }
+        return _modIo.ResolveAsync(link, ct);
+    }
+
+    /// <summary>Resolves an already-parsed link, including a file pin that has no mod id yet.</summary>
+    public Task<DrgModIoResolution> ResolveAsync(
+        DrgModIoLink link,
+        CancellationToken ct = default) =>
+        _modIo.ResolveAsync(link, ct);
+
     /// <summary>Checks every profile entry against its recorded SHA-256. Read-only.</summary>
     public DrgVerifyReport Verify()
     {

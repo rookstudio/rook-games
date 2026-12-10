@@ -337,30 +337,3 @@ public sealed record InstanceNoteClearInput(
     [property: Argument("instance", help: "The instance to change (name or id; Tab-completes)."),
         Completer(typeof(InstanceCompleter))]
     string Instance);
-
-/// <summary>Adds all instance commands to a plugin.</summary>
-public static class InstanceCommandRegistration
-{
-    /// <summary>Registers instance commands.</summary>
-    public static void AddInstanceCommands(this IPluginBuilder builder)
-    {
-        builder.AddCommand<InstanceCreateCommand, InstanceCreateInput, ProductCommandResult>();
-        builder.AddCommand<InstanceListCommand, InstanceListInput, ProductCommandResult>();
-        builder.AddCommand<InstanceShowCommand, InstanceShowInput, ProductCommandResult>();
-        builder.AddCommand<InstanceUseCommand, InstanceUseInput, ProductCommandResult>();
-        builder.AddCommand<InstanceRenameCommand, InstanceRenameInput, ProductCommandResult>();
-        builder.AddCommand<InstanceDeleteCommand, InstanceDeleteInput, ProductCommandResult>();
-        builder.AddCommand<InstancePlanCommand, InstancePlanInput, ProductCommandResult>();
-        builder.AddCommand<InstanceInstallCommand, InstanceInstallInput, ProductCommandResult>();
-        builder.AddCommand<InstanceLaunchCommand, InstanceLaunchInput, ProductCommandResult>();
-        builder.AddCommand<InstanceRepairCommand, InstanceRepairInput, ProductCommandResult>();
-        builder.AddCommand<InstanceConfigureCommand, InstanceConfigureInput, ProductCommandResult>();
-        builder.AddCommand<InstanceSetVersionCommand, InstanceSetVersionInput, ProductCommandResult>();
-        builder.AddCommand<InstanceGroupListCommand, InstanceGroupListInput, ProductCommandResult>();
-        builder.AddCommand<InstanceGroupAssignCommand, InstanceGroupAssignInput, ProductCommandResult>();
-        builder.AddCommand<InstanceGroupClearCommand, InstanceGroupClearInput, ProductCommandResult>();
-        builder.AddCommand<InstanceGroupRenameCommand, InstanceGroupRenameInput, ProductCommandResult>();
-        builder.AddCommand<InstanceNoteSetCommand, InstanceNoteSetInput, ProductCommandResult>();
-        builder.AddCommand<InstanceNoteClearCommand, InstanceNoteClearInput, ProductCommandResult>();
-    }
-}

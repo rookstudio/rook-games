@@ -3,6 +3,7 @@ using Re.GameKit;
 using Re.Abi;
 using Re.Application;
 using Re.Eco.Terraria;
+using Re.Module.Sdk;
 using Re.Product;
 using Re.Steam;
 using Re.Vocab.Core;
@@ -24,7 +25,8 @@ internal sealed class TerrariaProductPlugin(
     {
         builder.Export<ITerrariaOperations>(_ => new TerrariaOperations(
             game, mods, catalog, operationProgress));
-        builder.AddTerrariaCommands();
+        builder.AddCommandsFromAssembly(
+            typeof(TerrariaProductPlugin).Assembly, typeof(ITerrariaOperations));
     }
 
     public Task ActivateAsync(IActivationContext context, CancellationToken ct) =>

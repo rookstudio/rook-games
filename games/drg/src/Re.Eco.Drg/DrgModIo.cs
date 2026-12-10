@@ -112,6 +112,21 @@ public sealed record DrgModIoFile(
     }
 }
 
+/// <summary>One public mod.io DRG catalogue result. Discovery metadata only; applying a
+/// selection resolves the exact file again.</summary>
+public sealed record DrgModIoHit(
+    long ModId,
+    string NameId,
+    string Name,
+    string? Summary,
+    string? Version,
+    long? FileId,
+    long? Size)
+{
+    /// <summary>The provider-prefixed content selector.</summary>
+    public string Key => "modio:" + NameId;
+}
+
 /// <summary>The resolved main file plus every dependency mod.io lists for it. The graph maps each
 /// mod id to its direct dependencies, so nested chains stay visible after installation.</summary>
 public sealed record DrgModIoResolution(
@@ -139,6 +154,35 @@ internal sealed class DrgModIoClient(HttpClient http, string? token = null)
     private string ApiRoot => _token is null ? PublicApiRoot : OfficialApiRoot;
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
+    /// <summary>Searches the public DRG catalogue. The public root is used even when a token is
+    /// configured, because the signed-in root does not expose the free-text query.</summary>
+    public async Task<IReadOnlyList<DrgModIoHit>> SearchAsync(
+        string query,
+        int limit,
+        int offset,
+        CancellationToken ct)
+    {
+        var url = PublicApiRoot.TrimEnd('/')
+            + "?_limit=" + Math.Clamp(limit, 1, 100).ToString(
+                System.Globalization.CultureInfo.InvariantCulture)
+            + "&_offset=" + Math.Max(0, offset).ToString(
+                System.Globalization.CultureInfo.InvariantCulture);
+        if (!string.IsNullOrWhiteSpace(query))
+            url += "&_q=" + Uri.EscapeDataString(query.Trim());
+        var found = await GetAsync<ListDto<ModDto>>(url, ct, useToken: false)
+            .ConfigureAwait(false);
+        return found.Data
+            .Select(mod => new DrgModIoHit(
+                mod.Id,
+                mod.NameId,
+                string.IsNullOrWhiteSpace(mod.Name) ? mod.NameId : mod.Name,
+                string.IsNullOrWhiteSpace(mod.Summary) ? null : mod.Summary,
+                string.IsNullOrWhiteSpace(mod.ModFile?.Version) ? null : mod.ModFile.Version,
+                mod.ModFile?.Id,
+                mod.ModFile?.Size))
+            .ToArray();
+    }
 
     /// <summary>Resolves the link's file and, when the mod declares dependencies, every mod it
     /// needs, recursively. A dependency without a downloadable file is reported and skipped.</summary>
@@ -217,9 +261,9 @@ internal sealed class DrgModIoClient(HttpClient http, string? token = null)
             ct).ConfigureAwait(false);
     }
 
-    private async Task<T> GetAsync<T>(string url, CancellationToken ct)
+    private async Task<T> GetAsync<T>(string url, CancellationToken ct, bool useToken = true)
     {
-        using var response = await SendAsync(url, ct).ConfigureAwait(false);
+        using var response = await SendAsync(url, ct, useToken).ConfigureAwait(false);
         if (response.StatusCode == HttpStatusCode.NotFound)
         {
             throw new InvalidOperationException(
@@ -240,13 +284,16 @@ internal sealed class DrgModIoClient(HttpClient http, string? token = null)
         return value ?? throw new InvalidDataException($"mod.io returned an empty response for {url}.");
     }
 
-    private async Task<HttpResponseMessage> SendAsync(string url, CancellationToken ct)
+    private async Task<HttpResponseMessage> SendAsync(
+        string url,
+        CancellationToken ct,
+        bool useToken = true)
     {
         for (var attempt = 0; ; attempt++)
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, url);
             request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-            if (_token is null)
+            if (_token is null || !useToken)
             {
                 request.Headers.TryAddWithoutValidation("X-Modio-Key", "web");
                 request.Headers.TryAddWithoutValidation("X-Modio-Origin", "web");
@@ -298,6 +345,8 @@ internal sealed class DrgModIoClient(HttpClient http, string? token = null)
         [JsonPropertyName("name")] public string Name { get; init; } = "";
 
         [JsonPropertyName("name_id")] public string NameId { get; init; } = "";
+
+        [JsonPropertyName("summary")] public string? Summary { get; init; }
 
         [JsonPropertyName("dependencies")] public bool Dependencies { get; init; }
 

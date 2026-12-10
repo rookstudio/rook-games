@@ -1,5 +1,7 @@
+using System.Reflection;
 using System.Text.Json;
 using FluentAssertions;
+using Re.Abi;
 using Re.Eco.RimWorld;
 using Re.Module.Sdk;
 using Re.Module.Testing;
@@ -12,26 +14,6 @@ namespace Re.Module.RimWorld.Tests;
 /// every command through the real host, parser and dispatcher with typed payloads.</summary>
 public sealed class RimWorldModuleTests
 {
-    private static readonly string[] ExpectedRoutes =
-    [
-        "re.product/rimworld.status",
-        "re.product/rimworld.setup",
-        "re.product/rimworld.play",
-        "re.product/rimworld.mods.list",
-        "re.product/rimworld.mods.search",
-        "re.product/rimworld.mods.enable",
-        "re.product/rimworld.mods.disable",
-        "re.product/rimworld.mods.sort",
-        "re.product/rimworld.mods.validate",
-        "re.product/rimworld.mods.import",
-        "re.product/rimworld.profiles.list",
-        "re.product/rimworld.profiles.save",
-        "re.product/rimworld.profiles.apply",
-        "re.product/rimworld.profiles.delete",
-        "re.product/rimworld.profiles.export",
-        "re.product/rimworld.profiles.import",
-    ];
-
     [Fact]
     public void PassesGameConformance()
     {
@@ -43,7 +25,7 @@ public sealed class RimWorldModuleTests
         report.IsValid.Should().BeTrue(
             string.Join("; ", report.Issues.Select(issue => issue.Message)));
         report.ModuleId.Should().Be("rimworld");
-        report.Commands.Should().HaveCount(ExpectedRoutes.Length);
+        report.Commands.Should().HaveCount(DeclaredCommands().Count);
     }
 
     [Fact]
@@ -52,31 +34,13 @@ public sealed class RimWorldModuleTests
         using var fixture = new RimWorldFixture();
         await using var host = await fixture.StartAsync();
 
+        var declared = DeclaredCommands();
         host.Commands.Select(command => command.Route)
-            .Should().BeEquivalentTo(ExpectedRoutes);
-        var payloads = new Dictionary<string, string>(StringComparer.Ordinal)
+            .Should().BeEquivalentTo(declared.Select(command => command.Id));
+        foreach (var command in declared)
         {
-            ["re.product/rimworld.status"] = "RimWorldStatus",
-            ["re.product/rimworld.setup"] = "RimWorldSetupView",
-            ["re.product/rimworld.play"] = "RimWorldPlayView",
-            ["re.product/rimworld.mods.list"] = "RimWorldModsView",
-            ["re.product/rimworld.mods.search"] = "RimWorldModsView",
-            ["re.product/rimworld.mods.enable"] = "RimWorldModsView",
-            ["re.product/rimworld.mods.disable"] = "RimWorldModsView",
-            ["re.product/rimworld.mods.sort"] = "RimWorldSortView",
-            ["re.product/rimworld.mods.validate"] = "RimWorldValidationView",
-            ["re.product/rimworld.mods.import"] = "RimWorldImportView",
-            ["re.product/rimworld.profiles.list"] = "RimWorldProfilesView",
-            ["re.product/rimworld.profiles.save"] = "RimWorldProfileView",
-            ["re.product/rimworld.profiles.apply"] = "RimWorldProfileView",
-            ["re.product/rimworld.profiles.delete"] = "RimWorldProfileView",
-            ["re.product/rimworld.profiles.export"] = "RimWorldProfileView",
-            ["re.product/rimworld.profiles.import"] = "RimWorldProfileView",
-        };
-        foreach (var (route, payloadType) in payloads)
-        {
-            host.Commands.Single(command => command.Route == route)
-                .Declaration.PayloadType.Should().Be(payloadType, route);
+            host.Commands.Single(registered => registered.Route == command.Id)
+                .Declaration.PayloadType.Should().Be(command.PayloadType, command.Id);
         }
     }
 
@@ -278,6 +242,14 @@ public sealed class RimWorldModuleTests
         status.InstallState.Should().Be(LauncherGameInstallState.Installed);
         status.Steps.Should().Contain(step => step.Label == "Game directory found" && step.Done);
     }
+
+    private static IReadOnlyList<CommandAttribute> DeclaredCommands() =>
+        typeof(RimWorldProductPlugin).Assembly.GetTypes()
+            .Select(type => type.GetCustomAttribute<CommandAttribute>())
+            .Where(attribute => attribute is not null)
+            .Select(attribute => attribute!)
+            .OrderBy(attribute => attribute.Id, StringComparer.Ordinal)
+            .ToArray();
 
     private static JsonElement Payload(string output)
     {

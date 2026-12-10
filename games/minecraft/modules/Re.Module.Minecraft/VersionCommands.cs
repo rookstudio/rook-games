@@ -52,21 +52,3 @@ public sealed record VersionRefreshInput(
         "Allow the network reads that refresh the catalog, by host prefix or 'all'. The refresh is "
         + "refused without consent.", Effect = ParamEffect.Network)]
     string? AllowSources = null);
-
-/// <summary>Adds version catalog commands to a plugin.</summary>
-public static class VersionCommandRegistration
-{
-    /// <summary>Registers the read-only commands backed by currently available operations.</summary>
-    public static void AddAvailableVersionCommands(this IPluginBuilder builder)
-    {
-        builder.AddCommand<VersionListCommand, VersionListInput, ProductCommandResult>();
-        builder.AddCommand<VersionShowCommand, VersionShowInput, ProductCommandResult>();
-    }
-
-    /// <summary>Registers the complete version contract, including governed refresh.</summary>
-    public static void AddVersionCommands(this IPluginBuilder builder)
-    {
-        builder.AddAvailableVersionCommands();
-        builder.AddCommand<VersionRefreshCommand, VersionRefreshInput, ProductCommandResult>();
-    }
-}

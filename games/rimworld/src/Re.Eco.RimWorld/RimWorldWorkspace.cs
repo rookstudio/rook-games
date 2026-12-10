@@ -135,6 +135,7 @@ public sealed class RimWorldWorkspace
         {
             LoadOrderClean = orderClean && !blocking,
             SortDiagnostics = sort.Diagnostics.Concat(issues).ToArray(),
+            ActiveMods = activeIds,
         };
     }
 
@@ -520,6 +521,31 @@ public sealed class RimWorldWorkspace
         if (needsSort)
             return "rl rimworld mods sort --apply";
         return "rl rimworld play --allow-launch";
+    }
+
+    /// <summary>The typed form of <see cref="NextCommand"/>: the exact route and arguments a surface
+    /// can dispatch. Null only when the next step is an advisory (the game is running) rather than a
+    /// command, matching the prose that offers no fixed route in that state.</summary>
+    public static RimWorldNextStep? NextStep(RimWorldStatus status)
+    {
+        ArgumentNullException.ThrowIfNull(status);
+        if (!status.Found)
+            return new RimWorldNextStep("rimworld setup", ["--game-dir", "<path>"]);
+        if (status.GameRunning)
+            return null;
+        if (!status.ModsConfigPresent)
+            return new RimWorldNextStep("rimworld mods sort", ["--apply"]);
+        var blocking = status.SortDiagnostics.Any(diagnostic =>
+            diagnostic.Severity == "error"
+            && (diagnostic.Code == RimWorldDiagnosticCodes.Cycle
+                || diagnostic.Code == RimWorldDiagnosticCodes.MissingDependency
+                || diagnostic.Code == RimWorldDiagnosticCodes.MissingActiveMod
+                || diagnostic.Code == RimWorldDiagnosticCodes.UnreadableModsConfig));
+        if (blocking)
+            return new RimWorldNextStep("rimworld mods validate", []);
+        if (!status.LoadOrderClean)
+            return new RimWorldNextStep("rimworld mods sort", ["--apply"]);
+        return new RimWorldNextStep("rimworld play", ["--allow-launch"]);
     }
 
     private (RimWorldInstall Install, RimWorldCatalogResult Catalog, RimWorldSortResult Sort)

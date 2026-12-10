@@ -13,14 +13,13 @@ internal sealed class SunriseGameStatus(
     internal const string EcosystemId = "eco:sunrise";
 
     /// <summary>The shortest command that installs and prepares a build in one step.</summary>
-    internal const string SetupCommand = "rl sunrise setup --allow-network --allow-write";
+    internal static string SetupCommand => Prose(SetupTyped());
 
     /// <summary>Play with an online session.</summary>
-    internal const string PlayCommand = "rl sunrise play --allow-launch";
+    internal static string PlayCommand => Prose(PlayTyped(onlineSession: true));
 
     /// <summary>Play without an online session; the player name is a placeholder.</summary>
-    internal const string OfflinePlayCommand =
-        "rl sunrise play --offline --username NAME --allow-launch";
+    internal static string OfflinePlayCommand => Prose(PlayTyped(onlineSession: false));
 
     /// <inheritdoc />
     public string Id => EcosystemId;
@@ -74,9 +73,16 @@ internal sealed class SunriseGameStatus(
             : tag is null
                 ? "No build installed"
                 : "Build installed but not prepared";
+        var account = await sessions.SelectedAccountAsync(ct).ConfigureAwait(false);
+        var next = NextCommand(status, online);
         return new GameStatus(
-            Id, DisplayName, ready, summary, steps, NextCommand(status, online))
+            Id, DisplayName, ready, summary, steps, Prose(next))
         {
+            SelectedIdentity = account is null
+                ? null
+                : new LauncherIdentityView(
+                    LauncherIdentityKinds.Account, account.Id, account.Username),
+            NextCommand = next,
             Capabilities = Capabilities,
             InstallState = tag is null
                 ? LauncherGameInstallState.NotInstalled
@@ -85,17 +91,40 @@ internal sealed class SunriseGameStatus(
         };
     }
 
-    /// <summary>The shortest command sequence that takes this local state to a first Play.</summary>
-    internal static string NextCommand(SunriseStatus status, bool onlineSession)
+    /// <summary>The shortest command sequence that takes this local state to a first Play, as
+    /// prose for text surfaces.</summary>
+    internal static string ProseNextCommand(SunriseStatus status, bool onlineSession) =>
+        Prose(NextCommand(status, onlineSession));
+
+    /// <summary>The exact next command, one branch per first-run state. The route has no
+    /// <c>rl</c> prefix so a surface can dispatch it without parsing prose.</summary>
+    internal static LauncherNextCommand NextCommand(
+        SunriseStatus status,
+        bool onlineSession)
     {
         ArgumentNullException.ThrowIfNull(status);
         var tag = InstalledTag(status);
         if (tag is null)
-            return SetupCommand;
+            return SetupTyped();
         return IsPrepared(status, tag)
-            ? onlineSession ? PlayCommand : OfflinePlayCommand
-            : PrepareCommand(tag);
+            ? PlayTyped(onlineSession)
+            : PrepareTyped(tag);
     }
+
+    private static LauncherNextCommand SetupTyped() =>
+        new("sunrise setup", ["--allow-network", "--allow-write"]);
+
+    private static LauncherNextCommand PrepareTyped(string tag) =>
+        new("sunrise prepare", ["--build", tag, "--allow-network", "--allow-write"]);
+
+    private static LauncherNextCommand PlayTyped(bool onlineSession) =>
+        onlineSession
+            ? new LauncherNextCommand("sunrise play", ["--allow-launch"])
+            : new LauncherNextCommand(
+                "sunrise play", ["--offline", "--username", "NAME", "--allow-launch"]);
+
+    private static string Prose(LauncherNextCommand command) =>
+        "rl " + command.Route + " " + string.Join(' ', command.Arguments);
 
     /// <summary>The installed build Play would use, or null when nothing is installed. The selected
     /// build is the one Play resolves, so a stale selection never points at another folder.</summary>
@@ -120,6 +149,5 @@ internal sealed class SunriseGameStatus(
         && status.Prepared
         && string.Equals(status.Versions.Selected, tag, StringComparison.Ordinal);
 
-    private static string PrepareCommand(string tag) =>
-        $"rl sunrise prepare --build {tag} --allow-network --allow-write";
+    private static string PrepareCommand(string tag) => Prose(PrepareTyped(tag));
 }

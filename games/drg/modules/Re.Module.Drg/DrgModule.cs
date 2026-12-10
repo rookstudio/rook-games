@@ -93,9 +93,10 @@ public sealed class DrgModule : ILauncherModule
         var steam = environment is null ? null : new SteamClient(environment);
         var launch = new DrgLaunch(game, steam, running);
         var ecosystem = new DrgPlugin(layout);
+        var content = new DrgContentGame(profiles, mods);
 
         builder.AddPlugin(DrgPlugin.Id, ecosystem);
-        builder.AddGame(new DrgGameStatus(game, backups));
+        builder.AddGame(new DrgGameStatus(game, backups, content));
         builder.AddDoctorProbe(new DrgDoctorProbe(game));
         builder.AddPlugin(
             DrgProductPlugin.Id,

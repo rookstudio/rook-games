@@ -3,6 +3,7 @@ using Re.Vocab.Core;
 using Re.Contracts.Commands;
 using Re.Eco.Minecraft.Instances;
 using Re.Kernel;
+using Re.Module.Sdk;
 
 namespace Re.Module.Minecraft;
 
@@ -56,7 +57,8 @@ internal sealed class CopyProductPlugin(
     {
         builder.Export<IInstanceCopyOperations>(_ =>
             new CopyOperationsAdapter(Store(), workspace, icons));
-        builder.AddCommand<InstanceCopyCommand, InstanceCopyInput, ProductCommandResult>();
+        builder.AddCommandsFromAssembly(
+            typeof(CopyProductPlugin).Assembly, typeof(IInstanceCopyOperations));
     }
 
     public Task ActivateAsync(IActivationContext context, CancellationToken ct)

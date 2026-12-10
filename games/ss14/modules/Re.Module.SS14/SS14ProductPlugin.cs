@@ -3,6 +3,7 @@ using Re.Application;
 using Re.Application.Launching;
 using Re.Contracts.Commands;
 using Re.Eco.SS14;
+using Re.Module.Sdk;
 using Re.Product;
 
 namespace Re.Module.SS14;
@@ -29,7 +30,9 @@ internal sealed class SS14ProductPlugin(
         builder.Export<ISS14AccountListing>(_ => new SS14AccountListing(game));
         builder.Export<ISS14EngineListing>(_ => new SS14EngineListing(game));
         builder.Export<ISS14HubListing>(_ => new SS14HubListing(game));
-        builder.AddSS14Commands();
+        builder.AddCommandsFromAssembly(
+            typeof(SS14ProductPlugin).Assembly,
+            typeof(ISS14Operations));
     }
 
     public Task ActivateAsync(IActivationContext context, CancellationToken ct) =>

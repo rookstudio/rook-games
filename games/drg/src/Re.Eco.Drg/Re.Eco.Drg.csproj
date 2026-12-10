@@ -15,6 +15,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="$(RookRoot)\src\Re.GameKit\Re.GameKit.csproj" />
+    <ProjectReference Include="$(RookRoot)\src\Re.Module.Contracts\Re.Module.Contracts.csproj" />
     <ProjectReference Include="$(RookRoot)\src\Re.Steam\Re.Steam.csproj" />
     <ProjectReference Include="$(CoreRoot)\src\Re.Abi\Re.Abi.csproj" />
     <ProjectReference Include="$(CoreRoot)\src\Re.Kernel.Contracts\Re.Kernel.Contracts.csproj" />

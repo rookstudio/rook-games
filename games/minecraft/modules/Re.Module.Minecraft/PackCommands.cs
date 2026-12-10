@@ -141,32 +141,3 @@ public sealed record PackExportInput(
     [property: Flag("--replace", help: "Overwrite an existing file at the export path.",
         Effect = ParamEffect.Write)]
     bool Replace = false);
-
-/// <summary>Adds all pack commands to a plugin.</summary>
-public static class PackCommandRegistration
-{
-    /// <summary>Registers the read-only command backed by currently available operations.</summary>
-    public static void AddAvailablePackCommands(this IPluginBuilder builder) =>
-        builder.AddCommand<PackInspectCommand, PackInspectInput, ProductCommandResult>();
-
-    /// <summary>Registers the complete pack contract, including staged import and export.</summary>
-    public static void AddPackCommands(this IPluginBuilder builder)
-    {
-        builder.AddAvailablePackCommands();
-        builder.AddCommand<PackImportCommand, PackImportInput, ProductCommandResult>();
-        builder.AddCommand<PackExportCommand, PackExportInput, ProductCommandResult>();
-    }
-
-    /// <summary>Registers the Modrinth pack browser commands, which need a configured HTTP browser
-    /// and the same import path a local archive uses.</summary>
-    public static void AddPackBrowserCommands(this IPluginBuilder builder)
-    {
-        builder.AddCommand<PackSearchCommand, PackSearchInput, ProductCommandResult>();
-        builder.AddCommand<PackInstallCommand, PackInstallInput, ProductCommandResult>();
-    }
-
-    /// <summary>Registers only the read-only Modrinth search, for a build that can inspect a pack
-    /// but cannot materialize one.</summary>
-    public static void AddPackSearchCommand(this IPluginBuilder builder) =>
-        builder.AddCommand<PackSearchCommand, PackSearchInput, ProductCommandResult>();
-}

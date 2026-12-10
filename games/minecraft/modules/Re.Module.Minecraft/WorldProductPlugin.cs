@@ -5,6 +5,7 @@ using Re.Eco.Minecraft.Instances;
 using Re.Eco.Minecraft.Worlds;
 using Re.GameKit;
 using Re.Kernel;
+using Re.Module.Sdk;
 
 namespace Re.Module.Minecraft;
 
@@ -23,7 +24,8 @@ internal sealed class WorldProductPlugin(
         builder.Export<IWorldOperations>(_ =>
             new WorldOperationsAdapter(Store(), workspace, dataDirectory));
         builder.Export<IWorldListing>(_ => new WorldListing(Store(), workspace));
-        builder.AddWorldCommands();
+        builder.AddCommandsFromAssembly(
+            typeof(WorldProductPlugin).Assembly, typeof(IWorldOperations));
     }
 
     public Task ActivateAsync(IActivationContext context, CancellationToken ct)

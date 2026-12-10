@@ -92,7 +92,9 @@ case.
 
 Optional capabilities stay on the same status object. `IContentGame` lists, searches and plans;
 `IContentApply` is the consented mutation path and must refuse before any effect when `Confirmed`
-or a required network grant is absent. The platform commands are
+or a required network grant is absent. Use `ContentInstanceIds.Single` when the game has one install
+and no platform instance model, and report apply progress with `ContentApplyStages` so the platform
+does not parse game-specific stage text. The platform commands are
 `rl content list|search|plan|install`; a game-specific command may remain over the same service.
 
 ## 4. Build the `rl <id> status` page

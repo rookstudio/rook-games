@@ -93,7 +93,8 @@ public sealed class DrgGame(
                 + "run: rl drg mods apply --allow-write");
         else if (integration.Kind == DrgIntegrationKind.Invalid)
             warnings.Add(integration.Detail ?? "The installed pak cannot be inspected.");
-        var next = Next(app, summary, enabled, integration, running, hookPresent, audit);
+        var next = DrgNext.Command(
+            app, summary, enabled, integration, running, hookPresent, audit);
         return Task.FromResult(new DrgStatus(
             Environment is not null,
             Environment?.Root,
@@ -147,39 +148,4 @@ public sealed class DrgGame(
 
     /// <summary>Whether a DRG client is visible to this account.</summary>
     public bool IsRunning() => _isGameRunning();
-
-    private static string Next(
-        DrgAppState app,
-        DrgProfileSummary? profile,
-        int enabled,
-        DrgIntegrationState integration,
-        bool running,
-        bool hookPresent,
-        DrgAuditReport? audit)
-    {
-        if (running)
-            return "Close Deep Rock Galactic before changing mods or launching another session.";
-        if (!app.Installed)
-            return "Install Deep Rock Galactic in Steam, then run: rl drg status";
-        if (!app.MainPakPresent)
-            return "The main pak is missing; verify the Steam files, then run: rl drg status";
-        if (integration.Kind == DrgIntegrationKind.Foreign)
-            return "Remove the other integration (or use --force), then apply the Rook profile.";
-        if (integration.Kind == DrgIntegrationKind.Invalid)
-            return "Run: rl drg mods apply --allow-write --force";
-        if (integration.Installed && !hookPresent)
-            return "The integration pak is installed without its Mint hook; run: "
-                + "rl drg mods apply --allow-write";
-        if (enabled == 0 && integration.Kind == DrgIntegrationKind.None)
-            return "rl drg mods add <path-or-url>, then: rl drg mods apply --allow-write";
-        if (audit is { ErrorCount: > 0 })
-            return "rl drg mods lint";
-        if (enabled == 0 && integration.Installed)
-            return "rl drg mods uninstall --yes";
-        if (integration.Kind is DrgIntegrationKind.None or DrgIntegrationKind.Stale)
-            return "rl drg mods apply --allow-write";
-        if (profile is null)
-            return "rl drg profiles use default --yes";
-        return "rl drg play --allow-launch";
-    }
 }

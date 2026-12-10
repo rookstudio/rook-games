@@ -22,13 +22,3 @@ public sealed record StoreCollectInput(
         "Actually delete the unreachable blobs; without it the command is a dry run that only "
         + "reports what it would reclaim.", Effect = ParamEffect.Delete)]
     bool Confirmed = false);
-
-/// <summary>Adds content-store maintenance commands to a plugin.</summary>
-public static class StoreCommandRegistration
-{
-    /// <summary>Registers the store command group.</summary>
-    public static void AddStoreCommands(this IPluginBuilder builder)
-    {
-        builder.AddCommand<StoreCollectCommand, StoreCollectInput, ProductCommandResult>();
-    }
-}

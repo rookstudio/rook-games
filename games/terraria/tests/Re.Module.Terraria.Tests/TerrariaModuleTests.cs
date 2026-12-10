@@ -1,6 +1,8 @@
 using System.Net;
+using System.Reflection;
 using System.Text.Json;
 using FluentAssertions;
+using Re.Abi;
 using Re.Application.Doctor;
 using Re.Eco.Terraria;
 using Re.Module.Sdk;
@@ -15,30 +17,6 @@ namespace Re.Module.Terraria.Tests;
 /// payloads. Only Steam, the catalog HTTP endpoint and the process table are substituted.</summary>
 public sealed class TerrariaModuleTests
 {
-    private static readonly string[] ExpectedRoutes =
-    [
-        "re.product/terraria.status",
-        "re.product/terraria.install",
-        "re.product/terraria.play",
-        "re.product/terraria.mods.list",
-        "re.product/terraria.mods.search",
-        "re.product/terraria.mods.install",
-        "re.product/terraria.mods.update",
-        "re.product/terraria.worlds.list",
-        "re.product/terraria.players.list",
-        "re.product/terraria.worlds.rename",
-        "re.product/terraria.worlds.delete",
-        "re.product/terraria.players.rename",
-        "re.product/terraria.players.delete",
-        "re.product/terraria.server.config",
-        "re.product/terraria.server.command",
-        "re.product/terraria.logs",
-        "re.product/terraria.mods.export",
-        "re.product/terraria.mods.import",
-        "re.product/terraria.mods.enable",
-        "re.product/terraria.mods.disable",
-    ];
-
     [Fact]
     public async Task BackupDeclaresWorldsPlayersModsAndExcludesLogs()
     {
@@ -76,8 +54,17 @@ public sealed class TerrariaModuleTests
             string.Join("; ", report.Issues.Select(issue => issue.Message)));
         report.ModuleId.Should().Be("terraria");
 
+        var declared = typeof(TerrariaProductPlugin).Assembly.GetTypes()
+            .Where(type => !type.IsAbstract)
+            .Select(type => type.GetCustomAttribute<CommandAttribute>())
+            .Where(attribute => attribute is not null)
+            .Select(attribute => attribute!)
+            .ToArray();
+        declared.Should().NotBeEmpty();
+        declared.Select(attribute => attribute.Id).Should().OnlyHaveUniqueItems();
         fixture.Host.Commands.Select(command => command.Route)
-            .Should().BeEquivalentTo(ExpectedRoutes);
+            .Should().BeEquivalentTo(declared.Select(attribute => attribute.Id));
+        fixture.Host.Commands.Should().HaveCount(declared.Length);
         fixture.Host.Games.Should().ContainSingle()
             .Which.Id.Should().Be(TerrariaGameStatus.EcosystemId);
         fixture.Host.DoctorProbes.Should().ContainSingle()
@@ -85,18 +72,57 @@ public sealed class TerrariaModuleTests
         fixture.Host.ShareGames.Find(TerrariaShareGame.GameIdentifier).Should().NotBeNull();
         fixture.Host.DaemonKinds.Should().BeEmpty("Terraria runs no supervised work");
 
-        var payloadTypes = new Dictionary<string, string>(StringComparer.Ordinal)
+        foreach (var attribute in declared.Where(
+                     attribute => attribute.PayloadType is not null))
         {
-            ["re.product/terraria.status"] = "TerrariaStatus",
-            ["re.product/terraria.mods.list"] = "TerrariaModsView",
-            ["re.product/terraria.mods.search"] = "TerrariaModSearchView",
-            ["re.product/terraria.worlds.list"] = "TerrariaLocalListView",
-            ["re.product/terraria.players.list"] = "TerrariaLocalListView",
-        };
-        foreach (var (route, type) in payloadTypes)
+            fixture.Host.Commands.Single(command => command.Route == attribute.Id)
+                .Declaration.PayloadType.Should().Be(attribute.PayloadType, attribute.Id);
+        }
+    }
+
+    [Fact]
+    public async Task StatusPublishesTypedNextWithoutInventingAnIdentity()
+    {
+        await using var fixture = await TerrariaModuleFixture.StartAsync(bootstrapReady: true);
+
+        var status = await fixture.Host.Games.Should().ContainSingle().Subject.InspectAsync();
+
+        status.SelectedIdentity.Should().BeNull(
+            "the Steam persona is not a launcher account or offline profile");
+        status.Next.Should().Be("rl terraria play --allow-launch");
+        status.NextCommand.Should().NotBeNull();
+        status.NextCommand!.Route.Should().Be("terraria play");
+        status.NextCommand!.Arguments.Should().Equal("--allow-launch");
+    }
+
+    [Fact]
+    public async Task TypedNextTracksInstallBootstrapAndMissingSteam()
+    {
+        await using (var install = await TerrariaModuleFixture.StartAsync(appsInstalled: false))
         {
-            fixture.Host.Commands.Single(command => command.Route == route)
-                .Declaration.PayloadType.Should().Be(type, route);
+            var status = await install.Host.Games.Single().InspectAsync();
+            status.NextCommand.Should().NotBeNull();
+            status.NextCommand!.Route.Should().Be("terraria install");
+            status.NextCommand!.Arguments.Should()
+                .Equal("--edition", "tmodloader", "--allow-launch");
+        }
+
+        await using (var pending = await TerrariaModuleFixture.StartAsync())
+        {
+            var status = await pending.Host.Games.Single().InspectAsync();
+            status.Next.Should().Contain("first launch bootstraps");
+            status.NextCommand.Should().NotBeNull();
+            status.NextCommand!.Route.Should().Be("terraria play");
+            status.NextCommand!.Arguments.Should()
+                .Equal("--edition", "tmodloader", "--allow-launch");
+        }
+
+        await using (var noSteam = await TerrariaModuleFixture.StartAsync(withSteam: false))
+        {
+            var status = await noSteam.Host.Games.Single().InspectAsync();
+            status.Next.Should().StartWith("Install Steam");
+            status.NextCommand.Should().BeNull(
+                "no launcher command can install Steam");
         }
     }
 

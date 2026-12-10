@@ -3,6 +3,7 @@ using Re.Abi;
 using Re.Application;
 using Re.Eco.Drg;
 using Re.GameKit;
+using Re.Module.Sdk;
 using Re.Product;
 using Re.Steam;
 using Re.Vocab.Core;
@@ -25,7 +26,8 @@ internal sealed class DrgProductPlugin(
     {
         builder.Export<IDrgOperations>(_ => new DrgOperations(
             game, profiles, mods, integrator, launch, steam));
-        builder.AddDrgCommands();
+        builder.AddCommandsFromAssembly(
+            typeof(DrgProductPlugin).Assembly, typeof(IDrgOperations));
     }
 
     public Task ActivateAsync(IActivationContext context, CancellationToken ct) =>

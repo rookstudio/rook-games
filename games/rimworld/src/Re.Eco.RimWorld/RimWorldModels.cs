@@ -191,7 +191,17 @@ public sealed record RimWorldStatus(
 
     /// <summary>Sort findings behind <see cref="LoadOrderClean"/>; empty when the order is clean.</summary>
     public IReadOnlyList<RimWorldDiagnostic> SortDiagnostics { get; init; } = [];
+
+    /// <summary>The package ids <c>ModsConfig.xml</c> currently names, in file order and with each
+    /// installed id's canonical spelling. When the file is absent or unreadable, the official
+    /// content fallback the game would create stands in for it.</summary>
+    public IReadOnlyList<string> ActiveMods { get; init; } = [];
 }
+
+/// <summary>The exact command form of <see cref="RimWorldStatus.Next"/>: the CLI route without the
+/// <c>rl</c> prefix and its arguments. A next step that is an advisory rather than a command has no
+/// typed form.</summary>
+public sealed record RimWorldNextStep(string Route, IReadOnlyList<string> Arguments);
 
 /// <summary>The typed payload of a mod listing or search.</summary>
 public sealed record RimWorldModsView(IReadOnlyList<RimWorldMod> Mods)

@@ -5,7 +5,10 @@ namespace Re.Module.Terraria;
 
 /// <summary>First-run facts read from Steam manifests and tModLoader's save directory only. The
 /// status never fetches metadata and never launches Steam.</summary>
-internal sealed class TerrariaGameStatus(TerrariaGame game) : IGameStatus, IBackupGame
+internal sealed class TerrariaGameStatus(
+    TerrariaGame game,
+    IContentGame? content = null)
+    : IGameStatus, IBackupGame, IContentGame, IContentApply
 {
     internal const string EcosystemId = "eco:terraria";
 
@@ -19,6 +22,39 @@ internal sealed class TerrariaGameStatus(TerrariaGame game) : IGameStatus, IBack
 
     /// <inheritdoc />
     public string GameId => EcosystemId;
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<ContentProfile>> ListProfilesAsync(CancellationToken ct = default) =>
+        content is null
+            ? Task.FromResult<IReadOnlyList<ContentProfile>>([])
+            : content.ListProfilesAsync(ct);
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<ContentPackage>> SearchAsync(
+        ContentQuery query,
+        CancellationToken ct = default) =>
+        content is null
+            ? Task.FromResult<IReadOnlyList<ContentPackage>>([])
+            : content.SearchAsync(query, ct);
+
+    /// <inheritdoc />
+    public Task<ContentResolution> ResolveAsync(
+        ContentPlanRequest request,
+        CancellationToken ct = default) =>
+        content is null
+            ? Task.FromResult(new ContentResolution(false, []))
+            : content.ResolveAsync(request, ct);
+
+    /// <inheritdoc />
+    public Task<ContentApplyResult> ApplyAsync(
+        ContentApplyRequest request,
+        IProgress<ContentApplyProgress>? progress,
+        CancellationToken ct = default) =>
+        content is IContentApply apply
+            ? apply.ApplyAsync(request, progress, ct)
+            : throw new ContentCapabilityException(
+                ContentErrorCodes.NoApply,
+                "This Terraria composition has no content apply adapter.");
 
     /// <inheritdoc />
     public Task<IReadOnlyList<BackupSet>> DescribeBackupAsync(CancellationToken ct = default) =>
@@ -69,9 +105,7 @@ internal sealed class TerrariaGameStatus(TerrariaGame game) : IGameStatus, IBack
                     : status.ReadyToPlay
                         ? "Terraria is installed; install tModLoader to play modded"
                         : "Steam found; neither game app is installed";
-        var next = !status.SteamFound
-            ? "Install Steam, then run: rl terraria status"
-            : status.Next;
+        var next = status.Next;
         var install = InstallState(status);
         return new GameStatus(
             Id, DisplayName, status.SteamFound && tmodReady, summary, steps, next)
@@ -80,6 +114,7 @@ internal sealed class TerrariaGameStatus(TerrariaGame game) : IGameStatus, IBack
             InstallState = install.State,
             InstallDetail = install.Detail,
             InstallEvidence = install.Evidence,
+            NextCommand = TerrariaNext.TypedCommand(status),
         };
     }
 

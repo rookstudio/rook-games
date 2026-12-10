@@ -1,5 +1,7 @@
+using System.Reflection;
 using System.Text.Json;
 using FluentAssertions;
+using Re.Accounts;
 using Re.Abi;
 using Re.Eco.SS14;
 using Re.Module.Sdk;
@@ -13,41 +15,15 @@ namespace Re.Module.SS14.Tests;
 
 public sealed class SS14ModuleTests
 {
-    private static readonly string[] ExpectedRoutes =
+    /// <summary>The routes the assembly declares. The test derives them from
+    /// <see cref="CommandAttribute"/> so the scanner, not a hand list, owns the surface.</summary>
+    private static IReadOnlyList<string> DeclaredRoutes() =>
     [
-        "re.product/ss14.account.add",
-        "re.product/ss14.account.list",
-        "re.product/ss14.account.refresh",
-        "re.product/ss14.account.remove",
-        "re.product/ss14.account.use",
-        "re.product/ss14.bundle",
-        "re.product/ss14.client",
-        "re.product/ss14.content.clean",
-        "re.product/ss14.content.list",
-        "re.product/ss14.content.verify",
-        "re.product/ss14.doctor",
-        "re.product/ss14.engine.install",
-        "re.product/ss14.engine.list",
-        "re.product/ss14.engine.remove",
-        "re.product/ss14.favorite.add",
-        "re.product/ss14.favorite.list",
-        "re.product/ss14.favorite.remove",
-        "re.product/ss14.history",
-        "re.product/ss14.history.clear",
-        "re.product/ss14.hub.add",
-        "re.product/ss14.hub.list",
-        "re.product/ss14.hub.remove",
-        "re.product/ss14.logs",
-        "re.product/ss14.play",
-        "re.product/ss14.redial",
-        "re.product/ss14.repair",
-        "re.product/ss14.server",
-        "re.product/ss14.servers",
-        "re.product/ss14.sessions",
-        "re.product/ss14.settings",
-        "re.product/ss14.status",
-        "re.product/ss14.storage",
-        "re.product/ss14.stop",
+        .. typeof(ISS14Operations).Assembly.GetTypes()
+            .Select(type => type.GetCustomAttribute<CommandAttribute>())
+            .Where(attribute => attribute is not null)
+            .Select(attribute => attribute!.Id)
+            .OrderBy(route => route, StringComparer.Ordinal),
     ];
 
     [Fact]
@@ -107,8 +83,11 @@ public sealed class SS14ModuleTests
     {
         await using var fixture = await SS14ModuleFixture.StartAsync();
 
+        var declared = DeclaredRoutes();
+        fixture.Host.Commands.Should().OnlyHaveUniqueItems(command => command.Route);
         fixture.Host.Commands.Select(command => command.Route)
-            .Should().BeEquivalentTo(ExpectedRoutes);
+            .Should().BeEquivalentTo(declared, "every attributed route is scanned exactly once");
+        fixture.Host.Commands.Should().HaveCount(declared.Count);
         fixture.Host.DaemonKinds.Should().BeEquivalentTo("ss14.install");
 
         var payloadTypes = fixture.Host.Commands.ToDictionary(
@@ -182,10 +161,43 @@ public sealed class SS14ModuleTests
         status.Capabilities.ManagesInstall.Should().BeTrue();
         status.Capabilities.ManagesLaunch.Should().BeTrue();
         status.Instances.Should().BeEmpty();
+        status.SelectedIdentity.Should().BeNull();
+        status.NextCommand.Should().NotBeNull();
+        status.NextCommand!.Route.Should().Be("module registry install");
+        status.NextCommand.Arguments.Should().Equal("accounts");
+        status.Next.Should().Contain("accounts");
         status.Steps.Should().Contain(
             step => step.Label.Contains("account", StringComparison.OrdinalIgnoreCase));
         fixture.Host.ShareGames.Games.Should().ContainSingle().Which.GameId.Should().Be("eco:ss14");
         fixture.Host.AccountProviders.List().Should().ContainSingle().Which.Id.Should().Be("ss14");
+    }
+
+    [Fact]
+    public async Task GameStatusPublishesTheSelectedSharedAccountAsTypedIdentity()
+    {
+        await using var fixture = await SS14ModuleFixture.StartAsync(
+            options => options with { Accounts = true });
+        var account = new Account
+        {
+            Id = "ss14-player",
+            Provider = SS14AuthClient.ProviderId,
+            Username = "Player",
+        };
+        await fixture.Accounts!.Repository.SaveAsync(account);
+        await fixture.Accounts.Repository.SelectAsync(account.Id, SS14Accounts.Consumer);
+
+        var game = fixture.Host.Games.Should().ContainSingle().Subject;
+        var status = await game.InspectAsync();
+
+        status.SelectedAccountId.Should().Be(account.Id);
+        status.SelectedIdentity.Should().NotBeNull();
+        status.SelectedIdentity!.Kind.Should().Be(LauncherIdentityKinds.Account);
+        status.SelectedIdentity.Id.Should().Be(account.Id);
+        status.SelectedIdentity.DisplayName.Should().Be("Player");
+        status.NextCommand.Should().NotBeNull();
+        status.NextCommand!.Route.Should().Be("ss14 servers");
+        status.NextCommand.Arguments.Should().BeEmpty();
+        status.Next.Should().Be("rl ss14 servers");
     }
 
     [Fact]

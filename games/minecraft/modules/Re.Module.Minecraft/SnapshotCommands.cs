@@ -75,16 +75,3 @@ public sealed record SnapshotDeleteInput(
         "Confirm the deletion; it forgets a restore point and refuses to run without it.",
         Effect = ParamEffect.Delete)]
     bool Confirmed = false);
-
-/// <summary>Adds snapshot commands to a plugin.</summary>
-public static class SnapshotCommandRegistration
-{
-    /// <summary>Registers the snapshot command group.</summary>
-    public static void AddSnapshotCommands(this IPluginBuilder builder)
-    {
-        builder.AddCommand<SnapshotCreateCommand, SnapshotCreateInput, ProductCommandResult>();
-        builder.AddCommand<SnapshotListCommand, SnapshotListInput, ProductCommandResult>();
-        builder.AddCommand<SnapshotRestoreCommand, SnapshotRestoreInput, ProductCommandResult>();
-        builder.AddCommand<SnapshotDeleteCommand, SnapshotDeleteInput, ProductCommandResult>();
-    }
-}

@@ -109,6 +109,11 @@ internal sealed class SS14GameStatus(SS14Game game) : IGameStatus, IBackupGame
             status.Next)
         {
             SelectedAccountId = status.Account?.Id,
+            SelectedIdentity = status.Account is { } account
+                ? new LauncherIdentityView(
+                    LauncherIdentityKinds.Account, account.Id, account.Username)
+                : null,
+            NextCommand = SS14Next.TypedCommand(status),
             SelectedSubject = string.IsNullOrWhiteSpace(selectedServer)
                 ? null
                 : new GameSubjectRef(

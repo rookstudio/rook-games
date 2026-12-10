@@ -554,48 +554,6 @@ public sealed record SS14SettingsInput(
         Effect = ParamEffect.Write)]
     bool Clear = false);
 
-/// <summary>Registers every SS14 command.</summary>
-public static class SS14CommandRegistration
-{
-    /// <summary>Adds the command surface to a plugin.</summary>
-    public static void AddSS14Commands(this IPluginBuilder builder)
-    {
-        builder.AddCommand<SS14StatusCommand, SS14StatusInput, ProductCommandResult>();
-        builder.AddCommand<SS14ServersCommand, SS14ServersInput, ProductCommandResult>();
-        builder.AddCommand<SS14ServerCommand, SS14ServerInput, ProductCommandResult>();
-        builder.AddCommand<SS14HubListCommand, SS14HubListInput, ProductCommandResult>();
-        builder.AddCommand<SS14HubAddCommand, SS14HubAddInput, ProductCommandResult>();
-        builder.AddCommand<SS14HubRemoveCommand, SS14HubRemoveInput, ProductCommandResult>();
-        builder.AddCommand<SS14FavoriteAddCommand, SS14FavoriteAddInput, ProductCommandResult>();
-        builder.AddCommand<SS14FavoriteRemoveCommand, SS14FavoriteRemoveInput, ProductCommandResult>();
-        builder.AddCommand<SS14FavoriteListCommand, SS14FavoriteListInput, ProductCommandResult>();
-        builder.AddCommand<SS14HistoryCommand, SS14HistoryInput, ProductCommandResult>();
-        builder.AddCommand<SS14HistoryClearCommand, SS14HistoryClearInput, ProductCommandResult>();
-        builder.AddCommand<SS14AccountListCommand, SS14AccountListInput, ProductCommandResult>();
-        builder.AddCommand<SS14AccountAddCommand, SS14AccountAddInput, ProductCommandResult>();
-        builder.AddCommand<SS14AccountUseCommand, SS14AccountUseInput, ProductCommandResult>();
-        builder.AddCommand<SS14AccountRefreshCommand, SS14AccountRefreshInput, ProductCommandResult>();
-        builder.AddCommand<SS14AccountRemoveCommand, SS14AccountRemoveInput, ProductCommandResult>();
-        builder.AddCommand<SS14EngineListCommand, SS14EngineListInput, ProductCommandResult>();
-        builder.AddCommand<SS14EngineInstallCommand, SS14EngineInstallInput, ProductCommandResult>();
-        builder.AddCommand<SS14EngineRemoveCommand, SS14EngineRemoveInput, ProductCommandResult>();
-        builder.AddCommand<SS14ContentListCommand, SS14ContentListInput, ProductCommandResult>();
-        builder.AddCommand<SS14ContentVerifyCommand, SS14ContentVerifyInput, ProductCommandResult>();
-        builder.AddCommand<SS14ContentCleanCommand, SS14ContentCleanInput, ProductCommandResult>();
-        builder.AddCommand<SS14StorageCommand, SS14StorageInput, ProductCommandResult>();
-        builder.AddCommand<SS14PlayCommand, SS14PlayInput, ProductCommandResult>();
-        builder.AddCommand<SS14BundleCommand, SS14BundleInput, ProductCommandResult>();
-        builder.AddCommand<SS14RedialCommand, SS14RedialInput, ProductCommandResult>();
-        builder.AddCommand<SS14ClientCommand, SS14ClientInput, ProductCommandResult>();
-        builder.AddCommand<SS14SessionsCommand, SS14SessionsInput, ProductCommandResult>();
-        builder.AddCommand<SS14StopCommand, SS14StopInput, ProductCommandResult>();
-        builder.AddCommand<SS14LogsCommand, SS14LogsInput, ProductCommandResult>();
-        builder.AddCommand<SS14RepairCommand, SS14RepairInput, ProductCommandResult>();
-        builder.AddCommand<SS14DoctorCommand, SS14DoctorInput, ProductCommandResult>();
-        builder.AddCommand<SS14SettingsCommand, SS14SettingsInput, ProductCommandResult>();
-    }
-}
-
 /// <summary>Lists live engine sessions recorded by the content store.</summary>
 [Command("re.product/ss14.sessions", Summary = "List running Space Station 14 sessions",
     PayloadType = "SS14SessionList",

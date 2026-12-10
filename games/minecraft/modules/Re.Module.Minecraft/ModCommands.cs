@@ -128,23 +128,3 @@ public sealed record ModUpdateInput(
         "Run the apply in the daemon so it survives this command exiting; requires a running daemon "
         + "(rl daemon start). Without --json the command attaches a live view.")]
     bool Background = false);
-
-/// <summary>Adds mod commands to a plugin.</summary>
-public static class ModCommandRegistration
-{
-    /// <summary>Registers the read-only commands backed by currently available operations.</summary>
-    public static void AddAvailableModCommands(this IPluginBuilder builder) =>
-        builder.AddCommand<ModSearchCommand, ModSearchInput, ProductCommandResult>();
-
-    /// <summary>Registers the complete desired-state mod contract.</summary>
-    public static void AddModCommands(this IPluginBuilder builder)
-    {
-        builder.AddAvailableModCommands();
-        builder.AddCommand<ModAddCommand, ModAddInput, ProductCommandResult>();
-        builder.AddCommand<ModListCommand, ModListInput, ProductCommandResult>();
-        builder.AddCommand<ModEnableProductCommand, ModEnableProductInput, ProductCommandResult>();
-        builder.AddCommand<ModDisableCommand, ModDisableInput, ProductCommandResult>();
-        builder.AddCommand<ModRemoveCommand, ModRemoveInput, ProductCommandResult>();
-        builder.AddCommand<ModUpdateCommand, ModUpdateInput, ProductCommandResult>();
-    }
-}

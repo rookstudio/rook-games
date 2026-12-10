@@ -1,6 +1,7 @@
 using Re.Abi;
 using Re.Application;
 using Re.Application.Launching;
+using Re.Module.Sdk;
 using Re.Module.Sunrise;
 using Re.Contracts.Commands;
 using Re.Eco.Sunrise;
@@ -31,7 +32,8 @@ internal sealed class SunriseProductPlugin(
             new SunriseOperationsAdapter(
                 launcher, launch, sessions, installer, preparation, state, operationProgress));
         builder.Export<ISunriseInstanceListing>(_ => new SunriseInstanceListing(launcher));
-        builder.AddSunriseCommands();
+        builder.AddCommandsFromAssembly(
+            typeof(SunriseProductPlugin).Assembly, typeof(ISunriseOperations));
     }
 
     public Task ActivateAsync(IActivationContext context, CancellationToken ct)
@@ -101,7 +103,7 @@ internal sealed class SunriseOperationsAdapter(
         var playSession = platformSession
             ? "online account with a Mojang session selected"
             : "offline only; no compatible online account selected";
-        var next = SunriseGameStatus.NextCommand(status, platformSession);
+        var next = SunriseGameStatus.ProseNextCommand(status, platformSession);
         var fields = new List<ResultField>
         {
             new("Installation", status.LauncherPath),
@@ -439,7 +441,7 @@ internal sealed class SunriseOperationsAdapter(
         {
             var status = await launcher.StatusAsync(ct);
             var online = sessions is not null && await sessions.CanProvideAsync(ct);
-            return SunriseGameStatus.NextCommand(status, online);
+            return SunriseGameStatus.ProseNextCommand(status, online);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {

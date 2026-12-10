@@ -64,6 +64,7 @@ public sealed class TerrariaModule : ILauncherModule
             processes: processes);
         var game = new TerrariaGame(
             layout, environment, steam, mods, discovery, processes: processes);
+        var content = new TerrariaContentGame(game, mods, catalog);
 
         var netplay = services.Find<NetplayGameRegistry>();
         if (netplay is not null)
@@ -91,7 +92,7 @@ public sealed class TerrariaModule : ILauncherModule
         builder.AddPlugin(TerrariaPlugin.Id, plugin);
         builder.AddShareGame(new TerrariaShareGame(mods, processes));
 
-        builder.AddGame(new TerrariaGameStatus(game));
+        builder.AddGame(new TerrariaGameStatus(game, content));
         builder.AddDoctorProbe(new TerrariaDoctorProbe(game));
         builder.AddPlugin(
             TerrariaProductPlugin.Id,

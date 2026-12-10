@@ -60,14 +60,12 @@ internal sealed class MinecraftProductPlugin(
             daemon,
             machineReadable,
             progress));
-        // Managed Java installation needs a reconciliation workflow to materialize the runtime tree;
-        // list and install join select and doctor only when this build wired one.
-        if (reconciliation is null)
-            builder.AddAvailableJavaCommands();
-        else
-            builder.AddJavaCommands();
-        builder.AddPlayCommand();
-        builder.AddInstanceCommands();
+        // Register through [Command] metadata once per operations service. The instance and Java
+        // plugins share this assembly, so the service type is what keeps their routes disjoint.
+        builder.AddCommandsFromAssembly(
+            typeof(MinecraftProductPlugin).Assembly, typeof(IInstanceOperations));
+        builder.AddCommandsFromAssembly(
+            typeof(MinecraftProductPlugin).Assembly, typeof(IJavaOperations));
     }
 
     public Task ActivateAsync(IActivationContext context, CancellationToken ct)

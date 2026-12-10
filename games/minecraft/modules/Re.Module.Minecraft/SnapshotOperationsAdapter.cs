@@ -3,6 +3,7 @@ using Re.Application.Saving;
 using Re.Eco.Minecraft;
 using Re.Eco.Minecraft.Instances;
 using Re.Kernel;
+using Re.Module.Sdk;
 using Re.Product;
 using Re.Vocab.Core;
 
@@ -23,7 +24,8 @@ internal sealed class SnapshotProductPlugin(
     {
         builder.Export<ISnapshotOperations>(_ =>
             new SnapshotOperationsAdapter(minecraft, saves, workspace));
-        builder.AddSnapshotCommands();
+        builder.AddCommandsFromAssembly(
+            typeof(SnapshotProductPlugin).Assembly, typeof(ISnapshotOperations));
     }
 
     public Task ActivateAsync(IActivationContext context, CancellationToken ct) =>

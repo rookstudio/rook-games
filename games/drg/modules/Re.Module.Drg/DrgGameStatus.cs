@@ -5,15 +5,52 @@ namespace Re.Module.Drg;
 
 /// <summary>First-run facts read from Steam manifests, profile documents and the integration pak.
 /// The report never fetches metadata and never launches the game.</summary>
-internal sealed class DrgGameStatus(DrgGame game, DrgBackupGame backups) : IGameStatus, IBackupGame
+internal sealed class DrgGameStatus(
+    DrgGame game,
+    DrgBackupGame backups,
+    IContentGame? content = null)
+    : IGameStatus, IBackupGame, IContentGame, IContentApply
 {
     internal const string EcosystemId = "eco:drg";
 
-    /// <inheritdoc />
-    public string Id => EcosystemId;
+    /// <summary>The content capability, implemented on this contribution.</summary>
+    public string GameId => EcosystemId;
 
     /// <inheritdoc />
-    public string GameId => EcosystemId;
+    public Task<IReadOnlyList<ContentProfile>> ListProfilesAsync(CancellationToken ct = default) =>
+        content is null
+            ? Task.FromResult<IReadOnlyList<ContentProfile>>([])
+            : content.ListProfilesAsync(ct);
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<ContentPackage>> SearchAsync(
+        ContentQuery query,
+        CancellationToken ct = default) =>
+        content is null
+            ? Task.FromResult<IReadOnlyList<ContentPackage>>([])
+            : content.SearchAsync(query, ct);
+
+    /// <inheritdoc />
+    public Task<ContentResolution> ResolveAsync(
+        ContentPlanRequest request,
+        CancellationToken ct = default) =>
+        content is null
+            ? Task.FromResult(new ContentResolution(false, []))
+            : content.ResolveAsync(request, ct);
+
+    /// <inheritdoc />
+    public Task<ContentApplyResult> ApplyAsync(
+        ContentApplyRequest request,
+        IProgress<ContentApplyProgress>? progress,
+        CancellationToken ct = default) =>
+        content is IContentApply apply
+            ? apply.ApplyAsync(request, progress, ct)
+            : throw new ContentCapabilityException(
+                ContentErrorCodes.NoApply,
+                "This DRG composition has no content apply adapter.");
+
+    /// <inheritdoc />
+    public string Id => EcosystemId;
 
     /// <inheritdoc />
     public Task<IReadOnlyList<BackupSet>> DescribeBackupAsync(CancellationToken ct = default)
@@ -111,6 +148,11 @@ internal sealed class DrgGameStatus(DrgGame game, DrgBackupGame backups) : IGame
                 DrgPlugin.Kind,
                 profile?.Name ?? DrgProfiles.DefaultName,
                 profile?.Name ?? DrgProfiles.DefaultName),
+            SelectedIdentity = profile is null
+                ? null
+                : new LauncherIdentityView(
+                    LauncherIdentityKinds.Profile, profile.Name, profile.Name),
+            NextCommand = DrgNext.TypedCommand(status),
             Facts = new Dictionary<string, string>(StringComparer.Ordinal)
             {
                 ["steamAppId"] = DrgSteam.AppId.ToString(System.Globalization.CultureInfo.InvariantCulture),

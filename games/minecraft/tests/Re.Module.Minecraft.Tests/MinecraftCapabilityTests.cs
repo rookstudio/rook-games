@@ -76,19 +76,118 @@ public sealed class MinecraftCapabilityTests
         noInstanceContext.Should().BeEmpty();
     }
 
-    private static ModArtifact Artifact() => new(
+    [Fact]
+    public async Task ContentApplyRefusesWithoutConsentAndReturnsTheExactActiveClosure()
+    {
+        await using var fixture = await MinecraftModuleFixture.StartAsync();
+        var instanceId = await fixture.CreateInstanceAsync("Demo");
+
+        var game = (await fixture.Host.ListGamesAsync())
+            .Single(status => status.Id == MinecraftPlugin.EcosystemId);
+        var apply = game.Should().BeAssignableTo<IContentApply>().Subject;
+        var request = new ContentApplyRequest(
+            instanceId,
+            [new ContentSelection("modrinth:sodium")],
+            AllowDownload: true);
+
+        var noConfirmation = () => apply.ApplyAsync(request, progress: null);
+        var refused = await noConfirmation.Should()
+            .ThrowAsync<ContentCapabilityException>();
+        refused.Which.Code.Should().Be(ContentErrorCodes.ConsentRequired);
+        fixture.Http.Requests.Should().BeEmpty();
+
+        var noDownload = () => apply.ApplyAsync(
+            request with { AllowDownload = false, Confirmed = true },
+            progress: null);
+        var network = await noDownload.Should()
+            .ThrowAsync<ContentCapabilityException>();
+        network.Which.Code.Should().Be(ContentErrorCodes.DownloadNotAllowed);
+        fixture.Http.Requests.Should().BeEmpty();
+
+        var exactWithoutVersion = () => apply.ApplyAsync(
+            new ContentApplyRequest(
+                instanceId,
+                [new ContentSelection("modrinth:sodium")],
+                ContentVersionPolicies.Exact,
+                AllowDownload: true,
+                Confirmed: true),
+            progress: null);
+        var exact = await exactWithoutVersion.Should()
+            .ThrowAsync<ContentCapabilityException>();
+        exact.Which.Code.Should().Be(ContentErrorCodes.InvalidPackage);
+        fixture.Http.Requests.Should().BeEmpty();
+
+        var missing = () => apply.ApplyAsync(
+            new ContentApplyRequest(
+                "missing",
+                [new ContentSelection("modrinth:sodium")],
+                AllowDownload: true,
+                Confirmed: true),
+            progress: null);
+        var noInstance = await missing.Should()
+            .ThrowAsync<ContentCapabilityException>();
+        noInstance.Which.Code.Should().Be(ContentErrorCodes.NoInstance);
+        fixture.Http.Requests.Should().BeEmpty();
+
+        await fixture.Host.ModuleStore.SetAsync(
+            new EntityRef(MinecraftModDesiredState.ComponentId, instanceId),
+            new MinecraftModDesiredState
+            {
+                Requested =
+                [
+                    new RequestedModRoot("modrinth", "sodium"),
+                    new RequestedModRoot("modrinth", "fabric-api"),
+                ],
+                Active = new ResolvedModLock(
+                    1,
+                    [
+                        new ModPin(Artifact()),
+                        new ModPin(Artifact("fabric-api", "file-2", "0.92.0")),
+                    ],
+                    new ModGenerationRecipe("generation", [])),
+            });
+
+        var progress = new CaptureContentProgress();
+        var applied = await apply.ApplyAsync(
+            request with { Confirmed = true },
+            progress);
+
+        applied.Applied.Should().BeTrue();
+        applied.Packages.Select(package => package.Id).Should().Equal(
+            "modrinth:fabric-api", "modrinth:sodium");
+        applied.Packages.Should().OnlyContain(package => package.Kind == ContentKinds.Mod);
+        applied.Next.Should().Be($"rl minecraft mod list {instanceId}");
+        applied.NextCommand.Should().NotBeNull();
+        applied.NextCommand!.Route.Should().Be("minecraft mod list");
+        applied.NextCommand.Arguments.Should().Equal(instanceId);
+        applied.NextCommand.ToCommandLine().Should().Be(applied.Next);
+        progress.Values.Should().Contain(value => value.Stage == ContentApplyStages.Complete);
+        fixture.Http.Requests.Should().BeEmpty();
+    }
+
+    private sealed class CaptureContentProgress : IProgress<ContentApplyProgress>
+    {
+        public List<ContentApplyProgress> Values { get; } = [];
+
+        public void Report(ContentApplyProgress value) => Values.Add(value);
+    }
+
+    private static ModArtifact Artifact(
+        string projectId = "sodium",
+        string fileId = "file-1",
+        string version = "0.5.0") => new(
         "modrinth",
-        "sodium",
-        "file-1",
-        "0.5.0",
-        new Uri("https://example.invalid/sodium.jar"),
-        new Uri("https://example.invalid/project/sodium"),
+        projectId,
+        fileId,
+        version,
+        new Uri($"https://example.invalid/{projectId}.jar"),
+        new Uri($"https://example.invalid/project/{projectId}"),
         new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["sha256"] = new string('a', 64),
         },
         ExactSize: 123,
-        FileName: "sodium.jar",
+        FileName: $"{projectId}.jar",
         Compatibility: new ModCompatibility(["1.20.1"], ["fabric"]),
         Dependencies: [],
         Rank: 0,

@@ -172,34 +172,32 @@ public sealed class TerrariaModCatalog
     }
 
     /// <summary>Searches and filters versions that declare a different tModLoader version. An
-    /// item without version metadata is retained with a warning: unknown is not incompatible.</summary>
+    /// item without version metadata is retained with a warning: unknown is not incompatible. An
+    /// empty query matches every item, which is what a content surface's unbounded list means.</summary>
     public async Task<TerrariaCatalogSearch> SearchCompatibleAsync(
         string query,
         int limit,
         string? installedTModLoaderVersion,
         CancellationToken ct)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(query);
+        ArgumentNullException.ThrowIfNull(query);
         var snapshot = await AllWithMetadataAsync(ct).ConfigureAwait(false);
         var needle = query.Trim();
+        var matchesAll = needle.Length == 0;
         var warnings = new List<string>(snapshot.Warnings);
         var selected = new List<TerrariaModInfo>();
         foreach (var mod in snapshot.Mods
-                     .Where(mod => mod.DisplayName.Contains(needle, StringComparison.OrdinalIgnoreCase)
+                     .Where(mod => matchesAll
+                         || mod.DisplayName.Contains(needle, StringComparison.OrdinalIgnoreCase)
                          || mod.InternalName.Contains(needle, StringComparison.OrdinalIgnoreCase))
-                     .OrderByDescending(mod =>
-                         mod.InternalName.StartsWith(needle, StringComparison.OrdinalIgnoreCase)
-                         || mod.DisplayName.StartsWith(needle, StringComparison.OrdinalIgnoreCase))
+                     .OrderByDescending(mod => !matchesAll
+                         && (mod.InternalName.StartsWith(needle, StringComparison.OrdinalIgnoreCase)
+                             || mod.DisplayName.StartsWith(needle, StringComparison.OrdinalIgnoreCase)))
                      .ThenBy(mod => mod.DisplayName, StringComparer.OrdinalIgnoreCase))
         {
             if (selected.Count >= Math.Clamp(limit, 1, 100))
                 break;
-            if (installedTModLoaderVersion is { Length: > 0 }
-                && mod.Versions.Count > 0
-                && !mod.Versions.Any(version => string.Equals(
-                    version.TModLoaderVersion,
-                    installedTModLoaderVersion,
-                    StringComparison.OrdinalIgnoreCase)))
+            if (!IsCompatible(mod, installedTModLoaderVersion))
             {
                 warnings.Add(
                     $"Skipped '{mod.InternalName}': its catalog versions target tModLoader "
@@ -218,6 +216,21 @@ public sealed class TerrariaModCatalog
             snapshot.Stale,
             installedTModLoaderVersion,
             warnings);
+    }
+
+    /// <summary>Whether an item's published tModLoader versions include the installed loader.
+    /// Missing metadata is unknown, not incompatible, so it is retained.</summary>
+    public static bool IsCompatible(
+        TerrariaModInfo mod,
+        string? installedTModLoaderVersion)
+    {
+        ArgumentNullException.ThrowIfNull(mod);
+        return string.IsNullOrWhiteSpace(installedTModLoaderVersion)
+            || mod.Versions.Count == 0
+            || mod.Versions.Any(version => string.Equals(
+                version.TModLoaderVersion,
+                installedTModLoaderVersion,
+                StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>Resolves one item and its transitive internal-name references. Duplicate cycles

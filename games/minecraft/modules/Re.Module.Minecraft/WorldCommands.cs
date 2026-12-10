@@ -128,18 +128,3 @@ public sealed record WorldDeleteInput(
     [property: Flag("--yes", help: "Confirm the deletion; the command refuses without it.",
         Effect = ParamEffect.Delete)]
     bool Confirmed = false);
-
-/// <summary>Adds world commands to a plugin.</summary>
-internal static class WorldCommandRegistration
-{
-    public static void AddWorldCommands(this IPluginBuilder builder)
-    {
-        builder.AddCommand<WorldListCommand, WorldListInput, ProductCommandResult>();
-        builder.AddCommand<WorldShowCommand, WorldShowInput, ProductCommandResult>();
-        builder.AddCommand<WorldExportCommand, WorldExportInput, ProductCommandResult>();
-        builder.AddCommand<WorldBackupCommand, WorldBackupInput, ProductCommandResult>();
-        builder.AddCommand<WorldBackupsCommand, WorldBackupsInput, ProductCommandResult>();
-        builder.AddCommand<WorldImportCommand, WorldImportInput, ProductCommandResult>();
-        builder.AddCommand<WorldDeleteCommand, WorldDeleteInput, ProductCommandResult>();
-    }
-}

@@ -5,6 +5,7 @@ using Re.Eco.Minecraft.Diagnostics;
 using Re.Eco.Minecraft.Instances;
 using Re.GameKit;
 using Re.Kernel;
+using Re.Module.Sdk;
 
 namespace Re.Module.Minecraft;
 
@@ -69,18 +70,6 @@ public sealed record CrashShowInput(
         Completer(typeof(InstanceCompleter))]
     string? Instance = null);
 
-/// <summary>Adds diagnostic commands to a plugin.</summary>
-internal static class DiagnosticCommandRegistration
-{
-    public static void AddDiagnosticCommands(this IPluginBuilder builder)
-    {
-        builder.AddCommand<LogsListCommand, LogsListInput, ProductCommandResult>();
-        builder.AddCommand<LogsShowCommand, LogsShowInput, ProductCommandResult>();
-        builder.AddCommand<CrashListCommand, CrashListInput, ProductCommandResult>();
-        builder.AddCommand<CrashShowCommand, CrashShowInput, ProductCommandResult>();
-    }
-}
-
 internal sealed class DiagnosticProductPlugin(
     KernelWorkspace? workspace) : IPlugin
 {
@@ -92,7 +81,8 @@ internal sealed class DiagnosticProductPlugin(
         builder.Export<IDiagnosticOperations>(_ =>
             new DiagnosticOperationsAdapter(Store(), workspace));
         builder.Export<ICrashListing>(_ => new CrashListing(Store(), workspace));
-        builder.AddDiagnosticCommands();
+        builder.AddCommandsFromAssembly(
+            typeof(DiagnosticProductPlugin).Assembly, typeof(IDiagnosticOperations));
     }
 
     public Task ActivateAsync(IActivationContext context, CancellationToken ct)

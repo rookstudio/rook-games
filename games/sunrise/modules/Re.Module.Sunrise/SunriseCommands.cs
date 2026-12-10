@@ -320,28 +320,3 @@ public sealed record SunriseModsInput(
         "The Sunrise instance id or name; defaults to the selected instance."),
         Completer(typeof(SunriseInstanceCompleter))]
     string? Instance = null);
-
-/// <summary>Adds the separate Sunrise product commands to a plugin.</summary>
-public static class SunriseCommandRegistration
-{
-    /// <summary>Registers the local installation, instance and consented Play paths.</summary>
-    public static void AddSunriseCommands(this IPluginBuilder builder)
-    {
-        builder.AddCommand<SunriseStatusCommand, SunriseStatusInput, ProductCommandResult>();
-        builder.AddCommand<SunriseInstancesCommand, SunriseInstancesInput, ProductCommandResult>();
-        builder.AddCommand<SunriseShowCommand, SunriseShowInput, ProductCommandResult>();
-        builder.AddCommand<SunrisePlayCommand, SunrisePlayInput, ProductCommandResult>();
-        builder.AddCommand<SunriseInstallCommand, SunriseInstallInput, ProductCommandResult>();
-        builder.AddCommand<SunrisePrepareCommand, SunrisePrepareInput, ProductCommandResult>();
-        builder.AddCommand<SunriseSetupCommand, SunriseSetupInput, ProductCommandResult>();
-        builder.AddCommand<SunriseCreateCommand, SunriseCreateInput, ProductCommandResult>();
-        builder.AddCommand<SunriseImportCommand, SunriseImportInput, ProductCommandResult>();
-        builder.AddCommand<SunriseServerCommandCommand, SunriseServerCommandInput, ProductCommandResult>();
-        builder.AddCommand<SunriseSelectCommand, SunriseSelectInput, ProductCommandResult>();
-        builder.AddCommand<SunriseRemoveCommand, SunriseRemoveInput, ProductCommandResult>();
-        builder.AddCommand<SunriseVersionsCommand, SunriseVersionsInput, ProductCommandResult>();
-        builder.AddCommand<SunriseAccountsCommand, SunriseAccountsInput, ProductCommandResult>();
-        builder.AddCommand<SunriseModsCommand, SunriseModsInput, ProductCommandResult>();
-        builder.AddCommand<SunrisePacksCommand, SunrisePacksInput, ProductCommandResult>();
-    }
-}

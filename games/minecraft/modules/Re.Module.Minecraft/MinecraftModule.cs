@@ -69,7 +69,9 @@ public sealed class MinecraftModule : ILauncherModule
         builder.AddPlugin(VersionProductPlugin.Id, new VersionProductPlugin(minecraft));
         builder.AddPlugin(StatusProductPlugin.Id, new StatusProductPlugin(accounts, paths.Data));
         var saves = new MinecraftSaveGame(minecraft, workspace);
-        var content = new MinecraftContentGame(minecraft);
+        var mods = new ModProductPlugin(
+            minecraft, reconciliation, options.Progress, daemon, options.MachineReadable);
+        var content = new MinecraftContentGame(minecraft, mods);
         var diagnostics = new MinecraftDiagnosticGame(minecraft, workspace);
         var captures = new MinecraftCaptureSource(minecraft, workspace);
         var updates = new MinecraftUpdateGame(minecraft, () => minecraft.ActiveStore, reconciliation);
@@ -119,10 +121,7 @@ public sealed class MinecraftModule : ILauncherModule
         // A module install stages a replacement in the process that already loaded the installed
         // copy. The registry is process-wide, so re-registering the same adapter during staging is
         // the one duplicate that must be tolerated; the next process loads the replacement alone.
-        builder.AddPlugin(
-            ModProductPlugin.Id,
-            new ModProductPlugin(
-                minecraft, reconciliation, options.Progress, daemon, options.MachineReadable));
+        builder.AddPlugin(ModProductPlugin.Id, mods);
         builder.AddPlugin(
             PackProductPlugin.Id,
             new PackProductPlugin(
