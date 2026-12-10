@@ -162,6 +162,39 @@ single folder containing `About/About.xml` becomes the mod. An existing target i
 overwritten. Archive entries with absolute paths, `..`, or symbolic links are rejected, so a zip
 cannot escape the Mods folder. `--yes` is required.
 
+### Workshop
+
+```bash
+rl rimworld mods install 2557224146 --allow-launch
+rl rimworld mods install https://steamcommunity.com/sharedfiles/filedetails/?id=2557224146 --enable --allow-launch
+rl rimworld mods outdated
+rl rimworld mods update --allow-launch
+```
+
+`install` reads the item's published metadata from Valve's public file endpoint — no account and no
+API key — asks the running Steam client to download it, waits for a settled `About.xml`, and records
+which package id the item became in `<launcher data>/rimworld/workshop.json` through the same
+journaled writer every other launcher-owned RimWorld file uses. Steam owns the content: the launcher
+does not create a subscription, does not download from a third-party host, and does not write a game
+file. `--enable` adds the resulting package ids to the active set after the download settles, and
+refuses while RimWorld runs.
+
+`outdated` compares every recorded item with the publication stamp Steam stores beside the
+downloaded copy. It makes no network call, so it cannot claim an update Steam does not have.
+`update` re-downloads only the items whose stamp changed and rewrites the record.
+
+Text search of the Workshop needs a Steam Web API key and is deliberately not offered; an id or a
+Steam Community link is the supported input. The same surface answers the platform command:
+
+```bash
+rl content update policy eco:rimworld --mode on-launch
+rl content update list --game eco:rimworld --check
+rl content update apply eco:rimworld --yes
+```
+
+Enabling a mod now enables the installed dependencies it declares, transitively, and says so in the
+plan's warnings. A dependency that is not installed stays a blocking conflict.
+
 ### Profiles
 
 ```bash

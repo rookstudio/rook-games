@@ -8,11 +8,11 @@ namespace Re.Module.Terraria;
 /// check never claims an update is due. It does report whether a refresh is possible at all, and an
 /// explicit apply runs the same Workshop refresh <c>rl terraria mods update</c> runs: one
 /// <c>workshop_download_item</c> request, then the enabled set is rewritten.</summary>
-internal sealed class TerrariaUpdateGame(TerrariaMods mods) : IGameUpdate
+internal sealed class TerrariaContentUpdateGame(TerrariaMods mods) : IContentUpdate
 {
     public string GameId => TerrariaGameStatus.EcosystemId;
 
-    public async Task<GameUpdateCheck> CheckAsync(
+    public async Task<ContentUpdateCheck> CheckAsync(
         string? instanceId,
         CancellationToken ct = default)
     {
@@ -23,11 +23,11 @@ internal sealed class TerrariaUpdateGame(TerrariaMods mods) : IGameUpdate
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            throw new UpdateException(UpdateErrorCodes.CheckFailed, exception.Message);
+            throw new ContentUpdateException(ContentUpdateErrorCodes.CheckFailed, exception.Message);
         }
 
         var workshop = installed.Count(mod => mod.WorkshopId is not null);
-        return new GameUpdateCheck(
+        return new ContentUpdateCheck(
             GameId,
             ContentInstanceIds.Single,
             null,
@@ -40,28 +40,28 @@ internal sealed class TerrariaUpdateGame(TerrariaMods mods) : IGameUpdate
             []);
     }
 
-    public async Task<GameUpdateResult> ApplyAsync(
-        GameUpdateApplyRequest request,
-        IProgress<GameUpdateProgress>? progress = null,
+    public async Task<ContentUpdateResult> ApplyAsync(
+        ContentUpdateApplyRequest request,
+        IProgress<ContentUpdateProgress>? progress = null,
         CancellationToken ct = default)
     {
         if (!string.Equals(request.GameId, GameId, StringComparison.Ordinal))
         {
-            throw new UpdateException(
-                UpdateErrorCodes.ApplyFailed,
+            throw new ContentUpdateException(
+                ContentUpdateErrorCodes.ApplyFailed,
                 $"Terraria cannot apply an update for '{request.GameId}'.");
         }
         if (!request.Confirmed)
         {
-            throw new UpdateException(
-                UpdateErrorCodes.ConfirmationRequired,
+            throw new ContentUpdateException(
+                ContentUpdateErrorCodes.ConfirmationRequired,
                 "Refreshing Workshop mods re-downloads files through Steam. Re-run with --yes.");
         }
 
         var relay = progress is null
             ? null
             : new Progress<TerrariaProgress>(report => progress.Report(
-                new GameUpdateProgress(report.Stage, Math.Clamp(report.Fraction, 0, 1))));
+                new ContentUpdateProgress(report.Stage, Math.Clamp(report.Fraction, 0, 1))));
         TerrariaModInstallResult result;
         try
         {
@@ -69,10 +69,10 @@ internal sealed class TerrariaUpdateGame(TerrariaMods mods) : IGameUpdate
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            throw new UpdateException(UpdateErrorCodes.ApplyFailed, exception.Message);
+            throw new ContentUpdateException(ContentUpdateErrorCodes.ApplyFailed, exception.Message);
         }
 
-        return new GameUpdateResult(
+        return new ContentUpdateResult(
             GameId,
             ContentInstanceIds.Single,
             result.Requested.Count > 0,

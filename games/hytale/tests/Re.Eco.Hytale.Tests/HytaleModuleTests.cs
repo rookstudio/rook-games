@@ -429,7 +429,7 @@ public sealed class HytaleModuleTests
                 "hytale", "setup", "--name", "Player", "--java", HytaleLayout.JavaIn(javaHome));
 
             var contribution = host.Games.Should().ContainSingle().Subject;
-            var update = contribution.Should().BeAssignableTo<IGameUpdate>().Subject;
+            var update = contribution.Should().BeAssignableTo<IContentUpdate>().Subject;
 
             var check = await update.CheckAsync(null);
 

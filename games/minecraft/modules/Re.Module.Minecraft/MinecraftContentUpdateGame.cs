@@ -11,14 +11,14 @@ namespace Re.Module.Minecraft;
 /// <summary>Minecraft's content-update capability: the selected or named instance's resolved mod
 /// set. The check is a pure plan against the current desired roots; apply records the pending
 /// revision, lets reconciliation fetch the exact files, and only then promotes the generation.</summary>
-internal sealed class MinecraftUpdateGame(
+internal sealed class MinecraftContentUpdateGame(
     MinecraftPlugin minecraft,
     Func<IStore> store,
-    ReconciliationWorkflow? reconciliation) : IGameUpdate
+    ReconciliationWorkflow? reconciliation) : IContentUpdate
 {
     public string GameId => MinecraftReadiness.EcosystemId;
 
-    public async Task<GameUpdateCheck> CheckAsync(
+    public async Task<ContentUpdateCheck> CheckAsync(
         string? instanceId,
         CancellationToken ct = default)
     {
@@ -27,7 +27,7 @@ internal sealed class MinecraftUpdateGame(
         var state = await registry.GetAsync(instance.Id, ct).ConfigureAwait(false);
         if (state.Requested.Count == 0)
         {
-            return new GameUpdateCheck(
+            return new ContentUpdateCheck(
                 GameId, instance.Id, null, null, false, "No managed mods.", []);
         }
 
@@ -45,12 +45,12 @@ internal sealed class MinecraftUpdateGame(
         }
         catch (ModResolutionException exception)
         {
-            throw new UpdateException(UpdateErrorCodes.CheckFailed, exception.Message);
+            throw new ContentUpdateException(ContentUpdateErrorCodes.CheckFailed, exception.Message);
         }
 
         var changes = Changes(state.Active, planned.Lock);
         var available = state.Active is null || changes.Count > 0;
-        return new GameUpdateCheck(
+        return new ContentUpdateCheck(
             GameId,
             instance.Id,
             state.Active?.Recipe.Generation,
@@ -62,27 +62,27 @@ internal sealed class MinecraftUpdateGame(
             changes);
     }
 
-    public async Task<GameUpdateResult> ApplyAsync(
-        GameUpdateApplyRequest request,
-        IProgress<GameUpdateProgress>? progress = null,
+    public async Task<ContentUpdateResult> ApplyAsync(
+        ContentUpdateApplyRequest request,
+        IProgress<ContentUpdateProgress>? progress = null,
         CancellationToken ct = default)
     {
         if (!string.Equals(request.GameId, GameId, StringComparison.Ordinal))
         {
-            throw new UpdateException(
-                UpdateErrorCodes.ApplyFailed,
+            throw new ContentUpdateException(
+                ContentUpdateErrorCodes.ApplyFailed,
                 $"Minecraft cannot apply an update for '{request.GameId}'.");
         }
         if (!request.Confirmed)
         {
-            throw new UpdateException(
-                UpdateErrorCodes.ConfirmationRequired,
+            throw new ContentUpdateException(
+                ContentUpdateErrorCodes.ConfirmationRequired,
                 "Updating mods writes files. Re-run with --yes to confirm.");
         }
         if (reconciliation is null)
         {
-            throw new UpdateException(
-                UpdateErrorCodes.ApplyFailed,
+            throw new ContentUpdateException(
+                ContentUpdateErrorCodes.ApplyFailed,
                 "Minecraft mod updates need the reconciliation workflow.");
         }
 
@@ -91,7 +91,7 @@ internal sealed class MinecraftUpdateGame(
         var before = await registry.GetAsync(instance.Id, ct).ConfigureAwait(false);
         if (before.Requested.Count == 0)
         {
-            return new GameUpdateResult(
+            return new ContentUpdateResult(
                 GameId, instance.Id, false, before.Active?.Recipe.Generation,
                 before.Active?.Recipe.Generation, 0, "No managed mods.", []);
         }
@@ -102,7 +102,7 @@ internal sealed class MinecraftUpdateGame(
         }
         catch (ModResolutionException exception)
         {
-            throw new UpdateException(UpdateErrorCodes.ApplyFailed, exception.Message);
+            throw new ContentUpdateException(ContentUpdateErrorCodes.ApplyFailed, exception.Message);
         }
 
         if (before.Active is { } active
@@ -112,7 +112,7 @@ internal sealed class MinecraftUpdateGame(
             await registry.ConfirmAppliedAsync(
                     instance.Id, pending.Lock.Revision, pending.Recipe.Generation, ct)
                 .ConfigureAwait(false);
-            return new GameUpdateResult(
+            return new ContentUpdateResult(
                 GameId, instance.Id, false, active.Recipe.Generation,
                 pending.Recipe.Generation, 0, "Managed mods are current.", []);
         }
@@ -121,7 +121,7 @@ internal sealed class MinecraftUpdateGame(
         var reconcileProgress = progress is null
             ? null
             : new Progress<ReconcileProgress>(report => progress.Report(
-                new GameUpdateProgress(
+                new ContentUpdateProgress(
                     report.CurrentStep ?? "reconcile",
                     report.TotalSteps == 0
                         ? null
@@ -142,13 +142,13 @@ internal sealed class MinecraftUpdateGame(
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            throw new UpdateException(UpdateErrorCodes.ApplyFailed, exception.Message);
+            throw new ContentUpdateException(ContentUpdateErrorCodes.ApplyFailed, exception.Message);
         }
 
         if (!applied.Succeeded)
         {
-            throw new UpdateException(
-                UpdateErrorCodes.ApplyFailed,
+            throw new ContentUpdateException(
+                ContentUpdateErrorCodes.ApplyFailed,
                 $"Reconciliation finished {applied.Status} with outcome {applied.Outcome}; "
                 + $"{applied.Failed.Count} step(s) failed.");
         }
@@ -156,7 +156,7 @@ internal sealed class MinecraftUpdateGame(
         await registry.ConfirmAppliedAsync(
                 instance.Id, pending.Lock.Revision, pending.Recipe.Generation, ct)
             .ConfigureAwait(false);
-        return new GameUpdateResult(
+        return new ContentUpdateResult(
             GameId,
             instance.Id,
             true,
@@ -175,8 +175,8 @@ internal sealed class MinecraftUpdateGame(
         var instance = string.IsNullOrWhiteSpace(instanceId)
             ? await registry.SelectedAsync(ct).ConfigureAwait(false)
             : await registry.GetAsync(instanceId, ct).ConfigureAwait(false);
-        return instance ?? throw new UpdateException(
-            UpdateErrorCodes.NoInstance,
+        return instance ?? throw new ContentUpdateException(
+            ContentUpdateErrorCodes.NoInstance,
             string.IsNullOrWhiteSpace(instanceId)
                 ? "No Minecraft instance is selected."
                 : $"Minecraft has no instance '{instanceId}'.");

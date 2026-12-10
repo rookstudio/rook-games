@@ -8,8 +8,10 @@ namespace Re.Module.RimWorld;
 /// it delegates to mutates only through the workspace's journaled mod and sort paths.</summary>
 internal sealed class RimWorldGameStatus(
     RimWorldWorkspace workspace,
-    IContentGame? content = null)
-    : IGameStatus, ISaveGame, ICaptureSource, IBackupGame, IContentGame, IContentApply
+    IContentGame? content = null,
+    IContentUpdate? updates = null)
+    : IGameStatus, ISaveGame, ICaptureSource, IBackupGame, IContentGame, IContentApply,
+        IContentUpdate
 {
     internal const string EcosystemId = "eco:rimworld";
 
@@ -55,6 +57,26 @@ internal sealed class RimWorldGameStatus(
             : throw new ContentCapabilityException(
                 ContentErrorCodes.NoApply,
                 "This RimWorld composition has no content apply adapter.");
+    /// <inheritdoc />
+    public Task<ContentUpdateCheck> CheckAsync(
+        string? instanceId,
+        CancellationToken ct = default) =>
+        updates is null
+            ? throw new ContentUpdateException(
+                ContentUpdateErrorCodes.NoCapability,
+                "This RimWorld composition has no content update adapter.")
+            : updates.CheckAsync(instanceId, ct);
+
+    /// <inheritdoc />
+    public Task<ContentUpdateResult> ApplyAsync(
+        ContentUpdateApplyRequest request,
+        IProgress<ContentUpdateProgress>? progress = null,
+        CancellationToken ct = default) =>
+        updates is null
+            ? throw new ContentUpdateException(
+                ContentUpdateErrorCodes.NoCapability,
+                "This RimWorld composition has no content update adapter.")
+            : updates.ApplyAsync(request, progress, ct);
 
     /// <inheritdoc />
     public Task<IReadOnlyList<BackupSet>> DescribeBackupAsync(CancellationToken ct = default) =>

@@ -177,9 +177,9 @@ Rook's `-disablemodding` argument; `doctor` and `status` call that out. Launch t
 A profile's mod.io-backed entries are part of the platform update surface:
 
 ```text
-rl updates policy eco:drg --mode on-launch
-rl updates list --game eco:drg --check
-rl updates apply eco:drg --yes
+rl content update policy eco:drg --mode on-launch
+rl content update list --game eco:drg --check
+rl content update apply eco:drg --yes
 ```
 
 `--check` compares every recorded mod.io file id with the catalogue and downloads no content.

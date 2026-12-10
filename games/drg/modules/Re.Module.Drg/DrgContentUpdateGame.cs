@@ -8,11 +8,11 @@ namespace Re.Module.Drg;
 /// refreshes those entries and then rebuilds <c>mods_P.pak</c>, so a reported update is mounted on
 /// the next launch instead of only sitting in the library. Steam still owns the game binary and the
 /// module never touches it.</summary>
-internal sealed class DrgUpdateGame(DrgMods mods) : IGameUpdate
+internal sealed class DrgContentUpdateGame(DrgMods mods) : IContentUpdate
 {
     public string GameId => DrgGameStatus.EcosystemId;
 
-    public async Task<GameUpdateCheck> CheckAsync(
+    public async Task<ContentUpdateCheck> CheckAsync(
         string? instanceId,
         CancellationToken ct = default)
     {
@@ -24,12 +24,12 @@ internal sealed class DrgUpdateGame(DrgMods mods) : IGameUpdate
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            throw new UpdateException(UpdateErrorCodes.CheckFailed, exception.Message);
+            throw new ContentUpdateException(ContentUpdateErrorCodes.CheckFailed, exception.Message);
         }
 
         if (report is null || report.Checked == 0)
         {
-            return new GameUpdateCheck(
+            return new ContentUpdateCheck(
                 GameId, ProfileOf(), null, null, false, "No mod.io mods in the active profile.", []);
         }
 
@@ -41,7 +41,7 @@ internal sealed class DrgUpdateGame(DrgMods mods) : IGameUpdate
                 : $"{entry.Name}: file {entry.InstalledFileId} -> {entry.LatestFileId}")
             .Concat(report.Warnings)
             .ToArray();
-        return new GameUpdateCheck(
+        return new ContentUpdateCheck(
             GameId,
             ProfileOf(),
             null,
@@ -54,29 +54,29 @@ internal sealed class DrgUpdateGame(DrgMods mods) : IGameUpdate
             changes);
     }
 
-    public async Task<GameUpdateResult> ApplyAsync(
-        GameUpdateApplyRequest request,
-        IProgress<GameUpdateProgress>? progress = null,
+    public async Task<ContentUpdateResult> ApplyAsync(
+        ContentUpdateApplyRequest request,
+        IProgress<ContentUpdateProgress>? progress = null,
         CancellationToken ct = default)
     {
         if (!string.Equals(request.GameId, GameId, StringComparison.Ordinal))
         {
-            throw new UpdateException(
-                UpdateErrorCodes.ApplyFailed,
+            throw new ContentUpdateException(
+                ContentUpdateErrorCodes.ApplyFailed,
                 $"DRG cannot apply an update for '{request.GameId}'.");
         }
         if (!request.Confirmed)
         {
-            throw new UpdateException(
-                UpdateErrorCodes.ConfirmationRequired,
+            throw new ContentUpdateException(
+                ContentUpdateErrorCodes.ConfirmationRequired,
                 "Refreshing mods downloads content and rewrites mods_P.pak. Re-run with --yes.");
         }
 
-        progress?.Report(new GameUpdateProgress("check mod.io"));
+        progress?.Report(new ContentUpdateProgress("check mod.io"));
         var checkedBefore = await CheckAsync(request.InstanceId, ct).ConfigureAwait(false);
         if (!checkedBefore.Available)
         {
-            return new GameUpdateResult(
+            return new ContentUpdateResult(
                 GameId, checkedBefore.InstanceId, false, null, null, 0,
                 checkedBefore.Summary, checkedBefore.Changes);
         }
@@ -89,10 +89,10 @@ internal sealed class DrgUpdateGame(DrgMods mods) : IGameUpdate
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            throw new UpdateException(UpdateErrorCodes.ApplyFailed, exception.Message);
+            throw new ContentUpdateException(ContentUpdateErrorCodes.ApplyFailed, exception.Message);
         }
 
-        progress?.Report(new GameUpdateProgress("rebuild mods_P.pak"));
+        progress?.Report(new ContentUpdateProgress("rebuild mods_P.pak"));
         DrgApplyResult applied;
         try
         {
@@ -100,15 +100,15 @@ internal sealed class DrgUpdateGame(DrgMods mods) : IGameUpdate
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            throw new UpdateException(
-                UpdateErrorCodes.ApplyFailed,
+            throw new ContentUpdateException(
+                ContentUpdateErrorCodes.ApplyFailed,
                 $"{refresh.Added.Count} mod(s) were refreshed but the pak rebuild failed: "
                     + exception.Message);
         }
 
-        progress?.Report(new GameUpdateProgress("done", 1));
+        progress?.Report(new ContentUpdateProgress("done", 1));
         var names = refresh.Added.Select(mod => mod.Name).Order(StringComparer.Ordinal).ToArray();
-        return new GameUpdateResult(
+        return new ContentUpdateResult(
             GameId,
             applied.Profile,
             names.Length > 0,

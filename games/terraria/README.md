@@ -116,8 +116,8 @@ tModLoader completes its bootstrap; after that it names `workshop/content/128193
 Rook schedules nothing for Terraria mods, and says so instead of guessing:
 
 ```text
-rl updates list --game eco:terraria --check
-rl updates apply eco:terraria --yes
+rl content update list --game eco:terraria --check
+rl content update apply eco:terraria --yes
 ```
 
 Steam owns the Workshop item versions and tModLoader publishes no installed-vs-latest pair, so the

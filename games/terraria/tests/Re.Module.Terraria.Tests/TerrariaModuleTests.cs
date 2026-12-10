@@ -515,7 +515,7 @@ public sealed class TerrariaModuleTests
             Replace: false, Force: false, LocalTargetName: null));
 
         noNetwork.Succeeded.Should().BeFalse();
-        noNetwork.Detail.Should().Contain("network consent");
+        noNetwork.Detail.Should().Contain("steam://");
         File.Exists(fixture.Layout.EnabledFile).Should().BeFalse();
     }
 
@@ -601,7 +601,7 @@ public sealed class TerrariaModuleTests
         fixture.WriteLocalMod("Example");
 
         var update = fixture.Host.Games.Should().ContainSingle().Subject
-            .Should().BeAssignableTo<IGameUpdate>().Subject;
+            .Should().BeAssignableTo<IContentUpdate>().Subject;
 
         var check = await update.CheckAsync(null);
 
@@ -611,8 +611,8 @@ public sealed class TerrariaModuleTests
         check.Changes.Should().BeEmpty();
         check.Summary.Should().Contain("Workshop");
 
-        var unconfirmed = () => update.ApplyAsync(new GameUpdateApplyRequest("eco:terraria"));
-        await unconfirmed.Should().ThrowAsync<UpdateException>()
-            .Where(exception => exception.Code == UpdateErrorCodes.ConfirmationRequired);
+        var unconfirmed = () => update.ApplyAsync(new ContentUpdateApplyRequest("eco:terraria"));
+        await unconfirmed.Should().ThrowAsync<ContentUpdateException>()
+            .Where(exception => exception.Code == ContentUpdateErrorCodes.ConfirmationRequired);
     }
 }

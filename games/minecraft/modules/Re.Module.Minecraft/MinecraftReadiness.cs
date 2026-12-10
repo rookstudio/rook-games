@@ -81,10 +81,10 @@ internal sealed class MinecraftReadiness(
     ISaveGame saves,
     IDiagnostics diagnostics,
     ICaptureSource captures,
-    IGameUpdate updates,
+    IContentUpdate updates,
     MinecraftBackupGame backups)
     : IGameStatus, IBackupGame, IContentGame, IContentApply, ISaveGame, IDiagnostics,
-        ICaptureSource, IGameUpdate
+        ICaptureSource, IContentUpdate
 {
     /// <summary>The ecosystem id the platform status and instance payloads share.</summary>
     internal const string EcosystemId = MinecraftPlugin.EcosystemId;
@@ -205,15 +205,15 @@ internal sealed class MinecraftReadiness(
         captures.ListRootsAsync(request, ct);
 
     /// <inheritdoc />
-    public Task<GameUpdateCheck> CheckAsync(
+    public Task<ContentUpdateCheck> CheckAsync(
         string? instanceId,
         CancellationToken ct = default) =>
         updates.CheckAsync(instanceId, ct);
 
     /// <inheritdoc />
-    public Task<GameUpdateResult> ApplyAsync(
-        GameUpdateApplyRequest request,
-        IProgress<GameUpdateProgress>? progress = null,
+    public Task<ContentUpdateResult> ApplyAsync(
+        ContentUpdateApplyRequest request,
+        IProgress<ContentUpdateProgress>? progress = null,
         CancellationToken ct = default) =>
         updates.ApplyAsync(request, progress, ct);
 

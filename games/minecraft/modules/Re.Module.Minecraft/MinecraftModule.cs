@@ -74,7 +74,7 @@ public sealed class MinecraftModule : ILauncherModule
         var content = new MinecraftContentGame(minecraft, mods);
         var diagnostics = new MinecraftDiagnosticGame(minecraft, workspace);
         var captures = new MinecraftCaptureSource(minecraft, workspace);
-        var updates = new MinecraftUpdateGame(minecraft, () => minecraft.ActiveStore, reconciliation);
+        var updates = new MinecraftContentUpdateGame(minecraft, () => minecraft.ActiveStore, reconciliation);
         var backups = new MinecraftBackupGame(
             () => minecraft.ActiveStore,
             workspace,
@@ -100,7 +100,7 @@ public sealed class MinecraftModule : ILauncherModule
                 InstanceStorageDeletion.DeleteAsync(workspace, instance, ct),
             offlineIdentities: offlineIdentities,
             versionCatalog: minecraft.CreateVersionCatalog,
-            updateGate: services.Find<IUpdateGate>());
+            updateGate: services.Find<IContentUpdateGate>());
         builder.AddPlugin(MinecraftProductPlugin.Id, product);
         var netplay = services.Require<NetplayGameRegistry>();
         var registered = netplay.Find(MinecraftNetplayGame.Id);

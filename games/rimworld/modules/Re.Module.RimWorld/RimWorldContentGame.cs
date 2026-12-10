@@ -205,6 +205,35 @@ internal sealed class RimWorldContentGame(RimWorldWorkspace workspace) : IConten
                 desired.Remove(mod.PackageId);
         }
 
+        // Close over declared dependencies among installed mods. RimWorld loads a required
+        // dependency even when ModsConfig left it out, so a plan that ignored the edge would let the
+        // sorter report a missing dependency the same command could have satisfied.
+        var autoEnabled = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var queue = new Queue<string>(desired.Where(installed.Contains));
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        while (queue.Count > 0)
+        {
+            var id = queue.Dequeue();
+            if (!visited.Add(id) || !byId.TryGetValue(id, out var dependent))
+                continue;
+            foreach (var dependency in dependent.Dependencies)
+            {
+                if (string.IsNullOrWhiteSpace(dependency) || desired.Contains(dependency))
+                    continue;
+                if (!byId.TryGetValue(dependency, out var required))
+                {
+                    conflicts.Add(new ContentConflict(
+                        dependency,
+                        "missing-dependency",
+                        $"'{dependent.PackageId}' requires '{dependency}', which is not installed."));
+                    continue;
+                }
+                desired.Add(required.PackageId);
+                autoEnabled[required.PackageId] = dependent.PackageId;
+                queue.Enqueue(required.PackageId);
+            }
+        }
+
         // An active id with no installed mod cannot be represented in the closure and cannot be
         // toggled through SetActive, so the plan refuses instead of pretending it is clean.
         foreach (var id in desired
@@ -236,6 +265,13 @@ internal sealed class RimWorldContentGame(RimWorldWorkspace workspace) : IConten
             {
                 warnings.Add(diagnostic.Message);
             }
+        }
+
+        foreach (var (required, dependent) in autoEnabled
+            .OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            warnings.Add(
+                $"'{required}' is enabled because '{dependent}' requires it.");
         }
 
         var packages = sort.Order

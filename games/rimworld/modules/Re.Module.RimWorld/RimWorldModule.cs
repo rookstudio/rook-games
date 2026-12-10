@@ -43,12 +43,15 @@ public sealed class RimWorldModule : ILauncherModule
         var steam = SteamEnvironment.Discover(
             [RimWorldDiscovery.SteamAppId],
             new SteamDiscoveryOptions(Root: steamRoot));
+        var steamClient = steam is null ? null : new Re.Steam.SteamClient(steam);
+        var workshopCatalog = new RimWorldWorkshopCatalog(services.Find<HttpClient>());
         var workspace = new RimWorldWorkspace(
             paths.Data,
             options.Setting("RL_RIMWORLD_DIR"),
             options.Setting("RL_RIMWORLD_CONFIG"),
             steam,
-            processes: processes);
+            processes: processes,
+            steamClient: steamClient);
 
         // One storage declaration serves the workspace's plans and the platform's own surfaces; the
         // journal is the only thing that may act on it, and it is bound before any command runs.
@@ -57,7 +60,8 @@ public sealed class RimWorldModule : ILauncherModule
 
         builder.AddGame(new RimWorldGameStatus(
             workspace,
-            new RimWorldContentGame(workspace)));
+            new RimWorldContentGame(workspace),
+            new RimWorldContentUpdateGame(workspace)));
         builder.AddPlugin(
             RimWorldProductPlugin.Id,
             new RimWorldProductPlugin(
@@ -65,7 +69,8 @@ public sealed class RimWorldModule : ILauncherModule
                 storage,
                 new RimWorldPlan(workspace),
                 new RimWorldLaunch(workspace),
-                services.Find<LaunchWorkflow>()));
+                services.Find<LaunchWorkflow>(),
+                workshopCatalog));
         builder.AddShareGame(new RimWorldShareGame(workspace));
     }
 }

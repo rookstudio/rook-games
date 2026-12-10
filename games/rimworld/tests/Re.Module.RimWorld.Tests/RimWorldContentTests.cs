@@ -273,4 +273,54 @@ public sealed class RimWorldContentTests
 
         public void Report(ContentApplyProgress value) => Reports.Add(value);
     }
+
+    [Fact]
+    public async Task TheGameContributionCarriesTheContentUpdateCapability()
+    {
+        using var fixture = new RimWorldFixture();
+        var workspace = Workspace(fixture);
+
+        var status = new RimWorldGameStatus(
+            workspace,
+            new RimWorldContentGame(workspace),
+            new RimWorldContentUpdateGame(workspace));
+        var update = status.Should().BeAssignableTo<IContentUpdate>().Subject;
+
+        var check = await update.CheckAsync(null);
+
+        check.GameId.Should().Be("eco:rimworld");
+        check.InstanceId.Should().Be(ContentInstanceIds.Single);
+        check.Available.Should().BeFalse();
+        check.Summary.Should().Contain("No Workshop content");
+
+        var unconfirmed = () => update.ApplyAsync(
+            new ContentUpdateApplyRequest("eco:rimworld"));
+        await unconfirmed.Should().ThrowAsync<ContentUpdateException>()
+            .Where(exception => exception.Code == ContentUpdateErrorCodes.ConfirmationRequired);
+    }
+
+    [Fact]
+    public async Task EnablingAModEnablesItsInstalledDependency()
+    {
+        using var fixture = new RimWorldFixture();
+        fixture.CreateMod("Alpha", "author.alpha");
+        fixture.CreateMod("Beta", "author.beta", dependencies: ["author.alpha"]);
+        fixture.WriteConfig(["author.beta"]);
+        var workspace = Workspace(fixture);
+        var content = new RimWorldContentGame(workspace);
+
+        var plan = await content.ResolveAsync(
+            new ContentPlanRequest(
+                ContentInstanceIds.Single,
+                [new ContentSelection("author.beta", Enabled: true)]));
+
+        // The dependency is installed, so the plan enables the chain instead of reporting a
+        // missing dependency the command could have satisfied.
+        plan.Conflicts.Should().BeEmpty();
+        plan.CanApply.Should().BeTrue();
+        plan.Packages.Select(package => package.Id)
+            .Should().Contain(["author.alpha", "author.beta"]);
+        plan.Warnings.Should().Contain(warning =>
+            warning.Contains("author.alpha", StringComparison.Ordinal));
+    }
 }

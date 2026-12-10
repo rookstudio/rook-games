@@ -179,9 +179,9 @@ launcher's lock; it never rewrites a world's configuration or invents a global e
 The catalog-managed mods of an instance are part of the platform update surface:
 
 ```text
-rl updates policy eco:hytale --mode on-launch
-rl updates list --game eco:hytale --check [--instance NAME]
-rl updates apply eco:hytale --instance NAME --yes
+rl content update policy eco:hytale --mode on-launch
+rl content update list --game eco:hytale --check [--instance NAME]
+rl content update apply eco:hytale --instance NAME --yes
 ```
 
 `--check` runs `HytaleModsService.PlanUpdateAsync`, which names each enabled catalog entry whose

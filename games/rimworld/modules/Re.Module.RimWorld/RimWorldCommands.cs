@@ -254,3 +254,60 @@ public sealed record RimWorldProfileImportInput(
     [property: Option("--name", help: "Store the profile under this name.")] string? Name = null,
     [property: Flag("--overwrite", help: "Replace an existing profile.",
         Effect = ParamEffect.Write)] bool Overwrite = false);
+
+/// <summary>Installs Workshop content through the Steam client's own download pipeline.</summary>
+[Command("re.product/rimworld.mods.install", Summary = "Install RimWorld Workshop mods",
+    PayloadType = "RimWorldModsView",
+    Execution = CommandExecution.LongRunning,
+    Description =
+        "Resolves each Workshop id or link, asks the Steam client to download it, waits for a "
+        + "settled About.xml and records the package id it became. Steam owns the content; the "
+        + "launcher never subscribes, never downloads from a third-party host and never writes a "
+        + "game file. --enable also adds the package ids to the active set once the download "
+        + "settles.",
+    Examples = new[]
+    {
+        "rl rimworld mods install 2557224146 --allow-launch",
+        "rl rimworld mods install https://steamcommunity.com/sharedfiles/filedetails/?id=2557224146 --enable --allow-launch",
+    })]
+public sealed class RimWorldWorkshopInstallCommand(IRimWorldOperations service)
+    : ProductCommand<IRimWorldOperations, RimWorldWorkshopInstallInput>(
+        service, "rimworld.mods.install");
+
+/// <summary>Input for a Workshop install.</summary>
+public sealed record RimWorldWorkshopInstallInput(
+    [property: Argument("ids", help: "Workshop ids or Steam Community links, comma-separated.")]
+    string Ids,
+    [property: Flag("--enable", help: "Enable the installed package ids after the download.",
+        Effect = ParamEffect.Write)] bool Enable = false,
+    [property: Flag("--allow-launch", help: "Allow the Steam client to be started for the download.",
+        Effect = ParamEffect.Process)] bool AllowLaunch = false);
+
+/// <summary>Refreshes every recorded Workshop item Steam reports as a different build.</summary>
+[Command("re.product/rimworld.mods.update", Summary = "Refresh RimWorld Workshop mods",
+    PayloadType = "RimWorldModsView",
+    Execution = CommandExecution.LongRunning,
+    Description =
+        "Compares every recorded Workshop item with Steam's own publication stamp and re-downloads "
+        + "the ones Steam reports as a different build. No network call and no third-party host.",
+    Examples = new[] { "rl rimworld mods update --allow-launch" })]
+public sealed class RimWorldWorkshopUpdateCommand(IRimWorldOperations service)
+    : ProductCommand<IRimWorldOperations, RimWorldWorkshopUpdateInput>(
+        service, "rimworld.mods.update");
+
+/// <summary>Input for a Workshop refresh.</summary>
+public sealed record RimWorldWorkshopUpdateInput(
+    [property: Flag("--allow-launch", help: "Allow the Steam client to be started for the download.",
+        Effect = ParamEffect.Process)] bool AllowLaunch = false);
+
+/// <summary>Reports recorded Workshop items Steam published a newer build of.</summary>
+[Command("re.product/rimworld.mods.outdated", Summary = "Check RimWorld Workshop mods for updates",
+    PayloadType = "RimWorldModsView",
+    Execution = CommandExecution.ReadOnly,
+    Examples = new[] { "rl rimworld mods outdated" })]
+public sealed class RimWorldWorkshopOutdatedCommand(IRimWorldOperations service)
+    : ProductCommand<IRimWorldOperations, RimWorldWorkshopOutdatedInput>(
+        service, "rimworld.mods.outdated");
+
+/// <summary>Input for the Workshop comparison.</summary>
+public sealed record RimWorldWorkshopOutdatedInput();

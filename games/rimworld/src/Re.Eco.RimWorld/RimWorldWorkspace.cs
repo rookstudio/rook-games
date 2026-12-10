@@ -29,7 +29,8 @@ public sealed class RimWorldWorkspace
         RimWorldPlatform? platform = null,
         string? home = null,
         string? xdgConfigHome = null,
-        IProcessQuery? processes = null)
+        IProcessQuery? processes = null,
+        Re.Steam.SteamClient? steamClient = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(dataRoot);
         SettingsStore = new RimWorldSettingsStore(dataRoot);
@@ -43,7 +44,13 @@ public sealed class RimWorldWorkspace
         _platform = platform;
         _home = home;
         _xdgConfigHome = xdgConfigHome;
+        Workshop = new RimWorldWorkshop(
+            dataRoot, steam, steamClient, _isRunning);
     }
+
+    /// <summary>The Workshop manager over the launcher's RimWorld data root. Steam owns the
+    /// content; every write this manager plans goes through the bound journal.</summary>
+    public RimWorldWorkshop Workshop { get; }
 
     /// <summary>Settings, backups and profiles owned by the launcher.</summary>
     public RimWorldSettingsStore SettingsStore { get; }
@@ -617,6 +624,14 @@ public sealed class RimWorldWorkspace
 
     private RimWorldModsConfigFile ConfigFile(RimWorldInstall install) =>
         new(install.ModsConfigPath, SettingsStore.Backups, _isRunning, _journal);
+
+    /// <summary>Persists a Workshop record through the journal and returns it unchanged, so a
+    /// caller can report what it just recorded.</summary>
+    public RimWorldWorkshopRecord SaveWorkshopRecord(RimWorldWorkshopRecord record)
+    {
+        Workshop.Save(record, Journal);
+        return record;
+    }
 
     private IRimWorldJournal Journal => _journal
         ?? throw new InvalidOperationException(

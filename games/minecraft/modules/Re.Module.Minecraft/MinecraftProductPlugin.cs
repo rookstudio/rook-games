@@ -30,7 +30,7 @@ internal sealed class MinecraftProductPlugin(
     Func<MinecraftInstance, CancellationToken, Task>? deleteStorage = null,
     IOfflineIdentities? offlineIdentities = null,
     Func<IMinecraftVersionCatalog>? versionCatalog = null,
-    IUpdateGate? updateGate = null) : IPlugin
+    IContentUpdateGate? updateGate = null) : IPlugin
 {
     private IStore? _store;
     private IJobs? _jobs;
@@ -425,7 +425,7 @@ internal sealed class InstanceOperationsAdapter(
     Func<IMinecraftVersionCatalog>? versionCatalog = null,
     IStore? store = null,
     IProgress<OperationProgress>? progress = null,
-    IUpdateGate? updateGate = null)
+    IContentUpdateGate? updateGate = null)
     : IInstanceOperations
 {
     public async Task<ProductCommandResult> ExecuteAsync(
@@ -537,7 +537,7 @@ internal sealed class InstanceOperationsAdapter(
     {
         var instance = await instances.GetAsync(input.Instance, ct)
             ?? throw new MinecraftInstanceNotFoundException(input.Instance);
-        GameUpdateGate? update = null;
+        ContentUpdateGate? update = null;
         if (input.AllowLaunch && updateGate is not null)
             update = await updateGate.PrepareLaunchAsync(
                 MinecraftReadiness.EcosystemId, instance.Id, ct).ConfigureAwait(false);

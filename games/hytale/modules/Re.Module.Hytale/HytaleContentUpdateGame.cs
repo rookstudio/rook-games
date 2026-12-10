@@ -7,18 +7,18 @@ namespace Re.Module.Hytale;
 /// mods. The check is a read-only plan against the same resolver an install uses, so the platform's
 /// update row names the exact file each mod would move to. Apply downloads those files and writes
 /// the content lock; local entries, disabled entries and game files are never touched.</summary>
-internal sealed class HytaleUpdateGame(HytaleModsService mods) : IGameUpdate
+internal sealed class HytaleContentUpdateGame(HytaleModsService mods) : IContentUpdate
 {
     public string GameId => HytaleGameStatus.EcosystemId;
 
-    public async Task<GameUpdateCheck> CheckAsync(
+    public async Task<ContentUpdateCheck> CheckAsync(
         string? instanceId,
         CancellationToken ct = default)
     {
         var plan = await PlanAsync(instanceId, ct).ConfigureAwait(false);
         var changes = Describe(plan);
         var available = plan.Changes.Count > 0;
-        return new GameUpdateCheck(
+        return new ContentUpdateCheck(
             GameId,
             plan.InstanceId,
             null,
@@ -32,33 +32,33 @@ internal sealed class HytaleUpdateGame(HytaleModsService mods) : IGameUpdate
             changes);
     }
 
-    public async Task<GameUpdateResult> ApplyAsync(
-        GameUpdateApplyRequest request,
-        IProgress<GameUpdateProgress>? progress = null,
+    public async Task<ContentUpdateResult> ApplyAsync(
+        ContentUpdateApplyRequest request,
+        IProgress<ContentUpdateProgress>? progress = null,
         CancellationToken ct = default)
     {
         if (!string.Equals(request.GameId, GameId, StringComparison.Ordinal))
         {
-            throw new UpdateException(
-                UpdateErrorCodes.ApplyFailed,
+            throw new ContentUpdateException(
+                ContentUpdateErrorCodes.ApplyFailed,
                 $"Hytale cannot apply an update for '{request.GameId}'.");
         }
         if (!request.Confirmed)
         {
-            throw new UpdateException(
-                UpdateErrorCodes.ConfirmationRequired,
+            throw new ContentUpdateException(
+                ContentUpdateErrorCodes.ConfirmationRequired,
                 "Updating catalog mods downloads files. Re-run with --yes to confirm.");
         }
 
         var plan = await PlanAsync(request.InstanceId, ct).ConfigureAwait(false);
         if (plan.Changes.Count == 0)
         {
-            return new GameUpdateResult(
+            return new ContentUpdateResult(
                 GameId, plan.InstanceId, false, null, null, 0,
                 "Catalog-managed mods are current.", Describe(plan));
         }
 
-        progress?.Report(new GameUpdateProgress("download catalog mods"));
+        progress?.Report(new ContentUpdateProgress("download catalog mods"));
         HytaleModsResult result;
         try
         {
@@ -67,12 +67,12 @@ internal sealed class HytaleUpdateGame(HytaleModsService mods) : IGameUpdate
         }
         catch (HytaleException exception)
         {
-            throw new UpdateException(UpdateErrorCodes.ApplyFailed, exception.Message);
+            throw new ContentUpdateException(ContentUpdateErrorCodes.ApplyFailed, exception.Message);
         }
 
-        progress?.Report(new GameUpdateProgress("write content lock", 1));
+        progress?.Report(new ContentUpdateProgress("write content lock", 1));
         var changes = Describe(plan).Concat(result.Warnings).ToArray();
-        return new GameUpdateResult(
+        return new ContentUpdateResult(
             GameId,
             plan.InstanceId,
             result.Changes.Count > 0,
@@ -91,7 +91,7 @@ internal sealed class HytaleUpdateGame(HytaleModsService mods) : IGameUpdate
         }
         catch (HytaleException exception)
         {
-            throw new UpdateException(UpdateErrorCodes.CheckFailed, exception.Message);
+            throw new ContentUpdateException(ContentUpdateErrorCodes.CheckFailed, exception.Message);
         }
     }
 

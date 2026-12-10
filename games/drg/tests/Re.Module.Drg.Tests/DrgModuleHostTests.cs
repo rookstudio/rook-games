@@ -648,7 +648,7 @@ public sealed class DrgModuleHostTests
         await using var fixture = await DrgModuleFixture.StartAsync(steam: false);
 
         var update = fixture.Host.Games.Should().ContainSingle().Subject
-            .Should().BeAssignableTo<IGameUpdate>().Subject;
+            .Should().BeAssignableTo<IContentUpdate>().Subject;
 
         var check = await update.CheckAsync(null);
 
@@ -658,14 +658,14 @@ public sealed class DrgModuleHostTests
         check.Summary.Should().Contain("mod.io");
 
         var applied = await update.ApplyAsync(
-            new GameUpdateApplyRequest("eco:drg", Confirmed: true));
+            new ContentUpdateApplyRequest("eco:drg", Confirmed: true));
 
         applied.Updated.Should().BeFalse();
         applied.Applied.Should().Be(0);
 
         var wrongGame = () => update.ApplyAsync(
-            new GameUpdateApplyRequest("eco:terraria", Confirmed: true));
-        await wrongGame.Should().ThrowAsync<UpdateException>()
-            .Where(exception => exception.Code == UpdateErrorCodes.ApplyFailed);
+            new ContentUpdateApplyRequest("eco:terraria", Confirmed: true));
+        await wrongGame.Should().ThrowAsync<ContentUpdateException>()
+            .Where(exception => exception.Code == ContentUpdateErrorCodes.ApplyFailed);
     }
 }

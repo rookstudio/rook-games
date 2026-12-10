@@ -9,8 +9,8 @@ internal sealed class DrgGameStatus(
     DrgGame game,
     DrgBackupGame backups,
     IContentGame? content = null,
-    IGameUpdate? updates = null)
-    : IGameStatus, IBackupGame, IContentGame, IContentApply, IGameUpdate
+    IContentUpdate? updates = null)
+    : IGameStatus, IBackupGame, IContentGame, IContentApply, IContentUpdate
 {
     internal const string EcosystemId = "eco:drg";
 
@@ -51,23 +51,23 @@ internal sealed class DrgGameStatus(
                 "This DRG composition has no content apply adapter.");
 
     /// <inheritdoc />
-    public Task<GameUpdateCheck> CheckAsync(
+    public Task<ContentUpdateCheck> CheckAsync(
         string? instanceId,
         CancellationToken ct = default) =>
         updates is null
-            ? throw new UpdateException(
-                UpdateErrorCodes.NoCapability,
+            ? throw new ContentUpdateException(
+                ContentUpdateErrorCodes.NoCapability,
                 "This DRG composition has no update adapter.")
             : updates.CheckAsync(instanceId, ct);
 
     /// <inheritdoc />
-    public Task<GameUpdateResult> ApplyAsync(
-        GameUpdateApplyRequest request,
-        IProgress<GameUpdateProgress>? progress = null,
+    public Task<ContentUpdateResult> ApplyAsync(
+        ContentUpdateApplyRequest request,
+        IProgress<ContentUpdateProgress>? progress = null,
         CancellationToken ct = default) =>
         updates is null
-            ? throw new UpdateException(
-                UpdateErrorCodes.NoCapability,
+            ? throw new ContentUpdateException(
+                ContentUpdateErrorCodes.NoCapability,
                 "This DRG composition has no update adapter.")
             : updates.ApplyAsync(request, progress, ct);
 

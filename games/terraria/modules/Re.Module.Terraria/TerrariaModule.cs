@@ -95,7 +95,7 @@ public sealed class TerrariaModule : ILauncherModule
         builder.AddGame(new TerrariaGameStatus(
             game,
             content,
-            new TerrariaUpdateGame(mods)));
+            new TerrariaContentUpdateGame(mods)));
         builder.AddDoctorProbe(new TerrariaDoctorProbe(game));
         builder.AddPlugin(
             TerrariaProductPlugin.Id,
