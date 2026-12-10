@@ -125,12 +125,6 @@ internal sealed class TerrariaContentGame(
         foreach (var selection in request.Selections)
         {
             ct.ThrowIfCancellationRequested();
-            if (!string.IsNullOrWhiteSpace(selection.Version))
-            {
-                warnings.Add(
-                    "Steam Workshop installs the latest published item; the pinned version "
-                    + $"'{selection.Version}' is not enforced.");
-            }
             if (!TryParse(selection.PackageId, out var workshopId, out var internalName))
             {
                 throw new ContentCapabilityException(
@@ -145,6 +139,7 @@ internal sealed class TerrariaContentGame(
                     .ConfigureAwait(false);
                 if (info is not null)
                 {
+                    CheckPin(selection, info.Version, conflicts);
                     var (workshopClosure, closureWarnings) = await catalog
                         .ResolveClosureAsync(info.InternalName, ct)
                         .ConfigureAwait(false);
@@ -157,12 +152,14 @@ internal sealed class TerrariaContentGame(
                 var installed = local.FirstOrDefault(mod => mod.WorkshopId == id);
                 if (installed is not null)
                 {
+                    CheckPin(selection, installed.Version, conflicts);
                     packages[$"workshop:{id.ToString(CultureInfo.InvariantCulture)}"] =
                         Package(installed);
                     continue;
                 }
 
                 var unknownId = $"workshop:{id.ToString(CultureInfo.InvariantCulture)}";
+                CheckPin(selection, currentVersion: null, conflicts);
                 packages[unknownId] = new ContentPackage(
                     unknownId,
                     $"Workshop item {id.ToString(CultureInfo.InvariantCulture)}",
@@ -191,6 +188,7 @@ internal sealed class TerrariaContentGame(
                     ContentErrorCodes.Unresolvable,
                     $"No tModLoader catalog item matched '{internalName}'.");
             }
+            CheckPin(selection, closure[0].Version, conflicts);
             foreach (var mod in closure)
                 Add(mod);
         }
@@ -349,6 +347,36 @@ internal sealed class TerrariaContentGame(
         throw new ContentCapabilityException(
             ContentErrorCodes.NoInstance,
             $"Terraria has one content profile '{ContentInstanceIds.Single}', not '{instanceId}'.");
+    }
+
+    private static void CheckPin(
+        ContentSelection selection,
+        string? currentVersion,
+        List<ContentConflict> conflicts)
+    {
+        if (string.IsNullOrWhiteSpace(selection.Version))
+            return;
+        if (string.IsNullOrWhiteSpace(currentVersion)
+            || string.Equals(currentVersion, "unknown", StringComparison.OrdinalIgnoreCase))
+        {
+            conflicts.Add(new ContentConflict(
+                selection.PackageId,
+                "unverifiable",
+                $"The catalog has no current version for '{selection.PackageId}', so the pin "
+                + $"'{selection.Version}' cannot be verified. Steam can only install the current item."));
+            return;
+        }
+        if (!string.Equals(
+                selection.Version.Trim(),
+                currentVersion,
+                StringComparison.OrdinalIgnoreCase))
+        {
+            conflicts.Add(new ContentConflict(
+                selection.PackageId,
+                "version",
+                $"The pinned version '{selection.Version}' is not the current Workshop version "
+                + $"'{currentVersion}'. Steam can only install the current item."));
+        }
     }
 
     private static void EnsureSource(string? source)

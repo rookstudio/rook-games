@@ -2,6 +2,7 @@ using System.IO.Compression;
 using System.Net;
 using System.Net.Http;
 using FluentAssertions;
+using Re.Eco.Drg;
 using Re.Product;
 
 namespace Re.Module.Drg.Tests;
@@ -158,9 +159,15 @@ public sealed class DrgContentTests
         await using var fixture = await StartedAsync();
         var pak = ZipOfPak(fixture.CreatePak("ModHub.pak"));
         MapCatalog(fixture, pak);
+        using var http = new HttpClient(fixture.Http);
+        var layout = DrgLayout.Create(Path.Combine(fixture.Paths.Data, "drg"), null);
+        var profiles = new DrgProfiles(layout);
+        var mods = new DrgMods(
+            layout, profiles, new DrgIntegrator(layout), http, () => false);
+        var content = new DrgContentGame(profiles, mods, _ => Task.CompletedTask);
         var progress = new CaptureProgress();
 
-        var result = await Contently(fixture).ApplyAsync(
+        var result = await content.ApplyAsync(
             new ContentApplyRequest(
                 "default",
                 [new ContentSelection("modio:mod-hub")],
@@ -169,15 +176,15 @@ public sealed class DrgContentTests
             progress);
 
         result.Applied.Should().BeTrue();
-        result.Next.Should().Be("rl drg mods apply --allow-write");
+        result.Next.Should().Be("rl drg play --allow-launch");
         result.NextCommand.Should().NotBeNull();
-        result.NextCommand!.ToCommandLine().Should().Be("rl drg mods apply --allow-write");
+        result.NextCommand!.ToCommandLine().Should().Be("rl drg play --allow-launch");
         var package = result.Packages.Should().ContainSingle().Subject;
         package.Id.Should().Be("modio:mod-hub");
         package.Version.Should().Be("1.2.5");
         package.Facts["fileId"].Should().Be("4904179");
 
-        var profile = (await Content(fixture).ListProfilesAsync())
+        var profile = (await content.ListProfilesAsync())
             .Single(item => item.InstanceId == "default");
         profile.Entries.Should().ContainSingle(entry =>
             entry.Id == "modio:mod-hub" && entry.Source == "modio" && entry.Enabled);
@@ -188,6 +195,71 @@ public sealed class DrgContentTests
             ContentApplyStages.Write,
             ContentApplyStages.Verify,
             ContentApplyStages.Complete);
+    }
+
+    [Fact]
+    public async Task ApplyInvokesTheDeploymentSeamAndReturnsPlay()
+    {
+        await using var fixture = await StartedAsync();
+        var pak = ZipOfPak(fixture.CreatePak("ModHub.pak"));
+        MapCatalog(fixture, pak);
+        using var http = new HttpClient(fixture.Http);
+        var layout = DrgLayout.Create(Path.Combine(fixture.Paths.Data, "drg"), null);
+        var profiles = new DrgProfiles(layout);
+        var mods = new DrgMods(
+            layout, profiles, new DrgIntegrator(layout), http, () => false);
+        var deployments = 0;
+        var content = new DrgContentGame(
+            profiles,
+            mods,
+            _ =>
+            {
+                deployments++;
+                return Task.CompletedTask;
+            });
+
+        var result = await content.ApplyAsync(
+            new ContentApplyRequest(
+                "default",
+                [new ContentSelection("modio:mod-hub")],
+                Confirmed: true,
+                AllowDownload: true),
+            progress: null);
+
+        deployments.Should().Be(1, "apply deploys through the same service as mods apply");
+        result.Applied.Should().BeTrue();
+        result.NextCommand!.Route.Should().Be("drg play");
+        result.NextCommand.Arguments.Should().Equal("--allow-launch");
+    }
+
+    [Fact]
+    public async Task ApplyRestoresTheProfileWhenDeploymentFails()
+    {
+        await using var fixture = await StartedAsync();
+        var pak = ZipOfPak(fixture.CreatePak("ModHub.pak"));
+        MapCatalog(fixture, pak);
+        using var http = new HttpClient(fixture.Http);
+        var layout = DrgLayout.Create(Path.Combine(fixture.Paths.Data, "drg"), null);
+        var profiles = new DrgProfiles(layout);
+        var mods = new DrgMods(
+            layout, profiles, new DrgIntegrator(layout), http, () => false);
+        var before = profiles.Read("default").Mods;
+        var content = new DrgContentGame(
+            profiles,
+            mods,
+            _ => throw new InvalidOperationException("deployment failed"));
+
+        var apply = () => content.ApplyAsync(
+            new ContentApplyRequest(
+                "default",
+                [new ContentSelection("modio:mod-hub")],
+                Confirmed: true,
+                AllowDownload: true),
+            progress: null);
+
+        var refusal = await apply.Should().ThrowAsync<ContentCapabilityException>();
+        refusal.Which.Code.Should().Be(ContentErrorCodes.Unresolvable);
+        profiles.Read("default").Mods.Should().BeEquivalentTo(before);
     }
 
     private static async Task<DrgModuleFixture> StartedAsync()

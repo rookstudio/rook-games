@@ -214,9 +214,13 @@ internal sealed class DrgModuleFixture : IAsyncDisposable
         Directory.CreateDirectory(Path.Combine(game, "FSD", "Binaries", "Win64"));
         if (mainPak)
         {
-            File.WriteAllBytes(
-                Path.Combine(game, DrgSteam.MainPak),
-                [0x50, 0x41, 0x4B, 0x00]);
+            var path = Path.Combine(game, DrgSteam.MainPak);
+            using var stream = File.Create(path);
+            var writer = new UAssetAPI.PakBuilder()
+                .Compression([UAssetAPI.PakCompression.Zlib])
+                .Writer(stream, UAssetAPI.PakVersion.V11, "../../../");
+            writer.WriteFile("FSD/AssetRegistry.bin", MinimalRegistry());
+            writer.WriteIndex();
         }
         File.WriteAllText(
             Path.Combine(steamApps, "appmanifest_548430.acf"),
@@ -232,5 +236,36 @@ internal sealed class DrgModuleFixture : IAsyncDisposable
             }
             """);
         return game;
+    }
+
+    private static byte[] MinimalRegistry()
+    {
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream);
+        writer.Write(new byte[16]);
+        writer.Write(8u);
+        writer.Write(0u);
+        writer.Write(0u);
+        writer.Write(0ul);
+        writer.Write(0x12345679u);
+        writer.Write(0u); // nbl names
+        writer.Write(0u); // names
+        writer.Write(0u); // nbl export paths
+        writer.Write(0u); // export paths
+        writer.Write(0u); // texts
+        writer.Write(0u); // ansi
+        writer.Write(0u); // wide
+        writer.Write(0u); // ansi bytes
+        writer.Write(0u); // wide bytes
+        writer.Write(0u); // nbl pairs
+        writer.Write(0u); // pairs
+        writer.Write(0u); // text bytes
+        writer.Write(0x87654321u);
+        writer.Write(0u); // assets
+        writer.Write(0ul); // dependency size
+        writer.Write(0u); // dependency count
+        writer.Write(0u); // dependency buffer
+        writer.Flush();
+        return stream.ToArray();
     }
 }

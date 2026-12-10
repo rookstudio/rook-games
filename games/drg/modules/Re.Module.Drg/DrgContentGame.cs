@@ -9,8 +9,14 @@ namespace Re.Module.Drg;
 /// content instance id. Listing, search and resolution read local state or catalogue metadata; an
 /// apply installs the exact resolved closure through <see cref="DrgMods.AddAsync"/>, and the
 /// existing <c>rl drg mods apply</c> command remains the deploy step for the game.</summary>
-internal sealed class DrgContentGame(DrgProfiles profiles, DrgMods mods) : IContentGame, IContentApply
+internal sealed class DrgContentGame(
+    DrgProfiles profiles,
+    DrgMods mods,
+    Func<CancellationToken, Task>? deploy = null) : IContentGame, IContentApply
 {
+    private readonly Func<CancellationToken, Task> _deploy =
+        deploy ?? (ct => mods.ApplyAsync(force: false, ct));
+
     internal const string Provider = "modio";
     internal const string ProviderPrefix = Provider + ":";
 
@@ -183,7 +189,15 @@ internal sealed class DrgContentGame(DrgProfiles profiles, DrgMods mods) : ICont
         var selections = Selections(request.Selections);
         progress?.Report(new ContentApplyProgress(ContentApplyStages.Resolve));
         var resolved = await ResolveAllAsync(selections, ct).ConfigureAwait(false);
+        if (mods.IsGameRunning)
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.Unresolvable,
+                "Deep Rock Galactic is running. Close it before applying content.");
+        }
+
         var document = profiles.Read(active);
+        var before = document;
         var present = document.Mods
             .Where(mod => mod.ModIoModId is not null)
             .Select(mod => mod.ModIoModId!.Value)
@@ -228,6 +242,37 @@ internal sealed class DrgContentGame(DrgProfiles profiles, DrgMods mods) : ICont
             ? new DrgModAddResult([], warnings)
             : await AddAsync(sources, warnings, progress, ct).ConfigureAwait(false);
 
+        var afterAdd = profiles.TryRead(active)
+            ?? throw new ContentCapabilityException(
+                ContentErrorCodes.Unresolvable,
+                $"Profile '{active}' became unreadable after adding content.");
+        var deploy = afterAdd.Mods.Any(mod => mod.Enabled);
+        if (deploy)
+        {
+            progress?.Report(new ContentApplyProgress(
+                ContentApplyStages.Write, afterAdd.Mods.Count(mod => mod.Enabled),
+                afterAdd.Mods.Count(mod => mod.Enabled)));
+            try
+            {
+                await _deploy(ct).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                try
+                {
+                    profiles.Save(before);
+                }
+                catch (Exception restore) when (restore is not OperationCanceledException)
+                {
+                    warnings.Add(
+                        $"The profile could not be restored after a failed deployment: {restore.Message}");
+                }
+                throw new ContentCapabilityException(
+                    ContentErrorCodes.Unresolvable,
+                    "DRG deployment failed; the profile was restored. " + exception.Message);
+            }
+        }
+
         progress?.Report(new ContentApplyProgress(ContentApplyStages.Verify));
         var packages = new Dictionary<string, ContentPackage>(StringComparer.Ordinal);
         foreach (var item in resolved)
@@ -258,13 +303,16 @@ internal sealed class DrgContentGame(DrgProfiles profiles, DrgMods mods) : ICont
 
         progress?.Report(new ContentApplyProgress(
             ContentApplyStages.Complete, packages.Count, packages.Count, 1));
+        var next = deploy
+            ? new LauncherNextCommand("drg play", ["--allow-launch"])
+            : new LauncherNextCommand("drg mods uninstall", ["--yes"]);
         return new ContentApplyResult(
             Applied: true,
             packages.Values.ToArray(),
             warnings,
-            "rl drg mods apply --allow-write")
+            next.ToCommandLine())
         {
-            NextCommand = new LauncherNextCommand("drg mods apply", ["--allow-write"]),
+            NextCommand = next,
         };
     }
 

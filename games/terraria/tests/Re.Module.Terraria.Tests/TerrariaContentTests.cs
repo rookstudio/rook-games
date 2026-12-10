@@ -83,6 +83,25 @@ public sealed class TerrariaContentTests
     }
 
     [Fact]
+    public async Task PinnedWorkshopVersionsAreVerifiedAgainstTheCurrentCatalog()
+    {
+        await using var fixture = await TerrariaModuleFixture.StartAsync(withSteam: false);
+
+        var mismatch = await fixture.Content.ResolveAsync(new ContentPlanRequest(
+            ContentInstanceIds.Single,
+            [new ContentSelection("workshop:2562953970", "1.0.0")]));
+        mismatch.CanApply.Should().BeFalse();
+        mismatch.Conflicts.Should().ContainSingle(conflict =>
+            conflict.Kind == "version" && conflict.PackageId == "workshop:2562953970");
+
+        var current = await fixture.Content.ResolveAsync(new ContentPlanRequest(
+            ContentInstanceIds.Single,
+            [new ContentSelection("workshop:2562953970", "2.0.3")]));
+        current.CanApply.Should().BeTrue();
+        current.Conflicts.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task ApplyRefusesConsentAndDownloadBeforeAnyEffect()
     {
         await using var fixture = await TerrariaModuleFixture.StartAsync(withSteam: false);

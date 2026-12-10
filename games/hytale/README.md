@@ -256,6 +256,34 @@ RL_MODULE_TRUST_KEY=/tmp/hytale-pub.pem rl module install \
   artifacts/modules/hytale-1.2.0.tar.gz
 ```
 
+## Manual live smoke
+
+Run this on a machine with a real Hytale client and account. It is the only path that can turn the
+automated Hytale rows into live evidence.
+
+```text
+rl hytale status
+rl hytale install --allow-download
+rl hytale setup --name live
+rl account login hytale
+rl account use NAME --for hytale
+rl content search <query> --game eco:hytale --instance live --source modifold
+rl content plan modifold:<project> --game eco:hytale --instance live
+rl content install modifold:<project> --game eco:hytale --instance live --allow-download --yes
+rl content list --game eco:hytale --instance live
+rl hytale play --online --allow-launch
+```
+
+Check the output and the instance tree, not only the exit code:
+
+- the install verifies the official package digest and leaves no partial client tree;
+- `content install` returns the exact applied closure and `rl hytale mods list` shows the same files;
+- the content lock in `UserData` names every managed mod and no downloaded file is missing;
+- online launch completes the typed browser challenge and the process receives placeholders, not
+  tokens; captured output and logs contain no token value;
+- the lease is gone after launch and `rl hytale status` still reads local state without a network
+  call.
+
 ## Known limits
 
 - The launcher never patches Hytale's client and never runs a local auth server. Online play uses
