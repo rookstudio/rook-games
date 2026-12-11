@@ -29,7 +29,8 @@ internal sealed class PackProductPlugin(
     DaemonGateway? daemon = null,
     bool machineReadable = false,
     ModrinthPackBrowser? browser = null,
-    string? browserCache = null) : IPlugin
+    string? browserCache = null,
+    MinecraftContentDeployment? deployment = null) : IPlugin
 {
     internal static readonly PluginId Id = new("re.product.pack");
     private IStore? _store;
@@ -53,7 +54,8 @@ internal sealed class PackProductPlugin(
             machineReadable,
             progress,
             browser,
-            browserCache));
+            browserCache,
+            deployment));
         builder.Export<Re.Module.Minecraft.IInstanceListing>(_ =>
             new MinecraftInstanceListing(new MinecraftInstanceRegistry(Store())));
 
@@ -109,7 +111,8 @@ internal sealed class PackOperationsAdapter(
     bool machineReadable = false,
     IProgress<OperationProgress>? progress = null,
     ModrinthPackBrowser? browser = null,
-    string? browserCache = null) : IPackOperations
+    string? browserCache = null,
+    MinecraftContentDeployment? deployment = null) : IPackOperations
 {
     public async Task<ProductCommandResult> ExecuteAsync(
         string operation,
@@ -399,6 +402,30 @@ internal sealed class PackOperationsAdapter(
             ]);
         }
 
+        if (deployment is not null)
+        {
+            try
+            {
+                await deployment.ApplyAsync(
+                    new ContentDeploymentRequest(
+                        instance,
+                        Confirmed: true,
+                        Method: ContentDeploymentMethods.Copy),
+                    progress: null,
+                    ct).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                return new ProductCommandResult(false,
+                [
+                    new ResultField("Instance", instance),
+                    new ResultField("Operation", "pack import"),
+                    new ResultField("Stage", "file deployment"),
+                    new ResultField("Error code", ContentErrorCodes.NoApply),
+                    new ResultField("Error", exception.Message),
+                ]);
+            }
+        }
         var active = await registry.ConfirmAppliedAsync(
             instance, pending.State.Revision, pending.Recipe.Generation, ct).ConfigureAwait(false);
         var fields = new[]

@@ -35,6 +35,7 @@ internal static class PackOverrideStoreSteps
         [
             .. recipe.Overrides
                 .Where(item => item.Custody == PackOverrideCustody.PublisherOwned)
+                .Where(item => MinecraftPackOwnership.IsEngineDeploymentTarget(item.Target))
                 .Select(item => Materialize(subject, item)),
         ];
     }
