@@ -1,6 +1,11 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 3,
   "kind": "game",
+  "contributes": {
+    "games": [
+      { "id": "eco:rimworld", "name": "RimWorld" }
+    ]
+  },
   "distribution": "registry",
   "version": "0.1.0-pre",
   "id": "rimworld",

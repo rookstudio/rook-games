@@ -1,6 +1,11 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 3,
   "kind": "game",
+  "contributes": {
+    "games": [
+      { "id": "eco:drg", "name": "Deep Rock Galactic" }
+    ]
+  },
   "distribution": "registry",
   "version": "0.1.0-pre",
   "id": "drg",
