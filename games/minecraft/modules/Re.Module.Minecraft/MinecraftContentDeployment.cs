@@ -16,7 +16,7 @@ namespace Re.Module.Minecraft;
 internal sealed class MinecraftContentDeployment(
     Func<IStore> store,
     KernelWorkspace workspace,
-    string stateRoot) : IContentDeployment
+    string stateRoot) : IContentDeployment, IContentDeploymentIngest
 {
     private const string RootId = "instance";
     private readonly ConcurrentDictionary<string, (long Size, DateTime Modified, string Sha256)> _digests =
@@ -56,6 +56,16 @@ internal sealed class MinecraftContentDeployment(
         var desired = await DesiredAsync(instance, ct).ConfigureAwait(false);
         return await Engine(instance).ApplyAsync(instance.Id, desired, request, progress, ct)
             .ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task<ContentDeploymentIngestResult> IngestAsync(
+        ContentDeploymentIngestRequest request,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var instance = await ResolveAsync(request.InstanceId, ct).ConfigureAwait(false);
+        return await Engine(instance).IngestAsync(instance.Id, request, ct).ConfigureAwait(false);
     }
 
     /// <inheritdoc />

@@ -11,7 +11,7 @@ namespace Re.Module.Drg;
 internal sealed class DrgContentDeployment(
     DrgLayout layout,
     DrgIntegrator integrator,
-    Func<bool>? isGameRunning = null) : IContentDeployment
+    Func<bool>? isGameRunning = null) : IContentDeployment, IContentDeploymentIngest
 {
     private const string PaksRoot = "paks";
     private const string BinRoot = "bin";
@@ -48,6 +48,15 @@ internal sealed class DrgContentDeployment(
         ArgumentNullException.ThrowIfNull(request);
         return await ApplyCoreAsync(request.InstanceId, force: false, progress, ct)
             .ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public Task<ContentDeploymentIngestResult> IngestAsync(
+        ContentDeploymentIngestRequest request,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return Engine(request.InstanceId).IngestAsync(InstallId, request, ct);
     }
 
     /// <summary>Applies with the product's explicit force consent for a foreign pak or hook.</summary>

@@ -8,7 +8,7 @@ namespace Re.Eco.Hytale;
 /// dependencies); the engine owns the files under <c>UserData/Mods</c>, including backups,
 /// verification and crash recovery. Only catalog-managed file mods are desired; local mods stay
 /// untracked and are never touched by a purge.</summary>
-public sealed class HytaleContentDeployment(HytaleGame game) : IContentDeployment
+public sealed class HytaleContentDeployment(HytaleGame game) : IContentDeployment, IContentDeploymentIngest
 {
     private const string EcosystemId = "eco:hytale";
 
@@ -78,6 +78,16 @@ public sealed class HytaleContentDeployment(HytaleGame game) : IContentDeploymen
         if (status != HytaleContentLockStatus.Unsupported)
             _state.Write(instance.Id, HytaleContentLock.Empty);
         return result;
+    }
+
+    /// <inheritdoc />
+    public async Task<ContentDeploymentIngestResult> IngestAsync(
+        ContentDeploymentIngestRequest request,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var instance = await ResolveAsync(request.InstanceId, ct).ConfigureAwait(false);
+        return await Engine(instance).IngestAsync(instance.Id, request, ct).ConfigureAwait(false);
     }
 
     /// <summary>Applies an updated lock document before it is durably written. The mods service

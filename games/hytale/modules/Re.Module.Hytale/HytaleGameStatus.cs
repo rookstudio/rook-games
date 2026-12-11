@@ -19,7 +19,8 @@ internal sealed class HytaleGameStatus(
     IGameUpdate? gameUpdate = null,
     IGameVerify? gameVerify = null,
     IGameVersions? gameVersions = null)
-    : IGameStatus, IBackupGame, IContentGame, IContentApply, IContentDeployment, ISaveGame,
+    : IGameStatus, IBackupGame, IContentGame, IContentApply, IContentDeployment,
+        IContentDeploymentIngest, ISaveGame,
         IDiagnostics, IContentUpdate, IGameTargetSwitch, IGameTargetLifecycle, IGameUpdate,
         IGameVerify, IGameVersions
 {
@@ -87,6 +88,12 @@ internal sealed class HytaleGameStatus(
     public Task<ContentDeploymentRecovery> RecoverAsync(
         string instanceId, CancellationToken ct = default) =>
         game.Deployment.RecoverAsync(instanceId, ct);
+
+    /// <inheritdoc />
+    public Task<ContentDeploymentIngestResult> IngestAsync(
+        ContentDeploymentIngestRequest request,
+        CancellationToken ct = default) =>
+        game.Deployment.IngestAsync(request, ct);
 
     /// <inheritdoc />
     public Task<ContentDeploymentResult> ApplyAsync(

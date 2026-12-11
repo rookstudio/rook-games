@@ -12,7 +12,7 @@ internal sealed class DrgGameStatus(
     IContentUpdate? updates = null,
     DrgContentDeployment? deployment = null)
     : IGameStatus, IBackupGame, IContentGame, IContentApply, IContentUpdate, IGameTargetSwitch,
-        IGameTargetLifecycle, IContentDeployment
+        IGameTargetLifecycle, IContentDeployment, IContentDeploymentIngest
 {
     internal const string EcosystemId = "eco:drg";
 
@@ -32,6 +32,11 @@ internal sealed class DrgGameStatus(
         Deployment().PlanAsync(instanceId, method, ct);
 
     /// <inheritdoc />
+    public Task<ContentDeploymentIngestResult> IngestAsync(
+        ContentDeploymentIngestRequest request,
+        CancellationToken ct = default) =>
+        Deployment().IngestAsync(request, ct);
+
     public Task<ContentDeploymentResult> ApplyAsync(
         ContentDeploymentRequest request,
         IProgress<ContentApplyProgress>? progress = null,

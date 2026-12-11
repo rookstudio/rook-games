@@ -88,7 +88,7 @@ internal sealed class MinecraftReadiness(
     IGameVersions? versions = null)
     : IGameStatus, IBackupGame, IContentGame, IContentApply, IContentEdit, ISaveGame, IDiagnostics,
         ICaptureSource, IContentUpdate, IGameTargetSwitch, IGameTargetLifecycle, IGameVersions,
-        IContentDeployment
+        IContentDeployment, IContentDeploymentIngest
 {
     /// <summary>The ecosystem id the platform status and instance payloads share.</summary>
     internal const string EcosystemId = MinecraftPlugin.EcosystemId;
@@ -298,6 +298,11 @@ internal sealed class MinecraftReadiness(
         deployment.ApplyAsync(request, progress, ct);
 
     /// <inheritdoc />
+    public Task<ContentDeploymentIngestResult> IngestAsync(
+        ContentDeploymentIngestRequest request,
+        CancellationToken ct = default) =>
+        deployment.IngestAsync(request, ct);
+
     public Task<ContentDeploymentRecovery> RecoverAsync(
         string instanceId, CancellationToken ct = default) =>
         deployment.RecoverAsync(instanceId, ct);
