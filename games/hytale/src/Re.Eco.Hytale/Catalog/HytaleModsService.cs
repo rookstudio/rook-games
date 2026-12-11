@@ -63,6 +63,7 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
     public const long MaxBatchBytes = 512L * 1024 * 1024;
 
     private readonly HytaleContentState _state = new(game.State);
+    private readonly HytaleContentDeployment _deployment = new(game);
     private readonly HytaleModResolver _resolver = new(catalog);
     private readonly ContentFetcher _content = new(catalog.Transport);
 
@@ -326,12 +327,27 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
                 $"Cannot rename '{currentName}' to '{targetName}': the target exists.");
         }
 
-        if (Directory.Exists(current))
-            Directory.Move(current, target);
+        var managed = !string.IsNullOrWhiteSpace(entry.Source)
+            && !string.IsNullOrWhiteSpace(entry.ProjectId);
+        if (managed)
+        {
+            await _deployment.AdoptAsync(instance, document, ct).ConfigureAwait(false);
+            entries[index] = entry with { Enabled = enabled };
+            var updated = document with { Entries = entries };
+            await _deployment.ApplyDocumentAsync(instance, updated, request: null, progress: null, ct: ct)
+                .ConfigureAwait(false);
+            _state.Write(instance.Id, updated);
+        }
         else
-            File.Move(current, target);
-        entries[index] = entry with { Enabled = enabled };
-        _state.Write(instance.Id, document with { Entries = entries });
+        {
+            if (Directory.Exists(current))
+                Directory.Move(current, target);
+            else
+                File.Move(current, target);
+            entries[index] = entry with { Enabled = enabled };
+            _state.Write(instance.Id, document with { Entries = entries });
+        }
+
         return Installed(instance).First(item => string.Equals(
             item.FileName, entry.FileName, StringComparison.Ordinal));
     }
@@ -373,6 +389,21 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
         var path = Path.Combine(mods, name);
         if (!File.Exists(path) && !Directory.Exists(path))
             throw new HytaleException($"The mod file '{name}' is missing from '{mods}'.");
+
+        var managed = entry is not null
+            && !string.IsNullOrWhiteSpace(entry.Source)
+            && !string.IsNullOrWhiteSpace(entry.ProjectId);
+        if (managed)
+        {
+            await _deployment.AdoptAsync(instance, document, ct).ConfigureAwait(false);
+            entries.RemoveAt(index);
+            var updated = document with { Entries = entries };
+            await _deployment.ApplyDocumentAsync(instance, updated, request: null, progress: null, ct: ct)
+                .ConfigureAwait(false);
+            _state.Write(instance.Id, updated);
+            return true;
+        }
+
         if (Directory.Exists(path))
             Directory.Delete(path, recursive: true);
         else
@@ -447,7 +478,7 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
         }
 
         Validate(downloads, instance);
-        return Stage(instance, document, mods, downloads);
+        return await StageAsync(instance, document, mods, downloads, ct).ConfigureAwait(false);
     }
 
     private async Task<VerifiedContent> DownloadModAsync(
@@ -560,15 +591,15 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
         }
     }
 
-    private IReadOnlyList<HytaleModChange> Stage(
+    private async Task<IReadOnlyList<HytaleModChange>> StageAsync(
         HytaleInstance instance,
         HytaleContentLock document,
         string mods,
-        IReadOnlyList<(HytaleResolvedMod Package, string File, string Sha256, long Size)> downloads)
+        IReadOnlyList<(HytaleResolvedMod Package, string File, string Sha256, long Size)> downloads,
+        CancellationToken ct)
     {
         var changes = new List<HytaleModChange>();
         var entries = document.Entries.ToList();
-        using var set = new AtomicFileSet();
         foreach (var download in downloads)
         {
             var package = download.Package;
@@ -591,22 +622,6 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
                     + "used by another mod.");
             }
 
-            if (previous is not null
-                && !string.Equals(previous.FileName, name, StringComparison.Ordinal))
-            {
-                var oldPath = Path.Combine(mods, CurrentName(previous));
-                if (File.Exists(oldPath))
-                    set.Remove(oldPath);
-            }
-
-            if (previous is not null && !previous.Enabled)
-            {
-                var oldPath = Path.Combine(mods, DisabledName(previous.FileName));
-                if (File.Exists(oldPath))
-                    set.Remove(oldPath);
-            }
-
-            set.CopyFrom(destination, download.File);
             changes.Add(new HytaleModChange(
                 previous is null ? "added" : "updated",
                 package.Project.Key,
@@ -635,8 +650,30 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
             entries.Add(entry);
         }
 
-        set.Commit();
-        _state.Write(instance.Id, document with { Entries = entries });
+        var updated = document with { Entries = entries };
+        foreach (var entry in entries)
+        {
+            if (string.IsNullOrWhiteSpace(entry.Source)
+                || string.IsNullOrWhiteSpace(entry.ProjectId))
+            {
+                continue;
+            }
+            var source = Path.Combine(
+                game.State.Root, "cache", "mods", "sha256-" + entry.Sha256
+                + Path.GetExtension(entry.FileName).ToLowerInvariant());
+            var download = downloads.FirstOrDefault(item => string.Equals(
+                item.Package.Project.Source, entry.Source, StringComparison.Ordinal)
+                && string.Equals(item.Package.Project.Id, entry.ProjectId, StringComparison.Ordinal));
+            if (download.Package is not null && !File.Exists(source))
+            {
+                await _deployment.CanonicalizeAsync(
+                        download.File, entry.Sha256, entry.FileName, ct)
+                    .ConfigureAwait(false);
+            }
+        }
+        await _deployment.ApplyDocumentAsync(instance, updated, request: null, progress: null, ct: ct)
+            .ConfigureAwait(false);
+        _state.Write(instance.Id, updated);
         return changes;
     }
 

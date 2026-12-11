@@ -37,6 +37,16 @@ public sealed record HytaleContentLock(
         HytaleContentState.SchemaVersion, []);
 }
 
+/// <summary>Whether a content lock can be trusted as intent. Missing is an empty intent; Corrupt
+/// and Unsupported must never be interpreted as "remove everything".</summary>
+public enum HytaleContentLockStatus
+{
+    Missing,
+    Valid,
+    Corrupt,
+    Unsupported,
+}
+
 /// <summary>Reads and writes the per-instance content lock at
 /// <c>&lt;HytaleState.Root&gt;/content/&lt;instanceId&gt;.json</c>. Missing or corrupt content is
 /// an empty lock; every write is atomic.</summary>
@@ -50,24 +60,40 @@ public sealed class HytaleContentState(HytaleState state)
 
     /// <summary>Reads one instance lock, returning an empty lock for missing or unreadable
     /// content.</summary>
-    public HytaleContentLock Read(string instanceId)
+    public HytaleContentLock Read(string instanceId) =>
+        ReadWithStatus(instanceId).Lock;
+
+    /// <summary>Reads one instance lock with the status an apply policy needs. A missing lock is
+    /// empty; corrupt or newer-schema content is evidence, never an empty intent.</summary>
+    public (HytaleContentLock Lock, HytaleContentLockStatus Status, string? Detail)
+        ReadWithStatus(string instanceId)
     {
         var path = PathFor(instanceId);
+        if (!File.Exists(path))
+            return (HytaleContentLock.Empty, HytaleContentLockStatus.Missing, null);
         try
         {
             var document = AtomicFile.ReadJson<HytaleContentLock>(path, AtomicFile.JsonOptions);
-            if (document is null || document.SchemaVersion != SchemaVersion)
-                return HytaleContentLock.Empty;
-            return document with
+            if (document is null)
             {
-                Entries = document.Entries ?? [],
-            };
+                return (HytaleContentLock.Empty, HytaleContentLockStatus.Corrupt,
+                    $"The content lock '{path}' is empty.");
+            }
+            if (document.SchemaVersion != SchemaVersion)
+            {
+                return (HytaleContentLock.Empty, HytaleContentLockStatus.Unsupported,
+                    $"The content lock '{path}' has schema {document.SchemaVersion}; "
+                    + $"this launcher writes schema {SchemaVersion}.");
+            }
+            return (document with { Entries = document.Entries ?? [] },
+                HytaleContentLockStatus.Valid, null);
         }
         catch (Exception exception) when (
             exception is JsonException or IOException or UnauthorizedAccessException
             or InvalidOperationException)
         {
-            return HytaleContentLock.Empty;
+            return (HytaleContentLock.Empty, HytaleContentLockStatus.Corrupt,
+                $"The content lock '{path}' cannot be read: {exception.Message}");
         }
     }
 
@@ -75,6 +101,13 @@ public sealed class HytaleContentState(HytaleState state)
     public void Write(string instanceId, HytaleContentLock document)
     {
         ArgumentNullException.ThrowIfNull(document);
+        var status = ReadWithStatus(instanceId);
+        if (status.Status == HytaleContentLockStatus.Unsupported)
+        {
+            throw new HytaleException(status.Detail
+                ?? "A newer content lock cannot be overwritten.");
+        }
+
         var path = PathFor(instanceId);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         AtomicFile.WriteJson(

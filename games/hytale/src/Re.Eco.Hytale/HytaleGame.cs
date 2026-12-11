@@ -24,6 +24,7 @@ public sealed class HytaleGame
         Discovery = discovery ?? throw new ArgumentNullException(nameof(discovery));
         ArgumentNullException.ThrowIfNull(javaProbe);
         Java = new HytaleJava(javaProbe);
+        Deployment = new HytaleContentDeployment(this);
         _isRunning = isRunning
             ?? (processes is null
                 ? HytaleProcess.IsRunning
@@ -38,6 +39,9 @@ public sealed class HytaleGame
 
     /// <summary>Java inspection through the platform probe.</summary>
     public HytaleJava Java { get; }
+
+    /// <summary>The one deployment owner for this game's catalog-managed mods.</summary>
+    public HytaleContentDeployment Deployment { get; }
 
     /// <summary>Reads every local fact a status page needs, without writing.</summary>
     public async Task<HytaleStatus> StatusAsync(CancellationToken ct = default)
@@ -63,6 +67,18 @@ public sealed class HytaleGame
             string.Empty,
             java);
         return status with { Next = HytaleNext.Command(status) };
+    }
+
+    /// <summary>Removes one instance after forgetting its deployment ownership. Forgetting first
+    /// is what lets a reused instance id start with a clean engine record.</summary>
+    public async Task<bool> RemoveInstanceAsync(
+        string idOrName,
+        bool deleteUserData,
+        CancellationToken ct = default)
+    {
+        var instance = await ResolveInstanceAsync(idOrName, ct).ConfigureAwait(false);
+        await Deployment.ForgetAsync(instance.Id, ct).ConfigureAwait(false);
+        return await State.RemoveInstanceAsync(idOrName, deleteUserData, ct).ConfigureAwait(false);
     }
 
     /// <summary>Resolves an instance by id, unique name, or the current selection.</summary>
@@ -166,7 +182,7 @@ public sealed class HytaleGame
                     + "'rl hytale instance add NAME --source ID' for another tree, or pass --force "
                     + "to replace the default record (its files are kept).");
             }
-            await State.RemoveInstanceAsync(conflict.Id, deleteUserData: false, ct)
+            await RemoveInstanceAsync(conflict.Id, deleteUserData: false, ct)
                 .ConfigureAwait(false);
         }
 

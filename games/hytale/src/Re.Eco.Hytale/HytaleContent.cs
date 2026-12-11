@@ -118,6 +118,9 @@ public sealed class HytaleMods(HytaleGame game)
         }
 
         var instance = await game.ResolveInstanceAsync(instanceReference, ct).ConfigureAwait(false);
+        if (await game.Deployment.TryRemoveManagedAsync(instance.Id, name, ct).ConfigureAwait(false))
+            return true;
+
         var mods = Path.TrimEndingDirectorySeparator(
             Path.GetFullPath(HytaleLayout.Mods(instance.UserDataDirectory)));
         var path = Path.Combine(mods, name);

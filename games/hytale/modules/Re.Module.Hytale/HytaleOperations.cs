@@ -796,7 +796,7 @@ internal sealed class HytaleOperations(
         if (!input.Yes)
             return ProductCommandResult.Failure("Removing an instance needs --yes.");
         var instance = await game.ResolveInstanceAsync(input.Instance, ct).ConfigureAwait(false);
-        await game.State.RemoveInstanceAsync(instance.Id, input.DeleteUserData, ct)
+        await game.RemoveInstanceAsync(instance.Id, input.DeleteUserData, ct)
             .ConfigureAwait(false);
         var fields = new List<ResultField>
         {

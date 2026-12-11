@@ -301,6 +301,8 @@ public sealed class HytaleInstancePackage
             .AddInstanceAsync(instance, document.Instances.Count == 0, ct)
             .ConfigureAwait(false);
         MergeContentLock(instance, contentLock);
+        await _game.Deployment.AdoptAsync(instance, _content.Read(instance.Id), ct)
+            .ConfigureAwait(false);
         var installed = File.Exists(HytaleLayout.ClientExecutable(game));
         return new HytaleInstanceImportResult(
             "zip",
@@ -366,6 +368,8 @@ public sealed class HytaleInstancePackage
         }
 
         MergeContentLock(instance, contentLock);
+        await _game.Deployment.AdoptAsync(instance, _content.Read(instance.Id), ct)
+            .ConfigureAwait(false);
         return new HytaleInstanceImportResult(
             "zip",
             "modpack",
@@ -639,6 +643,10 @@ public sealed class HytaleInstancePackage
         foreach (var entry in imported.Entries)
         {
             if (!PathSafety.TryFileStem(entry.FileName, 255, out _))
+                continue;
+            var managed = !string.IsNullOrWhiteSpace(entry.Source)
+                || !string.IsNullOrWhiteSpace(entry.ProjectId);
+            if (managed && !HytaleContentDeployment.IsManagedEntryValid(entry))
                 continue;
             if (!File.Exists(Path.Combine(mods, entry.FileName))
                 && !File.Exists(Path.Combine(mods, entry.FileName + ".disabled")))

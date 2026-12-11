@@ -94,6 +94,11 @@ rl content list [--game eco:hytale] [--instance NAME]
 rl content search QUERY --game eco:hytale --instance NAME [--source modifold|curseforge]
 rl content plan SELECTORS --game eco:hytale --instance NAME
 rl content install SELECTORS --game eco:hytale --instance NAME --allow-download --yes
+rl content status --game eco:hytale --instance NAME
+rl content diff --game eco:hytale --instance NAME
+rl content deploy --game eco:hytale --instance NAME --yes
+rl content verify --game eco:hytale --instance NAME
+rl content purge --game eco:hytale --instance NAME --yes
 ```
 
 The platform `content` commands and the Hytale-specific `mods` commands use the same catalog,
@@ -162,8 +167,12 @@ user's own key in `RL_HYTALE_CURSEFORGE_KEY`. Rook does not scrape, bundle or sh
 `plan` resolves each `SOURCE:PROJECT[@FILE]` selection to an exact compatible file, follows only
 required dependency edges, and reports cycles, missing dependencies and conflicting pins instead of
 guessing. `install` downloads the whole batch through `Re.GameKit` into a persistent cache, verifies every
-SHA-256 the catalog publishes, refuses unsafe file names and unreadable archives, commits the batch
-with an atomic file set, and writes the content lock only after the commit. A catalog file with no
+SHA-256 the catalog publishes, refuses unsafe file names and unreadable archives, and hands the
+complete managed file set to the platform deployment engine. The engine is the only file owner: it
+plans, links or copies, backs up anything displaced, verifies the bytes, journals the batch and
+recovers an interrupted run before launch. The Hytale content lock is the desired-state metadata
+(name, catalog id, enabled flag, dependency ids), not a second file-ownership record. A catalog
+file with no
 published digest uses the observed-integrity path: the host records the SHA-256 it received and
 re-verifies that sidecar before cache reuse; this is corruption evidence, not provider
 verification. A failure leaves no partial mod file and no
@@ -271,7 +280,8 @@ state.json.bak                      preserved copy of a legacy state file, when 
 Instances, offline profiles and both selections are stored as one typed document in the
 launcher's shared product store, so two command processes cannot lose each other's writes. The
 document contains names, paths, UUIDs and play time; it contains no tokens or passwords. The
-content lock contains catalog ids, file names and SHA-256 values, never mod bytes. A `state.json`
+content lock contains catalog ids, file names, enabled state and SHA-256 values, never mod bytes;
+the deployment lockfile is the file-ownership record. A `state.json`
 from an older build is imported once on first use and then kept as `state.json.bak`.
 
 The game directory is borrowed. Removing an instance removes its record only; `--delete-user-data`

@@ -19,9 +19,9 @@ internal sealed class HytaleGameStatus(
     IGameUpdate? gameUpdate = null,
     IGameVerify? gameVerify = null,
     IGameVersions? gameVersions = null)
-    : IGameStatus, IBackupGame, IContentGame, IContentApply, ISaveGame, IDiagnostics,
-        IContentUpdate, IGameTargetSwitch, IGameTargetLifecycle, IGameUpdate, IGameVerify,
-        IGameVersions
+    : IGameStatus, IBackupGame, IContentGame, IContentApply, IContentDeployment, ISaveGame,
+        IDiagnostics, IContentUpdate, IGameTargetSwitch, IGameTargetLifecycle, IGameUpdate,
+        IGameVerify, IGameVersions
 {
     internal const string EcosystemId = "eco:hytale";
 
@@ -70,6 +70,37 @@ internal sealed class HytaleGameStatus(
         content is null
             ? Task.FromResult(new ContentResolution(false, []))
             : content.ResolveAsync(request, ct);
+
+    /// <inheritdoc />
+    public Task<ContentDeploymentState> InspectAsync(
+        string instanceId, bool deep = false, CancellationToken ct = default) =>
+        game.Deployment.InspectAsync(instanceId, deep, ct);
+
+    /// <inheritdoc />
+    public Task<ContentDeploymentPlan> PlanAsync(
+        string instanceId,
+        string method = ContentDeploymentMethods.Auto,
+        CancellationToken ct = default) =>
+        game.Deployment.PlanAsync(instanceId, method, ct);
+
+    /// <inheritdoc />
+    public Task<ContentDeploymentRecovery> RecoverAsync(
+        string instanceId, CancellationToken ct = default) =>
+        game.Deployment.RecoverAsync(instanceId, ct);
+
+    /// <inheritdoc />
+    public Task<ContentDeploymentResult> ApplyAsync(
+        ContentDeploymentRequest request,
+        IProgress<ContentApplyProgress>? progress = null,
+        CancellationToken ct = default) =>
+        game.Deployment.ApplyAsync(request, progress, ct);
+
+    /// <inheritdoc />
+    public Task<ContentDeploymentResult> PurgeAsync(
+        ContentDeploymentPurgeRequest request,
+        IProgress<ContentApplyProgress>? progress = null,
+        CancellationToken ct = default) =>
+        game.Deployment.PurgeAsync(request, progress, ct);
 
     /// <inheritdoc />
     public Task<ContentApplyResult> ApplyAsync(
@@ -309,7 +340,7 @@ internal sealed class HytaleGameStatus(
     /// <inheritdoc />
     public async Task DeleteTargetAsync(string targetId, CancellationToken ct = default)
     {
-        if (!await game.State.RemoveInstanceAsync(targetId, deleteUserData: false, ct)
+        if (!await game.RemoveInstanceAsync(targetId, deleteUserData: false, ct)
                 .ConfigureAwait(false))
         {
             throw new GameTargetException(

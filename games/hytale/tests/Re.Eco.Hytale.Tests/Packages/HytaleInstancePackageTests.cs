@@ -228,7 +228,9 @@ public sealed class HytaleInstancePackageTests
                 [
                     new HytaleContentEntry(
                         "modifold", "alpha", "f1", "Cool", "1.0.0", "Cool.jar",
-                        Enabled: true, "abc", 12, ["modifold:beta"],
+                        Enabled: true,
+                        "0163f1eea7894350060624d315234d40c508ab251ba121714e234503045faadd",
+                        3, ["modifold:beta"],
                         DateTimeOffset.UtcNow),
                     new HytaleContentEntry(
                         "modifold", "missing", "f2", "Missing", "1.0.0", "Missing.jar",

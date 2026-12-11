@@ -250,3 +250,22 @@ public sealed class HytaleWorldTests
         }
     }
 }
+
+public sealed class HytaleDeploymentCapabilityTests
+{
+    [Fact]
+    public void TheGameStatusPublishesDeploymentOnTheSameContribution()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var (_, game, _) = TestTree.Instance(root);
+            IContentDeployment deployment = new HytaleGameStatus(game);
+            deployment.GameId.Should().Be(HytaleGameStatus.EcosystemId);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+}
