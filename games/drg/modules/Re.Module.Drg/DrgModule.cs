@@ -68,6 +68,7 @@ public sealed class DrgModule : ILauncherModule
             running,
             () => environment?.FindApp(DrgSteam.AppId)?.BuildId,
             build);
+        var deployment = new DrgContentDeployment(layout, integrator, running);
         var transfer = options.GameProgress is null
             ? null
             : new DelegateProgress<DrgTransferProgress>(update => options.Report(
@@ -87,20 +88,31 @@ public sealed class DrgModule : ILauncherModule
             http,
             running,
             options.Setting("RL_MODIO_TOKEN"),
-            transfer);
+            transfer,
+            applyOverride: (profile, force, ct) =>
+                deployment.ApplyProfileAsync(profile, force, progress: null, ct),
+            uninstallOverride: (force, ct) => deployment.UninstallAsync(force, ct));
         var game = new DrgGame(layout, environment, discovery, profiles, integrator, running);
         var backups = new DrgBackupGame(layout, http, options.Setting("RL_MODIO_TOKEN"));
         var steam = environment is null ? null : new SteamClient(environment);
         var launch = new DrgLaunch(game, steam, running);
         var ecosystem = new DrgPlugin(layout);
-        var content = new DrgContentGame(profiles, mods);
+        var content = new DrgContentGame(
+            profiles,
+            mods,
+            async ct => await deployment.ApplyProfileAsync(
+                profiles.ActiveName ?? DrgProfiles.DefaultName,
+                force: false,
+                progress: null,
+                ct).ConfigureAwait(false));
 
         builder.AddPlugin(DrgPlugin.Id, ecosystem);
-        builder.AddGame(new DrgGameStatus(game, backups, content, new DrgContentUpdateGame(mods)));
+        builder.AddGame(new DrgGameStatus(
+            game, backups, content, new DrgContentUpdateGame(mods), deployment));
         builder.AddDoctorProbe(new DrgDoctorProbe(game));
         builder.AddPlugin(
             DrgProductPlugin.Id,
-            new DrgProductPlugin(game, profiles, mods, integrator, launch, steam));
+            new DrgProductPlugin(game, profiles, mods, integrator, launch, steam, deployment));
     }
 
     private sealed class DelegateProgress<T>(Action<T> report) : IProgress<T>

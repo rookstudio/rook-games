@@ -41,6 +41,7 @@ public sealed class MinecraftCapabilityTests
                     new ModGenerationRecipe("generation", [])),
             });
 
+        game.Should().BeAssignableTo<IContentDeployment>();
         var content = game.Should().BeAssignableTo<IContentGame>().Subject;
         var profiles = await content.ListProfilesAsync();
         var profile = profiles.Should().ContainSingle().Subject;

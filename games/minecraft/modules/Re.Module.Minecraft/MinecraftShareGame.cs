@@ -25,7 +25,8 @@ internal sealed class MinecraftShareGame(
     Func<IStore> store,
     MinecraftPlugin minecraft,
     KernelWorkspace workspace,
-    ReconciliationWorkflow reconciliation) : IShareGame
+    ReconciliationWorkflow reconciliation,
+    MinecraftContentDeployment? deployment = null) : IShareGame
 {
     internal const string GameIdentifier = "eco:minecraft";
     internal const string PayloadKind = "minecraft.mrpack";
@@ -435,6 +436,16 @@ internal sealed class MinecraftShareGame(
                 }
                 applied.Add($"downloads:{result.Applied}");
 
+                if (deployment is not null)
+                {
+                    await deployment.ApplyAsync(
+                        new ContentDeploymentRequest(
+                            instance.Id,
+                            Confirmed: true,
+                            Method: ContentDeploymentMethods.Copy),
+                        progress: null,
+                        ct).ConfigureAwait(false);
+                }
                 await packs.ConfirmAppliedAsync(
                     instance.Id,
                     pending.State.Revision,

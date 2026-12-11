@@ -31,7 +31,8 @@ internal sealed class MinecraftProductPlugin(
     IOfflineIdentities? offlineIdentities = null,
     Func<IMinecraftVersionCatalog>? versionCatalog = null,
     IGameLaunchGate? launchGate = null,
-    IContentUpdateGate? updateGate = null) : IPlugin
+    IContentUpdateGate? updateGate = null,
+    MinecraftContentDeployment? deployment = null) : IPlugin
 {
     private IStore? _store;
     private IJobs? _jobs;
@@ -103,7 +104,8 @@ internal sealed class MinecraftProductPlugin(
             _store,
             progress,
             launchGate,
-            updateGate);
+            updateGate,
+            deployment);
 
     /// <summary>Launches an instance selected for a netplay guest through the same product launch
     /// path as <c>minecraft instance launch</c>. The local proxy address is a per-launch override;
@@ -428,7 +430,8 @@ internal sealed class InstanceOperationsAdapter(
     IStore? store = null,
     IProgress<OperationProgress>? progress = null,
     IGameLaunchGate? launchGate = null,
-    IContentUpdateGate? updateGate = null)
+    IContentUpdateGate? updateGate = null,
+    MinecraftContentDeployment? deployment = null)
     : IInstanceOperations
 {
     public async Task<ProductCommandResult> ExecuteAsync(
@@ -1874,6 +1877,25 @@ internal sealed class InstanceOperationsAdapter(
                 string.Join("; ", result.Failed.Select(failure =>
                     $"{failure.Step.Value}: {failure.Code}"))));
         var succeeded = result.Succeeded && operationResult.IsSuccess;
+        if (succeeded && deployment is not null)
+        {
+            try
+            {
+                await deployment.ApplyAsync(
+                    new ContentDeploymentRequest(
+                        result.Subject.Id,
+                        Confirmed: true,
+                        Method: ContentDeploymentMethods.Copy),
+                    progress: null,
+                    ct).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                succeeded = false;
+                fields.Add(new ResultField("Stage", "file deployment"));
+                fields.Add(new ResultField("Error", exception.Message));
+            }
+        }
         if (succeeded && store is not null)
             await MinecraftInstallSeal.StampAsync(store, result.Subject.Id, ct).ConfigureAwait(false);
         return new ProductCommandResult(

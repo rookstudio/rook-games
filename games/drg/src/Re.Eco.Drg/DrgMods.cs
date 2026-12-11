@@ -23,7 +23,9 @@ public sealed class DrgMods
         HttpClient http,
         Func<bool>? isGameRunning = null,
         string? modIoToken = null,
-        IProgress<DrgTransferProgress>? progress = null)
+        IProgress<DrgTransferProgress>? progress = null,
+        Func<string, bool, CancellationToken, Task<DrgApplyResult>>? applyOverride = null,
+        Func<bool, CancellationToken, Task<DrgUninstallResult>>? uninstallOverride = null)
     {
         _layout = layout ?? throw new ArgumentNullException(nameof(layout));
         _profiles = profiles ?? throw new ArgumentNullException(nameof(profiles));
@@ -31,7 +33,12 @@ public sealed class DrgMods
         _modIo = new DrgModIoClient(http, modIoToken);
         _fetcher = new DrgModFetcher(_layout, _modIo, http, progress);
         _isGameRunning = isGameRunning ?? DrgProcess.IsRunning;
+        _applyOverride = applyOverride;
+        _uninstallOverride = uninstallOverride;
     }
+
+    private readonly Func<string, bool, CancellationToken, Task<DrgApplyResult>>? _applyOverride;
+    private readonly Func<bool, CancellationToken, Task<DrgUninstallResult>>? _uninstallOverride;
 
     /// <summary>The layout these mods belong to.</summary>
     public DrgLayout Layout => _layout;
@@ -750,7 +757,9 @@ public sealed class DrgMods
                     + "'rl drg mods update --allow-network'.");
             }
         }
-        var applied = await _integrator.ApplyAsync(active, enabled, force, ct).ConfigureAwait(false);
+        var applied = _applyOverride is not null
+            ? await _applyOverride(active, force, ct).ConfigureAwait(false)
+            : await _integrator.ApplyAsync(active, enabled, force, ct).ConfigureAwait(false);
         var warnings = audit.Issues
             .Where(issue => issue.Severity == DrgIssueSeverity.Warning)
             .Select(issue => issue.Message)
@@ -804,7 +813,9 @@ public sealed class DrgMods
             throw new DrgGameRunningException(
                 "Deep Rock Galactic is running. Close it before removing mods.");
         }
-        return _integrator.Uninstall(force);
+        return _uninstallOverride is null
+            ? _integrator.Uninstall(force)
+            : _uninstallOverride(force, CancellationToken.None).GetAwaiter().GetResult();
     }
 
     /// <summary>Reads the active profile and returns the enabled entries paired with their files.</summary>

@@ -83,10 +83,12 @@ internal sealed class MinecraftReadiness(
     ICaptureSource captures,
     IContentUpdate updates,
     MinecraftBackupGame backups,
+    MinecraftContentDeployment deployment,
     Func<MinecraftInstance, CancellationToken, Task>? deleteStorage = null,
     IGameVersions? versions = null)
     : IGameStatus, IBackupGame, IContentGame, IContentApply, IContentEdit, ISaveGame, IDiagnostics,
-        ICaptureSource, IContentUpdate, IGameTargetSwitch, IGameTargetLifecycle, IGameVersions
+        ICaptureSource, IContentUpdate, IGameTargetSwitch, IGameTargetLifecycle, IGameVersions,
+        IContentDeployment
 {
     /// <summary>The ecosystem id the platform status and instance payloads share.</summary>
     internal const string EcosystemId = MinecraftPlugin.EcosystemId;
@@ -275,6 +277,37 @@ internal sealed class MinecraftReadiness(
         BackupRestoreContext context,
         CancellationToken ct = default) =>
         backups.RestoreAsync(context, ct);
+
+    /// <inheritdoc />
+    public Task<ContentDeploymentState> InspectAsync(
+        string instanceId, bool deep = false, CancellationToken ct = default) =>
+        deployment.InspectAsync(instanceId, deep, ct);
+
+    /// <inheritdoc />
+    public Task<ContentDeploymentPlan> PlanAsync(
+        string instanceId,
+        string method = ContentDeploymentMethods.Auto,
+        CancellationToken ct = default) =>
+        deployment.PlanAsync(instanceId, method, ct);
+
+    /// <inheritdoc />
+    public Task<ContentDeploymentResult> ApplyAsync(
+        ContentDeploymentRequest request,
+        IProgress<ContentApplyProgress>? progress = null,
+        CancellationToken ct = default) =>
+        deployment.ApplyAsync(request, progress, ct);
+
+    /// <inheritdoc />
+    public Task<ContentDeploymentRecovery> RecoverAsync(
+        string instanceId, CancellationToken ct = default) =>
+        deployment.RecoverAsync(instanceId, ct);
+
+    /// <inheritdoc />
+    public Task<ContentDeploymentResult> PurgeAsync(
+        ContentDeploymentPurgeRequest request,
+        IProgress<ContentApplyProgress>? progress = null,
+        CancellationToken ct = default) =>
+        deployment.PurgeAsync(request, progress, ct);
 
     /// <inheritdoc />
     public Task<IReadOnlyList<ContentProfile>> ListProfilesAsync(CancellationToken ct = default) =>

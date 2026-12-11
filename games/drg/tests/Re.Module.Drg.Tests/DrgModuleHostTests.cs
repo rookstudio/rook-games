@@ -140,6 +140,37 @@ public sealed class DrgModuleHostTests
         var game = fixture.Host.Games.Single(contribution => contribution.Id == "eco:drg");
         game.Should().BeAssignableTo<IContentGame>();
         game.Should().BeAssignableTo<IContentApply>();
+        game.Should().BeAssignableTo<IContentDeployment>();
+    }
+
+    [Fact]
+    public async Task DeploymentInspectsTheInstallWithoutWriting()
+    {
+        await using var fixture = await DrgModuleFixture.StartAsync();
+        var game = fixture.Host.Games
+            .Single(contribution => contribution.Id == "eco:drg")
+            .Should().BeAssignableTo<IContentDeployment>().Subject;
+
+        var state = await game.InspectAsync("default");
+
+        state.Files.Should().BeEmpty();
+        state.Conflicts.Should().BeEmpty();
+        File.Exists(Path.Combine(fixture.LayoutRoot, "deployment", "install", "lockfile.json"))
+            .Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task DeploymentPlanWithoutTheMainPakRefusesBeforeBuilding()
+    {
+        await using var fixture = await DrgModuleFixture.StartAsync(mainPak: false);
+        var game = fixture.Host.Games
+            .Single(contribution => contribution.Id == "eco:drg")
+            .Should().BeAssignableTo<IContentDeployment>().Subject;
+
+        var act = () => game.PlanAsync("default");
+
+        await act.Should().ThrowAsync<InvalidOperationException>()
+            .WithMessage("*FSD-WindowsNoEditor.pak is missing*");
     }
 
     [Fact]

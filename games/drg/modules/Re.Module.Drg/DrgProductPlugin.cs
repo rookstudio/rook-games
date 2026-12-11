@@ -18,14 +18,15 @@ internal sealed class DrgProductPlugin(
     DrgMods mods,
     DrgIntegrator integrator,
     DrgLaunch launch,
-    SteamClient? steam) : IPlugin
+    SteamClient? steam,
+    DrgContentDeployment? deployment = null) : IPlugin
 {
     internal static readonly PluginId Id = new("re.product.drg");
 
     public void Configure(IPluginBuilder builder)
     {
         builder.Export<IDrgOperations>(_ => new DrgOperations(
-            game, profiles, mods, integrator, launch, steam));
+            game, profiles, mods, integrator, launch, steam, deployment));
         builder.AddCommandsFromAssembly(
             typeof(DrgProductPlugin).Assembly, typeof(IDrgOperations));
     }
@@ -45,7 +46,8 @@ internal sealed class DrgOperations(
     DrgMods mods,
     DrgIntegrator integrator,
     DrgLaunch launch,
-    SteamClient? steam) : IDrgOperations
+    SteamClient? steam,
+    DrgContentDeployment? deployment = null) : IDrgOperations
 {
     /// <inheritdoc />
     public async Task<ProductCommandResult> ExecuteAsync(
@@ -340,6 +342,22 @@ internal sealed class DrgOperations(
     private async Task<ProductCommandResult> PlayAsync(DrgPlayInput input, CancellationToken ct)
     {
         ProductCommandResult? applied = null;
+        if (deployment is not null)
+        {
+            try
+            {
+                await deployment.RecoverAsync(
+                    profiles.ActiveName ?? DrgProfiles.DefaultName, ct).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                return ProductCommandResult.Failed(new ProductError(
+                    "drg.deployment-recovery-failed",
+                    exception.Message,
+                    Next: "rl content status --game eco:drg --instance "
+                        + (profiles.ActiveName ?? DrgProfiles.DefaultName)));
+            }
+        }
         DrgStatus? status = await game.StatusAsync(ct).ConfigureAwait(false);
         var arguments = string.IsNullOrWhiteSpace(input.Args)
             ? []

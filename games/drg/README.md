@@ -35,8 +35,12 @@ Deep Rock Galactic by Ghost Ship Games.
   assets call.
 - Writes `Rook/integration.json` so a later `rl drg status` can identify the pak, its profile and
   whether it is stale.
-- Builds the pak before touching the game directory, then commits the pak and hook as one file set.
-  If the commit fails, both previous files are restored.
+- Builds the pak before touching the game directory, then hands the generated pak and hook to the
+  platform deployment engine. The engine journals the write, backs up a displaced file, verifies
+  the bytes and recovers an interrupted run before launch; its lockfile is the file-ownership
+  record while `profile.json` remains intent. A build artifact is reused for the same profile
+  digest, so the reviewed plan and the apply cannot disagree because the marker embedded a new
+  timestamp.
 
 The hook is the native counterpart of the asset patches; without it Mint's integration UI shows a
 slide-in titled `MINT HOOK FAILED` / `MINT WILL NOT FUNCTION CORRECTLY` (the body text says
@@ -113,10 +117,10 @@ Rook's `-disablemodding` argument; `doctor` and `status` call that out. Launch t
 
 ## Launch and profile rules
 
-- `mods apply` refuses while a DRG process is visible. It audits the profile, retains the previous
-  Rook pak as a backup, builds into the launcher build directory, then commits `mods_P.pak` and the
-  bundled hook together; a failed build or commit never leaves only one of them changed. The game
-  process is checked again immediately before the commit.
+- `mods apply` refuses while a DRG process is visible. It audits the profile, builds into the
+  launcher build directory, then applies the generated pak and hook through the deployment engine,
+  which backs up displaced bytes and rolls back a failed batch. The game process is checked before
+  the build. `content status/diff/deploy/verify/purge` expose the same plan and ownership record.
 - `play` asks Steam to launch the game. When a Rook integration is installed it adds
   `-disablemodding` so the in-game mod manager does not fight the external pak. Rook never edits
   Steam's launch options or saves. `play --allow-write` rebuilds a stale pak before the handoff;

@@ -55,6 +55,23 @@ internal static class DrgMintHook
         return new MintHookPlan(path, true, false, ReadAll());
     }
 
+    /// <summary>Writes the embedded hook to a stable cache source for the deployment engine and
+    /// returns its path. The game directory is never touched here.</summary>
+    internal static string Materialize(DrgLayout layout)
+    {
+        ArgumentNullException.ThrowIfNull(layout);
+        var directory = Path.Combine(layout.CacheRoot, "hook");
+        Directory.CreateDirectory(directory);
+        var path = Path.Combine(directory, "x3daudio1_7.dll");
+        var expected = AtomicFile.Sha256(ReadAll());
+        if (!File.Exists(path)
+            || !string.Equals(AtomicFile.Sha256File(path), expected, StringComparison.Ordinal))
+        {
+            AtomicFile.Write(path, ReadAll());
+        }
+        return path;
+    }
+
     /// <summary>Installs the bundled hook unless an identical copy is already present. A foreign
     /// file is replaced only with <paramref name="force"/>.</summary>
     public static MintHookInstall Install(DrgLayout layout, bool force)

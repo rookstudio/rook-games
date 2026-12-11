@@ -81,11 +81,18 @@ public sealed class MinecraftModule : ILauncherModule
             saves,
             options.Setting(MinecraftBackupGame.PrismInstancesSetting),
             http: http);
-        Task DeleteStorage(MinecraftInstance instance, CancellationToken ct) =>
-            InstanceStorageDeletion.DeleteAsync(workspace, instance, ct);
+        var deployment = new MinecraftContentDeployment(
+            () => minecraft.ActiveStore,
+            workspace,
+            Path.Combine(paths.Data, "minecraft", "deployment"));
+        async Task DeleteStorage(MinecraftInstance instance, CancellationToken ct)
+        {
+            await deployment.ForgetAsync(instance, ct).ConfigureAwait(false);
+            await InstanceStorageDeletion.DeleteAsync(workspace, instance, ct).ConfigureAwait(false);
+        }
         var readiness = new MinecraftReadiness(
             accounts, () => minecraft.ActiveStore, content, saves, diagnostics, captures, updates,
-            backups, DeleteStorage,
+            backups, deployment, DeleteStorage,
             new MinecraftGameVersions(() => minecraft.ActiveStore, minecraft.CreateVersionCatalog));
         builder.AddGame(readiness);
         var product = new MinecraftProductPlugin(
@@ -103,7 +110,8 @@ public sealed class MinecraftModule : ILauncherModule
             offlineIdentities: offlineIdentities,
             versionCatalog: minecraft.CreateVersionCatalog,
             launchGate: services.Find<IGameLaunchGate>(),
-            updateGate: services.Find<IContentUpdateGate>());
+            updateGate: services.Find<IContentUpdateGate>(),
+            deployment: deployment);
         builder.AddPlugin(MinecraftProductPlugin.Id, product);
         var netplay = services.Require<NetplayGameRegistry>();
         var registered = netplay.Find(MinecraftNetplayGame.Id);
@@ -131,7 +139,8 @@ public sealed class MinecraftModule : ILauncherModule
                 minecraft, reconciliation, workspace, options.Progress, icons, daemon,
                 options.MachineReadable,
                 new Re.Eco.Minecraft.Packs.ModrinthPackBrowser(http),
-                Path.Combine(paths.Cache, "eco.minecraft", "packs")));
+                Path.Combine(paths.Cache, "eco.minecraft", "packs"),
+                deployment));
         builder.AddPlugin(
             SnapshotProductPlugin.Id,
             new SnapshotProductPlugin(minecraft, saves, workspace));
@@ -152,7 +161,7 @@ public sealed class MinecraftModule : ILauncherModule
             new ContentPackProductPlugin(workspace));
 
         builder.AddShareGame(new MinecraftShareGame(
-            () => minecraft.ActiveStore, minecraft, workspace, reconciliation));
+            () => minecraft.ActiveStore, minecraft, workspace, reconciliation, deployment));
 
         var inventory = new MinecraftInstanceInventoryInspection(() => minecraft.ActiveStore);
         builder.AddDoctorProbe(
@@ -164,7 +173,7 @@ public sealed class MinecraftModule : ILauncherModule
         Func<DaemonRequest, CancellationToken, Task<SubmitResolution>> submit =
             (request, ct) => SubmitAsync(
                 request, minecraft, () => minecraft.ActiveStore, reconciliation, jobs,
-                options.Progress, ct);
+                options.Progress, deployment, ct);
         builder.AddDaemonHandler("install", submit);
         builder.AddDaemonHandler("repair", submit);
         builder.AddDaemonHandler("mod", submit);
@@ -183,6 +192,7 @@ public sealed class MinecraftModule : ILauncherModule
         ReconciliationWorkflow reconciliation,
         IJobs jobs,
         IProgress<OperationProgress>? progress,
+        MinecraftContentDeployment deployment,
         CancellationToken token)
     {
         var repair = request.Kind == "repair";
@@ -222,6 +232,26 @@ public sealed class MinecraftModule : ILauncherModule
             var result = repair
                 ? await workflow.RepairAsync(operationId, applyRequest, runToken).ConfigureAwait(false)
                 : await workflow.InstallAsync(operationId, applyRequest, runToken).ConfigureAwait(false);
+
+            if (result.IsSuccess
+                && result.Value is { Succeeded: true }
+                && (install || repair || request.Kind == "pack"))
+            {
+                try
+                {
+                    await deployment.ApplyAsync(
+                        new ContentDeploymentRequest(
+                            subject.Id,
+                            Confirmed: true,
+                            Method: ContentDeploymentMethods.Copy),
+                        progress: null,
+                        runToken).ConfigureAwait(false);
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException)
+                {
+                    return new OperationTerminal(OperationStatus.Failed, exception.Message);
+                }
+            }
 
             if (confirmKind
                 && result.IsSuccess

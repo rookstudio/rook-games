@@ -14,6 +14,10 @@ launcher.
 - World listing with level.dat metadata, export/import, timestamped backups and deletion.
 - Instance diagnostics: log tails and crash-report summaries, read-only and offline.
 - Independent instance copies (files, mods, pack state, managed Java and snapshots).
+- The platform deployment engine owns publisher-owned pack overrides outside `mods/`,
+  `shaderpacks/`, `options.txt` and user-sealed subtrees. It journals the file set, backs up a
+  displaced file, verifies every write and recovers an interrupted run before launch. The pack
+  desired state remains intent; `deployment/<instance>/lockfile.json` is the file-ownership record.
 - Save/config snapshots, content-store collection and the Minecraft-specific doctor probes.
 - Account session consumption through the shared account broker. The module does not own accounts
   or provider credentials.

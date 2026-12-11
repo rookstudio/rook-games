@@ -9,14 +9,51 @@ internal sealed class DrgGameStatus(
     DrgGame game,
     DrgBackupGame backups,
     IContentGame? content = null,
-    IContentUpdate? updates = null)
+    IContentUpdate? updates = null,
+    DrgContentDeployment? deployment = null)
     : IGameStatus, IBackupGame, IContentGame, IContentApply, IContentUpdate, IGameTargetSwitch,
-        IGameTargetLifecycle
+        IGameTargetLifecycle, IContentDeployment
 {
     internal const string EcosystemId = "eco:drg";
 
     /// <summary>The content capability, implemented on this contribution.</summary>
     public string GameId => EcosystemId;
+
+    /// <inheritdoc />
+    public Task<ContentDeploymentState> InspectAsync(
+        string instanceId, bool deep = false, CancellationToken ct = default) =>
+        Deployment().InspectAsync(instanceId, deep, ct);
+
+    /// <inheritdoc />
+    public Task<ContentDeploymentPlan> PlanAsync(
+        string instanceId,
+        string method = ContentDeploymentMethods.Auto,
+        CancellationToken ct = default) =>
+        Deployment().PlanAsync(instanceId, method, ct);
+
+    /// <inheritdoc />
+    public Task<ContentDeploymentResult> ApplyAsync(
+        ContentDeploymentRequest request,
+        IProgress<ContentApplyProgress>? progress = null,
+        CancellationToken ct = default) =>
+        Deployment().ApplyAsync(request, progress, ct);
+
+    /// <inheritdoc />
+    public Task<ContentDeploymentRecovery> RecoverAsync(
+        string instanceId, CancellationToken ct = default) =>
+        Deployment().RecoverAsync(instanceId, ct);
+
+    /// <inheritdoc />
+    public Task<ContentDeploymentResult> PurgeAsync(
+        ContentDeploymentPurgeRequest request,
+        IProgress<ContentApplyProgress>? progress = null,
+        CancellationToken ct = default) =>
+        Deployment().PurgeAsync(request, progress, ct);
+
+    private DrgContentDeployment Deployment() =>
+        deployment ?? throw new ContentCapabilityException(
+            ContentDeploymentErrorCodes.NoCapability,
+            "This DRG composition has no deployment adapter.");
 
     /// <inheritdoc />
     public Task<IReadOnlyList<ContentProfile>> ListProfilesAsync(CancellationToken ct = default) =>

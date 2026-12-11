@@ -276,6 +276,21 @@ public sealed class DrgIntegrator
         return new DrgUninstallResult(true, path, detail, warnings);
     }
 
+    /// <summary>Builds the exact active-profile artifact and returns its path and digest. A
+    /// previously built artifact for the same digest is reused, so a plan and the apply that
+    /// follows it cannot disagree because the marker embedded a new timestamp.</summary>
+    internal async Task<(string Path, long Size, string Sha256)> BuildArtifactAsync(
+        string profile,
+        IReadOnlyList<DrgProfileMod> mods,
+        CancellationToken ct)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(profile);
+        ArgumentNullException.ThrowIfNull(mods);
+        var digest = Digest(profile, mods);
+        var artifact = await BuildAsync(profile, mods, digest, [], ct).ConfigureAwait(false);
+        return (artifact.Path, artifact.Size, artifact.Sha256);
+    }
+
     private async Task<DrgBuildArtifact> BuildAsync(
         string profile,
         IReadOnlyList<DrgProfileMod> mods,
@@ -287,6 +302,11 @@ public sealed class DrgIntegrator
         DrgConfinement.EnsureDirectory(_layout.LauncherRoot, "build");
         DrgConfinement.EnsureDirectory(_layout.LauncherRoot, "cache");
         var finalPath = _layout.BuildFile(profile, digest);
+        if (File.Exists(finalPath))
+        {
+            return new DrgBuildArtifact(
+                finalPath, new FileInfo(finalPath).Length, AtomicFile.Sha256File(finalPath));
+        }
         var buildRelative = DrgConfinement.Relative(_layout.LauncherRoot, finalPath);
         // PakBuilder and UAssetAPI write by path, so their scratch tree lives outside launcher
         // state. Only the finished pak is staged through the confined launcher root.
