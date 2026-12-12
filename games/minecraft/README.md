@@ -33,7 +33,8 @@ launcher.
   timestamped backups with retention and deletion.
 - Loader updates: `instance update-loader` resolves the newest loader release compatible with an
   instance's pinned Minecraft version, or pins an exact version.
-- Instance diagnostics: log tails and crash-report summaries, read-only and offline.
+- Instance diagnostics: bounded, credential-redacted log tails and crash-report summaries,
+  read-only and offline.
 - Independent instance copies (files, mods, pack state, managed Java and snapshots).
 - The platform deployment engine owns publisher-owned pack overrides outside user-sealed subtrees,
   pack jars under `mods/`, and the complete `mods/` set for Forge, NeoForge and LiteLoader. A
