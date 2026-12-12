@@ -9,6 +9,12 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+# Shared project references write into sibling repositories. One workspace-wide lock makes a gate
+# invocation atomic with respect to another agent's build; a standalone checkout has no peer.
+if [ -z "${ROOK_BUILD_LOCK_HELD:-}" ] && [ -x ../rook/workspace/with-build-lock.sh ]; then
+    exec ../rook/workspace/with-build-lock.sh "$0" "$@"
+fi
+
 export DOTNET_NOLOGO=1
 export DOTNET_CLI_TELEMETRY_OPTOUT=1
 export MSBUILDDISABLENODEREUSE=1
@@ -65,14 +71,17 @@ check_registries() {
 
 if [ -n "$game" ]; then
   test -d "games/$game" || { echo "unknown game: $game" >&2; exit 1; }
-  test_project=$(find "games/$game/tests" -name '*.csproj' -print -quit)
-  test -n "$test_project" || {
+  mapfile -t test_projects < <(find "games/$game/tests" -name '*.csproj' -print | sort)
+  test "${#test_projects[@]}" -gt 0 || {
     echo "game '$game' has no test project under games/$game/tests" >&2
     exit 1
   }
 
-  echo "» scoped gate: $game"
-  dotnet test "$test_project" --configuration Release --nologo -m:1
+  echo "» scoped gate: $game (${#test_projects[@]} test project(s))"
+  for test_project in "${test_projects[@]}"; do
+    echo "» test: $test_project"
+    dotnet test "$test_project" --configuration Release --nologo -m:1
+  done
   bash scripts/package-all.sh "$game"
   check_registries "games/$game/registries/*/"
   check_registry_builder
