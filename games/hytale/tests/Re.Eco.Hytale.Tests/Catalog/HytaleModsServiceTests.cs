@@ -45,6 +45,9 @@ public sealed class HytaleModsServiceTests
             entry.FileName.Should().Be("alpha.jar");
             entry.Author.Should().Be("maker");
             entry.ReleaseType.Should().Be("release");
+            var listed = new HytaleMods(game).List(instance).Should().ContainSingle().Subject;
+            listed.Author.Should().Be("maker");
+            listed.ReleaseType.Should().Be("release");
         }
         finally
         {

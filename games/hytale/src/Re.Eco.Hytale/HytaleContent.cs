@@ -11,6 +11,7 @@ public sealed class HytaleMods(HytaleGame game)
 {
     private const string DisabledSuffix = ".disabled";
     private static readonly string[] Extensions = [".jar", ".zip"];
+    private readonly HytaleContentState _content = new(game.State);
 
     /// <summary>Lists files and folder mods in the instance's mods directory.</summary>
     public async Task<IReadOnlyList<HytaleModInfo>> ListAsync(
@@ -21,13 +22,18 @@ public sealed class HytaleMods(HytaleGame game)
         return List(instance);
     }
 
-    /// <summary>Lists the mods of an already-resolved instance without reading state again.</summary>
+    /// <summary>Lists the mods of an already-resolved instance; the content lock supplies catalog
+    /// author/release metadata when the archive manifest declares none.</summary>
     public IReadOnlyList<HytaleModInfo> List(HytaleInstance instance)
     {
         ArgumentNullException.ThrowIfNull(instance);
         var mods = HytaleLayout.Mods(instance.UserDataDirectory);
         if (!Directory.Exists(mods))
             return [];
+        var locked = _content.Read(instance.Id).Entries
+            .Where(entry => !string.IsNullOrWhiteSpace(entry.FileName))
+            .GroupBy(entry => entry.FileName, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
         var result = new List<HytaleModInfo>();
         foreach (var file in Directory.EnumerateFiles(mods).Order(StringComparer.Ordinal))
         {
@@ -36,12 +42,18 @@ public sealed class HytaleMods(HytaleGame game)
                 ? name[..^DisabledSuffix.Length]
                 : name;
             if (Extensions.Contains(Path.GetExtension(logical), StringComparer.OrdinalIgnoreCase))
-                result.Add(Read(file, "file"));
+                result.Add(Read(file, "file", locked.GetValueOrDefault(logical)));
         }
         foreach (var directory in Directory.EnumerateDirectories(mods).Order(StringComparer.Ordinal))
         {
             if (HasManifest(directory))
-                result.Add(Read(directory, "directory"));
+            {
+                result.Add(Read(
+                    directory,
+                    "directory",
+                    locked.GetValueOrDefault(Path.GetFileName(
+                        Path.TrimEndingDirectorySeparator(directory)))));
+            }
         }
         return result;
     }
@@ -141,7 +153,10 @@ public sealed class HytaleMods(HytaleGame game)
         return true;
     }
 
-    private static HytaleModInfo Read(string path, string kind)
+    private static HytaleModInfo Read(
+        string path,
+        string kind,
+        HytaleContentEntry? locked = null)
     {
         var name = Path.GetFileName(Path.TrimEndingDirectorySeparator(path));
         var enabled = !name.EndsWith(DisabledSuffix, StringComparison.OrdinalIgnoreCase);
@@ -168,8 +183,8 @@ public sealed class HytaleMods(HytaleGame game)
             manifest?.DependencyIds ?? [])
         {
             Enabled = enabled,
-            Author = manifest?.Author,
-            ReleaseType = manifest?.ReleaseType,
+            Author = manifest?.Author ?? locked?.Author,
+            ReleaseType = manifest?.ReleaseType ?? locked?.ReleaseType,
         };
     }
 
