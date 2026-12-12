@@ -67,6 +67,33 @@ public sealed class HytaleMirrorTests
     }
 
     [Fact]
+    public async Task SendsMirrorHeadersToVersionDiscovery()
+    {
+        const string descriptor = """
+            {
+              "SourceType": "pattern",
+              "Headers": { "X-Mirror-Token": "mirror-token" },
+              "Pattern": {
+                "BaseUrl": "https://mirror.test",
+                "FullBuildUrl": "{base}/builds/{version}.pwr",
+                "VersionDiscovery": {
+                  "Method": "json-api",
+                  "Url": "{base}/versions",
+                  "JsonPath": "items[].build"
+                }
+              }
+            }
+            """;
+        var handler = new HeaderRecordingHandler("""{"items":[{"build":7}]}""");
+        var resolver = new HytaleMirrorResolver(new HttpClient(handler), "linux", "amd64");
+
+        var build = await resolver.ResolveAsync(descriptor, "release");
+
+        build.Version.Should().Be("7");
+        handler.SawHeader.Should().BeTrue();
+    }
+
+    [Fact]
     public void RejectsANonStringMirrorHeader()
     {
         const string descriptor = """
@@ -284,6 +311,23 @@ public sealed class HytaleMirrorTests
             HttpRequestMessage request,
             CancellationToken cancellationToken) =>
             throw new InvalidOperationException("No network was expected.");
+    }
+
+    private sealed class HeaderRecordingHandler(string body) : HttpMessageHandler
+    {
+        public bool SawHeader { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            SawHeader = request.Headers.TryGetValues("X-Mirror-Token", out var values)
+                && string.Equals(values.Single(), "mirror-token", StringComparison.Ordinal);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(body),
+            });
+        }
     }
 
     private sealed class JsonHandler(string body) : HttpMessageHandler

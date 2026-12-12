@@ -192,6 +192,7 @@ public sealed partial class HytaleMirrorResolver
                 mappedArch,
                 mappedBranch,
                 branch,
+                headers,
                 ct).ConfigureAwait(false))
             : version.Trim();
         var template = Text(pattern, "FullBuildUrl")
@@ -225,7 +226,7 @@ public sealed partial class HytaleMirrorResolver
                         $"The mirror's checksum reference '{checksum}' is not an absolute URL.");
                 }
                 RequireHttps(checksumUri, "checksum");
-                checksum = await ReadChecksumAsync(checksumUri, ct).ConfigureAwait(false);
+                checksum = await ReadChecksumAsync(checksumUri, headers, ct).ConfigureAwait(false);
             }
         }
         return new HytaleMirrorBuild(selected, branch, download, checksum, headers);
@@ -238,7 +239,7 @@ public sealed partial class HytaleMirrorResolver
         IReadOnlyDictionary<string, string>? headers,
         CancellationToken ct)
     {
-        using var index = await LoadJsonIndexAsync(root, ct).ConfigureAwait(false);
+        using var index = await LoadJsonIndexAsync(root, headers, ct).ConfigureAwait(false);
         var config = Object(root, "JsonIndex")
             ?? throw new HytaleInstallException("The mirror descriptor has no JsonIndex section.");
         var files = JsonIndexFiles(index.RootElement, config, branch);
@@ -285,7 +286,7 @@ public sealed partial class HytaleMirrorResolver
                         $"The json-index checksum reference '{checksum}' is not an absolute URL.");
                 }
                 RequireHttps(checksumUri, "json-index checksum");
-                checksum = await ReadChecksumAsync(checksumUri, ct).ConfigureAwait(false);
+                checksum = await ReadChecksumAsync(checksumUri, headers, ct).ConfigureAwait(false);
             }
         }
         return new HytaleMirrorBuild(
@@ -297,7 +298,8 @@ public sealed partial class HytaleMirrorResolver
         string branch,
         CancellationToken ct)
     {
-        using var index = await LoadJsonIndexAsync(root, ct).ConfigureAwait(false);
+        var headers = ReadHeaders(root);
+        using var index = await LoadJsonIndexAsync(root, headers, ct).ConfigureAwait(false);
         var config = Object(root, "JsonIndex")
             ?? throw new HytaleInstallException("The mirror descriptor has no JsonIndex section.");
         var pattern = Text(Object(config, "FileNamePattern"), "Full") ?? "v{version}-{os}-{arch}.pwr";
@@ -308,6 +310,7 @@ public sealed partial class HytaleMirrorResolver
 
     private async Task<JsonDocument> LoadJsonIndexAsync(
         JsonElement root,
+        IReadOnlyDictionary<string, string>? headers,
         CancellationToken ct)
     {
         var config = Object(root, "JsonIndex")
@@ -315,7 +318,7 @@ public sealed partial class HytaleMirrorResolver
         var apiUrl = Absolute(string.Empty, Text(config, "ApiUrl") ?? string.Empty)
             ?? throw new HytaleInstallException("JsonIndex.ApiUrl is not an absolute URL.");
         RequireHttps(apiUrl, "json index");
-        using var response = await _http.GetAsync(apiUrl, ct).ConfigureAwait(false);
+        using var response = await GetAsync(apiUrl, headers, ct).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
         {
             throw new HytaleInstallException(
@@ -416,9 +419,12 @@ public sealed partial class HytaleMirrorResolver
             $"The Hytale mirror {context} URL '{uri}' must use HTTPS.");
     }
 
-    private async Task<string> ReadChecksumAsync(Uri uri, CancellationToken ct)
+    private async Task<string> ReadChecksumAsync(
+        Uri uri,
+        IReadOnlyDictionary<string, string>? headers,
+        CancellationToken ct)
     {
-        using var response = await _http.GetAsync(uri, ct).ConfigureAwait(false);
+        using var response = await GetAsync(uri, headers, ct).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
         {
             throw new HytaleInstallException(
@@ -462,6 +468,7 @@ public sealed partial class HytaleMirrorResolver
             Map(pattern, "ArchMapping", _arch),
             Map(pattern, "BranchMapping", branch),
             branch,
+            ReadHeaders(root),
             ct).ConfigureAwait(false);
     }
 
@@ -472,6 +479,7 @@ public sealed partial class HytaleMirrorResolver
         string arch,
         string branch,
         string displayBranch,
+        IReadOnlyDictionary<string, string>? headers,
         CancellationToken ct)
     {
         var discovery = Object(pattern, "VersionDiscovery");
@@ -494,7 +502,7 @@ public sealed partial class HytaleMirrorResolver
                 Expand(url, baseUrl, os, arch, branch, "0"))
                 ?? throw new HytaleInstallException("The mirror's version URL is invalid.");
             RequireHttps(requestUrl, "version discovery");
-            using var response = await _http.GetAsync(requestUrl, ct).ConfigureAwait(false);
+            using var response = await GetAsync(requestUrl, headers, ct).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
                 throw new HytaleInstallException(
@@ -519,7 +527,7 @@ public sealed partial class HytaleMirrorResolver
                 Expand(url, baseUrl, os, arch, branch, "0"))
                 ?? throw new HytaleInstallException("The mirror's manifest URL is invalid.");
             RequireHttps(requestUrl, "manifest discovery");
-            using var response = await _http.GetAsync(requestUrl, ct).ConfigureAwait(false);
+            using var response = await GetAsync(requestUrl, headers, ct).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
                 throw new HytaleInstallException(
@@ -597,7 +605,7 @@ public sealed partial class HytaleMirrorResolver
                 Expand(url, baseUrl, os, arch, branch, "0"))
                 ?? throw new HytaleInstallException("The mirror's index URL is invalid.");
             RequireHttps(requestUrl, "html index");
-            using var response = await _http.GetAsync(requestUrl, ct).ConfigureAwait(false);
+            using var response = await GetAsync(requestUrl, headers, ct).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
                 throw new HytaleInstallException(
@@ -812,6 +820,32 @@ public sealed partial class HytaleMirrorResolver
         }
 
         return new HytaleMirrorPolicy(priority, enabled, ReadHeaders(root));
+    }
+
+    private async Task<HttpResponseMessage> GetAsync(
+        Uri uri,
+        IReadOnlyDictionary<string, string>? headers,
+        CancellationToken ct)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+        ApplyHeaders(request, headers);
+        return await _http.SendAsync(request, ct).ConfigureAwait(false);
+    }
+
+    private static void ApplyHeaders(
+        HttpRequestMessage request,
+        IReadOnlyDictionary<string, string>? headers)
+    {
+        if (headers is null)
+            return;
+        foreach (var header in headers)
+        {
+            if (!request.Headers.TryAddWithoutValidation(header.Key, header.Value))
+            {
+                throw new HytaleInstallException(
+                    $"Mirror header '{header.Key}' cannot be applied to a GET request.");
+            }
+        }
     }
 
     private static IReadOnlyDictionary<string, string>? ReadHeaders(JsonElement root)
