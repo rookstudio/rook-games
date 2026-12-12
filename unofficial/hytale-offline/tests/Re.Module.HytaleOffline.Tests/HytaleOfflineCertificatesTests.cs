@@ -39,6 +39,27 @@ public sealed class HytaleOfflineCertificatesTests
         }
     }
 
+
+    [Fact]
+    public void ReusesMatchingCertificateMaterialAcrossProcessLifetimes()
+    {
+        var root = TestTree.Root();
+        try
+        {
+            string first;
+            using (var initial = new HytaleOfflineCertificates(root))
+                first = initial.ServerThumbprint;
+
+            using var second = new HytaleOfflineCertificates(root);
+
+            second.ServerThumbprint.Should().Be(first);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     [Fact]
     public void RegeneratesWhenTheJavaTrustStoreNoLongerMatches()
     {

@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
@@ -14,25 +15,36 @@ namespace Re.Module.HytaleOffline;
 internal sealed class HytaleOfflineAuthServer : IAsyncDisposable
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    private const string ControlHeader = "X-Rook-Control";
     private readonly HytaleOfflineTokens _tokens;
     private readonly HytaleOfflineCertificates _certificates;
     private readonly TcpListener _listener;
     private readonly CancellationTokenSource _stop = new();
     private readonly List<Task> _connections = [];
     private readonly Lock _gate = new();
+    private readonly string? _controlSecret;
+    private readonly Action? _stopRequested;
     private Task? _accept;
     private bool _started;
 
     public HytaleOfflineAuthServer(
         HytaleOfflineTokens tokens,
-        HytaleOfflineCertificates certificates)
+        HytaleOfflineCertificates certificates,
+        string? controlSecret = null,
+        Action? stopRequested = null)
     {
         _tokens = tokens ?? throw new ArgumentNullException(nameof(tokens));
         _certificates = certificates ?? throw new ArgumentNullException(nameof(certificates));
         _listener = new TcpListener(IPAddress.Loopback, tokens.Port);
+        _controlSecret = string.IsNullOrWhiteSpace(controlSecret) ? null : controlSecret;
+        _stopRequested = stopRequested;
     }
 
     public string Issuer => _tokens.Issuer;
+
+    /// <summary>Whether the control endpoint is available. The launch path leaves it null;
+    /// an out-of-process node supplies a per-run secret.</summary>
+    public bool ControlEnabled => _controlSecret is not null;
 
     public Task StartAsync(CancellationToken ct = default)
     {
@@ -154,6 +166,20 @@ internal sealed class HytaleOfflineAuthServer : IAsyncDisposable
         }
     }
 
+    private bool Controls(LocalRequest request)
+    {
+        if (_controlSecret is null
+            || !request.Headers.TryGetValue(ControlHeader, out var supplied)
+            || supplied.Length == 0)
+        {
+            return false;
+        }
+        var expectedBytes = Encoding.UTF8.GetBytes(_controlSecret);
+        var suppliedBytes = Encoding.UTF8.GetBytes(supplied);
+        return expectedBytes.Length == suppliedBytes.Length
+            && CryptographicOperations.FixedTimeEquals(expectedBytes, suppliedBytes);
+    }
+
     private bool AllowedHost(string? host)
     {
         if (string.IsNullOrWhiteSpace(host))
@@ -188,8 +214,33 @@ internal sealed class HytaleOfflineAuthServer : IAsyncDisposable
             await WriteJsonAsync(
                 stream,
                 200,
-                new { status = "ready", issuer = _tokens.Issuer, port = _tokens.Port },
+                new
+                {
+                    status = "ready",
+                    issuer = _tokens.Issuer,
+                    port = _tokens.Port,
+                    control = ControlEnabled,
+                },
                 ct).ConfigureAwait(false);
+            return;
+        }
+        if (request.Method == "POST" && path == "/control/stop")
+        {
+            if (!ControlEnabled)
+            {
+                await WriteJsonAsync(stream, 404, new { error = "control not enabled" }, ct)
+                    .ConfigureAwait(false);
+                return;
+            }
+            if (!Controls(request))
+            {
+                await WriteJsonAsync(stream, 401, new { error = "control secret required" }, ct)
+                    .ConfigureAwait(false);
+                return;
+            }
+            await WriteJsonAsync(stream, 200, new { status = "stopping" }, ct)
+                .ConfigureAwait(false);
+            _stopRequested?.Invoke();
             return;
         }
         if (request.Method == "GET" && path == "/servers/listings")

@@ -1,6 +1,7 @@
 using System.Globalization;
 using Re.Abi;
 using Re.Application.Launching;
+using Re.Application.Operations;
 using Re.Contracts.Commands;
 using Re.Eco.Hytale;
 using Re.GameKit;
@@ -13,7 +14,9 @@ internal sealed class HytaleOfflineOperations(
     HytaleGame game,
     HytaleOfflineLaunch launch,
     LaunchWorkflow? workflow,
-    HytaleOfflineCertificates? certificates = null) : IHytaleOfflineOperations
+    HytaleOfflineCertificates? certificates = null,
+    HytaleOfflineNode? node = null,
+    DaemonGateway? daemon = null) : IHytaleOfflineOperations
 {
     public async Task<ProductCommandResult> ExecuteAsync(
         string operation,
@@ -33,6 +36,14 @@ internal sealed class HytaleOfflineOperations(
                     await PatchAsync(value, ct).ConfigureAwait(false),
                 ("hytale-offline.restore", HytaleOfflineRestoreInput value) =>
                     await RestoreAsync(value, ct).ConfigureAwait(false),
+                ("hytale-offline.node.start", HytaleOfflineNodeStartInput) =>
+                    await NodeStartAsync(ct).ConfigureAwait(false),
+                ("hytale-offline.node.status", HytaleOfflineNodeStatusInput) =>
+                    await NodeStatusAsync(ct).ConfigureAwait(false),
+                ("hytale-offline.node.stop", HytaleOfflineNodeStopInput) =>
+                    await NodeStopAsync(ct).ConfigureAwait(false),
+                ("hytale-offline.node.run", HytaleOfflineNodeRunInput) =>
+                    await NodeRunAsync(ct).ConfigureAwait(false),
                 _ => ProductCommandResult.Failure(
                     $"Hytale local-test operation '{operation}' is not available in this build."),
             };
@@ -318,6 +329,130 @@ internal sealed class HytaleOfflineOperations(
                 ])
             : ProductCommandResult.Failure(
                 $"No local-test backup exists for '{client}'. Nothing was restored.");
+    }
+
+    private async Task<ProductCommandResult> NodeStartAsync(CancellationToken ct)
+    {
+        if (node is null)
+            return ProductCommandResult.Failure(
+                "The local Hytale node is not available in this build.");
+        if (await node.IsRunningAsync(ct).ConfigureAwait(false))
+        {
+            return Refused(
+                "hytale-offline.node.running",
+                "The local Hytale node is already running.",
+                "rl hytale-offline node status");
+        }
+        if (await DaemonBackground.UnavailableAsync(daemon, ct).ConfigureAwait(false)
+            is { } unavailable)
+        {
+            return unavailable;
+        }
+
+        var submitted = await DaemonBackground.SubmitCommandAsync(
+            daemon!,
+            ["hytale-offline", "node", "run"],
+            "node:hytale-offline",
+            TimeSpan.FromHours(24),
+            ct).ConfigureAwait(false);
+        if (!submitted.Succeeded)
+            return submitted;
+
+        for (var attempt = 0; attempt < 75; attempt++)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (await node.IsRunningAsync(ct).ConfigureAwait(false))
+            {
+                var state = node.ReadState();
+                return new ProductCommandResult(
+                    true,
+                    [
+                        new ResultField("Node", "running"),
+                        new ResultField(
+                            "Endpoint",
+                            state is null
+                                ? "unknown"
+                                : $"https://127.0.0.1:{state.Port}"),
+                        new ResultField("Operation", "node:hytale-offline"),
+                        new ResultField(
+                            "Started",
+                            state?.StartedAtUtc.ToString("u", CultureInfo.InvariantCulture)
+                                ?? "unknown"),
+                        new ResultField("Next", "rl hytale-offline node status"),
+                    ]);
+            }
+            await Task.Delay(TimeSpan.FromMilliseconds(200), ct).ConfigureAwait(false);
+        }
+
+        return Refused(
+            "hytale-offline.node.start-timeout",
+            "The daemon accepted the node command, but the node did not answer within 15 seconds. "
+            + "Attach to the operation or read the node state file.",
+            "rl attach node:hytale-offline");
+    }
+
+    private async Task<ProductCommandResult> NodeStatusAsync(CancellationToken ct)
+    {
+        if (node is null)
+            return ProductCommandResult.Failure(
+                "The local Hytale node is not available in this build.");
+        var state = node.ReadState();
+        var running = await node.IsRunningAsync(ct).ConfigureAwait(false);
+        var fields = new List<ResultField>
+        {
+            new("Node", running ? "running" : state is null ? "stopped" : "not answering"),
+            new("State", DisplayText.Home(node.StatePath)),
+            new("Control", DisplayText.Home(node.SecretPath)),
+        };
+        if (state is not null)
+        {
+            fields.Add(new ResultField(
+                "Endpoint",
+                $"https://127.0.0.1:{state.Port}"));
+            fields.Add(new ResultField(
+                "Pid",
+                state.ProcessId.ToString(CultureInfo.InvariantCulture)));
+            fields.Add(new ResultField(
+                "Started",
+                state.StartedAtUtc.ToString("u", CultureInfo.InvariantCulture)));
+        }
+        fields.Add(new ResultField(
+            "Next",
+            running
+                ? "rl hytale-offline play --allow-launch"
+                : "rl hytale-offline node start"));
+        return new ProductCommandResult(true, fields);
+    }
+
+    private async Task<ProductCommandResult> NodeStopAsync(CancellationToken ct)
+    {
+        if (node is null)
+            return ProductCommandResult.Failure(
+                "The local Hytale node is not available in this build.");
+        var result = await node.StopAsync(ct).ConfigureAwait(false);
+        if (!result.Ok)
+        {
+            return Refused(
+                "hytale-offline.node.not-running",
+                result.Detail,
+                "rl hytale-offline node status");
+        }
+        return new ProductCommandResult(
+            true,
+            [
+                new ResultField("Node", "stopped"),
+                new ResultField("Detail", result.Detail),
+                new ResultField("Next", "rl hytale-offline node status"),
+            ]);
+    }
+
+    private async Task<ProductCommandResult> NodeRunAsync(CancellationToken ct)
+    {
+        if (node is null)
+            return ProductCommandResult.Failure(
+                "The local Hytale node is not available in this build.");
+        await node.RunAsync(ct).ConfigureAwait(false);
+        return new ProductCommandResult(true, [new ResultField("Node", "stopped")]);
     }
 
     private static ProductCommandResult Refused(

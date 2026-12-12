@@ -17,6 +17,7 @@ internal sealed class HytaleOfflineLaunch : ILaunchable
     private readonly HytaleOfflineTokens _tokens;
     private readonly HytaleOfflineCertificates _certificates;
     private readonly Func<bool> _isRunning;
+    private readonly HytaleOfflineNode? _node;
     private readonly Lock _gate = new();
     private readonly string? _defaultAgentPath;
     private IReadOnlyList<string> _arguments = [];
@@ -28,7 +29,8 @@ internal sealed class HytaleOfflineLaunch : ILaunchable
         HytaleOfflineTokens tokens,
         HytaleOfflineCertificates certificates,
         Func<bool>? isRunning = null,
-        string? agentPath = null)
+        string? agentPath = null,
+        HytaleOfflineNode? node = null)
     {
         _game = game ?? throw new ArgumentNullException(nameof(game));
         _tokens = tokens ?? throw new ArgumentNullException(nameof(tokens));
@@ -38,6 +40,7 @@ internal sealed class HytaleOfflineLaunch : ILaunchable
             ? null
             : Path.GetFullPath(agentPath.Trim());
         _agentPath = _defaultAgentPath;
+        _node = node;
     }
 
     /// <summary>Set by the command after the person approved changing the executable.</summary>
@@ -202,16 +205,31 @@ internal sealed class HytaleOfflineLaunch : ILaunchable
         // stale marker refuses instead of launching an unpatched client.
         HytaleClientPatch.Patch(executable, _tokens.Port);
 
-        if (_server is not null)
+        var externalNode = _node is not null
+            && await _node.IsRunningAsync(ct).ConfigureAwait(false);
+        if (!externalNode)
         {
-            throw new HytaleOfflineException(
-                "The local Hytale authentication server is already running.");
+            if (_server is not null)
+            {
+                throw new HytaleOfflineException(
+                    "The local Hytale authentication server is already running.");
+            }
+
+            _server = new HytaleOfflineAuthServer(_tokens, _certificates);
+            try
+            {
+                await _server.StartAsync(ct).ConfigureAwait(false);
+            }
+            catch
+            {
+                await _server.DisposeAsync().ConfigureAwait(false);
+                _server = null;
+                throw;
+            }
         }
 
-        _server = new HytaleOfflineAuthServer(_tokens, _certificates);
         try
         {
-            await _server.StartAsync(ct).ConfigureAwait(false);
             var spec = new ProcessSpec(
                 approved.Executable,
                 approved.Arguments,
@@ -226,8 +244,11 @@ internal sealed class HytaleOfflineLaunch : ILaunchable
         }
         finally
         {
-            await _server.DisposeAsync().ConfigureAwait(false);
-            _server = null;
+            if (_server is not null)
+            {
+                await _server.DisposeAsync().ConfigureAwait(false);
+                _server = null;
+            }
         }
     }
 

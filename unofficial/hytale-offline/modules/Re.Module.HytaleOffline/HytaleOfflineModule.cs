@@ -1,5 +1,6 @@
 using Re.Abi;
 using Re.Application.Launching;
+using Re.Application.Operations;
 using Re.Eco.Hytale;
 using Re.Module.Sdk;
 using Re.Platform;
@@ -61,15 +62,23 @@ public sealed class HytaleOfflineModule : ILauncherModule
                     + $"'{portSetting}' is not.");
             }
         }
-        var tokens = new HytaleOfflineTokens(port);
         var certificates = new HytaleOfflineCertificates(data);
+        var tokens = new HytaleOfflineTokens(port, Path.Combine(data, "token-key.json"));
+        var node = new HytaleOfflineNode(tokens, certificates, data);
         var launch = new HytaleOfflineLaunch(
             game,
             tokens,
             certificates,
-            agentPath: options.Setting("RL_HYTALE_OFFLINE_AGENT"));
+            agentPath: options.Setting("RL_HYTALE_OFFLINE_AGENT"),
+            node: node);
         builder.AddPlugin(
             HytaleOfflinePlugin.Id,
-            new HytaleOfflinePlugin(game, launch, workflow, certificates));
+            new HytaleOfflinePlugin(
+                game,
+                launch,
+                workflow,
+                certificates,
+                node,
+                services.Find<DaemonGateway>()));
     }
 }

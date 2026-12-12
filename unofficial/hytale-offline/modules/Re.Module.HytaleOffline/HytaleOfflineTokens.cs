@@ -14,7 +14,8 @@ internal sealed record LocalHytaleSession(
     DateTimeOffset ExpiresAt);
 
 /// <summary>Mints the Ed25519 OmniAuth-shaped JWTs the client accepts from a loopback issuer.
-/// The signing key is generated once per module load and never leaves memory.</summary>
+/// A key path keeps one signing identity across the launcher and an out-of-process local node;
+/// without one the key is generated per instance and never leaves memory.</summary>
 internal sealed class HytaleOfflineTokens
 {
     private const string ServerAudience = "hytale-server";
@@ -23,15 +24,22 @@ internal sealed class HytaleOfflineTokens
     private readonly Ed25519PrivateKeyParameters _privateKey;
     private readonly Ed25519PublicKeyParameters _publicKey;
 
-    public HytaleOfflineTokens(int port = 8443)
+    public HytaleOfflineTokens(int port = 8443, string? keyPath = null)
     {
         if (port is < 1 or > 65535)
             throw new ArgumentOutOfRangeException(nameof(port));
         Port = port;
         Issuer = $"https://127.0.0.1:{port}";
-        _privateKey = new Ed25519PrivateKeyParameters(new SecureRandom());
+        if (keyPath is null)
+        {
+            _privateKey = new Ed25519PrivateKeyParameters(new SecureRandom());
+            KeyId = Guid.NewGuid().ToString("N");
+        }
+        else
+        {
+            (_privateKey, KeyId) = LoadOrCreate(keyPath);
+        }
         _publicKey = _privateKey.GeneratePublicKey();
-        KeyId = Guid.NewGuid().ToString("N");
     }
 
     public int Port { get; }
@@ -237,6 +245,90 @@ internal sealed class HytaleOfflineTokens
             return false;
         }
     }
+
+    private static (Ed25519PrivateKeyParameters Key, string KeyId) LoadOrCreate(string path)
+    {
+        var full = Path.GetFullPath(path);
+        var directory = Path.GetDirectoryName(full)
+            ?? throw new ArgumentException("The token key path has no parent directory.", nameof(path));
+        Directory.CreateDirectory(directory);
+        if (OperatingSystem.IsWindows())
+        {
+            // The per-user data root is already private on Windows; the file ACL follows it.
+        }
+        else
+        {
+            File.SetUnixFileMode(
+                directory,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        if (File.Exists(full))
+            return ReadKey(full);
+
+        var key = new Ed25519PrivateKeyParameters(new SecureRandom());
+        var keyId = Guid.NewGuid().ToString("N");
+        var document = JsonSerializer.SerializeToUtf8Bytes(
+            new StoredKey(keyId, Convert.ToBase64String(key.GetEncoded())));
+        var temporary = full + ".tmp-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            File.WriteAllBytes(temporary, document);
+            if (!OperatingSystem.IsWindows())
+            {
+                File.SetUnixFileMode(
+                    temporary,
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            }
+            File.Move(temporary, full, overwrite: false);
+        }
+        catch (IOException) when (File.Exists(full))
+        {
+            // Another process won the first-use race; both callers must use its key.
+            return ReadKey(full);
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException)
+        {
+            throw new HytaleOfflineException(
+                $"The local token key '{full}' cannot be written.", exception);
+        }
+        finally
+        {
+            if (File.Exists(temporary))
+                File.Delete(temporary);
+        }
+        return (key, keyId);
+    }
+
+    private static (Ed25519PrivateKeyParameters Key, string KeyId) ReadKey(string full)
+    {
+        try
+        {
+            var stored = JsonSerializer.Deserialize<StoredKey>(File.ReadAllText(full));
+            if (stored is null
+                || string.IsNullOrWhiteSpace(stored.KeyId)
+                || string.IsNullOrWhiteSpace(stored.PrivateKey))
+            {
+                throw new JsonException("The token key document is incomplete.");
+            }
+            var bytes = Convert.FromBase64String(stored.PrivateKey);
+            if (bytes.Length != Ed25519PrivateKeyParameters.KeySize)
+                throw new JsonException("The token key has the wrong length.");
+            return (new Ed25519PrivateKeyParameters(bytes, 0), stored.KeyId);
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or JsonException
+                or FormatException)
+        {
+            throw new HytaleOfflineException(
+                $"The local token key '{full}' cannot be read. Restore it from a backup or "
+                + "remove the offline data root and patch the client again.",
+                exception);
+        }
+    }
+
+    private sealed record StoredKey(string KeyId, string PrivateKey);
 
     private string Sign(
         IReadOnlyDictionary<string, object> sessionClaims,

@@ -64,7 +64,7 @@ internal sealed class HytaleOfflineCertificates : IDisposable
         }
         try
         {
-            using var ca = X509Certificate2.CreateFromPemFile(CaPemPath);
+            using var ca = X509CertificateLoader.LoadCertificateFromFile(CaPemPath);
             using var server = X509CertificateLoader.LoadPkcs12FromFile(
                 ServerPfxPath,
                 Password,

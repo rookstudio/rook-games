@@ -179,6 +179,50 @@ public sealed class HytaleOfflineAuthServerTests
         }
     }
 
+
+    [Fact]
+    public async Task ControlStopRequiresThePerRunSecret()
+    {
+        var root = TestTree.Root();
+        try
+        {
+            var port = FreePort();
+            using var certificates = new HytaleOfflineCertificates(root);
+            var tokens = new HytaleOfflineTokens(port);
+            var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            await using var server = new HytaleOfflineAuthServer(
+                tokens,
+                certificates,
+                "run-secret",
+                () => stopped.TrySetResult());
+            await server.StartAsync();
+            using var handler = new HttpClientHandler
+            {
+                ServerCertificateCustomValidationCallback = (_, _, _, _) => true,
+            };
+            using var client = new HttpClient(handler)
+            {
+                BaseAddress = new Uri($"https://127.0.0.1:{port}"),
+            };
+
+            using var wrong = new HttpRequestMessage(HttpMethod.Post, "/control/stop");
+            wrong.Headers.Add("X-Rook-Control", "wrong");
+            using var refused = await client.SendAsync(wrong);
+            refused.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+            stopped.Task.IsCompleted.Should().BeFalse();
+
+            using var accepted = new HttpRequestMessage(HttpMethod.Post, "/control/stop");
+            accepted.Headers.Add("X-Rook-Control", "run-secret");
+            using var response = await client.SendAsync(accepted);
+            response.StatusCode.Should().Be(HttpStatusCode.OK);
+            await stopped.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private static int FreePort()
     {
         var listener = new TcpListener(IPAddress.Loopback, 0);

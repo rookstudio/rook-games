@@ -1,5 +1,6 @@
 using Re.Abi;
 using Re.Application.Launching;
+using Re.Application.Operations;
 using Re.Eco.Hytale;
 using Re.Kernel.Contracts;
 using Re.Module.Sdk;
@@ -14,7 +15,9 @@ internal sealed class HytaleOfflinePlugin(
     HytaleGame game,
     HytaleOfflineLaunch launch,
     LaunchWorkflow? workflow,
-    HytaleOfflineCertificates? certificates = null) : IPlugin
+    HytaleOfflineCertificates? certificates = null,
+    HytaleOfflineNode? node = null,
+    DaemonGateway? daemon = null) : IPlugin
 {
     internal static readonly PluginId Id = new("re.product.hytale-offline");
 
@@ -29,7 +32,13 @@ internal sealed class HytaleOfflinePlugin(
                 [Aspects.Launchable],
                 DisplayName: "Hytale local test instance"));
         builder.Export<IHytaleOfflineOperations>(
-            _ => new HytaleOfflineOperations(game, launch, workflow, certificates));
+            _ => new HytaleOfflineOperations(
+                game,
+                launch,
+                workflow,
+                certificates,
+                node,
+                daemon));
         builder.Export<IStorageBoundaryProvider>(_ => new HytaleOfflineStorage(game));
         builder.Export<ILaunchable>(_ => launch);
         builder.AddHytaleOfflineCommands();

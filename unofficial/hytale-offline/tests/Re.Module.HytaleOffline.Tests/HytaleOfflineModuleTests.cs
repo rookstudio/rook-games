@@ -22,7 +22,7 @@ public sealed class HytaleOfflineModuleTests
 
             report.IsValid.Should().BeTrue(
                 string.Join("; ", report.Issues.Select(issue => issue.Message)));
-            report.Commands.Should().HaveCount(4);
+            report.Commands.Should().HaveCount(8);
             module.Groups.Should().ContainSingle().Which.Name.Should().Be("hytale-offline");
         }
         finally

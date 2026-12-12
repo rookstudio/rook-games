@@ -58,6 +58,34 @@ public sealed class HytaleOfflineTokensTests
         name.Should().Be("Player");
     }
 
+
+    [Fact]
+    public void ReusesAPersistedSigningKeyAcrossProcesses()
+    {
+        var root = TestTree.Root();
+        try
+        {
+            var path = Path.Combine(root, "token-key.json");
+            var first = new HytaleOfflineTokens(8443, path);
+            var second = new HytaleOfflineTokens(8443, path);
+            var session = first.CreateSession(Guid.NewGuid().ToString("d"), "Player");
+
+            second.KeyId.Should().Be(first.KeyId);
+            second.PublicJwk["x"].Should().Be(first.PublicJwk["x"]);
+            second.TryValidateBearer(session.SessionToken, out _, out var name).Should().BeTrue();
+            name.Should().Be("Player");
+            if (!OperatingSystem.IsWindows())
+            {
+                File.GetUnixFileMode(path).Should().Be(
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            }
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private static void Verify(HytaleOfflineTokens tokens, string token)
     {
         var parts = token.Split('.');

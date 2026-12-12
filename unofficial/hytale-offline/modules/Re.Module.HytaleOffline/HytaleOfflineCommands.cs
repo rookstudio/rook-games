@@ -105,6 +105,59 @@ public sealed record HytaleOfflineRestoreInput(
         Effect = ParamEffect.Write)]
     bool AcceptClientRestore = false);
 
+/// <summary>Starts the loopback identity provider as a daemon-hosted node.</summary>
+[Command("re.product/hytale-offline.node.start",
+    Summary = "Start the out-of-process Hytale local-test node",
+    Description =
+        "Starts the loopback identity provider under the daemon so it outlives this CLI. A launch "
+        + "then attaches to the node instead of starting a second listener. The node keeps its "
+        + "signing key in the module data root and exposes a control endpoint protected by a "
+        + "per-run secret.",
+    Examples = new[] { "rl daemon start", "rl hytale-offline node start" })]
+public sealed class HytaleOfflineNodeStartCommand(IHytaleOfflineOperations service)
+    : ProductCommand<IHytaleOfflineOperations, HytaleOfflineNodeStartInput>(
+        service, "hytale-offline.node.start");
+
+/// <summary>Input for starting the node.</summary>
+public sealed record HytaleOfflineNodeStartInput;
+
+/// <summary>Shows whether the out-of-process node is answering.</summary>
+[Command("re.product/hytale-offline.node.status",
+    Summary = "Show the out-of-process Hytale local-test node",
+    Examples = new[] { "rl hytale-offline node status" })]
+public sealed class HytaleOfflineNodeStatusCommand(IHytaleOfflineOperations service)
+    : ProductCommand<IHytaleOfflineOperations, HytaleOfflineNodeStatusInput>(
+        service, "hytale-offline.node.status");
+
+/// <summary>Input for the node status read.</summary>
+public sealed record HytaleOfflineNodeStatusInput;
+
+/// <summary>Stops the node through its authenticated control endpoint.</summary>
+[Command("re.product/hytale-offline.node.stop",
+    Summary = "Stop the out-of-process Hytale local-test node",
+    Description =
+        "Asks the node to stop with the control secret from the module data root. A foreign "
+        + "listener or a node with a rotated secret is refused; no pid is killed.",
+    Examples = new[] { "rl hytale-offline node stop" })]
+public sealed class HytaleOfflineNodeStopCommand(IHytaleOfflineOperations service)
+    : ProductCommand<IHytaleOfflineOperations, HytaleOfflineNodeStopInput>(
+        service, "hytale-offline.node.stop");
+
+/// <summary>Input for stopping the node.</summary>
+public sealed record HytaleOfflineNodeStopInput;
+
+/// <summary>The hidden daemon child that owns the node lifetime.</summary>
+[Command("re.product/hytale-offline.node.run",
+    Summary = "Run the Hytale local-test node",
+    Visibility = CommandVisibility.Hidden,
+    Execution = CommandExecution.LongRunning)]
+public sealed class HytaleOfflineNodeRunCommand(IHytaleOfflineOperations service)
+    : ProductCommand<IHytaleOfflineOperations, HytaleOfflineNodeRunInput>(
+        service, "hytale-offline.node.run");
+
+/// <summary>Input for the node process.</summary>
+public sealed record HytaleOfflineNodeRunInput;
+
 /// <summary>Registers the local-test commands.</summary>
 public static class HytaleOfflineCommandRegistration
 {

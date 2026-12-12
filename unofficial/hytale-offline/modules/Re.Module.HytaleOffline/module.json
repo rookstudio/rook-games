@@ -17,7 +17,8 @@
   ],
   "capabilities": [
     "hytale-offline:launch",
-    "hytale-offline:client-patch"
+    "hytale-offline:client-patch",
+    "hytale-offline:node"
   ],
   "afterOptional": [
     "hytale"

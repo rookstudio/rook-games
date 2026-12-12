@@ -45,6 +45,9 @@ For a development tree, `RL_MODULES` may point at the published `stage/modules` 
 ```bash
 rl hytale status                     # the official install/profile surface
 rl hytale-offline status
+rl hytale-offline node start
+rl hytale-offline node status
+rl hytale-offline node stop
 rl hytale-offline patch --accept-client-patch
 rl hytale-offline play --allow-launch --accept-client-patch
 rl hytale-offline play --profile Player --args "-windowed" --allow-launch --accept-client-patch
@@ -55,6 +58,11 @@ rl hytale-offline restore --accept-client-restore
 The preview (`play` without `--allow-launch`) is read-only and shows the exact client invocation,
 including the secret placeholders. `--accept-client-patch` is required before the first start; it is
 separate from `--allow-launch` because it changes the executable.
+
+`node start` asks the daemon to host the loopback identity provider, so the node outlives the CLI
+that started it. When a node is answering, `play` attaches to it and does not bind a second listener;
+without one, `play` keeps the in-process fallback. `node stop` uses the per-run control secret from
+the module data root; it never kills a pid and refuses a foreign listener or a rotated secret.
 
 ## Data
 
@@ -71,14 +79,22 @@ The client patch marker records the port. Changing the port after patching requi
 client that points at another endpoint. Certificate files are written with user-only permissions
 on Unix.
 
-The module writes certificates and its patch flag under:
+The module writes certificates, its patch flag, the persisted token signing key and node control
+files under:
 
 ```text
 <data>/hytale-offline/
   local-ca.pem
   loopback-server.pfx
   java-truststore.p12
+  token-key.json
+  node.json
+  node.secret
+  node.lock
 ```
+
+On Unix the token key, node secret and node state are owner-only; the node secret is rotated for
+every node start.
 
 The original client stays beside the executable. Removing the module does not remove either the
 backup or the patch marker; run `hytale-offline restore` first.
@@ -91,8 +107,11 @@ backup or the patch marker; run `hytale-offline restore` first.
 - Linux is the tested host. The environment trust variables are also emitted on macOS and Windows,
   but the client may use a different trust store there; this module does not install a native
   Windows root or macOS keychain trust entry.
-- The loopback server runs in-process with the launch command and stops when that command or the
-  launcher exits. There is no separate node process or lifecycle control plane.
+- `node start` requires a running daemon. Without one, `play` uses the in-process server, which
+  stops when the launch command or launcher exits.
+- The node control endpoint is loopback-only and authenticated with a per-run secret. The token
+  signing key is persisted in the module data root so a node and the launching CLI mint and verify
+  the same tokens; protect that directory like the rest of the user data.
 - Singleplayer is still server auth. A compatible DualAuth agent JAR is required for the local
   server JVM; this module never downloads or bundles one. Pass `--agent PATH` or set
   `RL_HYTALE_OFFLINE_AGENT`. Without it the client can reach the menu, but a world join may fail
