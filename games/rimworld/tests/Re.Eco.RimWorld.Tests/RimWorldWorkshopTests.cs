@@ -262,6 +262,27 @@ public sealed class RimWorldWorkshopTests : IDisposable
     }
 
     [Fact]
+    public void VerifyWorkshopMeasuresRecordedItemBytes()
+    {
+        var (steam, _) = CreateWorkshop((111, 1000, "author.one", "One"));
+        var workspace = new RimWorldWorkspace(
+            _tree.Combine("data"),
+            steam: steam,
+            isGameRunning: () => false,
+            home: _tree.Root);
+
+        var view = workspace.VerifyWorkshop();
+
+        var item = view.Items.Should().ContainSingle().Subject;
+        item.ItemId.Should().Be(111);
+        item.ExpectedBytes.Should().Be(100);
+        item.State.Should().Be(SteamWorkshopIntegrityState.Extra);
+        item.ActualBytes.Should().BeGreaterThan(100);
+        view.Extra.Should().Be(1);
+        view.Complete.Should().Be(0);
+    }
+
+    [Fact]
     public async Task OnlineCheckSplitsIdsIntoRequestsOfAtMostOneHundred()
     {
         var (steam, _) = CreateWorkshop();

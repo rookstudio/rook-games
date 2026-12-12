@@ -1,3 +1,5 @@
+using Re.Steam;
+
 namespace Re.Eco.RimWorld;
 
 /// <summary>Where an installed mod came from. Official content ships inside the game directory,
@@ -316,6 +318,29 @@ public sealed record RimWorldStatus(
 
     /// <summary>Official expansion content reconciled between Steam depots and the Data folders.</summary>
     public IReadOnlyList<RimWorldDlcContent> Dlc { get; init; } = [];
+}
+
+/// <summary>The recorded Workshop items compared with their on-disk bytes. This is a size check,
+/// not a hash: a same-size change is invisible, and the command never repairs or deletes content.</summary>
+public sealed record RimWorldWorkshopIntegrityView(
+    IReadOnlyList<SteamWorkshopIntegrity> Items)
+{
+    /// <summary>Items whose measured bytes equal Steam's recorded size.</summary>
+    public int Complete => Count(SteamWorkshopIntegrityState.Complete);
+
+    /// <summary>Items that exist but contain fewer bytes than Steam recorded.</summary>
+    public int Incomplete => Count(SteamWorkshopIntegrityState.Incomplete);
+
+    /// <summary>Recorded items whose content directory is gone.</summary>
+    public int Missing => Count(SteamWorkshopIntegrityState.Missing);
+
+    /// <summary>Items with more bytes than Steam recorded, often a local write into the item.</summary>
+    public int Extra => Count(SteamWorkshopIntegrityState.Extra);
+
+    /// <summary>Items Steam recorded without a usable size, or directories that could not be read.</summary>
+    public int Unknown => Count(SteamWorkshopIntegrityState.Unknown);
+
+    private int Count(string state) => Items.Count(item => item.State == state);
 }
 
 /// <summary>The exact command form of <see cref="RimWorldStatus.Next"/>: the CLI route without the

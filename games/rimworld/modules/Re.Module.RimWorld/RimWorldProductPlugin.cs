@@ -5,6 +5,7 @@ using Re.Application.Launching;
 using Re.Eco.RimWorld;
 using Re.Module.Sdk;
 using Re.Product;
+using Re.Steam;
 using Re.Vocab.Core;
 
 namespace Re.Module.RimWorld;
@@ -88,6 +89,7 @@ internal sealed class RimWorldOperations(
                     await UpdateWorkshopAsync(value, ct),
                 ("rimworld.mods.outdated", RimWorldWorkshopOutdatedInput value) =>
                     await OutdatedWorkshopAsync(value, ct).ConfigureAwait(false),
+                ("rimworld.mods.verify", RimWorldWorkshopVerifyInput) => VerifyWorkshop(),
                 ("rimworld.profiles.list", RimWorldProfilesListInput) => Profiles(),
                 ("rimworld.profiles.save", RimWorldProfileSaveInput value) => SaveProfile(value),
                 ("rimworld.profiles.apply", RimWorldProfileApplyInput value) => ApplyProfile(value),
@@ -680,6 +682,72 @@ internal sealed class RimWorldOperations(
             ProductPresentation.Panel("RimWorld Workshop status", fields),
             view);
     }
+
+    private ProductCommandResult VerifyWorkshop()
+    {
+        RimWorldWorkshopIntegrityView view;
+        try
+        {
+            view = workspace.VerifyWorkshop();
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            return ProductCommandResult.Failure(exception.Message);
+        }
+
+        var fields = new List<ResultField>
+        {
+            new("Items", view.Items.Count.ToString(CultureInfo.InvariantCulture)),
+            new("Complete", view.Complete.ToString(CultureInfo.InvariantCulture)),
+            new("Incomplete", view.Incomplete.ToString(CultureInfo.InvariantCulture)),
+            new("Missing", view.Missing.ToString(CultureInfo.InvariantCulture)),
+            new("Extra", view.Extra.ToString(CultureInfo.InvariantCulture)),
+            new("Unknown", view.Unknown.ToString(CultureInfo.InvariantCulture)),
+        };
+        if (view.Items.Count == 0)
+        {
+            fields.Add(new ResultField(
+                "Summary", "Steam recorded no Workshop items for RimWorld."));
+            return new RichProductResult(
+                true,
+                fields,
+                ProductPresentation.Panel("RimWorld Workshop integrity", fields),
+                view);
+        }
+
+        var rows = view.Items
+            .Select(item => new[]
+            {
+                ProductPresentation.Cell(
+                    item.ItemId.ToString(CultureInfo.InvariantCulture), Emphasis.Muted),
+                ProductPresentation.Cell(item.State, IntegrityTone(item.State)),
+                ProductPresentation.Cell(Size(item.ExpectedBytes)),
+                ProductPresentation.Cell(Size(item.ActualBytes)),
+                ProductPresentation.Cell(item.Path ?? item.Detail ?? "—", Emphasis.Muted),
+            })
+            .ToArray();
+        return new RichProductResult(
+            true,
+            fields,
+            ProductPresentation.Table(
+                "RimWorld Workshop integrity",
+                ["Item", "State", "Expected", "Actual", "Path"],
+                rows),
+            view);
+    }
+
+    private static string Size(long? bytes) => bytes is { } value
+        ? value.ToString("N0", CultureInfo.InvariantCulture) + " B"
+        : "—";
+
+    private static Emphasis IntegrityTone(string state) => state switch
+    {
+        SteamWorkshopIntegrityState.Complete => Emphasis.Positive,
+        SteamWorkshopIntegrityState.Incomplete or SteamWorkshopIntegrityState.Missing =>
+            Emphasis.Warning,
+        SteamWorkshopIntegrityState.Extra => Emphasis.Negative,
+        _ => Emphasis.Muted,
+    };
 
     private ProductCommandResult Sort(RimWorldSortInput input)
     {

@@ -380,3 +380,20 @@ public sealed class RimWorldWorkshopOutdatedCommand(IRimWorldOperations service)
 public sealed record RimWorldWorkshopOutdatedInput(
     [property: Flag("--online", help: "Check every installed Workshop mod against Valve's public metadata.",
         Effect = ParamEffect.Network)] bool Online = false);
+
+/// <summary>Measures recorded Workshop content against Steam's own item sizes.</summary>
+[Payload(typeof(RimWorldWorkshopIntegrityView))]
+[Command("re.product/rimworld.mods.verify", Summary = "Verify RimWorld Workshop content",
+    Execution = CommandExecution.ReadOnly,
+    Description =
+        "Walks every Workshop item Steam recorded for app 294100 and compares its bytes with the "
+        + "size in appworkshop_294100.acf. It reports complete, incomplete, extra, missing or "
+        + "unknown. This is a size check, not a hash; a same-size change is invisible. It never "
+        + "downloads, repairs or deletes Workshop content.",
+    Examples = new[] { "rl rimworld mods verify" })]
+public sealed class RimWorldWorkshopVerifyCommand(IRimWorldOperations service)
+    : ProductCommand<IRimWorldOperations, RimWorldWorkshopVerifyInput>(
+        service, "rimworld.mods.verify");
+
+/// <summary>Input for the recorded Workshop integrity check.</summary>
+public sealed record RimWorldWorkshopVerifyInput();

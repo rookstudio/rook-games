@@ -245,6 +245,7 @@ rl rimworld mods outdated
 rl rimworld mods outdated --online
 rl rimworld mods update --allow-launch
 rl rimworld mods update --online --allow-launch
+rl rimworld mods verify
 ```
 
 `install` resolves the item's published metadata from Valve's public file endpoint — no account and
@@ -268,8 +269,15 @@ against Valve's published metadata and reports a newer remote `time_updated`; if
 Steam is unavailable it returns the local answer with a warning instead of failing. `update`
 re-downloads only the items with a changed stamp and rewrites the record; `update --online` uses the
 same all-installed check. Text search of the Workshop needs a Steam Web API key and is deliberately
-not offered; an id, a collection id or a Steam Community link is the supported input. The same
-surface answers the platform command:
+not offered; an id, a collection id or a Steam Community link is the supported input.
+
+`verify` walks every Workshop item Steam recorded for app `294100` and compares its bytes with the
+`size` in `appworkshop_294100.acf`. It reports `complete`, `incomplete`, `extra`, `missing` or
+`unknown`. This is a size check, not a hash: an interrupted download or a missing directory is
+visible, a same-size change is not. It is read-only and never downloads, repairs or deletes
+Workshop content. The walk is explicit, so `status` does not pay for it.
+
+The same surface answers the platform command:
 
 ```bash
 rl content update policy eco:rimworld --mode on-launch

@@ -65,6 +65,19 @@ public sealed class RimWorldWorkspace
     /// <summary>The launcher-owned RimWorld data root.</summary>
     public string DataRoot => SettingsStore.Root;
 
+    /// <summary>Compares every Workshop item Steam recorded for RimWorld with the bytes in its
+    /// content directory. The walk is explicit; status never pays for it.</summary>
+    public RimWorldWorkshopIntegrityView VerifyWorkshop(CancellationToken ct = default)
+    {
+        if (_steam is null)
+        {
+            throw new InvalidOperationException(
+                "Steam was not found, so RimWorld Workshop content cannot be verified.");
+        }
+        return new RimWorldWorkshopIntegrityView(
+            _steam.WorkshopIntegrity(RimWorldDiscovery.SteamAppId, ct));
+    }
+
     /// <summary>The directory that holds <c>communityRules.json</c> and <c>userRules.json</c>.</summary>
     public string RulesDirectory => Path.Combine(SettingsStore.Root, "rules");
 
