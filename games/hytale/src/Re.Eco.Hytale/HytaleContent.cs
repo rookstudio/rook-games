@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
+using Re.GameKit;
 
 namespace Re.Eco.Hytale;
 
@@ -8,7 +9,6 @@ namespace Re.Eco.Hytale;
 /// enables mods per world in-game, so this surface never invents a global enabled flag.</summary>
 public sealed class HytaleMods(HytaleGame game)
 {
-    private const long MaxManifestBytes = 1024 * 1024;
     private const string DisabledSuffix = ".disabled";
     private static readonly string[] Extensions = [".jar", ".zip"];
 
@@ -165,7 +165,7 @@ public sealed class HytaleMods(HytaleGame game)
             size,
             modified,
             manifest is not null,
-            manifest?.Dependencies ?? [])
+            manifest?.DependencyIds ?? [])
         {
             Enabled = enabled,
             Author = manifest?.Author,
@@ -173,142 +173,13 @@ public sealed class HytaleMods(HytaleGame game)
         };
     }
 
-    private static Manifest? TryReadManifest(string path)
-    {
-        try
-        {
-            if (Directory.Exists(path))
-            {
-                var file = ManifestFile(path);
-                return file is null ? null : Parse(File.ReadAllText(file));
-            }
+    private static ModManifest? TryReadManifest(string path) =>
+        Directory.Exists(path)
+            ? ModManifestReader.TryReadDirectory(path)
+            : ModManifestReader.TryReadArchive(path);
 
-            using var archive = ZipFile.OpenRead(path);
-            var entry = archive.Entries.FirstOrDefault(candidate =>
-                string.Equals(
-                    candidate.FullName.Trim('/'),
-                    "manifest.json",
-                    StringComparison.OrdinalIgnoreCase));
-            if (entry is null || entry.Length > MaxManifestBytes)
-                return null;
-            using var stream = entry.Open();
-            using var reader = new StreamReader(stream, Encoding.UTF8);
-            return Parse(reader.ReadToEnd());
-        }
-        catch (Exception exception) when (
-            exception is InvalidDataException or IOException or UnauthorizedAccessException
-            or JsonException or InvalidOperationException)
-        {
-            return null;
-        }
-    }
-
-    private static bool HasManifest(string directory) => ManifestFile(directory) is not null;
-
-    private static string? ManifestFile(string directory)
-    {
-        try
-        {
-            return Directory.EnumerateFiles(directory, "*", SearchOption.TopDirectoryOnly)
-                .FirstOrDefault(file => string.Equals(
-                    Path.GetFileName(file), "manifest.json", StringComparison.OrdinalIgnoreCase));
-        }
-        catch (Exception exception) when (
-            exception is IOException or UnauthorizedAccessException)
-        {
-            return null;
-        }
-    }
-
-    private static Manifest? Parse(string json)
-    {
-        using var document = JsonDocument.Parse(json);
-        var root = document.RootElement;
-        if (root.ValueKind != JsonValueKind.Object)
-            return null;
-        var group = String(root, "Group");
-        var name = String(root, "Name");
-        var version = String(root, "Version");
-        var id = string.IsNullOrWhiteSpace(group)
-            ? name ?? string.Empty
-            : string.IsNullOrWhiteSpace(name)
-                ? group
-                : $"{group}:{name}";
-        var author = String(root, "Author") ?? Authors(root);
-        var releaseType = String(root, "ReleaseType") ?? String(root, "Release");
-        var dependencies = new List<string>();
-        foreach (var propertyName in new[] { "Dependencies", "OptionalDependencies" })
-        {
-            foreach (var property in root.EnumerateObject())
-            {
-                if (!string.Equals(property.Name, propertyName, StringComparison.OrdinalIgnoreCase)
-                    || property.Value.ValueKind != JsonValueKind.Object)
-                {
-                    continue;
-                }
-                dependencies.AddRange(property.Value.EnumerateObject().Select(item => item.Name));
-            }
-        }
-
-        return new Manifest(
-            string.IsNullOrWhiteSpace(name) ? null : name,
-            id.Length == 0 ? null : id,
-            string.IsNullOrWhiteSpace(version) ? null : version,
-            string.IsNullOrWhiteSpace(author) ? null : author,
-            string.IsNullOrWhiteSpace(releaseType) ? null : releaseType,
-            dependencies.Distinct(StringComparer.Ordinal).ToArray());
-    }
-
-    private static string? Authors(JsonElement root)
-    {
-        foreach (var property in root.EnumerateObject())
-        {
-            if (!string.Equals(property.Name, "Authors", StringComparison.OrdinalIgnoreCase))
-                continue;
-            if (property.Value.ValueKind != JsonValueKind.Array)
-                return null;
-            var names = new List<string>();
-            foreach (var item in property.Value.EnumerateArray())
-            {
-                if (item.ValueKind == JsonValueKind.String)
-                {
-                    var value = item.GetString()?.Trim();
-                    if (!string.IsNullOrWhiteSpace(value))
-                        names.Add(value);
-                }
-                else if (item.ValueKind == JsonValueKind.Object)
-                {
-                    var value = String(item, "Name");
-                    if (!string.IsNullOrWhiteSpace(value))
-                        names.Add(value);
-                }
-            }
-            return names.Count == 0 ? null : string.Join(", ", names);
-        }
-        return null;
-    }
-
-    private static string? String(JsonElement element, string name)
-    {
-        foreach (var property in element.EnumerateObject())
-        {
-            if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase)
-                && property.Value.ValueKind == JsonValueKind.String)
-            {
-                return property.Value.GetString()?.Trim();
-            }
-        }
-
-        return null;
-    }
-
-    private sealed record Manifest(
-        string? Name,
-        string? Id,
-        string? Version,
-        string? Author,
-        string? ReleaseType,
-        IReadOnlyList<string> Dependencies);
+    private static bool HasManifest(string directory) =>
+        ModManifestReader.HasManifest(directory);
 }
 
 /// <summary>Lists the local worlds a Hytale instance owns. World settings and mods are changed

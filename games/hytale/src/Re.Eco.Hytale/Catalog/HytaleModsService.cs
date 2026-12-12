@@ -683,12 +683,12 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
         HytaleInstance instance,
         HytaleContentLock document)
     {
-        var manifests = new Dictionary<string, HytaleArchiveManifest>(StringComparer.Ordinal);
+        var manifests = new Dictionary<string, ModManifest>(StringComparer.Ordinal);
         var batchAliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var batchIds = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var download in downloads)
         {
-            var manifest = HytaleModArchive.TryRead(download.File);
+            var manifest = ModManifestReader.TryReadArchive(download.File);
             if (manifest is null)
             {
                 throw new HytaleException(
@@ -743,7 +743,7 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
 
         foreach (var (key, manifest) in manifests)
         {
-            foreach (var dependency in manifest.Dependencies.Keys)
+            foreach (var dependency in manifest.DependencyIds)
             {
                 if (batchAliases.Contains(dependency) || installedEnabled.Contains(dependency))
                     continue;
@@ -765,7 +765,7 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
     private static string BatchName(HytaleResolvedMod package) =>
         $"{package.Project.Title} ({package.Project.Key})";
 
-    private static IEnumerable<string> Aliases(HytaleArchiveManifest manifest)
+    private static IEnumerable<string> Aliases(ModManifest manifest)
     {
         if (manifest.Id is not null)
             yield return manifest.Id;
@@ -928,7 +928,7 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
             if (string.Equals(LocalKey(other), current, StringComparison.Ordinal))
                 continue;
             if (other.Manifest is { } manifest
-                && manifest.Dependencies.Keys.Any(targetNames.Contains))
+                && manifest.DependencyIds.Any(targetNames.Contains))
             {
                 return manifest.Name ?? other.ActualName;
             }
@@ -953,7 +953,7 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
             var directory = Directory.Exists(path);
             if (directory)
             {
-                var manifest = HytaleModArchive.TryReadDirectory(path);
+                var manifest = ModManifestReader.TryReadDirectory(path);
                 if (manifest is null)
                     continue;
                 var disabled = actual.EndsWith(".disabled", StringComparison.OrdinalIgnoreCase);
@@ -969,7 +969,7 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
                 actual,
                 !disabledArchive,
                 false,
-                HytaleModArchive.TryRead(path)));
+                ModManifestReader.TryReadArchive(path)));
         }
 
         return result;
@@ -998,7 +998,7 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
             null,
             item.IsDirectory ? null : new FileInfo(item.Path).Length,
             false,
-            item.Manifest?.Dependencies.Keys.ToArray() ?? []);
+            item.Manifest?.DependencyIds.ToArray() ?? []);
     }
 
     private HytaleContentEntry LocalEntry(ScannedMod item)
@@ -1014,7 +1014,7 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
             item.Enabled,
             string.Empty,
             item.IsDirectory ? 0 : new FileInfo(item.Path).Length,
-            item.Manifest?.Dependencies.Keys.ToArray() ?? [],
+            item.Manifest?.DependencyIds.ToArray() ?? [],
             DateTimeOffset.UtcNow);
     }
 
@@ -1089,5 +1089,5 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
         string ActualName,
         bool Enabled,
         bool IsDirectory,
-        HytaleArchiveManifest? Manifest);
+        ModManifest? Manifest);
 }
