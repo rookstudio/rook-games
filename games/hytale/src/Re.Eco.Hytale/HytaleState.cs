@@ -20,7 +20,8 @@ public sealed class HytaleState
     /// <summary>The entity kind one profile row lives under.</summary>
     internal const string ProfileStoreKind = "hytale.profile";
 
-    private const int CurrentSchema = 2;
+    private const int CurrentSchema = 3;
+    private const int PreviousSchema = 2;
     private const int LegacySchema = 1;
 
     private static readonly EntityRef IndexEntity = new(StoreKind, "index");
@@ -114,13 +115,7 @@ public sealed class HytaleState
         try
         {
             await UpdateIndexAsync(
-                index => index with
-                {
-                    InstanceOrder = AppendOrder(index.InstanceOrder, instance.Id),
-                    SelectedInstanceId = select
-                        ? instance.Id
-                        : index.SelectedInstanceId,
-                },
+                index => AddInstanceToIndex(index, instance, select),
                 ct).ConfigureAwait(false);
         }
         catch
@@ -168,14 +163,7 @@ public sealed class HytaleState
         await _store.DeleteAsync<HytaleInstanceState>(InstanceEntity(found.Id), ct)
             .ConfigureAwait(false);
         await UpdateIndexAsync(
-            index => index with
-            {
-                InstanceOrder = remaining,
-                SelectedInstanceId = string.Equals(
-                    index.SelectedInstanceId, found.Id, StringComparison.Ordinal)
-                    ? remaining.Length == 1 ? remaining[0] : null
-                    : index.SelectedInstanceId,
-            },
+            index => RemoveInstanceFromIndex(index, found, remaining),
             ct).ConfigureAwait(false);
         return true;
     }
@@ -192,17 +180,29 @@ public sealed class HytaleState
         var current = read.Instances.FirstOrDefault(item => string.Equals(
             item.Id, id, StringComparison.Ordinal))
             ?? throw new HytaleInstanceNotFoundException(id);
-        if (read.Instances.Any(item =>
-            !string.Equals(item.Id, current.Id, StringComparison.Ordinal)
-            && string.Equals(item.Name, clean, StringComparison.OrdinalIgnoreCase)))
-        {
-            throw new HytaleInstanceNameConflictException(clean);
-        }
+        if (string.Equals(current.Name, clean, StringComparison.Ordinal))
+            return current;
 
-        return await UpdateInstanceEntityAsync(
+        var updated = await UpdateInstanceEntityAsync(
             id,
             instance => instance with { Name = clean },
             ct).ConfigureAwait(false);
+        try
+        {
+            await UpdateIndexAsync(
+                index => RenameInstanceInIndex(index, current, clean),
+                ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            await UpdateInstanceEntityAsync(
+                id,
+                _ => current,
+                ct).ConfigureAwait(false);
+            throw;
+        }
+
+        return updated;
     }
 
     /// <summary>Sets or clears one instance's free-form notes. Null or blank clears them.</summary>
@@ -546,7 +546,25 @@ public sealed class HytaleState
         var index = await _store.GetAsync<HytaleStateIndex>(IndexEntity, ct)
             .ConfigureAwait(false);
         if (index is not null)
-            return await ComposeAsync(index, ct).ConfigureAwait(false);
+        {
+            var read = await ComposeAsync(index, ct).ConfigureAwait(false);
+            if (index.SchemaVersion < CurrentSchema)
+            {
+                await UpdateIndexAsync(
+                    current => current.SchemaVersion >= CurrentSchema
+                        ? current
+                        : BuildIndex(
+                            CurrentSchema,
+                            current.SelectedInstanceId,
+                            current.SelectedProfileId,
+                            current.InstanceOrder ?? [],
+                            current.ProfileOrder ?? [],
+                            read.Instances),
+                    ct).ConfigureAwait(false);
+            }
+
+            return read;
+        }
 
         var legacy = await TryImportLegacyAsync(ct).ConfigureAwait(false);
         if (legacy is not null)
@@ -628,12 +646,13 @@ public sealed class HytaleState
 
         await _store.SetAsync(
             IndexEntity,
-            new HytaleStateIndex(
+            BuildIndex(
                 CurrentSchema,
                 document.SelectedInstanceId,
                 document.SelectedProfileId,
                 document.Instances.Select(instance => instance.Id).ToArray(),
-                document.Profiles.Select(profile => profile.Id).ToArray()),
+                document.Profiles.Select(profile => profile.Id).ToArray(),
+                document.Instances),
             ct).ConfigureAwait(false);
     }
 
@@ -821,27 +840,30 @@ public sealed class HytaleState
 
     private static HytaleStateIndex NormalizeIndex(HytaleStateIndex index)
     {
-        if (index.SchemaVersion != CurrentSchema)
+        if (index.SchemaVersion is not (PreviousSchema or CurrentSchema))
         {
             throw new HytaleException(
                 $"Hytale state uses schema {index.SchemaVersion}; this launcher understands "
-                + $"schema {CurrentSchema}. Move the stored state aside to start fresh.");
+                + $"schema {PreviousSchema} or {CurrentSchema}. Move the stored state aside to "
+                + "start fresh.");
         }
 
         return index with
         {
             InstanceOrder = index.InstanceOrder ?? [],
             ProfileOrder = index.ProfileOrder ?? [],
+            InstanceNames = CopyNames(index.InstanceNames),
+            InstanceDirectories = CopyDirectories(index.InstanceDirectories),
         };
     }
 
     private static HytaleInstance NormalizeEntity(HytaleInstanceState entity)
     {
-        if (entity.SchemaVersion is not (LegacySchema or CurrentSchema))
+        if (entity.SchemaVersion is not (LegacySchema or PreviousSchema or CurrentSchema))
         {
             throw new HytaleException(
                 $"Hytale instance state uses schema {entity.SchemaVersion}; this launcher "
-                + $"understands schema {LegacySchema} or {CurrentSchema}.");
+                + $"understands schema {LegacySchema}, {PreviousSchema} or {CurrentSchema}.");
         }
 
         return entity.Value
@@ -850,11 +872,11 @@ public sealed class HytaleState
 
     private static HytaleProfile NormalizeEntity(HytaleProfileState entity)
     {
-        if (entity.SchemaVersion is not (LegacySchema or CurrentSchema))
+        if (entity.SchemaVersion is not (LegacySchema or PreviousSchema or CurrentSchema))
         {
             throw new HytaleException(
                 $"Hytale profile state uses schema {entity.SchemaVersion}; this launcher "
-                + $"understands schema {LegacySchema} or {CurrentSchema}.");
+                + $"understands schema {LegacySchema}, {PreviousSchema} or {CurrentSchema}.");
         }
 
         return entity.Value
@@ -863,12 +885,12 @@ public sealed class HytaleState
 
     private static HytaleStateDocument NormalizeDocument(HytaleStateDocument document)
     {
-        if (document.SchemaVersion is not (LegacySchema or CurrentSchema))
+        if (document.SchemaVersion is not (LegacySchema or PreviousSchema or CurrentSchema))
         {
             throw new HytaleException(
                 $"Hytale state uses schema {document.SchemaVersion}; this launcher understands "
-                + $"schema {LegacySchema} or {CurrentSchema}. Move the stored state aside to start "
-                + "fresh.");
+                + $"schema {LegacySchema}, {PreviousSchema} or {CurrentSchema}. Move the stored "
+                + "state aside to start fresh.");
         }
 
         if (document.Instances is null)
@@ -918,7 +940,145 @@ public sealed class HytaleState
             && left.Profiles.SequenceEqual(right.Profiles);
     }
 
-    private static HytaleStateIndex EmptyIndex() => new(CurrentSchema, null, null, [], []);
+    private static HytaleStateIndex EmptyIndex() =>
+        new(CurrentSchema, null, null, [], [], CopyNames(null), CopyDirectories(null));
+
+    private static HytaleStateIndex BuildIndex(
+        int schema,
+        string? selectedInstanceId,
+        string? selectedProfileId,
+        IReadOnlyList<string> instanceOrder,
+        IReadOnlyList<string> profileOrder,
+        IReadOnlyList<HytaleInstance> instances)
+    {
+        var names = CopyNames(null);
+        var directories = CopyDirectories(null);
+        foreach (var instance in instances)
+        {
+            names.TryAdd(NormalizeNameKey(instance.Name), instance.Id);
+            if (instance.GameDirectory is { Length: > 0 } directory)
+                directories.TryAdd(directory, instance.Id);
+        }
+
+        return new HytaleStateIndex(
+            schema,
+            selectedInstanceId,
+            selectedProfileId,
+            instanceOrder,
+            profileOrder,
+            names,
+            directories);
+    }
+
+    private static HytaleStateIndex AddInstanceToIndex(
+        HytaleStateIndex index,
+        HytaleInstance instance,
+        bool select)
+    {
+        var names = CopyNames(index.InstanceNames);
+        if (names.TryGetValue(instance.Name, out var owner)
+            && !string.Equals(owner, instance.Id, StringComparison.Ordinal))
+        {
+            throw new HytaleInstanceNameConflictException(instance.Name);
+        }
+
+        var directories = CopyDirectories(index.InstanceDirectories);
+        if (instance.GameDirectory is { Length: > 0 } directory
+            && directories.TryGetValue(directory, out var directoryOwner)
+            && !string.Equals(directoryOwner, instance.Id, StringComparison.Ordinal))
+        {
+            throw new HytaleException(
+                $"The game directory '{directory}' is already registered.");
+        }
+
+        names[NormalizeNameKey(instance.Name)] = instance.Id;
+        if (instance.GameDirectory is { Length: > 0 } gameDirectory)
+            directories[gameDirectory] = instance.Id;
+        return index with
+        {
+            InstanceOrder = AppendOrder(index.InstanceOrder, instance.Id),
+            SelectedInstanceId = select ? instance.Id : index.SelectedInstanceId,
+            InstanceNames = names,
+            InstanceDirectories = directories,
+        };
+    }
+
+    private static HytaleStateIndex RenameInstanceInIndex(
+        HytaleStateIndex index,
+        HytaleInstance current,
+        string name)
+    {
+        var names = CopyNames(index.InstanceNames);
+        if (names.TryGetValue(name, out var owner)
+            && !string.Equals(owner, current.Id, StringComparison.Ordinal))
+        {
+            throw new HytaleInstanceNameConflictException(name);
+        }
+
+        if (names.TryGetValue(current.Name, out var oldOwner)
+            && string.Equals(oldOwner, current.Id, StringComparison.Ordinal))
+        {
+            names.Remove(NormalizeNameKey(current.Name));
+        }
+
+        names[NormalizeNameKey(name)] = current.Id;
+        return index with { InstanceNames = names };
+    }
+
+    private static HytaleStateIndex RemoveInstanceFromIndex(
+        HytaleStateIndex index,
+        HytaleInstance found,
+        IReadOnlyList<string> remaining)
+    {
+        var names = CopyNames(index.InstanceNames);
+        if (names.TryGetValue(found.Name, out var nameOwner)
+            && string.Equals(nameOwner, found.Id, StringComparison.Ordinal))
+        {
+            names.Remove(NormalizeNameKey(found.Name));
+        }
+
+        var directories = CopyDirectories(index.InstanceDirectories);
+        if (found.GameDirectory is { Length: > 0 } directory
+            && directories.TryGetValue(directory, out var directoryOwner)
+            && string.Equals(directoryOwner, found.Id, StringComparison.Ordinal))
+        {
+            directories.Remove(directory);
+        }
+        return index with
+        {
+            InstanceOrder = remaining,
+            SelectedInstanceId = string.Equals(
+                index.SelectedInstanceId, found.Id, StringComparison.Ordinal)
+                ? remaining.Count == 1 ? remaining[0] : null
+                : index.SelectedInstanceId,
+            InstanceNames = names,
+            InstanceDirectories = directories,
+        };
+    }
+
+    private static Dictionary<string, string> CopyNames(
+        IReadOnlyDictionary<string, string>? source)
+    {
+        var copy = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (source is null)
+            return copy;
+        foreach (var pair in source)
+            copy[pair.Key] = pair.Value;
+        return copy;
+    }
+
+    private static Dictionary<string, string> CopyDirectories(
+        IReadOnlyDictionary<string, string>? source)
+    {
+        var copy = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (source is null)
+            return copy;
+        foreach (var pair in source)
+            copy[pair.Key] = pair.Value;
+        return copy;
+    }
+
+    private static string NormalizeNameKey(string name) => name.Trim();
 
     private static EntityRef InstanceEntity(string id) => new(InstanceStoreKind, id);
 
@@ -1032,4 +1192,6 @@ internal sealed record HytaleStateIndex(
     string? SelectedInstanceId,
     string? SelectedProfileId,
     IReadOnlyList<string> InstanceOrder,
-    IReadOnlyList<string> ProfileOrder);
+    IReadOnlyList<string> ProfileOrder,
+    IReadOnlyDictionary<string, string>? InstanceNames = null,
+    IReadOnlyDictionary<string, string>? InstanceDirectories = null);

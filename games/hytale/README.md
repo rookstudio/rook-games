@@ -331,10 +331,12 @@ state.json.bak                      preserved copy of a legacy state file, when 
 ```
 
 Instances and offline profiles are individual typed rows (`hytale.instance/<id>`,
-`hytale.profile/<id>`) in the launcher's shared product store. One small index row owns only the
-two selections and the display order. Editing one instance therefore rewrites one row and cannot
-lose another instance's concurrent edit; schema 2 migrated the former whole document without
-dropping data. The rows contain names, paths, UUIDs and play time; they contain no tokens or
+`hytale.profile/<id>`) in the launcher's shared product store. One small index row owns the two
+selections, the display order, and the normalized name and game-directory uniqueness maps. Editing
+one instance therefore rewrites one row and cannot lose another instance's concurrent edit; adding
+or renaming an instance reserves its name and directory through one atomic index update, so two
+processes cannot both create the same name. Schema 3 migrates the schema-2 index in place and the
+former whole document without dropping data. The rows contain names, paths, UUIDs and play time; they contain no tokens or
 passwords. The content lock contains catalog ids, file names, enabled state and SHA-256 values,
 never mod bytes; the deployment lockfile is the file-ownership record. A `state.json`
 from an older build is imported once on first use, split into rows and then kept as

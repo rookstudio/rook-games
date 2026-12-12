@@ -206,6 +206,74 @@ public sealed class HytaleStateTests
     }
 
     [Fact]
+    public async Task ConcurrentAddsWithTheSameNameCannotBothSucceed()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var data = Path.Combine(root, "data");
+            var store = new YieldingStore(new InMemoryStore());
+            var first = new HytaleState(store, data);
+            var second = new HytaleState(store, data);
+            var one = new HytaleInstance(
+                "one", "Same", "custom", Path.Combine(root, "game-one"),
+                first.OwnedUserData("one"), true, null, "release", null, null, "test");
+            var two = new HytaleInstance(
+                "two", "Same", "custom", Path.Combine(root, "game-two"),
+                second.OwnedUserData("two"), true, null, "release", null, null, "test");
+
+            var errors = await Task.WhenAll(
+                Record.ExceptionAsync(() => first.AddInstanceAsync(one, select: true)),
+                Record.ExceptionAsync(() => second.AddInstanceAsync(two, select: true)));
+
+            errors.Count(error => error is HytaleInstanceNameConflictException).Should().Be(1);
+            errors.Count(error => error is null).Should().Be(1);
+            var read = await first.ReadAsync();
+            read.Instances.Should().ContainSingle();
+            read.Instances[0].Name.Should().Be("Same");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task MigratesAStoredIndexToTheUniquenessMaps()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var data = Path.Combine(root, "data");
+            var store = new InMemoryStore();
+            var instance = new HytaleInstance(
+                "play", "Play", "custom", Path.Combine(root, "game"),
+                Path.Combine(root, "game", "UserData"), true, null, "release", null, null, "test");
+            await store.SetAsync(
+                new EntityRef(HytaleState.InstanceStoreKind, "play"),
+                new HytaleInstanceState(2, instance));
+            await store.SetAsync(
+                new EntityRef(HytaleState.StoreKind, "index"),
+                new HytaleStateIndex(2, "play", null, ["play"], []));
+
+            var state = new HytaleState(store, data);
+            var read = await state.ReadAsync();
+
+            read.SchemaVersion.Should().Be(3);
+            var index = await store.GetAsync<HytaleStateIndex>(
+                new EntityRef(HytaleState.StoreKind, "index"));
+            index.Should().NotBeNull();
+            index!.SchemaVersion.Should().Be(3);
+            index.InstanceNames.Should().Contain("play", "play");
+            index.InstanceDirectories.Should().Contain(instance.GameDirectory!, "play");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task SplitsAStoredWholeDocumentIntoEntities()
     {
         var root = TestTree.NewRoot();
