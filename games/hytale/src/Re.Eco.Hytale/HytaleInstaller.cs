@@ -131,10 +131,12 @@ public sealed class HytaleInstaller
         HttpClient? downloadHttpClient = null)
     {
         _http = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
-        _downloadHttp = downloadHttpClient ?? new HttpClient(new SocketsHttpHandler
-        {
-            ConnectTimeout = TimeSpan.FromSeconds(30),
-        })
+        _downloadHttp = downloadHttpClient ?? new HttpClient(new HytaleDownloadRedirects(
+            new SocketsHttpHandler
+            {
+                AllowAutoRedirect = false,
+                ConnectTimeout = TimeSpan.FromSeconds(30),
+            }))
         {
             Timeout = Timeout.InfiniteTimeSpan,
         };

@@ -285,8 +285,25 @@ internal sealed class HytalePatches
                 + $"{response.ReasonPhrase} for build {fromBuild}.");
         }
 
+        EnsureOfficialFinal(response);
         using var document = await ReadBoundedJsonAsync(response, ct).ConfigureAwait(false);
         return Parse(document.RootElement, patchline);
+    }
+
+    private void EnsureOfficialFinal(HttpResponseMessage response)
+    {
+        var final = response.RequestMessage?.RequestUri;
+        if (final is null)
+            return;
+        if (!string.Equals(final.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+            || !string.IsNullOrEmpty(final.UserInfo)
+            || !final.IsDefaultPort
+            || !IsOfficialHost(final.Host))
+        {
+            throw new HytalePatchException(
+                $"The official Hytale patch request was redirected to '{final.Host}', which is "
+                + "not the official patch host; refusing to read it.");
+        }
     }
 
     private async Task ApplyHeadersAsync(HttpRequestMessage request, CancellationToken ct)

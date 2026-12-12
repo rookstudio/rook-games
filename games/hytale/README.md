@@ -498,8 +498,10 @@ Check the output and the instance tree, not only the exit code:
   a mirror. `json-index` sources are supported only when they publish a digest through the Rook
   `JsonIndex.Sha256` extension.
 - A build without `Pattern.Sha256` or `JsonIndex.Sha256` is refused rather than installed
-  unverified. Mirror `Headers` are sent on the build download; whether they follow a redirect is
-  still the injected `HttpClient` policy, not a Rook guarantee.
+  unverified. The default download client follows redirects but refuses to leave an official
+  Hytale host, refuses a patch-plan response whose final URI left that host, and drops caller
+  credential headers when a mirror redirects to a different host. An injected download
+  `HttpClient` keeps its own redirect policy.
 - The CurseForge catalog needs the user's own API key. Modifold needs no key.
 - Catalog dependency resolution follows required edges published by the catalog. Hytale
   `manifest.json` dependencies are checked against the installed set, but a local archive with an
