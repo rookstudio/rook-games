@@ -115,7 +115,8 @@ public sealed class HytaleModule : ILauncherModule
                 daemon));
         builder.AddPlugin(
             HytaleCatalogPlugin.Id,
-            new HytaleCatalogPlugin(game, catalog, options.MachineReadable));
+            new HytaleCatalogPlugin(
+                game, catalog, options.MachineReadable, options.Progress));
         builder.AddPlugin(
             HytaleRuntimePlugin.Id,
             new HytaleRuntimePlugin(

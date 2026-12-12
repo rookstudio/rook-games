@@ -126,6 +126,14 @@ public sealed class HytaleContentGameTests
             package.Facts["releaseType"].Should().Be("release");
             result.NextCommand.Should().NotBeNull();
             result.NextCommand!.ToCommandLine().Should().Be("rl hytale mods list");
+            progress.Values.Should().Contain(value =>
+                value.Stage == ContentApplyStages.Download
+                && value.Done == 1
+                && value.Total == 1);
+            progress.Values.Should().Contain(value =>
+                value.Stage == ContentApplyStages.Write
+                && value.Done == 1
+                && value.Total == 1);
             File.Exists(Path.Combine(
                 HytaleLayout.Mods(instance.UserDataDirectory), "alpha.jar")).Should().BeTrue();
             progress.Values.Should().Contain(entry => entry.Stage == ContentApplyStages.Complete);

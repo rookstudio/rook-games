@@ -1,4 +1,5 @@
 using Re.Abi;
+using Re.Application;
 using Re.Eco.Hytale;
 using Re.Product;
 
@@ -18,22 +19,27 @@ public sealed class HytaleCatalogPlugin : IPlugin
     public HytaleCatalogPlugin(
         HytaleGame game,
         HytaleCatalogClient catalog,
-        bool machineReadable)
+        bool machineReadable,
+        IProgress<OperationProgress>? progress = null)
     {
         _game = game ?? throw new ArgumentNullException(nameof(game));
         _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
         MachineReadable = machineReadable;
+        Progress = progress;
     }
 
     /// <summary>Whether the host asked for machine-readable output.</summary>
     public bool MachineReadable { get; }
+
+    /// <summary>The host's live operation progress sink, when one is attached.</summary>
+    public IProgress<OperationProgress>? Progress { get; }
 
     /// <inheritdoc />
     public void Configure(IPluginBuilder builder)
     {
         ArgumentNullException.ThrowIfNull(builder);
         builder.Export<IHytaleCatalogOperations>(
-            _ => new HytaleCatalogOperations(_game, _catalog));
+            _ => new HytaleCatalogOperations(_game, _catalog, Progress));
         builder.AddHytaleCatalogCommands();
     }
 

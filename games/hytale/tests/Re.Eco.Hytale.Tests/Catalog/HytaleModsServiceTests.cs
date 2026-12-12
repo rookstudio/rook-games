@@ -21,11 +21,12 @@ public sealed class HytaleModsServiceTests
                 dependencies: "[]");
             using var http = new HttpClient(handler);
             var service = new HytaleModsService(game, new HytaleCatalogClient(http));
-
+            var reports = new List<HytaleModProgress>();
             var result = await service.InstallAsync(
                 "play",
                 [new HytaleModSelection("modifold", "alpha")],
-                allowDownload: true);
+                allowDownload: true,
+                progress: new RecordingModProgress(reports));
 
             var mods = HytaleLayout.Mods(instance.UserDataDirectory);
             var installed = Path.Combine(mods, "alpha.jar");
@@ -48,6 +49,12 @@ public sealed class HytaleModsServiceTests
             var listed = new HytaleMods(game).List(instance).Should().ContainSingle().Subject;
             listed.Author.Should().Be("maker");
             listed.ReleaseType.Should().Be("release");
+            reports.Should().Contain(report =>
+                report.Stage == "download"
+                && report.Completed == 1
+                && report.Total == 1
+                && report.Item == "Alpha (modifold:alpha)");
+            reports.Should().Contain(report => report.Stage == "write" && report.Completed == 1);
         }
         finally
         {
@@ -1015,5 +1022,11 @@ public sealed class HytaleModsServiceTests
         {
             Directory.Delete(root, recursive: true);
         }
+    }
+
+    private sealed class RecordingModProgress(List<HytaleModProgress> reports)
+        : IProgress<HytaleModProgress>
+    {
+        public void Report(HytaleModProgress value) => reports.Add(value);
     }
 }

@@ -183,7 +183,11 @@ internal sealed class HytaleContentGame(
         try
         {
             result = await mods.InstallAsync(
-                request.InstanceId, selections, request.AllowDownload, ct).ConfigureAwait(false);
+                request.InstanceId,
+                selections,
+                request.AllowDownload,
+                progress is null ? null : new ModProgress(progress),
+                ct).ConfigureAwait(false);
         }
         catch (HytaleInstanceNotFoundException exception)
         {
@@ -373,4 +377,19 @@ internal sealed class HytaleContentGame(
         HytaleDependencyKind.Embedded => "embedded",
         _ => "unknown",
     };
+
+    private sealed class ModProgress(IProgress<ContentApplyProgress> sink)
+        : IProgress<HytaleModProgress>
+    {
+        public void Report(HytaleModProgress value)
+        {
+            var fraction = value.TotalBytes > 0
+                ? Math.Clamp((double)value.CompletedBytes / value.TotalBytes, 0, 1)
+                : value.Total > 0
+                    ? Math.Clamp((double)value.Completed / value.Total, 0, 1)
+                    : 0;
+            sink.Report(new ContentApplyProgress(
+                value.Stage, value.Completed, value.Total, fraction));
+        }
+    }
 }

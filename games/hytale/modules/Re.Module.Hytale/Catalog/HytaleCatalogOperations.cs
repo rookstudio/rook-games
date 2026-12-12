@@ -1,5 +1,6 @@
 using System.Globalization;
 using Re.Abi;
+using Re.Application;
 using Re.Eco.Hytale;
 using Re.Product;
 using Re.Vocab.Core;
@@ -10,7 +11,8 @@ namespace Re.Module.Hytale;
 /// terminal code and no game-file write lives here.</summary>
 internal sealed class HytaleCatalogOperations(
     HytaleGame game,
-    HytaleCatalogClient catalog) : IHytaleCatalogOperations
+    HytaleCatalogClient catalog,
+    IProgress<OperationProgress>? progress = null) : IHytaleCatalogOperations
 {
     private readonly HytaleModsService _mods = new(game, catalog);
     private readonly HytaleMods _local = new(game);
@@ -191,7 +193,11 @@ internal sealed class HytaleCatalogOperations(
         var selections = ParseSelections(input.Select);
         var instance = await game.ResolveInstanceAsync(input.Instance, ct).ConfigureAwait(false);
         var result = await _mods.InstallAsync(
-            instance.Id, selections, input.AllowDownload, ct).ConfigureAwait(false);
+            instance.Id,
+            selections,
+            input.AllowDownload,
+            ModProgress(),
+            ct).ConfigureAwait(false);
         return Result(instance, result);
     }
 
@@ -202,8 +208,8 @@ internal sealed class HytaleCatalogOperations(
         if (!input.Yes)
             return ProductCommandResult.Failure("Updating mods needs --yes.");
         var instance = await game.ResolveInstanceAsync(input.Instance, ct).ConfigureAwait(false);
-        var result = await _mods.UpdateAsync(instance.Id, input.AllowDownload, ct)
-            .ConfigureAwait(false);
+        var result = await _mods.UpdateAsync(
+            instance.Id, input.AllowDownload, ModProgress(), ct).ConfigureAwait(false);
         return Result(instance, result);
     }
 
@@ -273,6 +279,25 @@ internal sealed class HytaleCatalogOperations(
         fields.Add(new ResultField("Next", "rl hytale mods list"));
         return new ProductCommandResult(true, fields);
     }
+
+    private IProgress<HytaleModProgress>? ModProgress() =>
+        progress is null
+            ? null
+            : new Progress<HytaleModProgress>(value => progress.Report(new OperationProgress(
+                "hytale.mods",
+                OperationStatus.Running,
+                value.Stage,
+                value.Stage,
+                value.TotalBytes > 0
+                    ? Math.Clamp((double)value.CompletedBytes / value.TotalBytes, 0, 1)
+                    : value.Total > 0
+                        ? Math.Clamp((double)value.Completed / value.Total, 0, 1)
+                        : 0,
+                value.Completed,
+                value.Total,
+                value.CompletedBytes,
+                value.TotalBytes,
+                value.Item)));
 
     private static IReadOnlyList<HytaleModSelection> ParseSelections(string value)
     {

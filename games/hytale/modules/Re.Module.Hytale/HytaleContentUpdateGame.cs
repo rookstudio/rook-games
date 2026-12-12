@@ -62,8 +62,11 @@ internal sealed class HytaleContentUpdateGame(HytaleModsService mods) : IContent
         HytaleModsResult result;
         try
         {
-            result = await mods.UpdateAsync(request.InstanceId, allowDownload: true, ct)
-                .ConfigureAwait(false);
+            result = await mods.UpdateAsync(
+                request.InstanceId,
+                allowDownload: true,
+                progress is null ? null : new UpdateProgress(progress),
+                ct).ConfigureAwait(false);
         }
         catch (HytaleException exception)
         {
@@ -100,4 +103,19 @@ internal sealed class HytaleContentUpdateGame(HytaleModsService mods) : IContent
             .Select(change => $"{change.Name}: {change.FromFileId} -> {change.ToFileId}")
             .Concat(plan.Warnings)
             .ToArray();
+
+    private sealed class UpdateProgress(IProgress<ContentUpdateProgress> sink)
+        : IProgress<HytaleModProgress>
+    {
+        public void Report(HytaleModProgress value)
+        {
+            var fraction = value.TotalBytes > 0
+                ? Math.Clamp((double)value.CompletedBytes / value.TotalBytes, 0, 1)
+                : value.Total > 0
+                    ? Math.Clamp((double)value.Completed / value.Total, 0, 1)
+                    : 0;
+            sink.Report(new ContentUpdateProgress(
+                value.Stage, fraction, value.Completed, value.Total));
+        }
+    }
 }

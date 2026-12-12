@@ -42,6 +42,17 @@ public sealed record HytaleModsResult(
     public IReadOnlyList<HytaleResolvedMod> Packages { get; init; } = [];
 }
 
+/// <summary>One step of a catalog mod install or update. <see cref="Completed"/> and
+/// <see cref="Total"/> count files, while the byte fields carry the transfer size when the
+/// catalog publishes one.</summary>
+public sealed record HytaleModProgress(
+    string Stage,
+    string? Item,
+    int Completed,
+    int Total,
+    long CompletedBytes,
+    long TotalBytes);
+
 /// <summary>One managed catalog mod that a reconcile would move to a newer published file.</summary>
 public sealed record HytaleModUpdateChange(
     string Name,
@@ -162,6 +173,7 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
         string? instanceReference,
         IReadOnlyList<HytaleModSelection> selections,
         bool allowDownload,
+        IProgress<HytaleModProgress>? progress = null,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(selections);
@@ -179,7 +191,8 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
             version, selections, document.Entries, ct).ConfigureAwait(false);
         if (!plan.CanApply)
             throw new HytaleException(Explain(plan));
-        var changes = await ApplyAsync(instance, document, plan.Packages, ct).ConfigureAwait(false);
+        var changes = await ApplyAsync(instance, document, plan.Packages, progress, ct)
+            .ConfigureAwait(false);
         return new HytaleModsResult(Installed(instance), changes, plan.Warnings)
         {
             Packages = plan.Packages,
@@ -191,6 +204,7 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
     public async Task<HytaleModsResult> UpdateAsync(
         string? instanceReference,
         bool allowDownload,
+        IProgress<HytaleModProgress>? progress = null,
         CancellationToken ct = default)
     {
         if (!allowDownload)
@@ -211,7 +225,8 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
         if (!plan.CanApply)
             throw new HytaleException(Explain(plan));
         var warnings = update.Warnings.Concat(plan.Warnings).ToArray();
-        var changes = await ApplyAsync(instance, document, plan.Packages, ct).ConfigureAwait(false);
+        var changes = await ApplyAsync(instance, document, plan.Packages, progress, ct)
+            .ConfigureAwait(false);
         return new HytaleModsResult(Installed(instance), changes, warnings)
         {
             Packages = plan.Packages,
@@ -552,6 +567,7 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
         HytaleInstance instance,
         HytaleContentLock document,
         IReadOnlyList<HytaleResolvedMod> packages,
+        IProgress<HytaleModProgress>? progress,
         CancellationToken ct)
     {
         var distinct = packages
@@ -588,10 +604,15 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
         Directory.CreateDirectory(cache);
         var downloads = new List<(HytaleResolvedMod Package, string File, string Sha256, long Size)>();
         long downloadedBytes = 0;
-        foreach (var package in distinct)
+        progress?.Report(new HytaleModProgress(
+            "download", null, 0, distinct.Length, 0, knownBytes));
+        for (var index = 0; index < distinct.Length; index++)
         {
             ct.ThrowIfCancellationRequested();
+            var package = distinct[index];
             var name = FileName(package.Project, package.File);
+            progress?.Report(new HytaleModProgress(
+                "download", BatchName(package), index, distinct.Length, downloadedBytes, knownBytes));
             var downloaded = await DownloadModAsync(package, name, cache, ct).ConfigureAwait(false);
             downloadedBytes += downloaded.Bytes;
             if (downloadedBytes > MaxBatchBytes)
@@ -605,10 +626,23 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
                 downloaded.Path,
                 downloaded.Checksum,
                 downloaded.Bytes));
+            progress?.Report(new HytaleModProgress(
+                "download",
+                BatchName(package),
+                index + 1,
+                distinct.Length,
+                downloadedBytes,
+                knownBytes));
         }
 
         Validate(downloads, instance, document);
-        return await StageAsync(instance, document, mods, downloads, ct).ConfigureAwait(false);
+        progress?.Report(new HytaleModProgress(
+            "write", null, 0, distinct.Length, downloadedBytes, knownBytes));
+        var changes = await StageAsync(instance, document, mods, downloads, ct)
+            .ConfigureAwait(false);
+        progress?.Report(new HytaleModProgress(
+            "write", null, distinct.Length, distinct.Length, downloadedBytes, knownBytes));
+        return changes;
     }
 
     private async Task<VerifiedContent> DownloadModAsync(
