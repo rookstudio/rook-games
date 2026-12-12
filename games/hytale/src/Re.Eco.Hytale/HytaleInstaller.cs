@@ -332,19 +332,24 @@ public sealed class HytaleInstaller
     {
         ArgumentNullException.ThrowIfNull(mirror);
         var branch = Patchline(patchline);
-        var build = await _mirrors.ResolveAsync(
-            mirror.DescriptorJson,
-            branch,
-            version,
-            ct).ConfigureAwait(false);
+        var source = new HytaleMirrorSource(_mirrors, mirror.Id, mirror.DescriptorJson, branch);
+        var build = await new ArtifactSourceResolver([source])
+            .ResolveAsync(version, ct)
+            .ConfigureAwait(false);
+        if (build.Download is null)
+        {
+            throw new HytaleInstallException(
+                $"The Hytale mirror '{mirror.Id}' did not resolve a download address.");
+        }
+
         return new HytaleClientRelease(
             build.Version,
             branch,
-            build.DownloadUri,
-            build.Sha256,
+            build.Download,
+            build.ProviderDigest,
             "mirror")
         {
-            Build = NumericBuild(build.Version),
+            Build = build.Build,
             Headers = build.Headers,
         };
     }

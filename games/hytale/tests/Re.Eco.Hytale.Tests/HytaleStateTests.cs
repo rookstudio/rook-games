@@ -172,6 +172,95 @@ public sealed class HytaleStateTests
     }
 
     [Fact]
+    public async Task ConcurrentEditsToDifferentInstancesDoNotLoseEachOther()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var data = Path.Combine(root, "data");
+            var store = new YieldingStore(new InMemoryStore());
+            var first = new HytaleState(store, data);
+            var second = new HytaleState(store, data);
+            await first.AddInstanceAsync(
+                new HytaleInstance("one", "One", "custom", Path.Combine(root, "game-one"),
+                    first.OwnedUserData("one"), true, null, "release", null, null, "test"),
+                select: true);
+            await first.AddInstanceAsync(
+                new HytaleInstance("two", "Two", "custom", Path.Combine(root, "game-two"),
+                    first.OwnedUserData("two"), true, null, "release", null, null, "test"),
+                select: false);
+
+            await Task.WhenAll(
+                first.SetInstanceNotesAsync("one", "first notes"),
+                second.SetInstanceDescriptionAsync("two", "second description"));
+
+            var read = await first.ReadAsync();
+            read.Instances.Single(item => item.Id == "one").Notes.Should().Be("first notes");
+            read.Instances.Single(item => item.Id == "two").Description
+                .Should().Be("second description");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task SplitsAStoredWholeDocumentIntoEntities()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var data = Path.Combine(root, "data");
+            var store = new InMemoryStore();
+            var legacy = new HytaleStateDocument(
+                1,
+                "play",
+                "player",
+                [
+                    new HytaleInstance(
+                        "play",
+                        "Play",
+                        "custom",
+                        Path.Combine(root, "game"),
+                        Path.Combine(root, "game", "UserData"),
+                        false,
+                        "/java",
+                        "release",
+                        "72",
+                        "2026.09.08",
+                        "test"),
+                ],
+                [
+                    new HytaleProfile(
+                        "player",
+                        "Player",
+                        "11111111-1111-4111-8111-111111111111",
+                        DateTimeOffset.UtcNow),
+                ]);
+            await store.SetAsync(new EntityRef(HytaleState.StoreKind, "root"), legacy);
+
+            var state = new HytaleState(store, data);
+            var read = await state.ReadAsync();
+
+            read.Instances.Should().ContainSingle().Which.Id.Should().Be("play");
+            read.Profiles.Should().ContainSingle().Which.Id.Should().Be("player");
+            (await store.GetAsync<HytaleStateDocument>(
+                new EntityRef(HytaleState.StoreKind, "root"))).Should().BeNull();
+            (await store.GetAsync<HytaleInstanceState>(
+                new EntityRef(HytaleState.InstanceStoreKind, "play"))).Should().NotBeNull();
+            (await store.GetAsync<HytaleProfileState>(
+                new EntityRef(HytaleState.ProfileStoreKind, "player"))).Should().NotBeNull();
+            (await store.GetAsync<HytaleStateIndex>(
+                new EntityRef(HytaleState.StoreKind, "index"))).Should().NotBeNull();
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task MigratesALegacyStateFileOnceAndKeepsABackup()
     {
         var root = TestTree.NewRoot();

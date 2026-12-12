@@ -1,5 +1,6 @@
 using System.Net.Http;
 using System.Text.Json;
+using Re.GameKit;
 using Re.Product;
 
 namespace Re.Eco.HoYo;
@@ -19,10 +20,20 @@ public sealed record HoYoLaunchConfig(
 /// guessing a regional branch would compare the client with the wrong server. <c>getBuild</c> is
 /// not used: Rook never downloads or patches a Sophon build.</summary>
 public sealed class HoYoVersionSource(HttpClient http, HoYoGameDescriptor game, Uri? endpoint = null)
+    : IArtifactSource
 {
     private readonly HttpClient _http = http ?? throw new ArgumentNullException(nameof(http));
     private readonly HoYoGameDescriptor _game = game ?? throw new ArgumentNullException(nameof(game));
     private readonly Uri _endpoint = endpoint ?? new Uri(game.GameBranchesUrl);
+
+    /// <inheritdoc />
+    public string Id => "hoyo.hyp";
+
+    /// <inheritdoc />
+    public int Priority => 0;
+
+    /// <inheritdoc />
+    public bool Enabled => true;
 
     /// <summary>Fetches the supported branch tag exactly as HYP writes it.</summary>
     /// <exception cref="GameUpdateException">The endpoint failed or did not contain the branch.</exception>
@@ -31,6 +42,32 @@ public sealed class HoYoVersionSource(HttpClient http, HoYoGameDescriptor game, 
         var body = await FetchAsync(_endpoint, ct).ConfigureAwait(false);
         return ParseLatestVersion(body, _game);
     }
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<ArtifactBuild>> ListAsync(
+        CancellationToken ct = default) =>
+        [Build(await LatestAsync(ct).ConfigureAwait(false))];
+
+    /// <inheritdoc />
+    public async Task<ArtifactBuild> ResolveAsync(
+        string? version = null,
+        CancellationToken ct = default)
+    {
+        var latest = await LatestAsync(ct).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(version)
+            && !string.Equals(version.Trim(), latest, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new GameUpdateException(
+                GameUpdateErrorCodes.CheckFailed,
+                $"The supported HYP branch offers '{latest}', not '{version.Trim()}'; Rook will "
+                + "not install a version the branch does not publish.");
+        }
+
+        return Build(latest);
+    }
+
+    private static ArtifactBuild Build(string version) =>
+        new(version, null, null, null);
 
     /// <summary>Fetches every game launch configuration the public endpoint describes.</summary>
     /// <exception cref="GameUpdateException">The endpoint failed or the document was malformed.</exception>

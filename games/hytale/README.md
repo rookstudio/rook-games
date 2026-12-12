@@ -134,9 +134,12 @@ uses `ApiUrl`, `RootPath`, `Structure: flat|grouped` and `PlatformMapping`. `ins
 resolves the newest full build (or `--build N`) and installs it. Rook still requires a provider
 SHA-256: for a `json-index` source add the Rook extension `JsonIndex.Sha256` as a literal digest or
 a URL template. A root `Headers` object is a Rook extension: its string values are sent on the
-build download, so a private mirror can require a token without putting it in the URL. A `.zip`
-full build uses the normal extraction path; a `.pwr` full build is applied by Butler into a staging
-tree first. Rook never bundles a mirror, and it does not follow a patch
+build download, so a private mirror can require a token without putting it in the URL. Optional
+`Priority` (an integer from -1000 to 1000) and `Enabled` (boolean) root fields feed the shared
+artifact-source resolver; disabled mirrors are never offered to automatic selection. Both
+descriptor forms go through the same resolver, which enforces HTTPS, SHA-256 shape and a stable
+priority order. A `.zip` full build uses the normal extraction path; a `.pwr` full build is applied
+by Butler into a staging tree first. Rook never bundles a mirror, and it does not follow a patch
 chain: use a mirror that publishes a full build.
 
 `play --detach` returns once the OS accepted the client process and prints the durable session id;
@@ -327,12 +330,15 @@ incoming/<id>/                      staging for one package import
 state.json.bak                      preserved copy of a legacy state file, when one was migrated
 ```
 
-Instances, offline profiles and both selections are stored as one typed document in the
-launcher's shared product store, so two command processes cannot lose each other's writes. The
-document contains names, paths, UUIDs and play time; it contains no tokens or passwords. The
-content lock contains catalog ids, file names, enabled state and SHA-256 values, never mod bytes;
-the deployment lockfile is the file-ownership record. A `state.json`
-from an older build is imported once on first use and then kept as `state.json.bak`.
+Instances and offline profiles are individual typed rows (`hytale.instance/<id>`,
+`hytale.profile/<id>`) in the launcher's shared product store. One small index row owns only the
+two selections and the display order. Editing one instance therefore rewrites one row and cannot
+lose another instance's concurrent edit; schema 2 migrated the former whole document without
+dropping data. The rows contain names, paths, UUIDs and play time; they contain no tokens or
+passwords. The content lock contains catalog ids, file names, enabled state and SHA-256 values,
+never mod bytes; the deployment lockfile is the file-ownership record. A `state.json`
+from an older build is imported once on first use, split into rows and then kept as
+`state.json.bak`.
 
 Live sessions and play time come from the platform play ledger rather than a private PID file. The
 status and instance payloads expose `running`, `sessionId`, `sessionStartedAt`, `playedSeconds` and

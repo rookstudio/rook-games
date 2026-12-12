@@ -1,5 +1,6 @@
 using System.Net;
 using FluentAssertions;
+using Re.GameKit;
 
 namespace Re.Eco.Hytale.Tests;
 
@@ -216,6 +217,65 @@ public sealed class HytaleMirrorTests
         var resolve = async () => await resolver.ResolveAsync(descriptor, "release");
         await resolve.Should().ThrowAsync<HytaleInstallException>()
             .WithMessage("*must use HTTPS*");
+    }
+
+    [Fact]
+    public async Task ExposesPriorityEnabledAndHeadersThroughTheSharedSource()
+    {
+        const string digest = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        const string descriptor = $$"""
+            {
+              "SchemaVersion": 1,
+              "Priority": 25,
+              "Enabled": true,
+              "SourceType": "pattern",
+              "Headers": { "X-Mirror-Token": "mirror-token" },
+              "Pattern": {
+                "BaseUrl": "https://mirror.test",
+                "FullBuildUrl": "{base}/builds/{version}.pwr",
+                "Sha256": "{{digest}}",
+                "VersionDiscovery": {
+                  "Method": "static-list",
+                  "StaticVersions": [ 42 ]
+                }
+              }
+            }
+            """;
+        var resolver = new HytaleMirrorResolver(new HttpClient(new EmptyHandler()), "linux", "amd64");
+        var source = new HytaleMirrorSource(resolver, "community", descriptor, "release");
+
+        source.Id.Should().Be("community");
+        source.Priority.Should().Be(25);
+        source.Enabled.Should().BeTrue();
+        var builds = await source.ListAsync();
+        builds.Should().ContainSingle();
+        builds[0].Version.Should().Be("42");
+        builds[0].Build.Should().Be(42);
+        builds[0].Headers!["X-Mirror-Token"].Should().Be("mirror-token");
+
+        var build = await new ArtifactSourceResolver([source]).ResolveAsync();
+        build.Download!.ToString().Should().Be("https://mirror.test/builds/42.pwr");
+        build.ProviderDigest.Should().Be(digest);
+        build.Headers!["X-Mirror-Token"].Should().Be("mirror-token");
+    }
+
+    [Fact]
+    public void RejectsAnOutOfRangeMirrorPriority()
+    {
+        const string descriptor = """
+            {
+              "Priority": 1001,
+              "SourceType": "pattern",
+              "Pattern": {
+                "BaseUrl": "https://mirror.test",
+                "FullBuildUrl": "{base}/builds/{version}.pwr"
+              }
+            }
+            """;
+
+        var read = () => HytaleMirrorResolver.ReadPolicy(descriptor);
+
+        read.Should().Throw<HytaleInstallException>().WithMessage("*Priority*");
     }
 
     private sealed class EmptyHandler : HttpMessageHandler

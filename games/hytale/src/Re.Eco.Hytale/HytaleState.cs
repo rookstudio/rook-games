@@ -3,19 +3,28 @@ using Re.Abi;
 
 namespace Re.Eco.Hytale;
 
-/// <summary>Reads and writes the module's durable state through the launcher's typed store. The
-/// whole document lives under one stable entity and every mutation is an atomic read-modify-write,
-/// so two command processes cannot lose each other's instances, profiles or selection. An old
-/// `state.json` is imported once, kept beside the store as `state.json.bak`, and never written
+/// <summary>Reads and writes the module's durable state as one entity per instance and profile,
+/// plus one small index document for selection and display order. Mutating one instance therefore
+/// cannot rewrite or lose another instance. An old whole-document <c>state.json</c> is imported
+/// once, kept beside the store as <c>state.json.bak</c>, split into entities, and never written
 /// again.</summary>
 public sealed class HytaleState
 {
-    /// <summary>The stable kind the Hytale state document lives under.</summary>
+    /// <summary>The stable kind the retired whole-document state and the current index live under.
+    /// It stays public for migration tests and older stores.</summary>
     internal const string StoreKind = "hytale.state";
 
-    private const int CurrentSchema = 1;
+    /// <summary>The entity kind one instance row lives under.</summary>
+    internal const string InstanceStoreKind = "hytale.instance";
 
-    private static readonly EntityRef StateEntity = new(StoreKind, "root");
+    /// <summary>The entity kind one profile row lives under.</summary>
+    internal const string ProfileStoreKind = "hytale.profile";
+
+    private const int CurrentSchema = 2;
+    private const int LegacySchema = 1;
+
+    private static readonly EntityRef IndexEntity = new(StoreKind, "index");
+    private static readonly EntityRef LegacyStateEntity = new(StoreKind, "root");
     private static readonly JsonSerializerOptions LegacyOptions = new(JsonSerializerDefaults.Web);
 
     private readonly IStore _store;
@@ -55,11 +64,9 @@ public sealed class HytaleState
         return Path.Combine(InstancesRoot, instanceId, "UserData");
     }
 
-    /// <summary>Reads the current state, importing a legacy state file on first use.</summary>
-    public async Task<HytaleStateDocument> ReadAsync(CancellationToken ct = default)
-    {
-        return await ReadCoreAsync(ct).ConfigureAwait(false);
-    }
+    /// <summary>Reads the current state, importing and splitting a legacy document on first use.</summary>
+    public Task<HytaleStateDocument> ReadAsync(CancellationToken ct = default) =>
+        ReadCoreAsync(ct);
 
     /// <summary>Adds one instance and optionally selects it.</summary>
     public async Task<HytaleInstance> AddInstanceAsync(
@@ -69,36 +76,60 @@ public sealed class HytaleState
     {
         ArgumentNullException.ThrowIfNull(instance);
         var read = await ReadCoreAsync(ct).ConfigureAwait(false);
-        await MutateAsync(
-            document =>
-            {
-                if (document.Instances.Any(item => string.Equals(
-                    item.Id, instance.Id, StringComparison.Ordinal)))
-                {
-                    throw new HytaleException($"An instance with id '{instance.Id}' exists.");
-                }
-                if (document.Instances.Any(item => string.Equals(
-                    item.Name, instance.Name, StringComparison.OrdinalIgnoreCase)))
-                {
-                    throw new HytaleInstanceNameConflictException(instance.Name);
-                }
-                if (document.Instances.Any(item => string.Equals(
-                    item.GameDirectory, instance.GameDirectory, StringComparison.Ordinal)))
-                {
-                    throw new HytaleException(
-                        $"The game directory '{instance.GameDirectory}' is already registered.");
-                }
+        if (read.Instances.Any(item => string.Equals(
+            item.Id, instance.Id, StringComparison.Ordinal)))
+        {
+            throw new HytaleException($"An instance with id '{instance.Id}' exists.");
+        }
+        if (read.Instances.Any(item => string.Equals(
+            item.Name, instance.Name, StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new HytaleInstanceNameConflictException(instance.Name);
+        }
+        if (read.Instances.Any(item => string.Equals(
+            item.GameDirectory, instance.GameDirectory, StringComparison.Ordinal)))
+        {
+            throw new HytaleException(
+                $"The game directory '{instance.GameDirectory}' is already registered.");
+        }
 
-                return document with
+        var entity = new HytaleInstanceState(CurrentSchema, instance);
+        var added = await _atomic.TryAddAsync(InstanceEntity(instance.Id), entity, ct)
+            .ConfigureAwait(false);
+        if (!added.Written)
+        {
+            if (added.Status == StoreWriteStatus.TypeMismatch)
+            {
+                throw new HytaleException(
+                    $"The Hytale instance address for '{instance.Id}' is occupied by another type.");
+            }
+            var existing = await _store.GetAsync<HytaleInstanceState>(
+                InstanceEntity(instance.Id), ct).ConfigureAwait(false);
+            if (existing?.Value is not { } existingValue || !existingValue.Equals(instance))
+            {
+                throw new HytaleException($"An instance with id '{instance.Id}' exists.");
+            }
+        }
+
+        try
+        {
+            await UpdateIndexAsync(
+                index => index with
                 {
-                    Instances = document.Instances.Append(instance).ToArray(),
+                    InstanceOrder = AppendOrder(index.InstanceOrder, instance.Id),
                     SelectedInstanceId = select
                         ? instance.Id
-                        : document.SelectedInstanceId,
-                };
-            },
-            read,
-            ct).ConfigureAwait(false);
+                        : index.SelectedInstanceId,
+                },
+                ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            await _store.DeleteAsync<HytaleInstanceState>(InstanceEntity(instance.Id), ct)
+                .ConfigureAwait(false);
+            throw;
+        }
+
         return instance;
     }
 
@@ -109,13 +140,8 @@ public sealed class HytaleState
     {
         var read = await ReadCoreAsync(ct).ConfigureAwait(false);
         var found = ResolveInstance(read, idOrName);
-        await MutateAsync(
-            document =>
-            {
-                var current = ResolveInstance(document, idOrName);
-                return document with { SelectedInstanceId = current.Id };
-            },
-            read,
+        await UpdateIndexAsync(
+            index => index with { SelectedInstanceId = found.Id },
             ct).ConfigureAwait(false);
         return found;
     }
@@ -135,23 +161,21 @@ public sealed class HytaleState
             DeleteOwnedGameTree(found);
         }
 
-        await MutateAsync(
-            document =>
+        var remaining = read.Instances
+            .Where(item => !string.Equals(item.Id, found.Id, StringComparison.Ordinal))
+            .Select(item => item.Id)
+            .ToArray();
+        await _store.DeleteAsync<HytaleInstanceState>(InstanceEntity(found.Id), ct)
+            .ConfigureAwait(false);
+        await UpdateIndexAsync(
+            index => index with
             {
-                var current = ResolveInstance(document, found.Id);
-                var remaining = document.Instances
-                    .Where(item => !string.Equals(item.Id, current.Id, StringComparison.Ordinal))
-                    .ToArray();
-                var selected = document.SelectedInstanceId;
-                if (string.Equals(selected, current.Id, StringComparison.Ordinal))
-                    selected = remaining.Length == 1 ? remaining[0].Id : null;
-                return document with
-                {
-                    Instances = remaining,
-                    SelectedInstanceId = selected,
-                };
+                InstanceOrder = remaining,
+                SelectedInstanceId = string.Equals(
+                    index.SelectedInstanceId, found.Id, StringComparison.Ordinal)
+                    ? remaining.Length == 1 ? remaining[0] : null
+                    : index.SelectedInstanceId,
             },
-            read,
             ct).ConfigureAwait(false);
         return true;
     }
@@ -165,74 +189,31 @@ public sealed class HytaleState
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
         var clean = CleanInstanceName(name);
         var read = await ReadCoreAsync(ct).ConfigureAwait(false);
-        if (!read.Instances.Any(item => string.Equals(item.Id, id, StringComparison.Ordinal)))
-            throw new HytaleInstanceNotFoundException(id);
+        var current = read.Instances.FirstOrDefault(item => string.Equals(
+            item.Id, id, StringComparison.Ordinal))
+            ?? throw new HytaleInstanceNotFoundException(id);
+        if (read.Instances.Any(item =>
+            !string.Equals(item.Id, current.Id, StringComparison.Ordinal)
+            && string.Equals(item.Name, clean, StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new HytaleInstanceNameConflictException(clean);
+        }
 
-        HytaleInstance? updated = null;
-        await MutateAsync(
-            document =>
-            {
-                var current = document.Instances.FirstOrDefault(item => string.Equals(
-                    item.Id, id, StringComparison.Ordinal))
-                    ?? throw new HytaleInstanceNotFoundException(id);
-                if (document.Instances.Any(item =>
-                    !string.Equals(item.Id, current.Id, StringComparison.Ordinal)
-                    && string.Equals(item.Name, clean, StringComparison.OrdinalIgnoreCase)))
-                {
-                    throw new HytaleInstanceNameConflictException(clean);
-                }
-
-                var next = current with { Name = clean };
-                updated = next;
-                return document with
-                {
-                    Instances = document.Instances
-                        .Select(item => string.Equals(
-                            item.Id, next.Id, StringComparison.Ordinal)
-                            ? next
-                            : item)
-                        .ToArray(),
-                };
-            },
-            read,
+        return await UpdateInstanceEntityAsync(
+            id,
+            instance => instance with { Name = clean },
             ct).ConfigureAwait(false);
-        return updated!;
     }
 
     /// <summary>Sets or clears one instance's free-form notes. Null or blank clears them.</summary>
-    public async Task<HytaleInstance> SetInstanceNotesAsync(
+    public Task<HytaleInstance> SetInstanceNotesAsync(
         string id,
         string? notes,
-        CancellationToken ct = default)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(id);
-        var clean = CleanNotes(notes);
-        var read = await ReadCoreAsync(ct).ConfigureAwait(false);
-        if (!read.Instances.Any(item => string.Equals(item.Id, id, StringComparison.Ordinal)))
-            throw new HytaleInstanceNotFoundException(id);
-
-        HytaleInstance? updated = null;
-        await MutateAsync(
-            document =>
-            {
-                var current = document.Instances.First(item => string.Equals(
-                    item.Id, id, StringComparison.Ordinal));
-                var next = current with { Notes = clean };
-                updated = next;
-                return document with
-                {
-                    Instances = document.Instances
-                        .Select(item => string.Equals(
-                            item.Id, next.Id, StringComparison.Ordinal)
-                            ? next
-                            : item)
-                        .ToArray(),
-                };
-            },
-            read,
-            ct).ConfigureAwait(false);
-        return updated!;
-    }
+        CancellationToken ct = default) =>
+        UpdateInstanceAsync(
+            id,
+            instance => instance with { Notes = CleanNotes(notes) },
+            ct);
 
     /// <summary>Sets or clears one instance's description. Null or blank clears it.</summary>
     public Task<HytaleInstance> SetInstanceDescriptionAsync(
@@ -307,8 +288,8 @@ public sealed class HytaleState
             },
             ct);
 
-    /// <summary>Moves one instance to a zero-based position in the durable list. The list order is
-    /// the display order a surface reads; no numeric rank is stored twice.</summary>
+    /// <summary>Moves one instance to a zero-based position in the durable display order. Only the
+    /// small index document is rewritten; instance rows are untouched.</summary>
     public async Task<IReadOnlyList<HytaleInstance>> ReorderInstanceAsync(
         string id,
         int position,
@@ -316,59 +297,18 @@ public sealed class HytaleState
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
         var read = await ReadCoreAsync(ct).ConfigureAwait(false);
-        if (!read.Instances.Any(item => string.Equals(item.Id, id, StringComparison.Ordinal)))
-            throw new HytaleInstanceNotFoundException(id);
+        var current = read.Instances.FirstOrDefault(item => string.Equals(
+            item.Id, id, StringComparison.Ordinal))
+            ?? throw new HytaleInstanceNotFoundException(id);
 
-        HytaleInstance[] ordered = [];
-        await MutateAsync(
-            document =>
-            {
-                var list = document.Instances.ToList();
-                var current = list.FirstOrDefault(item => string.Equals(
-                    item.Id, id, StringComparison.Ordinal))
-                    ?? throw new HytaleInstanceNotFoundException(id);
-                list.Remove(current);
-                var target = Math.Clamp(position, 0, list.Count);
-                list.Insert(target, current);
-                ordered = [.. list];
-                return document with { Instances = ordered };
-            },
-            read,
+        var ordered = read.Instances.ToList();
+        ordered.RemoveAll(item => string.Equals(item.Id, current.Id, StringComparison.Ordinal));
+        ordered.Insert(Math.Clamp(position, 0, ordered.Count), current);
+        var ids = ordered.Select(item => item.Id).ToArray();
+        await UpdateIndexAsync(
+            index => index with { InstanceOrder = ids },
             ct).ConfigureAwait(false);
         return ordered;
-    }
-
-    private async Task<HytaleInstance> UpdateInstanceAsync(
-        string id,
-        Func<HytaleInstance, HytaleInstance> change,
-        CancellationToken ct)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(id);
-        ArgumentNullException.ThrowIfNull(change);
-        var read = await ReadCoreAsync(ct).ConfigureAwait(false);
-        if (!read.Instances.Any(item => string.Equals(item.Id, id, StringComparison.Ordinal)))
-            throw new HytaleInstanceNotFoundException(id);
-
-        HytaleInstance? updated = null;
-        await MutateAsync(
-            document =>
-            {
-                var current = document.Instances.First(item => string.Equals(
-                    item.Id, id, StringComparison.Ordinal));
-                var next = change(current);
-                updated = next;
-                return document with
-                {
-                    Instances = document.Instances
-                        .Select(item => string.Equals(item.Id, id, StringComparison.Ordinal)
-                            ? next
-                            : item)
-                        .ToArray(),
-                };
-            },
-            read,
-            ct).ConfigureAwait(false);
-        return updated!;
     }
 
     /// <summary>Records a per-launch Java override, or clears it with null/empty.</summary>
@@ -382,70 +322,34 @@ public sealed class HytaleState
         var java = string.IsNullOrWhiteSpace(javaExecutable)
             ? null
             : Path.GetFullPath(javaExecutable.Trim());
-        HytaleInstance? updated = null;
-        await MutateAsync(
-            document =>
-            {
-                var current = ResolveInstance(document, found.Id);
-                var next = current with { JavaExecutable = java };
-                updated = next;
-                return document with
-                {
-                    Instances = document.Instances
-                        .Select(item => string.Equals(
-                            item.Id, next.Id, StringComparison.Ordinal)
-                            ? next
-                            : item)
-                        .ToArray(),
-                };
-            },
-            read,
+        return await UpdateInstanceEntityAsync(
+            found.Id,
+            instance => instance with { JavaExecutable = java },
             ct).ConfigureAwait(false);
-        return updated!;
     }
 
     /// <summary>Records the client build and display version one instance now points at. A null
     /// value keeps the existing field, because a source that publishes no build must not erase a
     /// known one.</summary>
-    public async Task<HytaleInstance> UpdateInstanceClientAsync(
+    public Task<HytaleInstance> UpdateInstanceClientAsync(
         string id,
         int? build,
         string? versionName,
         CancellationToken ct = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
-        var read = await ReadCoreAsync(ct).ConfigureAwait(false);
-        var found = read.Instances.FirstOrDefault(item => string.Equals(
-            item.Id, id, StringComparison.Ordinal))
-            ?? throw new HytaleInstanceNotFoundException(id);
-        HytaleInstance? updated = null;
-        await MutateAsync(
-            document =>
+        return UpdateInstanceEntityAsync(
+            id,
+            current => current with
             {
-                var current = document.Instances.First(item => string.Equals(
-                    item.Id, id, StringComparison.Ordinal));
-                var next = current with
-                {
-                    Build = build is { } number
-                        ? number.ToString(System.Globalization.CultureInfo.InvariantCulture)
-                        : current.Build,
-                    VersionName = string.IsNullOrWhiteSpace(versionName)
-                        ? current.VersionName
-                        : versionName.Trim(),
-                };
-                updated = next;
-                return document with
-                {
-                    Instances = document.Instances
-                        .Select(item => string.Equals(item.Id, id, StringComparison.Ordinal)
-                            ? next
-                            : item)
-                        .ToArray(),
-                };
+                Build = build is { } number
+                    ? number.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                    : current.Build,
+                VersionName = string.IsNullOrWhiteSpace(versionName)
+                    ? current.VersionName
+                    : versionName.Trim(),
             },
-            read,
-            ct).ConfigureAwait(false);
-        return updated!;
+            ct);
     }
 
     /// <summary>Adds one offline profile and optionally selects it.</summary>
@@ -460,39 +364,54 @@ public sealed class HytaleState
             ? HytaleIds.NewUuid()
             : HytaleNames.Uuid(uuid);
         var read = await ReadCoreAsync(ct).ConfigureAwait(false);
-        HytaleProfile? created = null;
-        await MutateAsync(
-            document =>
-            {
-                if (document.Profiles.Any(item => string.Equals(
-                    item.Name, clean, StringComparison.OrdinalIgnoreCase)))
-                {
-                    throw new HytaleProfileNameConflictException(clean);
-                }
-                if (document.Profiles.Any(item => string.Equals(
-                    item.Uuid, identity, StringComparison.OrdinalIgnoreCase)))
-                {
-                    throw new HytaleException(
-                        $"A Hytale profile with UUID {identity} exists.");
-                }
+        if (read.Profiles.Any(item => string.Equals(
+            item.Name, clean, StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new HytaleProfileNameConflictException(clean);
+        }
+        if (read.Profiles.Any(item => string.Equals(
+            item.Uuid, identity, StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new HytaleException($"A Hytale profile with UUID {identity} exists.");
+        }
 
-                var id = HytaleIds.Unique(
-                    HytaleIds.Slug(clean),
-                    candidate => document.Profiles.Any(item => string.Equals(
-                        item.Id, candidate, StringComparison.Ordinal)));
-                var profile = new HytaleProfile(id, clean, identity, DateTimeOffset.UtcNow);
-                created = profile;
-                return document with
-                {
-                    Profiles = document.Profiles.Append(profile).ToArray(),
-                    SelectedProfileId = select
-                        ? profile.Id
-                        : document.SelectedProfileId,
-                };
-            },
-            read,
+        var id = HytaleIds.Unique(
+            HytaleIds.Slug(clean),
+            candidate => read.Profiles.Any(item => string.Equals(
+                item.Id, candidate, StringComparison.Ordinal)));
+        var profile = new HytaleProfile(id, clean, identity, DateTimeOffset.UtcNow);
+        var added = await _atomic.TryAddAsync(
+            ProfileEntity(id),
+            new HytaleProfileState(CurrentSchema, profile),
             ct).ConfigureAwait(false);
-        return created!;
+        if (!added.Written)
+        {
+            throw added.Status == StoreWriteStatus.TypeMismatch
+                ? new HytaleException(
+                    $"The Hytale profile address for '{id}' is occupied by another type.")
+                : new HytaleException($"A Hytale profile with id '{id}' exists.");
+        }
+
+        try
+        {
+            await UpdateIndexAsync(
+                index => index with
+                {
+                    ProfileOrder = AppendOrder(index.ProfileOrder, id),
+                    SelectedProfileId = select
+                        ? id
+                        : index.SelectedProfileId,
+                },
+                ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            await _store.DeleteAsync<HytaleProfileState>(ProfileEntity(id), ct)
+                .ConfigureAwait(false);
+            throw;
+        }
+
+        return profile;
     }
 
     /// <summary>Selects a profile by id or unique display name.</summary>
@@ -502,13 +421,8 @@ public sealed class HytaleState
     {
         var read = await ReadCoreAsync(ct).ConfigureAwait(false);
         var found = ResolveProfile(read, idOrName);
-        await MutateAsync(
-            document =>
-            {
-                var current = ResolveProfile(document, idOrName);
-                return document with { SelectedProfileId = current.Id };
-            },
-            read,
+        await UpdateIndexAsync(
+            index => index with { SelectedProfileId = found.Id },
             ct).ConfigureAwait(false);
         return found;
     }
@@ -520,69 +434,43 @@ public sealed class HytaleState
     {
         var read = await ReadCoreAsync(ct).ConfigureAwait(false);
         var found = ResolveProfile(read, idOrName);
-        await MutateAsync(
-            document =>
+        var remaining = read.Profiles
+            .Where(item => !string.Equals(item.Id, found.Id, StringComparison.Ordinal))
+            .Select(item => item.Id)
+            .ToArray();
+        await _store.DeleteAsync<HytaleProfileState>(ProfileEntity(found.Id), ct)
+            .ConfigureAwait(false);
+        await UpdateIndexAsync(
+            index => index with
             {
-                var current = ResolveProfile(document, found.Id);
-                var remaining = document.Profiles
-                    .Where(item => !string.Equals(item.Id, current.Id, StringComparison.Ordinal))
-                    .ToArray();
-                var selected = document.SelectedProfileId;
-                if (string.Equals(selected, current.Id, StringComparison.Ordinal))
-                    selected = remaining.Length == 1 ? remaining[0].Id : null;
-                return document with
-                {
-                    Profiles = remaining,
-                    SelectedProfileId = selected,
-                };
+                ProfileOrder = remaining,
+                SelectedProfileId = string.Equals(
+                    index.SelectedProfileId, found.Id, StringComparison.Ordinal)
+                    ? remaining.Length == 1 ? remaining[0] : null
+                    : index.SelectedProfileId,
             },
-            read,
             ct).ConfigureAwait(false);
         return true;
     }
 
-    /// <summary>Adds elapsed play time and the last-played timestamp for one instance. The read and
-    /// the write are one store transaction, so two sessions cannot drop each other's seconds.</summary>
-    public async Task<HytaleInstance> RecordPlayAsync(
+    /// <summary>Adds elapsed play time and the last-played timestamp for one instance. The
+    /// instance row is updated in one store transaction, so two sessions cannot drop each other's
+    /// seconds and unrelated instances are not rewritten.</summary>
+    public Task<HytaleInstance> RecordPlayAsync(
         string instanceId,
         TimeSpan elapsed,
         CancellationToken ct = default)
     {
         var seconds = Math.Max(0, (long)elapsed.TotalSeconds);
         var now = DateTimeOffset.UtcNow;
-        var read = await ReadCoreAsync(ct).ConfigureAwait(false);
-        if (!read.Instances.Any(item => string.Equals(
-            item.Id, instanceId, StringComparison.Ordinal)))
-        {
-            throw new HytaleInstanceNotFoundException(instanceId);
-        }
-
-        HytaleInstance? updated = null;
-        await MutateAsync(
-            document =>
+        return UpdateInstanceEntityAsync(
+            instanceId,
+            current => current with
             {
-                var current = document.Instances.FirstOrDefault(item => string.Equals(
-                    item.Id, instanceId, StringComparison.Ordinal))
-                    ?? throw new HytaleInstanceNotFoundException(instanceId);
-                var next = current with
-                {
-                    PlayedSeconds = current.PlayedSeconds + seconds,
-                    LastPlayed = now,
-                };
-                updated = next;
-                return document with
-                {
-                    Instances = document.Instances
-                        .Select(item => string.Equals(
-                            item.Id, next.Id, StringComparison.Ordinal)
-                            ? next
-                            : item)
-                        .ToArray(),
-                };
+                PlayedSeconds = current.PlayedSeconds + seconds,
+                LastPlayed = now,
             },
-            read,
-            ct).ConfigureAwait(false);
-        return updated!;
+            ct);
     }
 
     /// <summary>Resolves an id first, then a unique display name.</summary>
@@ -634,7 +522,7 @@ public sealed class HytaleState
                     : throw new HytaleException(
                         document.Profiles.Count == 0
                             ? "No Hytale offline profile exists. Run: rl hytale profile create NAME"
-                            : "No Hytale profile is selected. Run: rl hytale profile use NAME"));
+                            : "No Hytale offline profile is selected. Run: rl hytale profile use NAME"));
         }
 
         var reference = idOrName.Trim();
@@ -655,67 +543,230 @@ public sealed class HytaleState
 
     private async Task<HytaleStateDocument> ReadCoreAsync(CancellationToken ct)
     {
-        var stored = await _store.GetAsync<HytaleStateDocument>(StateEntity, ct)
+        var index = await _store.GetAsync<HytaleStateIndex>(IndexEntity, ct)
             .ConfigureAwait(false);
-        if (stored is not null)
-            return Normalize(stored);
+        if (index is not null)
+            return await ComposeAsync(index, ct).ConfigureAwait(false);
 
-        if (File.Exists(_statePath))
+        var legacy = await TryImportLegacyAsync(ct).ConfigureAwait(false);
+        if (legacy is not null)
         {
-            var legacy = await ReadLegacyAsync(ct).ConfigureAwait(false);
-            var added = await _atomic.TryAddAsync(StateEntity, legacy, ct)
+            await MigrateAsync(legacy, ct).ConfigureAwait(false);
+            await _store.DeleteAsync<HytaleStateDocument>(LegacyStateEntity, ct)
                 .ConfigureAwait(false);
-            if (added.Written)
-            {
-                MoveLegacyFile();
-                return Normalize(legacy);
-            }
-
-            if (added.Status == StoreWriteStatus.TypeMismatch)
-            {
-                throw new HytaleException(
-                    $"Hytale's old state file '{_statePath}' could not be imported: the launcher "
-                    + "store address is occupied by another type. The file was left in place.");
-            }
-
-            stored = await _store.GetAsync<HytaleStateDocument>(StateEntity, ct)
-                .ConfigureAwait(false);
-            if (stored is null)
-            {
-                throw new HytaleException(
-                    $"Hytale's old state file '{_statePath}' could not be imported "
-                    + $"({added.Status}): the launcher store holds no Hytale state document. "
-                    + "The file was left in place.");
-            }
-
-            var kept = Normalize(stored);
-            if (!SameDocument(kept, legacy))
-            {
-                throw new HytaleException(
-                    $"Hytale's old state file '{_statePath}' was not imported: the launcher store "
-                    + "already holds a different Hytale state. The file was left in place.");
-            }
-
-            MoveLegacyFile();
-            return kept;
+            return legacy;
         }
 
-        return Normalize(stored
-            ?? new HytaleStateDocument(CurrentSchema, null, null, [], []));
+        return new HytaleStateDocument(CurrentSchema, null, null, [], []);
     }
 
-    private async Task MutateAsync(
-        Func<HytaleStateDocument, HytaleStateDocument> mutate,
-        HytaleStateDocument read,
+    private async Task<HytaleStateDocument?> TryImportLegacyAsync(CancellationToken ct)
+    {
+        var stored = await _store.GetAsync<HytaleStateDocument>(LegacyStateEntity, ct)
+            .ConfigureAwait(false);
+        if (stored is not null)
+            return NormalizeDocument(stored);
+
+        if (!File.Exists(_statePath))
+            return null;
+
+        var legacy = await ReadLegacyAsync(ct).ConfigureAwait(false);
+        var added = await _atomic.TryAddAsync(LegacyStateEntity, legacy, ct)
+            .ConfigureAwait(false);
+        if (added.Written)
+        {
+            MoveLegacyFile();
+            return NormalizeDocument(legacy);
+        }
+
+        if (added.Status == StoreWriteStatus.TypeMismatch)
+        {
+            throw new HytaleException(
+                $"Hytale's old state file '{_statePath}' could not be imported: the launcher "
+                + "store address is occupied by another type. The file was left in place.");
+        }
+
+        stored = await _store.GetAsync<HytaleStateDocument>(LegacyStateEntity, ct)
+            .ConfigureAwait(false);
+        if (stored is null)
+        {
+            throw new HytaleException(
+                $"Hytale's old state file '{_statePath}' could not be imported "
+                + $"({added.Status}): the launcher store holds no Hytale state document. "
+                + "The file was left in place.");
+        }
+
+        var kept = NormalizeDocument(stored);
+        if (!SameDocument(kept, NormalizeDocument(legacy)))
+        {
+            throw new HytaleException(
+                $"Hytale's old state file '{_statePath}' was not imported: the launcher store "
+                + "already holds a different Hytale state. The file was left in place.");
+        }
+
+        MoveLegacyFile();
+        return kept;
+    }
+
+    private async Task MigrateAsync(HytaleStateDocument document, CancellationToken ct)
+    {
+        foreach (var instance in document.Instances)
+        {
+            await _store.SetAsync(
+                InstanceEntity(instance.Id),
+                new HytaleInstanceState(CurrentSchema, instance),
+                ct).ConfigureAwait(false);
+        }
+
+        foreach (var profile in document.Profiles)
+        {
+            await _store.SetAsync(
+                ProfileEntity(profile.Id),
+                new HytaleProfileState(CurrentSchema, profile),
+                ct).ConfigureAwait(false);
+        }
+
+        await _store.SetAsync(
+            IndexEntity,
+            new HytaleStateIndex(
+                CurrentSchema,
+                document.SelectedInstanceId,
+                document.SelectedProfileId,
+                document.Instances.Select(instance => instance.Id).ToArray(),
+                document.Profiles.Select(profile => profile.Id).ToArray()),
+            ct).ConfigureAwait(false);
+    }
+
+    private async Task<HytaleStateDocument> ComposeAsync(
+        HytaleStateIndex rawIndex,
         CancellationToken ct)
     {
-        await _atomic.TryAddAsync(StateEntity, read, ct).ConfigureAwait(false);
-        var write = await _atomic.UpdateAsync(StateEntity, mutate, ct).ConfigureAwait(false);
-        if (!write.Written)
+        var index = NormalizeIndex(rawIndex);
+        var instances = new Dictionary<string, HytaleInstance>(StringComparer.Ordinal);
+        await foreach (var (_, entity) in _store.QueryAsync<HytaleInstanceState>(ct)
+            .ConfigureAwait(false))
+        {
+            var instance = NormalizeEntity(entity);
+            instances.TryAdd(instance.Id, instance);
+        }
+
+        var profiles = new Dictionary<string, HytaleProfile>(StringComparer.Ordinal);
+        await foreach (var (_, entity) in _store.QueryAsync<HytaleProfileState>(ct)
+            .ConfigureAwait(false))
+        {
+            var profile = NormalizeEntity(entity);
+            profiles.TryAdd(profile.Id, profile);
+        }
+
+        var orderedInstances = Ordered(
+            index.InstanceOrder,
+            instances,
+            instance => instance.Id);
+        var orderedProfiles = Ordered(
+            index.ProfileOrder,
+            profiles,
+            profile => profile.Id);
+        var selectedInstance = index.SelectedInstanceId;
+        if (!instances.ContainsKey(selectedInstance ?? string.Empty))
+            selectedInstance = orderedInstances.Count == 1 ? orderedInstances[0].Id : null;
+        var selectedProfile = index.SelectedProfileId;
+        if (!profiles.ContainsKey(selectedProfile ?? string.Empty))
+            selectedProfile = orderedProfiles.Count == 1 ? orderedProfiles[0].Id : null;
+
+        return new HytaleStateDocument(
+            CurrentSchema,
+            selectedInstance,
+            selectedProfile,
+            orderedInstances,
+            orderedProfiles);
+    }
+
+    private static IReadOnlyList<T> Ordered<T>(
+        IReadOnlyList<string>? order,
+        IReadOnlyDictionary<string, T> values,
+        Func<T, string> id)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var result = new List<T>(values.Count);
+        foreach (var key in order ?? [])
+        {
+            if (!seen.Add(key) || !values.TryGetValue(key, out var value))
+                continue;
+            result.Add(value);
+        }
+
+        foreach (var pair in values.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+        {
+            if (seen.Add(pair.Key))
+                result.Add(pair.Value);
+        }
+
+        return result;
+    }
+
+    private async Task<HytaleInstance> UpdateInstanceAsync(
+        string id,
+        Func<HytaleInstance, HytaleInstance> change,
+        CancellationToken ct)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        ArgumentNullException.ThrowIfNull(change);
+        var read = await ReadCoreAsync(ct).ConfigureAwait(false);
+        if (!read.Instances.Any(item => string.Equals(item.Id, id, StringComparison.Ordinal)))
+            throw new HytaleInstanceNotFoundException(id);
+        return await UpdateInstanceEntityAsync(id, change, ct).ConfigureAwait(false);
+    }
+
+    private async Task<HytaleInstance> UpdateInstanceEntityAsync(
+        string id,
+        Func<HytaleInstance, HytaleInstance> change,
+        CancellationToken ct)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        ArgumentNullException.ThrowIfNull(change);
+        var write = await _atomic.UpdateAsync(
+            InstanceEntity(id),
+            entity =>
+            {
+                var current = NormalizeEntity(entity);
+                var next = change(current);
+                ArgumentNullException.ThrowIfNull(next);
+                return new HytaleInstanceState(CurrentSchema, next);
+            },
+            ct).ConfigureAwait(false);
+        return write.Status switch
+        {
+            StoreWriteStatus.Written => write.Value!.Value,
+            StoreWriteStatus.Missing => throw new HytaleInstanceNotFoundException(id),
+            _ => throw new HytaleException(
+                $"Hytale instance '{id}' could not be updated in the launcher store."),
+        };
+    }
+
+    private async Task<HytaleStateIndex> UpdateIndexAsync(
+        Func<HytaleStateIndex, HytaleStateIndex> change,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        var write = await _atomic.UpdateAsync(IndexEntity, change, ct).ConfigureAwait(false);
+        if (write.Written)
+            return write.Value!;
+
+        if (write.Status != StoreWriteStatus.Missing)
         {
             throw new HytaleException(
                 "Hytale state could not be updated in the launcher store.");
         }
+
+        var created = change(EmptyIndex());
+        var added = await _atomic.TryAddAsync(IndexEntity, created, ct).ConfigureAwait(false);
+        if (added.Written)
+            return added.Value!;
+
+        write = await _atomic.UpdateAsync(IndexEntity, change, ct).ConfigureAwait(false);
+        if (write.Written)
+            return write.Value!;
+        throw new HytaleException("Hytale state could not be updated in the launcher store.");
     }
 
     private void MoveLegacyFile()
@@ -758,15 +809,7 @@ public sealed class HytaleState
                 stream, LegacyOptions, ct).ConfigureAwait(false);
             if (document is null)
                 throw new HytaleException($"Hytale state '{_statePath}' is empty.");
-            if (document.SchemaVersion != CurrentSchema)
-            {
-                throw new HytaleException(
-                    $"Hytale state '{_statePath}' uses schema {document.SchemaVersion}; this "
-                    + $"launcher understands schema {CurrentSchema}. Move the file aside to start "
-                    + "fresh.");
-            }
-
-            return Normalize(document);
+            return NormalizeDocument(document);
         }
         catch (JsonException exception)
         {
@@ -777,13 +820,56 @@ public sealed class HytaleState
         }
     }
 
-    private static HytaleStateDocument Normalize(HytaleStateDocument document)
+    private static HytaleStateIndex NormalizeIndex(HytaleStateIndex index)
     {
-        if (document.SchemaVersion != CurrentSchema)
+        if (index.SchemaVersion != CurrentSchema)
+        {
+            throw new HytaleException(
+                $"Hytale state uses schema {index.SchemaVersion}; this launcher understands "
+                + $"schema {CurrentSchema}. Move the stored state aside to start fresh.");
+        }
+
+        return index with
+        {
+            InstanceOrder = index.InstanceOrder ?? [],
+            ProfileOrder = index.ProfileOrder ?? [],
+        };
+    }
+
+    private static HytaleInstance NormalizeEntity(HytaleInstanceState entity)
+    {
+        if (entity.SchemaVersion is not (LegacySchema or CurrentSchema))
+        {
+            throw new HytaleException(
+                $"Hytale instance state uses schema {entity.SchemaVersion}; this launcher "
+                + $"understands schema {LegacySchema} or {CurrentSchema}.");
+        }
+
+        return entity.Value
+            ?? throw new HytaleException("Hytale instance state is missing its instance value.");
+    }
+
+    private static HytaleProfile NormalizeEntity(HytaleProfileState entity)
+    {
+        if (entity.SchemaVersion is not (LegacySchema or CurrentSchema))
+        {
+            throw new HytaleException(
+                $"Hytale profile state uses schema {entity.SchemaVersion}; this launcher "
+                + $"understands schema {LegacySchema} or {CurrentSchema}.");
+        }
+
+        return entity.Value
+            ?? throw new HytaleException("Hytale profile state is missing its profile value.");
+    }
+
+    private static HytaleStateDocument NormalizeDocument(HytaleStateDocument document)
+    {
+        if (document.SchemaVersion is not (LegacySchema or CurrentSchema))
         {
             throw new HytaleException(
                 $"Hytale state uses schema {document.SchemaVersion}; this launcher understands "
-                + $"schema {CurrentSchema}. Move the stored state aside to start fresh.");
+                + $"schema {LegacySchema} or {CurrentSchema}. Move the stored state aside to start "
+                + "fresh.");
         }
 
         if (document.Instances is null)
@@ -800,22 +886,26 @@ public sealed class HytaleState
                 + "declare an explicit array; move the file aside to start fresh.");
         }
 
-        var instances = document.Instances;
-        var profiles = document.Profiles;
+        var instances = document.Instances
+            .GroupBy(item => item.Id, StringComparer.Ordinal)
+            .Select(group => group.First())
+            .ToArray();
+        var profiles = document.Profiles
+            .GroupBy(item => item.Id, StringComparer.Ordinal)
+            .Select(group => group.First())
+            .ToArray();
         var selectedInstance = document.SelectedInstanceId;
         if (!instances.Any(item => string.Equals(item.Id, selectedInstance, StringComparison.Ordinal)))
-            selectedInstance = instances.Count == 1 ? instances[0].Id : null;
+            selectedInstance = instances.Length == 1 ? instances[0].Id : null;
         var selectedProfile = document.SelectedProfileId;
         if (!profiles.Any(item => string.Equals(item.Id, selectedProfile, StringComparison.Ordinal)))
-            selectedProfile = profiles.Count == 1 ? profiles[0].Id : null;
-        return document with
-        {
-            SchemaVersion = CurrentSchema,
-            Instances = instances,
-            Profiles = profiles,
-            SelectedInstanceId = selectedInstance,
-            SelectedProfileId = selectedProfile,
-        };
+            selectedProfile = profiles.Length == 1 ? profiles[0].Id : null;
+        return new HytaleStateDocument(
+            CurrentSchema,
+            selectedInstance,
+            selectedProfile,
+            instances,
+            profiles);
     }
 
     private static bool SameDocument(HytaleStateDocument left, HytaleStateDocument right)
@@ -827,6 +917,23 @@ public sealed class HytaleState
                 left.SelectedProfileId, right.SelectedProfileId, StringComparison.Ordinal)
             && left.Instances.SequenceEqual(right.Instances)
             && left.Profiles.SequenceEqual(right.Profiles);
+    }
+
+    private static HytaleStateIndex EmptyIndex() => new(CurrentSchema, null, null, [], []);
+
+    private static EntityRef InstanceEntity(string id) => new(InstanceStoreKind, id);
+
+    private static EntityRef ProfileEntity(string id) => new(ProfileStoreKind, id);
+
+    private static IReadOnlyList<string> AppendOrder(
+        IReadOnlyList<string>? order,
+        string id)
+    {
+        var result = (order ?? [])
+            .Where(item => !string.Equals(item, id, StringComparison.Ordinal))
+            .ToList();
+        result.Add(id);
+        return result;
     }
 
     private static string CleanInstanceName(string? name)
@@ -912,3 +1019,18 @@ public sealed class HytaleState
             Directory.Delete(game, recursive: true);
     }
 }
+
+/// <summary>One persisted instance row. The wrapper keeps a per-row schema for future field
+/// migrations without changing the public <see cref="HytaleInstance"/> record.</summary>
+internal sealed record HytaleInstanceState(int SchemaVersion, HytaleInstance Value);
+
+/// <summary>One persisted offline profile row.</summary>
+internal sealed record HytaleProfileState(int SchemaVersion, HytaleProfile Value);
+
+/// <summary>The small document that only owns cross-instance selection and display order.</summary>
+internal sealed record HytaleStateIndex(
+    int SchemaVersion,
+    string? SelectedInstanceId,
+    string? SelectedProfileId,
+    IReadOnlyList<string> InstanceOrder,
+    IReadOnlyList<string> ProfileOrder);

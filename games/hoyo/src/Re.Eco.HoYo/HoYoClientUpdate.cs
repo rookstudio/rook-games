@@ -1,3 +1,4 @@
+using Re.GameKit;
 using Re.Product;
 
 namespace Re.Eco.HoYo;
@@ -54,7 +55,8 @@ public sealed class HoYoClientUpdate(
         var document = await _settings.ReadAsync(ct).ConfigureAwait(false);
         var installed = install.Version;
         var available = string.IsNullOrWhiteSpace(document.LatestVersionOverride)
-            ? await _versions.LatestAsync(ct).ConfigureAwait(false)
+            ? (await new ArtifactSourceResolver([_versions]).ResolveAsync(null, ct)
+                .ConfigureAwait(false)).Version
             : document.LatestVersionOverride.Trim();
         var differs = installed is { Length: > 0 }
             && !string.Equals(installed, available, StringComparison.Ordinal);

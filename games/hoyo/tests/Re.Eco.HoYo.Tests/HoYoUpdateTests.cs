@@ -1,5 +1,6 @@
 using FluentAssertions;
 using Re.Eco.HoYo;
+using Re.GameKit;
 using Re.Module.Testing;
 using Re.Product;
 using Re.Testing;
@@ -58,6 +59,20 @@ public sealed class HoYoUpdateTests
         exception.Code.Should().Be(GameUpdateErrorCodes.CheckFailed);
         exception.Message.Should().Contain(Game.Descriptor.BranchGameId);
         exception.Message.Should().Contain("bh3_global");
+    }
+
+    [Fact]
+    public async Task ExposesTheHypBranchThroughTheSharedArtifactSource()
+    {
+        var http = new TestHttpHandler().Map(Game.Descriptor.GameBranchesUrl, BranchResponse);
+        var source = new HoYoVersionSource(http.CreateClient(), Game.Descriptor);
+
+        var build = await new ArtifactSourceResolver([source]).ResolveAsync();
+
+        build.Version.Should().Be("9.1.0");
+        build.Download.Should().BeNull();
+        (await source.ListAsync()).Should().ContainSingle()
+            .Which.Version.Should().Be("9.1.0");
     }
 
     [Fact]

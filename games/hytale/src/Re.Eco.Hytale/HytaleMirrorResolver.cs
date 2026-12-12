@@ -13,6 +13,13 @@ public sealed record HytaleMirrorBuild(
     string? Sha256,
     IReadOnlyDictionary<string, string>? Headers = null);
 
+/// <summary>Source policy carried by a mirror descriptor. Priority is a ranking hint; Enabled
+/// lets an operator keep a descriptor without offering it to automatic source selection.</summary>
+public sealed record HytaleMirrorPolicy(
+    int Priority,
+    bool Enabled,
+    IReadOnlyDictionary<string, string>? Headers);
+
 /// <summary>Reads HyPrism-compatible <c>.mirror.json</c> descriptors and resolves one full build.
 /// This is deliberately a full-build reader: it does not invent a differential chain or trust a
 /// mirror's signature. A PWR file is still applied by Butler before any client is registered.</summary>
@@ -92,6 +99,14 @@ public sealed partial class HytaleMirrorResolver
         return text;
     }
 
+    /// <summary>Reads a descriptor's source policy without resolving a build. Both Hytale
+    /// descriptor forms use the same priority, enablement and header contract.</summary>
+    public static HytaleMirrorPolicy ReadPolicy(string descriptorJson)
+    {
+        using var document = Parse(descriptorJson);
+        return ReadPolicy(document.RootElement);
+    }
+
     /// <summary>Validates a supported pattern or json-index descriptor. A descriptor without a
     /// checksum is still invalid for installation; resolution reports that separately so the
     /// listing surface can explain it.</summary>
@@ -106,7 +121,7 @@ public sealed partial class HytaleMirrorResolver
             throw new HytaleInstallException("A Hytale mirror descriptor must use SchemaVersion 1.");
         }
 
-        ReadHeaders(root);
+        ReadPolicy(root);
         var sourceType = Text(root, "SourceType") ?? "pattern";
         if (string.Equals(sourceType, "json-index", StringComparison.OrdinalIgnoreCase))
         {
@@ -773,6 +788,30 @@ public sealed partial class HytaleMirrorResolver
         return TryProperty(root, name, out var value) && value.ValueKind == JsonValueKind.Object
             ? value
             : null;
+    }
+
+    private static HytaleMirrorPolicy ReadPolicy(JsonElement root)
+    {
+        var priority = OptionalInt(root, "Priority") ?? 0;
+        if (priority is < -1000 or > 1000)
+        {
+            throw new HytaleInstallException(
+                "A mirror Priority must be between -1000 and 1000.");
+        }
+
+        var enabled = true;
+        if (TryProperty(root, "Enabled", out var enabledValue))
+        {
+            enabled = enabledValue.ValueKind switch
+            {
+                JsonValueKind.True => true,
+                JsonValueKind.False => false,
+                _ => throw new HytaleInstallException(
+                    "A mirror Enabled value must be true or false."),
+            };
+        }
+
+        return new HytaleMirrorPolicy(priority, enabled, ReadHeaders(root));
     }
 
     private static IReadOnlyDictionary<string, string>? ReadHeaders(JsonElement root)
