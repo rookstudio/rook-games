@@ -354,9 +354,11 @@ this launcher.
 ## Mods, worlds, saves and diagnostics
 
 Hytale reads global client mods from `UserData/Mods` (`.jar`, `.zip` and folder mods with
-`manifest.json`). The module reads the manifest's `Group`, `Name`, `Version`, `Author`,
-`ReleaseType` and dependency keys. `mods list` filters by title, id, file or author and by enabled
-state; `mods add` copies one local archive after `--allow-write`. `mods remove MODS --yes` accepts
+`manifest.json`). The shared manifest reader keeps `Group`, `Name`, `Version`, `Author`,
+`ReleaseType`, required/optional/incompatible/embedded dependencies and `LoadBefore`; every other
+top-level field survives as raw JSON instead of being dropped. `mods list` filters by title, id,
+file or author and by enabled state; `mods add` copies one local archive after `--allow-write`.
+`mods remove MODS --yes` accepts
 comma-separated selectors or `all`, resolves every selector before changing anything, and refuses a
 mod another installed mod requires. `mods enable|disable` accept the same selectors or `all`.
 Disabled files (`<name>.jar.disabled`) stay listed with `Enabled=no` and re-enable to their original
