@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using Re.Steam;
 
 namespace Re.Eco.RimWorld;
@@ -47,6 +48,10 @@ public sealed record RimWorldWorkshopReport(
 {
     /// <summary>An empty answer at the current shape.</summary>
     public static RimWorldWorkshopReport Empty { get; } = new([], [], []);
+
+    /// <summary>Whether Valve's published-file endpoint answered this comparison. False means the
+    /// answer is the local Steam manifest comparison, so it only covers recorded items.</summary>
+    public bool CheckedOnline { get; init; }
 }
 
 /// <summary>What one install or refresh changed, and the record it produced. The launcher plans
@@ -77,6 +82,7 @@ public sealed class RimWorldWorkshop
     private readonly string _recordPath;
     private readonly SteamEnvironment? _steam;
     private readonly SteamClient? _client;
+    private readonly RimWorldWorkshopCatalog? _catalog;
     private readonly Func<bool> _isGameRunning;
     private readonly TimeSpan _downloadTimeout;
     private readonly Func<TimeSpan, CancellationToken, Task> _delay;
@@ -88,19 +94,23 @@ public sealed class RimWorldWorkshop
     /// <param name="isGameRunning">Whether RimWorld is running, so an enable can be refused.</param>
     /// <param name="downloadTimeout">How long one item may take to settle.</param>
     /// <param name="delay">The wait used between settle samples; tests replace it.</param>
+    /// <param name="catalog">The public Workshop metadata endpoint, or null when an online check
+    /// must fall back to the local Steam manifest.</param>
     public RimWorldWorkshop(
         string dataRoot,
         SteamEnvironment? steam = null,
         SteamClient? client = null,
         Func<bool>? isGameRunning = null,
         TimeSpan? downloadTimeout = null,
-        Func<TimeSpan, CancellationToken, Task>? delay = null)
+        Func<TimeSpan, CancellationToken, Task>? delay = null,
+        RimWorldWorkshopCatalog? catalog = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(dataRoot);
         _root = Path.GetFullPath(dataRoot);
         _recordPath = Path.Combine(_root, "workshop.json");
         _steam = steam;
         _client = client;
+        _catalog = catalog;
         _isGameRunning = isGameRunning ?? (() => false);
         _downloadTimeout = downloadTimeout ?? TimeSpan.FromMinutes(10);
         _delay = delay ?? ((wait, ct) => Task.Delay(wait, ct));
@@ -168,12 +178,43 @@ public sealed class RimWorldWorkshop
         return new RimWorldWorkshopReport(record.Items, updates, warnings);
     }
 
+    /// <summary>Compares every installed Workshop mod with Steam. The local stamp is the
+    /// <c>appworkshop_294100.acf</c> build Steam downloaded; when <paramref name="online"/> is true,
+    /// Valve's public published-file endpoint supplies the current publication stamp. A remote
+    /// stamp newer than the local one is an available update. An unavailable Steam client, missing
+    /// catalogue or failed request returns the local comparison with a warning instead of throwing,
+    /// so a network problem never blocks a status command.</summary>
+    /// <param name="installed">Every installed mod; only Workshop entries with a published file id
+    /// are compared.</param>
+    /// <param name="online">Whether to consult Valve's public endpoint in addition to the local
+    /// Steam manifest.</param>
+    /// <param name="ct">Cancels the online requests.</param>
+    public async Task<RimWorldWorkshopReport> CheckAsync(
+        IReadOnlyList<RimWorldMod> installed,
+        bool online,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(installed);
+        var considered = Considered(installed);
+        var offline = CheckOffline(considered);
+        if (!online)
+            return offline;
+        return await CheckOnlineAsync(considered, offline, ct).ConfigureAwait(false);
+    }
+
     /// <summary>Asks Steam to download each item, waits for a settled <c>About.xml</c>, and records
     /// the package id it became. An already-current item is not re-downloaded.</summary>
-    public async Task<RimWorldWorkshopInstall> InstallAsync(
+    public Task<RimWorldWorkshopInstall> InstallAsync(
         IReadOnlyList<ulong> ids,
         bool allowLaunch,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        InstallCoreAsync(ids, allowLaunch, forceDownload: false, ct: ct);
+
+    private async Task<RimWorldWorkshopInstall> InstallCoreAsync(
+        IReadOnlyList<ulong> ids,
+        bool allowLaunch,
+        bool forceDownload,
+        CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(ids);
         if (ids.Count == 0)
@@ -194,9 +235,11 @@ public sealed class RimWorldWorkshop
         var record = Read();
         var recorded = record.Items.ToDictionary(item => item.Id);
         var wanted = ids.Distinct().ToArray();
-        var missing = wanted
-            .Where(id => !recorded.ContainsKey(id) || _steam.WorkshopItem(AppId, id) is null)
-            .ToArray();
+        var missing = forceDownload
+            ? wanted
+            : wanted
+                .Where(id => !recorded.ContainsKey(id) || _steam.WorkshopItem(AppId, id) is null)
+                .ToArray();
         var warnings = new List<string>();
         SteamCommandResult? steam = null;
         if (missing.Length > 0)
@@ -261,6 +304,182 @@ public sealed class RimWorldWorkshop
             Warnings = [.. report.Warnings, .. result.Warnings],
         };
     }
+
+    /// <summary>Checks every installed Workshop mod and re-downloads each update row through Steam,
+    /// including items this launcher never recorded. The resulting package ids and fresh local
+    /// stamps are returned as the record to persist. A failed online check still refreshes the
+    /// updates the local Steam manifest can prove.</summary>
+    /// <param name="installed">Every installed mod; only Workshop entries with a published file id
+    /// are checked and updated.</param>
+    /// <param name="online">Whether the check may ask Valve's public endpoint for current
+    /// publication stamps.</param>
+    /// <param name="allowLaunch">Whether the Steam client may be started to perform the
+    /// download.</param>
+    /// <param name="ct">Cancels the check and download.</param>
+    public async Task<RimWorldWorkshopInstall> UpdateAsync(
+        IReadOnlyList<RimWorldMod> installed,
+        bool online,
+        bool allowLaunch,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(installed);
+        var report = await CheckAsync(installed, online, ct).ConfigureAwait(false);
+        if (report.Updates.Count == 0)
+            return new RimWorldWorkshopInstall([], [], report.Warnings, null);
+
+        var result = await InstallCoreAsync(
+                [.. report.Updates.Select(update => update.Id)],
+                allowLaunch,
+                forceDownload: true,
+                ct: ct)
+            .ConfigureAwait(false);
+        return result with
+        {
+            Refreshed = report.Updates,
+            Warnings = [.. report.Warnings, .. result.Warnings],
+        };
+    }
+
+    private static IReadOnlyList<RimWorldMod> Considered(IReadOnlyList<RimWorldMod> installed)
+    {
+        var seen = new HashSet<ulong>();
+        var considered = new List<RimWorldMod>();
+        foreach (var mod in installed)
+        {
+            if (mod.Source != RimWorldModSource.Workshop
+                || mod.PublishedFileId is not { } id
+                || !seen.Add(id))
+            {
+                continue;
+            }
+            considered.Add(mod);
+        }
+        return considered;
+    }
+
+    private RimWorldWorkshopReport CheckOffline(IReadOnlyList<RimWorldMod> installed)
+    {
+        var report = Outdated();
+        if (installed.Count == 0)
+            return report;
+        var recorded = report.Items.Select(item => item.Id).ToHashSet();
+        var unrecorded = installed.Count(mod => !recorded.Contains(mod.PublishedFileId!.Value));
+        if (unrecorded == 0)
+            return report;
+        return report with
+        {
+            Warnings =
+            [
+                .. report.Warnings,
+                unrecorded.ToString(CultureInfo.InvariantCulture)
+                + " installed Workshop item(s) are not recorded by this launcher, so they cannot "
+                + "be compared offline.",
+            ],
+        };
+    }
+
+    private async Task<RimWorldWorkshopReport> CheckOnlineAsync(
+        IReadOnlyList<RimWorldMod> installed,
+        RimWorldWorkshopReport offline,
+        CancellationToken ct)
+    {
+        if (_steam is null)
+        {
+            return OfflineFallback(
+                offline,
+                "Steam was not found, so no Workshop update can be checked online.");
+        }
+        if (_catalog is null)
+        {
+            return OfflineFallback(
+                offline,
+                "No Workshop catalogue is configured, so no update can be checked online.");
+        }
+
+        var ids = installed.Select(mod => mod.PublishedFileId!.Value).Distinct().ToArray();
+        if (ids.Length == 0)
+            return offline;
+
+        var warnings = new List<string>(offline.Warnings);
+        var recorded = offline.Items.Select(item => item.Id).ToHashSet();
+        var state = _steam.WorkshopState(AppId);
+        var local = new Dictionary<ulong, long>();
+        foreach (var id in ids)
+        {
+            var item = state.Find(id);
+            if (item is null)
+            {
+                if (!recorded.Contains(id))
+                {
+                    warnings.Add(
+                        "Workshop item "
+                        + id.ToString(CultureInfo.InvariantCulture)
+                        + " has no local Steam update stamp; reinstall it to record one.");
+                }
+                continue;
+            }
+            local[id] = item.TimeUpdated;
+        }
+
+        var entries = new Dictionary<ulong, RimWorldWorkshopEntry>();
+        try
+        {
+            for (var offset = 0; offset < ids.Length; offset += RimWorldWorkshopCatalog.MaxIdsPerRequest)
+            {
+                var chunk = ids
+                    .Skip(offset)
+                    .Take(RimWorldWorkshopCatalog.MaxIdsPerRequest)
+                    .ToArray();
+                var resolution = await _catalog.ResolveAsync(chunk, ct).ConfigureAwait(false);
+                warnings.AddRange(resolution.Warnings);
+                foreach (var entry in resolution.Entries)
+                    entries[entry.Id] = entry;
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception) when (exception is HttpRequestException or InvalidOperationException
+            or JsonException or IOException or OperationCanceledException or TimeoutException)
+        {
+            return OfflineFallback(
+                offline,
+                "Workshop updates could not be checked online; showing the offline result: "
+                + exception.Message);
+        }
+
+        var updates = new List<RimWorldWorkshopOutdated>();
+        foreach (var mod in installed)
+        {
+            var id = mod.PublishedFileId!.Value;
+            if (!local.TryGetValue(id, out var stamp)
+                || !entries.TryGetValue(id, out var entry)
+                || entry.TimeUpdated <= stamp)
+            {
+                continue;
+            }
+            updates.Add(new RimWorldWorkshopOutdated(
+                id, mod.PackageId, mod.Name, stamp, entry.TimeUpdated));
+        }
+
+        return new RimWorldWorkshopReport(
+            offline.Items,
+            [.. updates.OrderBy(update => update.Id)],
+            warnings)
+        {
+            CheckedOnline = true,
+        };
+    }
+
+    private static RimWorldWorkshopReport OfflineFallback(
+        RimWorldWorkshopReport offline,
+        string warning) =>
+        offline with
+        {
+            Warnings = [.. offline.Warnings, warning],
+            CheckedOnline = false,
+        };
 
     /// <summary>Refuses an enable while RimWorld owns <c>ModsConfig.xml</c>.</summary>
     public void RefuseWhileRunning()

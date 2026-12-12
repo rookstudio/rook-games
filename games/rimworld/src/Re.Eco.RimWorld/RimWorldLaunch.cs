@@ -55,8 +55,8 @@ public sealed class RimWorldLaunch : ILaunchable
         ct.ThrowIfCancellationRequested();
 
         var install = _workspace.RequireInstall();
-        var executable = FindExecutable(
-                install.GameDir!, RuntimePlatformExtensions.From(_workspace.Platform))
+        var platform = RuntimePlatformExtensions.From(_workspace.Platform);
+        var executable = FindExecutable(install, platform)
             ?? throw new InvalidOperationException(
                 "No RimWorld executable was found. Set the install directory with: "
                 + "rl rimworld setup --game-dir <path>");
@@ -120,23 +120,17 @@ public sealed class RimWorldLaunch : ILaunchable
         return starter.StartAsync(spec, ct);
     }
 
-    /// <summary>Resolves a platform's native game entrypoint.</summary>
+    /// <summary>Resolves a platform's native game entrypoint. Windows prefers
+    /// <c>RimWorld.exe</c>, Linux prefers the 1.7 <c>RimWorld</c> binary, and macOS resolves a
+    /// bundle and its <c>Contents/MacOS</c> binary.</summary>
     public static RimWorldExecutable? FindExecutable(string gameDir, RuntimePlatform platform)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(gameDir);
         if (platform == RuntimePlatform.MacOS)
-        {
-            var bundle = Path.Combine(gameDir, "RimWorld.app");
-            var binary = Path.Combine(bundle, "Contents", "MacOS", "RimWorld");
-            if (File.Exists(binary))
-                return new RimWorldExecutable(binary, []);
-            if (Directory.Exists(bundle))
-                return new RimWorldExecutable("open", ["-a", bundle]);
-            return null;
-        }
+            return FindMacExecutable(gameDir);
         var names = platform == RuntimePlatform.Windows
-            ? new[] { "RimWorldWin64.exe", "RimWorldWin.exe" }
-            : new[] { "RimWorldLinux" };
+            ? new[] { "RimWorld.exe", "RimWorldWin64.exe", "RimWorldWin.exe" }
+            : new[] { "RimWorld", "RimWorldLinux", "RimWorld.x86_64", "RimWorldLinux.x86_64" };
         foreach (var name in names)
         {
             var path = Path.Combine(gameDir, name);
@@ -145,6 +139,106 @@ public sealed class RimWorldLaunch : ILaunchable
         }
         return null;
     }
+
+    /// <summary>Resolves the entrypoint for a discovery result, using the bundle and content
+    /// directories it already found and this process's platform.</summary>
+    public static RimWorldExecutable? FindExecutable(RimWorldInstall install) =>
+        FindExecutable(
+            install,
+            RuntimePlatformExtensions.From(RimWorldDiscovery.CurrentPlatform()));
+
+    /// <summary>Resolves the entrypoint for a discovery result on an explicit platform. A macOS
+    /// bundle recorded by discovery is preferred over its content directory, then the game
+    /// directory is examined normally.</summary>
+    public static RimWorldExecutable? FindExecutable(
+        RimWorldInstall install,
+        RuntimePlatform platform)
+    {
+        ArgumentNullException.ThrowIfNull(install);
+        if (platform == RuntimePlatform.MacOS)
+        {
+            if (!string.IsNullOrWhiteSpace(install.BundleDir))
+            {
+                var fromBundle = FromBundle(install.BundleDir);
+                if (fromBundle is not null)
+                    return fromBundle;
+            }
+        }
+        if (!string.IsNullOrWhiteSpace(install.ContentDir))
+        {
+            var fromContent = FindExecutable(install.ContentDir, platform);
+            if (fromContent is not null)
+                return fromContent;
+        }
+        return string.IsNullOrWhiteSpace(install.GameDir)
+            ? null
+            : FindExecutable(install.GameDir, platform);
+    }
+
+    private static RimWorldExecutable? FindMacExecutable(string gameDir)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(gameDir);
+        var bundles = new List<string>();
+        var enclosing = RimWorldDiscovery.FindBundleDir(gameDir);
+        if (enclosing is not null)
+            bundles.Add(enclosing);
+        if (EndsWithApp(gameDir))
+        {
+            bundles.Add(gameDir);
+        }
+        else
+        {
+            bundles.Add(Path.Combine(gameDir, "RimWorld.app"));
+            bundles.Add(Path.Combine(gameDir, "RimWorldMac.app"));
+        }
+        var content = RimWorldDiscovery.ResolveContentDir(gameDir);
+        if (content is not null)
+        {
+            bundles.Add(Path.Combine(content, "RimWorld.app"));
+            bundles.Add(Path.Combine(content, "RimWorldMac.app"));
+            var parent = Path.GetDirectoryName(content);
+            if (!string.IsNullOrEmpty(parent))
+            {
+                bundles.Add(Path.Combine(parent, "RimWorld.app"));
+                bundles.Add(Path.Combine(parent, "RimWorldMac.app"));
+            }
+        }
+        var distinct = bundles.Distinct(StringComparer.Ordinal).ToList();
+        foreach (var bundle in distinct)
+        {
+            if (!Directory.Exists(bundle))
+                continue;
+            foreach (var name in new[] { "RimWorld", "RimWorldMac" })
+            {
+                var binary = Path.Combine(bundle, "Contents", "MacOS", name);
+                if (File.Exists(binary))
+                    return new RimWorldExecutable(binary, []);
+            }
+        }
+        foreach (var bundle in distinct)
+        {
+            if (Directory.Exists(bundle))
+                return new RimWorldExecutable("open", ["-a", bundle]);
+        }
+        return null;
+    }
+
+    private static RimWorldExecutable? FromBundle(string bundle)
+    {
+        if (string.IsNullOrWhiteSpace(bundle) || !Directory.Exists(bundle))
+            return null;
+        foreach (var name in new[] { "RimWorld", "RimWorldMac" })
+        {
+            var binary = Path.Combine(bundle, "Contents", "MacOS", name);
+            if (File.Exists(binary))
+                return new RimWorldExecutable(binary, []);
+        }
+        return new RimWorldExecutable("open", ["-a", bundle]);
+    }
+
+    private static bool EndsWithApp(string path) =>
+        path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            .EndsWith(".app", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Splits a command-line tail into arguments, honouring double quotes.</summary>
     public static IReadOnlyList<string> ParseArguments(string? text)

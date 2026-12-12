@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using FluentAssertions;
 using Re.Steam;
@@ -72,6 +74,68 @@ public sealed class RimWorldWorkshopTests : IDisposable
     }
 
     [Fact]
+    public async Task ExpandsACollectionIntoItsChildrenAndLeavesOrdinaryItems()
+    {
+        using var http = new HttpClient(new CollectionHandler("""
+            { "response": { "collectiondetails": [
+                { "publishedfileid": "999", "result": 1, "children": [
+                    { "publishedfileid": "111", "sortorder": 0, "filetype": 0 },
+                    { "publishedfileid": "222", "sortorder": 1, "filetype": 0 }
+                ] }
+            ] } }
+            """));
+        var catalog = new RimWorldWorkshopCatalog(http);
+
+        var expansion = await catalog.ExpandAsync([999, 333]);
+
+        expansion.Collections.Should().ContainSingle().Which.Id.Should().Be(999);
+        expansion.Files.Should().Equal(111, 222, 333);
+        expansion.Warnings.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task CollectionExpansionWarnsWhenTheRequestIsTruncated()
+    {
+        using var http = new HttpClient(new CollectionHandler(
+            """{ "response": { "collectiondetails": [] } }"""));
+        var catalog = new RimWorldWorkshopCatalog(http);
+
+        var expansion = await catalog.ExpandAsync(
+            Enumerable.Range(1, 101).Select(index => (ulong)index).ToArray());
+
+        expansion.Files.Should().HaveCount(100);
+        expansion.Warnings.Should().Contain(warning => warning.Contains("first 100"));
+    }
+
+    [Fact]
+    public async Task ACollectionTimeoutLeavesTheRequestedIdsIntact()
+    {
+        using var http = new HttpClient(new TimeoutHandler());
+        var catalog = new RimWorldWorkshopCatalog(http);
+
+        var expansion = await catalog.ExpandAsync([999]);
+
+        expansion.Files.Should().Equal(999);
+        expansion.Warnings.Should().ContainSingle()
+            .Which.Should().Contain("could not be resolved");
+    }
+
+    [Fact]
+    public async Task ACollectionEndpointFailureLeavesTheRequestedIdsIntact()
+    {
+        using var http = new HttpClient(new CollectionHandler(
+            "{}",
+            System.Net.HttpStatusCode.InternalServerError));
+        var catalog = new RimWorldWorkshopCatalog(http);
+
+        var expansion = await catalog.ExpandAsync([999]);
+
+        expansion.Collections.Should().BeEmpty();
+        expansion.Files.Should().Equal(999);
+        expansion.Warnings.Should().ContainSingle().Which.Should().Contain("collection endpoint");
+    }
+
+    [Fact]
     public void FindsOneWrapperFolderAboveAboutXml()
     {
         var game = _tree.CreateGame();
@@ -109,6 +173,117 @@ public sealed class RimWorldWorkshopTests : IDisposable
     }
 
     [Fact]
+    public async Task OnlineCheckMarksOnlyARemoteStampNewerThanTheInstalledStamp()
+    {
+        var (steam, mods) = CreateWorkshop(
+            (111, 1000, "author.one", "One"),
+            (222, 2000, "author.two", "Two"));
+        using var http = new HttpClient(new JsonHandler("""
+            { "response": { "publishedfiledetails": [
+                { "publishedfileid": "111", "result": 1, "title": "One",
+                  "consumer_app_id": 294100, "time_updated": 1100, "file_size": 10 },
+                { "publishedfileid": "222", "result": 1, "title": "Two",
+                  "consumer_app_id": 294100, "time_updated": 2000, "file_size": 20 }
+            ] } }
+            """));
+        var workshop = new RimWorldWorkshop(
+            _tree.Combine("data"),
+            steam: steam,
+            catalog: new RimWorldWorkshopCatalog(http));
+
+        var report = await workshop.CheckAsync(mods, online: true);
+
+        report.CheckedOnline.Should().BeTrue();
+        var update = report.Updates.Should().ContainSingle().Subject;
+        update.Id.Should().Be(111);
+        update.Recorded.Should().Be(1000);
+        update.Current.Should().Be(1100);
+        update.UpdateAvailable.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task OnlineTransportFailureReturnsTheOfflineResultWithAWarning()
+    {
+        var (steam, mods) = CreateWorkshop((111, 1000, "author.one", "One"));
+        var data = _tree.Combine("data");
+        using var http = new HttpClient(new ThrowingHandler());
+        var workshop = new RimWorldWorkshop(
+            data,
+            steam: steam,
+            catalog: new RimWorldWorkshopCatalog(http));
+        workshop.Save(RecordWith(111, "author.one", "One", 900), new TestJournal());
+
+        var report = await workshop.CheckAsync(mods, online: true);
+
+        report.CheckedOnline.Should().BeFalse();
+        report.Updates.Should().ContainSingle().Which.Current.Should().Be(1000);
+        report.Warnings.Should().Contain(warning =>
+            warning.Contains("offline", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task OnlineServerErrorReturnsTheOfflineResultWithAWarning()
+    {
+        var (steam, mods) = CreateWorkshop((111, 1000, "author.one", "One"));
+        using var http = new HttpClient(new StatusHandler(
+            System.Net.HttpStatusCode.InternalServerError));
+        var workshop = new RimWorldWorkshop(
+            _tree.Combine("data"),
+            steam: steam,
+            catalog: new RimWorldWorkshopCatalog(http));
+
+        var report = await workshop.CheckAsync(mods, online: true);
+
+        report.CheckedOnline.Should().BeFalse();
+        report.Warnings.Should().Contain(warning =>
+            warning.Contains("offline", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task OfflineCheckNeverSendsARequestAndWarnsAboutUnrecordedItems()
+    {
+        var (steam, mods) = CreateWorkshop(
+            (111, 1000, "author.one", "One"),
+            (222, 2000, "author.two", "Two"));
+        var handler = new ThrowingHandler();
+        using var http = new HttpClient(handler);
+        var workshop = new RimWorldWorkshop(
+            _tree.Combine("data"),
+            steam: steam,
+            catalog: new RimWorldWorkshopCatalog(http));
+
+        var report = await workshop.CheckAsync(mods, online: false);
+
+        handler.Calls.Should().Be(0);
+        report.CheckedOnline.Should().BeFalse();
+        report.Updates.Should().BeEmpty();
+        report.Warnings.Should().ContainSingle(warning =>
+            warning.Contains("not recorded", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task OnlineCheckSplitsIdsIntoRequestsOfAtMostOneHundred()
+    {
+        var (steam, _) = CreateWorkshop();
+        var mods = Enumerable.Range(1, 101).Select(StandaloneMod).ToArray();
+        var handler = new JsonHandler("""{ "response": { "publishedfiledetails": [] } }""");
+        using var http = new HttpClient(handler);
+        var workshop = new RimWorldWorkshop(
+            _tree.Combine("data"),
+            steam: steam,
+            catalog: new RimWorldWorkshopCatalog(http));
+
+        var report = await workshop.CheckAsync(mods, online: true);
+
+        handler.Bodies.Should().HaveCount(2);
+        handler.Bodies
+            .Select(body => body.Split("publishedfileids%5B", StringSplitOptions.None).Length - 1)
+            .Should()
+            .Equal(100, 1);
+        report.CheckedOnline.Should().BeTrue();
+    }
+
+    [Fact]
     public void TheRecordRoundTripsThroughTheJournal()
     {
         var root = _tree.Combine("data");
@@ -131,21 +306,167 @@ public sealed class RimWorldWorkshopTests : IDisposable
         workshop.Read().Items[0].TimeUpdated.Should().Be(1700000100);
     }
 
+    private static RimWorldWorkshopRecord RecordWith(
+        ulong id,
+        string packageId,
+        string name,
+        long stamp) =>
+        new(
+            RimWorldWorkshopRecord.CurrentSchemaVersion,
+            [new RimWorldWorkshopRecordItem(id, packageId, name, stamp, DateTimeOffset.UnixEpoch)]);
+
+    private (SteamEnvironment Steam, RimWorldMod[] Mods) CreateWorkshop(
+        params (ulong Id, long Stamp, string PackageId, string Name)[] items)
+    {
+        var root = _tree.Combine("steam");
+        _tree.Write("steam/steamapps/appmanifest_294100.acf", """
+            "AppState"
+            {
+                "appid" "294100"
+                "name" "RimWorld"
+                "StateFlags" "4"
+                "installdir" "RimWorld"
+                "buildid" "123"
+            }
+            """);
+
+        var manifest = new StringBuilder();
+        manifest.AppendLine("\"AppWorkshop\"");
+        manifest.AppendLine("{");
+        manifest.AppendLine("    \"appid\" \"294100\"");
+        if (items.Length > 0)
+        {
+            manifest.AppendLine("    \"WorkshopItemsInstalled\"");
+            manifest.AppendLine("    {");
+            foreach (var item in items)
+            {
+                var id = item.Id.ToString(CultureInfo.InvariantCulture);
+                manifest.AppendLine("        \"" + id + "\"");
+                manifest.AppendLine("        {");
+                manifest.AppendLine("            \"size\" \"100\"");
+                manifest.AppendLine("            \"timeupdated\" \""
+                    + item.Stamp.ToString(CultureInfo.InvariantCulture) + "\"");
+                manifest.AppendLine("            \"manifest\" \"" + id + "\"");
+                manifest.AppendLine("        }");
+            }
+            manifest.AppendLine("    }");
+        }
+        manifest.AppendLine("}");
+        _tree.Write("steam/steamapps/workshop/appworkshop_294100.acf", manifest.ToString());
+
+        var mods = new List<RimWorldMod>();
+        foreach (var item in items)
+        {
+            var id = item.Id.ToString(CultureInfo.InvariantCulture);
+            var prefix = "steam/steamapps/workshop/content/294100/" + id;
+            _tree.Write(prefix + "/About/About.xml", TestTree.AboutXml(item.PackageId, item.Name));
+            _tree.Write(prefix + "/PublishedFileId.txt", id);
+            mods.Add(new RimWorldMod(
+                item.Name,
+                "Test",
+                item.PackageId,
+                "1.0",
+                [],
+                [],
+                [],
+                [],
+                [],
+                [],
+                [],
+                RimWorldModSource.Workshop,
+                _tree.Combine("steam", "steamapps", "workshop", "content", "294100", id),
+                item.Id));
+        }
+
+        var steam = SteamEnvironment.Discover(
+            [RimWorldWorkshopCatalog.AppId],
+            new SteamDiscoveryOptions(Root: root, Home: _tree.Root));
+        return (
+            steam ?? throw new InvalidOperationException("Steam discovery failed."),
+            [.. mods]);
+    }
+
+    private RimWorldMod StandaloneMod(int id) =>
+        new(
+            "Mod " + id.ToString(CultureInfo.InvariantCulture),
+            "Test",
+            "author.mod" + id.ToString(CultureInfo.InvariantCulture),
+            "1.0",
+            [],
+            [],
+            [],
+            [],
+            [],
+            [],
+            [],
+            RimWorldModSource.Workshop,
+            _tree.Combine("mods", id.ToString(CultureInfo.InvariantCulture)),
+            (ulong)id);
+
+    private sealed class TimeoutHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken) =>
+            throw new TaskCanceledException("timed out");
+    }
+
+    private sealed class CollectionHandler(string json, System.Net.HttpStatusCode status =
+        System.Net.HttpStatusCode.OK) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(status)
+            {
+                Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json"),
+            });
+    }
+
     private sealed class JsonHandler(string json, Action<string>? body = null)
         : HttpMessageHandler
     {
+        public List<string> Bodies { get; } = [];
+
         protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
             CancellationToken cancellationToken)
         {
             if (request.Content is not null)
             {
-                body?.Invoke(await request.Content.ReadAsStringAsync(cancellationToken));
+                var text = await request.Content.ReadAsStringAsync(cancellationToken);
+                Bodies.Add(text);
+                body?.Invoke(text);
             }
             return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
             {
                 Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json"),
             };
         }
+    }
+
+    private sealed class ThrowingHandler : HttpMessageHandler
+    {
+        public int Calls { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            Calls++;
+            return Task.FromException<HttpResponseMessage>(
+                new HttpRequestException("network unavailable"));
+        }
+    }
+
+    private sealed class StatusHandler(System.Net.HttpStatusCode status) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(status)
+            {
+                Content = new StringContent("unavailable"),
+            });
     }
 }

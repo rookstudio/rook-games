@@ -12,29 +12,47 @@ internal sealed class RimWorldContentUpdateGame(RimWorldWorkspace workspace) : I
 {
     public string GameId => RimWorldGameStatus.EcosystemId;
 
-    public Task<ContentUpdateCheck> CheckAsync(
+    public async Task<ContentUpdateCheck> CheckAsync(
         string? instanceId,
         CancellationToken ct = default)
     {
-        var report = workspace.Workshop.Outdated();
+        if (!workspace.ResolveInstall().Found)
+        {
+            return new ContentUpdateCheck(
+                GameId,
+                ContentInstanceIds.Single,
+                null,
+                null,
+                false,
+                "RimWorld is not installed, so there is no Workshop content to check.",
+                []);
+        }
+        var installed = workspace.ListMods(includeInactive: true).Mods;
+        var workshopCount = installed.Count(mod => mod.Source == RimWorldModSource.Workshop);
+        var report = await workspace.Workshop.CheckAsync(installed, online: true, ct)
+            .ConfigureAwait(false);
         var changes = report.Updates
             .OrderBy(update => update.PackageId, StringComparer.OrdinalIgnoreCase)
-            .Select(update => $"{update.PackageId}: published "
+            .Select(update => $"{update.PackageId}: "
+                + update.Recorded.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                + " -> "
                 + update.Current.ToString(System.Globalization.CultureInfo.InvariantCulture))
             .Concat(report.Warnings)
             .ToArray();
-        return Task.FromResult(new ContentUpdateCheck(
+        return new ContentUpdateCheck(
             GameId,
             ContentInstanceIds.Single,
             null,
             null,
             report.Updates.Count > 0,
             report.Updates.Count == 0
-                ? report.Items.Count == 0
-                    ? "No Workshop content is recorded for this launcher."
-                    : "Every recorded Workshop item is current."
-                : $"{report.Updates.Count} Workshop item(s) were republished on Steam.",
-            changes));
+                ? workshopCount == 0
+                    ? "No Workshop content is installed for this launcher."
+                    : report.CheckedOnline
+                        ? "Every installed Workshop item is current."
+                        : "Every recorded Workshop item is current; Steam metadata was unavailable."
+                : $"{report.Updates.Count} Workshop item(s) have a newer Steam build.",
+            changes);
     }
 
     public async Task<ContentUpdateResult> ApplyAsync(
@@ -54,8 +72,16 @@ internal sealed class RimWorldContentUpdateGame(RimWorldWorkspace workspace) : I
                 ContentUpdateErrorCodes.ConfirmationRequired,
                 "Refreshing Workshop mods downloads files through Steam. Re-run with --yes.");
         }
+        if (!workspace.ResolveInstall().Found)
+        {
+            throw new ContentUpdateException(
+                ContentUpdateErrorCodes.ApplyFailed,
+                "RimWorld is not installed, so no Workshop content can be refreshed.");
+        }
 
-        var before = workspace.Workshop.Outdated();
+        var installed = workspace.ListMods(includeInactive: true).Mods;
+        var before = await workspace.Workshop.CheckAsync(installed, online: true, ct)
+            .ConfigureAwait(false);
         if (before.Updates.Count == 0)
         {
             return new ContentUpdateResult(
@@ -72,7 +98,8 @@ internal sealed class RimWorldContentUpdateGame(RimWorldWorkspace workspace) : I
         {
             // A platform apply is the user's explicit confirmation, and Steam is the only download
             // path this module has: the consent gate is the same one that lets an apply write.
-            result = await workspace.Workshop.UpdateAsync(allowLaunch: true, ct)
+            result = await workspace.Workshop.UpdateAsync(
+                    installed, online: true, allowLaunch: true, ct)
                 .ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)

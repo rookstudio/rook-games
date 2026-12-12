@@ -1,4 +1,7 @@
 using System.Globalization;
+using System.Text;
+using System.Xml;
+using System.Xml.Linq;
 
 namespace Re.Eco.RimWorld;
 
@@ -8,7 +11,8 @@ public sealed record RimWorldProfileFile(RimWorldProfile Profile, string Path);
 /// <summary>Stores named load-order profiles as JSON under
 /// <c>&lt;ProductPaths.Data&gt;/rimworld/profiles</c>. Names are one safe path segment, saves and
 /// removals are planned under the launcher's declared data root and applied through the platform
-/// journal, and overwriting or importing an existing name requires an explicit flag.</summary>
+/// journal, and overwriting or importing an existing name requires an explicit flag. Import and
+/// export also speak RimWorld's <c>ModsConfig.xml</c> shape for RimPy/RimSort interchange.</summary>
 public sealed class RimWorldProfileStore(string profilesDirectory, IRimWorldJournal? journal = null)
 {
     private readonly IRimWorldJournal? _journal = journal;
@@ -87,7 +91,8 @@ public sealed class RimWorldProfileStore(string profilesDirectory, IRimWorldJour
 
     /// <summary>Writes a copy of a stored profile to an explicit destination. The destination is a
     /// place the person named rather than launcher storage, so its own directory is the root the
-    /// write is relative to; the path and bytes are unchanged.</summary>
+    /// write is relative to. A <c>.xml</c> destination gets RimWorld's <c>ModsConfig.xml</c> shape
+    /// for RimPy/RimSort; any other destination gets the profile JSON.</summary>
     public RimWorldProfileFile Export(string name, string destination)
     {
         var stored = Load(name)
@@ -97,17 +102,16 @@ public sealed class RimWorldProfileStore(string profilesDirectory, IRimWorldJour
         var root = System.IO.Path.GetDirectoryName(target)
             ?? throw new InvalidOperationException(
                 $"'{target}' has no parent directory to write into.");
+        var bytes = IsXmlPath(target)
+            ? SerializeModsConfig(stored.Profile)
+            : RimWorldAtomicFile.SerializeJson(stored.Profile);
         Journal.Apply(
-            [
-                RimWorldSteps.Write(
-                    root,
-                    System.IO.Path.GetFileName(target),
-                    RimWorldAtomicFile.SerializeJson(stored.Profile)),
-            ]);
+            [RimWorldSteps.Write(root, System.IO.Path.GetFileName(target), bytes)]);
         return new RimWorldProfileFile(stored.Profile, target);
     }
 
-    /// <summary>Imports a profile JSON file into the store under its own or an explicit name.</summary>
+    /// <summary>Imports a profile JSON or <c>ModsConfig.xml</c> file into the store under its own
+    /// or an explicit name.</summary>
     public RimWorldProfileFile Import(string source, string? name, bool overwrite)
     {
         var profile = ReadExternal(source);
@@ -121,13 +125,16 @@ public sealed class RimWorldProfileStore(string profilesDirectory, IRimWorldJour
         return Save(stamped, overwrite);
     }
 
-    /// <summary>Reads a profile JSON file without writing it.</summary>
+    /// <summary>Reads a profile JSON file or a RimWorld <c>ModsConfig.xml</c> without writing it.</summary>
     public static RimWorldProfile ReadExternal(string path)
     {
+        if (LooksLikeXml(path))
+            return ReadModsConfig(path);
         var profile = RimWorldAtomicFile.ReadJson<RimWorldProfile>(path)
             ?? throw new InvalidOperationException(
                 $"Cannot read a RimWorld profile from {System.IO.Path.GetFullPath(path)}. "
-                + "The file must be JSON with schemaVersion, name, gameVersion, savedAt and activeMods.");
+                + "The file must be JSON with schemaVersion, name, gameVersion, savedAt and activeMods, "
+                + "or ModsConfig.xml with a ModsConfigData root.");
         if (profile.SchemaVersion > RimWorldProfile.CurrentSchemaVersion)
         {
             throw new InvalidOperationException(
@@ -136,6 +143,110 @@ public sealed class RimWorldProfileStore(string profilesDirectory, IRimWorldJour
         }
         _ = RimWorldNames.RequireProfileName(profile.Name);
         return profile;
+    }
+
+    /// <summary>Parses RimWorld's <c>ModsConfig.xml</c>: the version's major.minor pair and the
+    /// active package ids in file order. The name comes from the file stem because the document has
+    /// no profile name of its own.</summary>
+    private static RimWorldProfile ReadModsConfig(string path)
+    {
+        var target = System.IO.Path.GetFullPath(path);
+        XDocument document;
+        try
+        {
+            document = XDocument.Load(target, LoadOptions.None);
+        }
+        catch (Exception exception) when (exception is IOException
+            or UnauthorizedAccessException
+            or XmlException)
+        {
+            throw new InvalidOperationException(
+                $"Cannot read a RimWorld ModsConfig.xml from {target}: {exception.Message}. "
+                + "Expected <ModsConfigData> with <version> and an optional "
+                + "<activeMods><li>package.id</li></activeMods> list.", exception);
+        }
+        var root = document.Root;
+        if (root is null
+            || !string.Equals(root.Name.LocalName, "ModsConfigData", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                $"Cannot read a RimWorld ModsConfig.xml from {target}. "
+                + "Expected a <ModsConfigData> root with <version> and <activeMods>.");
+        }
+        var versionText = root.Elements()
+            .FirstOrDefault(element => string.Equals(
+                element.Name.LocalName, "version", StringComparison.OrdinalIgnoreCase))
+            ?.Value;
+        var activeElement = root.Elements()
+            .FirstOrDefault(element => string.Equals(
+                element.Name.LocalName, "activeMods", StringComparison.OrdinalIgnoreCase));
+        IReadOnlyList<string> active = [];
+        if (activeElement is not null)
+        {
+            active = activeElement.Elements()
+                .Where(child => string.Equals(
+                    child.Name.LocalName, "li", StringComparison.OrdinalIgnoreCase))
+                .Select(child => child.Value.Trim())
+                .Where(value => value.Length > 0)
+                .ToArray();
+        }
+        return new RimWorldProfile(
+            RimWorldProfile.CurrentSchemaVersion,
+            System.IO.Path.GetFileNameWithoutExtension(target),
+            RimWorldVersion.Parse(versionText)?.MajorMinor,
+            DateTimeOffset.UtcNow,
+            active);
+    }
+
+    /// <summary>Renders the <c>ModsConfig.xml</c> shape RimPy and RimSort read.</summary>
+    private static byte[] SerializeModsConfig(RimWorldProfile profile)
+    {
+        var document = new XDocument(
+            new XDeclaration("1.0", "utf-8", null),
+            new XElement(
+                "ModsConfigData",
+                new XElement("version", profile.GameVersion ?? "1.6.0"),
+                new XElement(
+                    "activeMods",
+                    profile.ActiveMods.Select(id => new XElement("li", id))),
+                new XElement("knownExpansions")));
+        using var stream = new MemoryStream();
+        var settings = new XmlWriterSettings
+        {
+            Encoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
+            Indent = true,
+        };
+        using (var writer = XmlWriter.Create(stream, settings))
+            document.Save(writer);
+        return stream.ToArray();
+    }
+
+    private static bool IsXmlPath(string path) =>
+        string.Equals(
+            System.IO.Path.GetExtension(path), ".xml", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>A file is XML when its extension says so or its first non-whitespace byte is
+    /// <c>&lt;</c>; a missing or unreadable file falls through to the JSON reader.</summary>
+    private static bool LooksLikeXml(string path)
+    {
+        if (IsXmlPath(path))
+            return true;
+        try
+        {
+            using var stream = File.OpenRead(path);
+            int value;
+            while ((value = stream.ReadByte()) >= 0)
+            {
+                if (!char.IsWhiteSpace((char)value))
+                    return value == '<';
+            }
+            return false;
+        }
+        catch (Exception exception) when (exception is IOException
+            or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     private string PathFor(string name)

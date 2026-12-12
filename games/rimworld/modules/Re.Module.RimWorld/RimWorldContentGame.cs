@@ -423,7 +423,8 @@ internal sealed class RimWorldContentGame(RimWorldWorkspace workspace)
 
         // Close over declared dependencies among installed mods. RimWorld loads a required
         // dependency even when ModsConfig left it out, so a plan that ignored the edge would let the
-        // sorter report a missing dependency the same command could have satisfied.
+        // sorter report a missing dependency the same command could have satisfied. 1.6
+        // alternativePackageIds are accepted as satisfying the edge.
         var autoEnabled = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var queue = new Queue<string>(desired.Where(installed.Contains));
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -432,16 +433,29 @@ internal sealed class RimWorldContentGame(RimWorldWorkspace workspace)
             var id = queue.Dequeue();
             if (!visited.Add(id) || !byId.TryGetValue(id, out var dependent))
                 continue;
-            foreach (var dependency in dependent.Dependencies)
+            foreach (var dependency in Dependencies(dependent))
             {
-                if (string.IsNullOrWhiteSpace(dependency) || desired.Contains(dependency))
+                if (string.IsNullOrWhiteSpace(dependency.PackageId))
                     continue;
-                if (!byId.TryGetValue(dependency, out var required))
+                var satisfied = dependency.AllPackageIds.FirstOrDefault(id =>
+                        desired.Contains(id) && byId.ContainsKey(id))
+                    ?? dependency.AllPackageIds.FirstOrDefault(byId.ContainsKey);
+                if (satisfied is null)
                 {
                     conflicts.Add(new ContentConflict(
-                        dependency,
+                        dependency.PackageId,
                         "missing-dependency",
-                        $"'{dependent.PackageId}' requires '{dependency}', which is not installed."));
+                        $"'{dependent.PackageId}' requires '{dependency.PackageId}', which is not "
+                        + "installed."
+                        + (dependency.WorkshopId is { } workshop
+                            ? $" Install it with: rl rimworld mods install {workshop}"
+                            : string.Empty)));
+                    continue;
+                }
+                var required = byId[satisfied];
+                if (desired.Contains(required.PackageId))
+                {
+                    queue.Enqueue(required.PackageId);
                     continue;
                 }
                 desired.Add(required.PackageId);
@@ -466,7 +480,8 @@ internal sealed class RimWorldContentGame(RimWorldWorkspace workspace)
             .Where(installed.Contains)
             .Select(id => byId[id])
             .ToArray();
-        var sort = RimWorldSorter.Sort(desiredMods, status.GameVersion);
+        var sort = RimWorldSorter.Sort(
+            desiredMods, status.GameVersion, rules: workspace.Rules);
         var warnings = new List<string>();
         foreach (var diagnostic in sort.Diagnostics)
         {
@@ -512,6 +527,11 @@ internal sealed class RimWorldContentGame(RimWorldWorkspace workspace)
             disable,
             conflicts.Count == 0 ? "rl rimworld play --allow-launch" : "rl rimworld mods validate");
     }
+
+    private static IEnumerable<RimWorldDependency> Dependencies(RimWorldMod mod) =>
+        mod.DependencyDetails.Count > 0
+            ? mod.DependencyDetails
+            : mod.Dependencies.Select(RimWorldDependency.FromPackageId);
 
     private static IReadOnlyList<ContentPackage> Closure(RimWorldStatus status)
     {

@@ -225,15 +225,217 @@ public sealed class RimWorldWorkspaceTests : IDisposable
     }
 
     [Fact]
-    public void VersionParsingUsesTheMajorMinorPair()
+    public void EnablingAModAutoEnablesInstalledDependencies()
     {
-        var version = RimWorldVersion.Parse("1.6.4633 rev1270");
+        var game = _tree.CreateGame();
+        _tree.CreateMod(game, "Dependent", "a.dependent", dependencies: ["b.base"]);
+        _tree.CreateMod(game, "Base", "b.base");
+        var config = _tree.Combine("config");
+        _tree.WriteModsConfig(config, []);
+        var workspace = Workspace(game, config);
 
-        version.Should().NotBeNull();
-        version!.Raw.Should().Be("1.6.4633 rev1270");
-        version.MajorMinor.Should().Be("1.6");
-        RimWorldVersion.Parse("not a version").Should().BeNull();
-        RimWorldVersion.Parse(null).Should().BeNull();
+        var view = workspace.SetActive(["a.dependent"], enabled: true);
+
+        view.Mods.Single(mod => mod.PackageId == "a.dependent").Active.Should().BeTrue();
+        view.Mods.Single(mod => mod.PackageId == "b.base").Active.Should().BeTrue();
+        view.AutoEnabled.Should().Equal("b.base");
+        view.Warnings.Should().Contain(warning =>
+            warning.Code == RimWorldDiagnosticCodes.AutoEnabled);
+    }
+
+    [Fact]
+    public void AnActiveAlternativePreventsEnablingTheInstalledPrimary()
+    {
+        var game = _tree.CreateGame();
+        _tree.CreateRawMod(
+            "Dependent",
+            """
+            <ModMetaData>
+              <name>Dependent</name><author>Test Author</author>
+              <packageId>a.dependent</packageId>
+              <modDependencies>
+                <li>
+                  <packageId>dep.primary</packageId>
+                  <alternativePackageIds><li>dep.alternative</li></alternativePackageIds>
+                </li>
+              </modDependencies>
+            </ModMetaData>
+            """);
+        _tree.CreateMod(game, "Primary", "dep.primary");
+        _tree.CreateMod(game, "Alternative", "dep.alternative");
+        var config = _tree.Combine("config");
+        _tree.WriteModsConfig(config, ["dep.alternative"]);
+        var workspace = Workspace(game, config);
+
+        var view = workspace.SetActive(["a.dependent"], enabled: true);
+        var deps = workspace.Dependencies();
+
+        view.AutoEnabled.Should().BeEmpty();
+        ReadActiveIds(workspace).Should().Contain("dep.alternative");
+        ReadActiveIds(workspace).Should().NotContain("dep.primary");
+        deps.Missing.Should().BeEmpty();
+        deps.Inactive.Should().BeEmpty();
+        deps.Satisfied.Should().Contain(entry => entry.PackageId == "dep.alternative");
+    }
+
+    [Fact]
+    public void AutoEnableWalksThroughAnAlreadyActiveDependency()
+    {
+        var game = _tree.CreateGame();
+        _tree.CreateMod(game, "Top", "a.top", dependencies: ["b.middle"]);
+        _tree.CreateMod(game, "Middle", "b.middle", dependencies: ["c.base"]);
+        _tree.CreateMod(game, "Base", "c.base");
+        var config = _tree.Combine("config");
+        _tree.WriteModsConfig(config, ["b.middle"]);
+        var workspace = Workspace(game, config);
+
+        var view = workspace.SetActive(["a.top"], enabled: true);
+
+        view.AutoEnabled.Should().Equal("c.base");
+        ReadActiveIds(workspace).Should().BeEquivalentTo("a.top", "b.middle", "c.base");
+    }
+
+    [Fact]
+    public void DependenciesReportMissingInstallablePackages()
+    {
+        var game = _tree.CreateGame();
+        _tree.CreateRawMod(
+            "Needy",
+            """
+            <ModMetaData>
+              <name>Needy</name><author>Test Author</author>
+              <packageId>author.needy</packageId>
+              <modDependencies>
+                <li>
+                  <packageId>missing.dep</packageId>
+                  <displayName>Missing Dependency</displayName>
+                  <steamWorkshopUrl>steam://url/CommunityFilePage/2557224146</steamWorkshopUrl>
+                  <alternativePackageIds><li>missing.alternative</li></alternativePackageIds>
+                </li>
+              </modDependencies>
+            </ModMetaData>
+            """);
+        var config = _tree.Combine("config");
+        _tree.WriteModsConfig(config, ["author.needy"]);
+        var workspace = Workspace(game, config);
+
+        var view = workspace.Dependencies();
+
+        var missing = view.Missing.Should().ContainSingle().Subject;
+        missing.PackageId.Should().Be("missing.dep");
+        missing.DisplayName.Should().Be("Missing Dependency");
+        missing.WorkshopId.Should().Be(2557224146);
+        missing.AlternativePackageIds.Should().Equal("missing.alternative");
+        missing.RequiredBy.Should().Equal("author.needy");
+        missing.InstallCommand.Should().Contain("2557224146");
+        view.Downloadable.Should().ContainSingle();
+        view.Next.Should().Contain("mods install 2557224146");
+    }
+
+    [Fact]
+    public void CommunityRulesFromTheDataRootChangeTheComputedOrder()
+    {
+        var game = _tree.CreateGame();
+        _tree.CreateMod(game, "First", "a.first");
+        _tree.CreateMod(game, "Second", "b.second");
+        var config = _tree.Combine("config");
+        _tree.WriteModsConfig(config, ["a.first", "b.second"]);
+        Directory.CreateDirectory(_tree.Combine("data", "rimworld", "rules"));
+        _tree.Write(
+            "data/rimworld/rules/communityRules.json",
+            """
+            {
+              "rules": {
+                "a.first": { "loadBottom": { "value": true } }
+              }
+            }
+            """);
+        var workspace = Workspace(game, config);
+
+        var preview = workspace.SortPreview();
+        var status = workspace.Status();
+
+        preview.Sort.Order.Should().Equal("b.second", "a.first");
+        preview.Sort.RulesApplied.Should().Be(1);
+        status.RulesApplied.Should().Be(1);
+        status.LoadOrderClean.Should().BeFalse();
+    }
+
+    [Fact]
+    public void ALoadFoldersEntryMissingTheGameVersionIsADiagnostic()
+    {
+        var game = _tree.CreateGame();
+        var mod = _tree.CreateMod(game, "OldFolders", "author.oldfolders");
+        _tree.Write(
+            Path.Combine(
+                Path.GetRelativePath(_tree.Root, Path.Combine(mod, "LoadFolders.xml")))
+                .Replace('\\', '/'),
+            "<loadFolders><v1.5><li>1.5</li></v1.5></loadFolders>");
+        var config = _tree.Combine("config");
+        _tree.WriteModsConfig(config, ["author.oldfolders"]);
+        var workspace = Workspace(game, config);
+
+        var status = workspace.Status();
+        var validation = workspace.Validate();
+
+        status.SortDiagnostics.Should().Contain(diagnostic =>
+            diagnostic.Code == RimWorldDiagnosticCodes.NoLoadFolder
+            && diagnostic.PackageId == "author.oldfolders");
+        validation.LoadFolderIssues.Should().BeGreaterThan(0);
+    }
+
+    [Fact]
+    public void ImportRulesValidatesAndWritesOnlyWithConsent()
+    {
+        var game = _tree.CreateGame();
+        var config = _tree.Combine("config");
+        var source = _tree.Write(
+            "communityRules.json",
+            """{ "rules": { "a.mod": { "loadAfter": { "b.base": {} } } } }""");
+        var workspace = Workspace(game, config);
+
+        var withoutConsent = () => workspace.ImportRules(source, user: false, overwrite: false, confirmed: false);
+        withoutConsent.Should().Throw<InvalidOperationException>().WithMessage("*--yes*");
+
+        var imported = workspace.ImportRules(source, user: false, overwrite: false, confirmed: true);
+        imported.Count.Should().Be(1);
+        File.Exists(imported.Target).Should().BeTrue();
+        workspace.Rules.Count.Should().Be(1);
+
+        var again = () => workspace.ImportRules(source, user: false, overwrite: false, confirmed: true);
+        again.Should().Throw<InvalidOperationException>().WithMessage("*--overwrite*");
+
+        var bad = _tree.Write("bad-rules.json", "{ not json");
+        var invalid = () => workspace.ImportRules(bad, user: true, overwrite: false, confirmed: true);
+        invalid.Should().Throw<InvalidOperationException>().WithMessage("*not valid JSON*");
+        File.Exists(Path.Combine(workspace.RulesDirectory, "userRules.json")).Should().BeFalse();
+
+        var empty = _tree.Write("empty-rules.json", "   ");
+        var emptyImport = () => workspace.ImportRules(
+            empty, user: true, overwrite: false, confirmed: true);
+        emptyImport.Should().Throw<InvalidOperationException>().WithMessage("*empty*");
+    }
+
+    [Fact]
+    public void AnEmptyRulesFileIsSkippedWithAWarningInsteadOfBreakingStatus()
+    {
+        var game = _tree.CreateGame();
+        _tree.CreateMod(game, "Alpha", "author.alpha");
+        var config = _tree.Combine("config");
+        _tree.WriteModsConfig(config, ["author.alpha"]);
+        Directory.CreateDirectory(_tree.Combine("data", "rimworld", "rules"));
+        _tree.Write("data/rimworld/rules/communityRules.json", "");
+        _tree.Write(
+            "data/rimworld/rules/userRules.json",
+            """{ "rules": { "author.alpha": { "loadBottom": { "value": true } } } }""");
+        var workspace = Workspace(game, config);
+
+        var status = workspace.Status();
+
+        status.Found.Should().BeTrue();
+        status.RulesApplied.Should().Be(1);
+        status.SortDiagnostics.Should().Contain(diagnostic =>
+            diagnostic.Code == RimWorldDiagnosticCodes.UnreadableRules);
     }
 
     [Fact]
@@ -270,6 +472,40 @@ public sealed class RimWorldWorkspaceTests : IDisposable
         result.Error.Should().BeNull();
         runner.Requests.Should().ContainSingle();
         runner.Requests[0].Arguments.Should().Contain("steam://run/294100");
+    }
+
+    private static IReadOnlyList<string> ReadActiveIds(RimWorldWorkspace workspace)
+    {
+        var install = workspace.ResolveInstall();
+        return new RimWorldModsConfigFile(
+            install.ModsConfigPath,
+            Path.Combine(workspace.DataRoot, "backups"),
+            () => false).Read().ActiveMods;
+    }
+
+    [Theory]
+    [InlineData("CON")]
+    [InlineData("con.txt")]
+    [InlineData("COM1")]
+    [InlineData("trailing.")]
+    [InlineData("trailing ")]
+    public void WindowsDeviceNamesAndTrailingDotsAreNotSafeFileStems(string name)
+    {
+        RimWorldNames.IsSafeFileStem(name).Should().BeFalse();
+        var require = () => RimWorldNames.RequireProfileName(name);
+        require.Should().Throw<InvalidOperationException>().WithMessage("*safe profile name*");
+    }
+
+    [Fact]
+    public void VersionParsingUsesTheMajorMinorPair()
+    {
+        var version = RimWorldVersion.Parse("1.6.4633 rev1270");
+
+        version.Should().NotBeNull();
+        version!.Raw.Should().Be("1.6.4633 rev1270");
+        version.MajorMinor.Should().Be("1.6");
+        RimWorldVersion.Parse("not a version").Should().BeNull();
+        RimWorldVersion.Parse(null).Should().BeNull();
     }
 
     private RimWorldWorkspace Workspace(string? game, string? config)

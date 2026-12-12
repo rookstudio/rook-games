@@ -18,7 +18,9 @@ public sealed class RimWorldWorkspace
     private readonly RimWorldPlatform? _platform;
     private readonly string? _home;
     private readonly string? _xdgConfigHome;
+    private readonly RimWorldRules? _rulesOverride;
     private IRimWorldJournal? _journal;
+    private RimWorldRulesLoad? _rules;
 
     /// <summary>Creates a workspace over the launcher's durable data root.</summary>
     public RimWorldWorkspace(
@@ -31,7 +33,9 @@ public sealed class RimWorldWorkspace
         string? home = null,
         string? xdgConfigHome = null,
         IProcessQuery? processes = null,
-        Re.Steam.SteamClient? steamClient = null)
+        Re.Steam.SteamClient? steamClient = null,
+        RimWorldWorkshopCatalog? workshopCatalog = null,
+        RimWorldRules? rules = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(dataRoot);
         SettingsStore = new RimWorldSettingsStore(dataRoot);
@@ -46,8 +50,9 @@ public sealed class RimWorldWorkspace
         _platform = platform;
         _home = home;
         _xdgConfigHome = xdgConfigHome;
+        _rulesOverride = rules;
         Workshop = new RimWorldWorkshop(
-            dataRoot, steam, steamClient, _isRunning);
+            dataRoot, steam, steamClient, _isRunning, catalog: workshopCatalog);
     }
 
     /// <summary>The Workshop manager over the launcher's RimWorld data root. Steam owns the
@@ -59,6 +64,19 @@ public sealed class RimWorldWorkspace
 
     /// <summary>The launcher-owned RimWorld data root.</summary>
     public string DataRoot => SettingsStore.Root;
+
+    /// <summary>The directory that holds <c>communityRules.json</c> and <c>userRules.json</c>.</summary>
+    public string RulesDirectory => Path.Combine(SettingsStore.Root, "rules");
+
+    /// <summary>The parsed community and user rules. A malformed file is reported through
+    /// <see cref="RulesLoad"/> so status and validation can show it instead of hiding the rest.</summary>
+    public RimWorldRulesLoad RulesLoad =>
+        _rules ??= _rulesOverride is not null
+            ? new RimWorldRulesLoad(_rulesOverride, [], [])
+            : RimWorldRules.LoadDirectory(RulesDirectory);
+
+    /// <summary>The rules the sorter uses.</summary>
+    public RimWorldRules Rules => RulesLoad.Rules;
 
     /// <summary>Binds the platform journal every write goes through. The module binds the workspace
     /// it creates; a workspace that only reads status never needs one.</summary>
@@ -97,10 +115,18 @@ public sealed class RimWorldWorkspace
         var install = ResolveInstall();
         var issues = new List<RimWorldDiagnostic>();
         var config = TryReadConfig(install, issues);
+        var rules = RulesLoad;
+        foreach (var warning in rules.Warnings)
+        {
+            issues.Add(RimWorldDiagnostic.Warning(
+                RimWorldDiagnosticCodes.UnreadableRules, warning));
+        }
         var catalog = CatalogFor(install, config, issues);
         var active = catalog.Mods.Count(mod => mod.Active);
         var activeMods = catalog.Mods.Where(mod => mod.Active).ToArray();
-        var sort = RimWorldSorter.Sort(activeMods, install.GameVersion, catalog.Duplicates);
+        var sort = RimWorldSorter.Sort(
+            activeMods, install.GameVersion, catalog.Duplicates, rules.Rules);
+        AddLoadFolderDiagnostics(install, activeMods, issues);
         var activeIds = config is null
             ? activeMods.Select(mod => mod.PackageId).ToArray()
             : config.ActiveMods
@@ -145,6 +171,8 @@ public sealed class RimWorldWorkspace
             LoadOrderClean = orderClean && !blocking,
             SortDiagnostics = sort.Diagnostics.Concat(issues).ToArray(),
             ActiveMods = activeIds,
+            RulesApplied = sort.RulesApplied,
+            OutdatedWorkshopItems = Workshop.Outdated().Updates.Count,
         };
     }
 
@@ -228,7 +256,9 @@ public sealed class RimWorldWorkspace
         return Status();
     }
 
-    /// <summary>Enables or disables comma-separated package ids and writes immediately.</summary>
+    /// <summary>Enables or disables package ids and writes immediately. Enabling closes over every
+    /// installed dependency transitively, reporting each auto-enable; disabling warns when another
+    /// active mod still requires the removed package.</summary>
     public RimWorldModsView SetActive(IReadOnlyList<string> packageIds, bool enabled)
     {
         var install = RequireInstall();
@@ -253,27 +283,309 @@ public sealed class RimWorldWorkspace
                 requested.Add(mod);
         }
 
+        var installed = catalog.Mods
+            .GroupBy(mod => mod.PackageId, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
         var active = (config?.ActiveMods
             ?? catalog.Mods.Where(mod => mod.Active).Select(mod => mod.PackageId))
             .ToList();
+        var activeSet = new HashSet<string>(active, StringComparer.OrdinalIgnoreCase);
+        var warnings = new List<RimWorldDiagnostic>();
+        var autoEnabled = new List<string>();
+
         foreach (var mod in requested)
         {
             if (enabled)
             {
-                if (!active.Contains(mod.PackageId, StringComparer.OrdinalIgnoreCase))
+                if (activeSet.Add(mod.PackageId))
                     active.Add(mod.PackageId);
             }
             else
             {
                 active.RemoveAll(id =>
                     string.Equals(id, mod.PackageId, StringComparison.OrdinalIgnoreCase));
+                activeSet.Remove(mod.PackageId);
+            }
+        }
+
+        if (enabled)
+        {
+            var queue = new Queue<string>(requested.Select(mod => mod.PackageId));
+            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var missing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            while (queue.Count > 0)
+            {
+                var id = queue.Dequeue();
+                if (!visited.Add(id) || !installed.TryGetValue(id, out var mod))
+                    continue;
+                foreach (var dependency in EffectiveDependencies(mod))
+                {
+                    // An id that is already active satisfies the edge, even when a different
+                    // alternative is also installed. Only fall back to an installed variant when
+                    // none is active, otherwise enabling A could needlessly enable a second
+                    // mutually exclusive variant.
+                    var satisfied = dependency.AllPackageIds.FirstOrDefault(id =>
+                            activeSet.Contains(id) && installed.ContainsKey(id))
+                        ?? dependency.AllPackageIds.FirstOrDefault(installed.ContainsKey);
+                    if (satisfied is null)
+                    {
+                        if (missing.Add(dependency.PackageId))
+                        {
+                            warnings.Add(RimWorldDiagnostic.Warning(
+                                RimWorldDiagnosticCodes.MissingDependency,
+                                DependencyMissingMessage(mod, dependency),
+                                mod.PackageId));
+                        }
+                        continue;
+                    }
+                    var required = installed[satisfied];
+                    if (!activeSet.Contains(required.PackageId))
+                    {
+                        activeSet.Add(required.PackageId);
+                        active.Add(required.PackageId);
+                        autoEnabled.Add(required.PackageId);
+                        warnings.Add(RimWorldDiagnostic.Info(
+                            RimWorldDiagnosticCodes.AutoEnabled,
+                            $"'{required.PackageId}' was enabled because '{mod.PackageId}' requires it."));
+                    }
+                    // Enqueue even an already-active dependency: its own dependencies may still be
+                    // inactive after a profile apply or a manual ModsConfig edit.
+                    queue.Enqueue(required.PackageId);
+                }
+            }
+        }
+        else
+        {
+            foreach (var disabled in requested)
+            {
+                foreach (var dependent in catalog.Mods
+                    .Where(mod => mod.Active && activeSet.Contains(mod.PackageId))
+                    .Where(mod => EffectiveDependencies(mod).Any(dependency =>
+                        dependency.IsSatisfiedBy(disabled.PackageId))))
+                {
+                    warnings.Add(RimWorldDiagnostic.Warning(
+                        RimWorldDiagnosticCodes.BrokenDependency,
+                        $"'{dependent.PackageId}' still requires '{disabled.PackageId}', which is "
+                        + "now disabled.",
+                        dependent.PackageId));
+                }
             }
         }
 
         var write = ConfigFile(install)
             .PlanActive(active, OfficialMods(catalog), install.GameVersion);
         Journal.Apply(write.Steps);
-        return ListMods(includeInactive: true);
+        return ListMods(includeInactive: true) with
+        {
+            Warnings = warnings,
+            AutoEnabled = autoEnabled,
+        };
+    }
+
+    /// <summary>Reports every dependency the installed mods declare, split into missing, inactive and
+    /// satisfied. A missing dependency with a declared <c>steamWorkshopUrl</c> is directly
+    /// installable by the same command surface.</summary>
+    public RimWorldDependencyView Dependencies(bool includeInactive = false)
+    {
+        var install = RequireInstall();
+        var issues = new List<RimWorldDiagnostic>();
+        var config = TryReadConfig(install, issues);
+        var catalog = CatalogFor(install, config, issues);
+        var installed = catalog.Mods
+            .GroupBy(mod => mod.PackageId, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
+        var active = (config?.ActiveMods
+            ?? catalog.Mods.Where(mod => mod.Active).Select(mod => mod.PackageId))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var sources = includeInactive
+            ? catalog.Mods
+            : catalog.Mods.Where(mod => active.Contains(mod.PackageId));
+        var entries = new Dictionary<string, (RimWorldDependency Dependency, SortedSet<string> RequiredBy)>(
+            StringComparer.OrdinalIgnoreCase);
+
+        foreach (var mod in sources)
+        {
+            foreach (var dependency in EffectiveDependencies(mod))
+            {
+                var satisfied = dependency.AllPackageIds.FirstOrDefault(id =>
+                        active.Contains(id) && installed.ContainsKey(id))
+                    ?? dependency.AllPackageIds.FirstOrDefault(installed.ContainsKey);
+                var key = satisfied is null
+                    ? dependency.PackageId
+                    : installed[satisfied].PackageId;
+                if (!entries.TryGetValue(key, out var entry))
+                {
+                    entry = (dependency, new SortedSet<string>(StringComparer.OrdinalIgnoreCase));
+                    entries[key] = entry;
+                }
+                entry.RequiredBy.Add(mod.PackageId);
+                if (satisfied is not null && !string.Equals(key, dependency.PackageId, StringComparison.OrdinalIgnoreCase)
+                    && entry.Dependency.WorkshopId is null && dependency.WorkshopId is not null)
+                {
+                    // Keep the first rich record but never lose a Workshop link an alternative
+                    // declaration carried.
+                    entries[key] = (dependency with { PackageId = key }, entry.RequiredBy);
+                }
+            }
+        }
+
+        var missing = new List<RimWorldDependencyEntry>();
+        var inactive = new List<RimWorldDependencyEntry>();
+        var satisfiedEntries = new List<RimWorldDependencyEntry>();
+        foreach (var (key, (dependency, requiredBy)) in entries
+            .OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            var found = installed.TryGetValue(key, out var mod);
+            var isActive = found && active.Contains(mod!.PackageId);
+            var entry = new RimWorldDependencyEntry(
+                key,
+                dependency.DisplayName ?? mod?.Name,
+                dependency.WorkshopId ?? mod?.PublishedFileId,
+                dependency.AlternativePackageIds ?? [],
+                [.. requiredBy],
+                found,
+                isActive,
+                mod?.Path);
+            if (!found)
+            {
+                missing.Add(entry);
+                issues.Add(RimWorldDiagnostic.Error(
+                    RimWorldDiagnosticCodes.MissingDependency,
+                    $"Required by {string.Join(", ", requiredBy)} but not installed"
+                    + (dependency.WorkshopId is { } id
+                        ? $". Install it with: rl rimworld mods install {id}"
+                        : "."),
+                    key));
+            }
+            else if (!isActive)
+            {
+                inactive.Add(entry);
+            }
+            else
+            {
+                satisfiedEntries.Add(entry);
+            }
+        }
+
+        var downloadable = missing.Concat(inactive)
+            .Where(entry => entry.WorkshopId is not null)
+            .ToArray();
+        return new RimWorldDependencyView(
+            missing,
+            inactive,
+            satisfiedEntries,
+            issues)
+        {
+            Downloadable = downloadable,
+            Next = missing.Count > 0
+                ? downloadable.Length > 0
+                    ? "rl rimworld mods install " + string.Join(
+                        ",", downloadable.Select(entry => entry.WorkshopId!.Value))
+                    : "rl rimworld mods import <mod> --yes"
+                : inactive.Count > 0
+                    ? "rl rimworld mods enable " + string.Join(
+                        ",", inactive.Select(entry => entry.PackageId))
+                    : "rl rimworld mods sort",
+        };
+    }
+
+    /// <summary>Lists the community and user rules, by default only for installed mods.</summary>
+    public RimWorldRulesView RulesView(bool includeAll = false)
+    {
+        var load = RulesLoad;
+        var install = ResolveInstall();
+        var installed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var active = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (install.Found)
+        {
+            var issues = new List<RimWorldDiagnostic>();
+            var config = TryReadConfig(install, issues);
+            var catalog = CatalogFor(install, config, issues);
+            foreach (var mod in catalog.Mods)
+            {
+                installed.Add(mod.PackageId);
+                if (mod.Active)
+                    active.Add(mod.PackageId);
+            }
+        }
+
+        var rules = load.Rules.Rules
+            .Where(pair => includeAll || installed.Contains(pair.Key))
+            .OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
+            .Select(pair =>
+            {
+                var rule = pair.Value;
+                var targets = rule.LoadAfter
+                    .Concat(rule.LoadBefore)
+                    .Concat(rule.IncompatibleWith)
+                    .Where(active.Contains)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Order(StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+                return new RimWorldRuleSummary(
+                    pair.Key,
+                    rule.Comment,
+                    rule.LoadAfter.Count,
+                    rule.LoadBefore.Count,
+                    rule.IncompatibleWith.Count,
+                    rule.LoadTop,
+                    rule.LoadBottom,
+                    rule.IsFramework,
+                    targets);
+            })
+            .ToArray();
+        return new RimWorldRulesView(
+            load.Rules.Count,
+            load.Sources,
+            rules,
+            load.Warnings)
+        {
+            InstalledCount = load.Rules.Rules.Keys.Count(installed.Contains),
+            ActiveCount = load.Rules.Rules.Keys.Count(active.Contains),
+        };
+    }
+
+    /// <summary>Validates and copies a RimPy/RimSort rules file into the launcher's RimWorld data
+    /// root. The exact bytes are journaled, so a refused validation writes nothing.</summary>
+    public RimWorldRulesImportView ImportRules(
+        string source,
+        bool user,
+        bool overwrite,
+        bool confirmed)
+    {
+        if (!confirmed)
+        {
+            throw new InvalidOperationException(
+                "Importing rules writes into the launcher's RimWorld data. Re-run with --yes.");
+        }
+        var path = Path.GetFullPath(source);
+        string text;
+        try
+        {
+            text = File.ReadAllText(path);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new InvalidOperationException($"Cannot read {path}: {exception.Message}", exception);
+        }
+        var parsed = RimWorldRules.Parse(text);
+        var name = user ? "userRules.json" : "communityRules.json";
+        var target = Path.Combine(RulesDirectory, name);
+        var replaced = File.Exists(target);
+        if (replaced && !overwrite)
+        {
+            throw new InvalidOperationException(
+                $"{target} already exists. Re-run with --overwrite to replace it.");
+        }
+        Journal.Apply(
+        [
+            RimWorldSteps.Write(
+                DataRoot,
+                $"rules/{name}",
+                File.ReadAllBytes(path)),
+        ]);
+        _rules = null;
+        return new RimWorldRulesImportView(path, target, parsed.Count, replaced);
     }
 
     /// <summary>Persists or clears the explicit game and configuration overrides.</summary>
@@ -330,6 +642,9 @@ public sealed class RimWorldWorkspace
     {
         var (install, catalog, sort) = ComputeSort();
         var diagnostics = new List<RimWorldDiagnostic>(sort.Diagnostics);
+        var loadFolderIssues = diagnostics.Count(diagnostic =>
+            diagnostic.Code is RimWorldDiagnosticCodes.NoLoadFolder
+                or RimWorldDiagnosticCodes.LoadFolderMissing);
         return new RimWorldValidationView(
             !diagnostics.Any(diagnostic => diagnostic.Severity == "error"),
             diagnostics,
@@ -342,6 +657,8 @@ public sealed class RimWorldWorkspace
             sort.UnsupportedVersions.Count)
         {
             ModsConfigPath = install.ModsConfigPath,
+            RulesApplied = sort.RulesApplied,
+            LoadFolderIssues = loadFolderIssues,
         };
     }
 
@@ -411,7 +728,11 @@ public sealed class RimWorldWorkspace
                 + "rl rimworld profiles list");
         var issues = new List<RimWorldDiagnostic>();
         var config = TryReadConfig(install, issues);
-        var catalog = RimWorldModCatalog.Scan(install.GameDir, _steam, config?.ActiveMods);
+        var catalog = RimWorldModCatalog.Scan(
+            install.ContentRoot ?? install.GameDir,
+            _steam,
+            config?.ActiveMods,
+            install.GameVersion);
         var installed = catalog.Mods
             .Select(mod => mod.PackageId)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -533,6 +854,93 @@ public sealed class RimWorldWorkspace
         };
     }
 
+    /// <summary>Installs Workshop items through the Steam client and, when asked, follows every
+    /// declared dependency that names its own Workshop link. The loop is depth-bounded and records
+    /// each downloaded package under the same journal every other Workshop write uses.</summary>
+    public async Task<RimWorldWorkshopInstall> InstallWorkshopWithDependenciesAsync(
+        IReadOnlyList<ulong> ids,
+        bool allowLaunch,
+        bool withDependencies,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(ids);
+        if (ids.Count == 0)
+            throw new InvalidOperationException("No Workshop item was named.");
+        var install = RequireInstall();
+        var result = await Workshop.InstallAsync(ids, allowLaunch, ct).ConfigureAwait(false);
+        var installed = result.Installed.ToList();
+        var warnings = result.Warnings.ToList();
+        var record = result.Record;
+        var downloaded = ids.ToHashSet();
+
+        if (withDependencies)
+        {
+            var requested = installed
+                .Select(item => item.PackageId)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var reportedMissing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (var round = 0; round < 8; round++)
+            {
+                ct.ThrowIfCancellationRequested();
+                var catalog = RimWorldModCatalog.Scan(
+                    install.ContentRoot ?? install.GameDir,
+                    _steam,
+                    activePackageIds: null,
+                    gameVersion: install.GameVersion);
+                var known = catalog.Mods
+                    .Select(mod => mod.PackageId)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var next = new List<ulong>();
+                foreach (var mod in catalog.Mods.Where(mod => requested.Contains(mod.PackageId)))
+                {
+                    foreach (var dependency in EffectiveDependencies(mod))
+                    {
+                        var satisfied = dependency.AllPackageIds.FirstOrDefault(known.Contains);
+                        if (satisfied is not null)
+                        {
+                            requested.Add(satisfied);
+                            continue;
+                        }
+                        if (dependency.WorkshopId is not { } workshopId)
+                        {
+                            if (reportedMissing.Add(dependency.PackageId))
+                            {
+                                warnings.Add(
+                                    $"'{mod.PackageId}' needs '{dependency.PackageId}', which is not "
+                                    + "installed and declares no steamWorkshopUrl.");
+                            }
+                            continue;
+                        }
+                        if (downloaded.Add(workshopId))
+                            next.Add(workshopId);
+                    }
+                }
+                if (next.Count == 0)
+                    break;
+                var batch = await Workshop
+                    .InstallAsync([.. next.Take(200)], allowLaunch, ct)
+                    .ConfigureAwait(false);
+                installed.AddRange(batch.Installed);
+                warnings.AddRange(batch.Warnings);
+                if (batch.Record is { } updated)
+                    record = updated;
+                foreach (var item in batch.Installed)
+                    requested.Add(item.PackageId);
+                if (batch.Installed.Count == 0)
+                    break;
+            }
+        }
+
+        if (record is { } finalRecord)
+            SaveWorkshopRecord(finalRecord);
+        return result with
+        {
+            Installed = installed,
+            Warnings = warnings,
+            Record = record,
+        };
+    }
+
     /// <summary>The exact command a status page recommends.</summary>
     public static string NextCommand(
         RimWorldInstall install,
@@ -585,9 +993,17 @@ public sealed class RimWorldWorkspace
         var install = RequireInstall();
         var issues = new List<RimWorldDiagnostic>();
         var config = TryReadConfig(install, issues);
+        var rules = RulesLoad;
+        foreach (var warning in rules.Warnings)
+        {
+            issues.Add(RimWorldDiagnostic.Warning(
+                RimWorldDiagnosticCodes.UnreadableRules, warning));
+        }
         var catalog = CatalogFor(install, config, issues);
         var active = catalog.Mods.Where(mod => mod.Active).ToArray();
-        var sort = RimWorldSorter.Sort(active, install.GameVersion, catalog.Duplicates);
+        var sort = RimWorldSorter.Sort(
+            active, install.GameVersion, catalog.Duplicates, rules.Rules);
+        AddLoadFolderDiagnostics(install, active, issues);
         var diagnostics = new List<RimWorldDiagnostic>(sort.Diagnostics);
         // CatalogFor already appended the scan findings to issues; adding catalog.Issues here again
         // printed every skipped-folder diagnostic twice.
@@ -632,7 +1048,8 @@ public sealed class RimWorldWorkspace
         RimWorldConfigSnapshot? config,
         List<RimWorldDiagnostic> issues)
     {
-        var catalog = RimWorldModCatalog.Scan(install.GameDir, _steam, config?.ActiveMods);
+        var root = install.ContentRoot ?? install.GameDir;
+        var catalog = RimWorldModCatalog.Scan(root, _steam, config?.ActiveMods, install.GameVersion);
         if (config is null)
         {
             var fallback = catalog.Mods
@@ -640,7 +1057,10 @@ public sealed class RimWorldWorkspace
                 .Select(mod => mod.PackageId)
                 .ToArray();
             if (fallback.Length > 0)
-                catalog = RimWorldModCatalog.Scan(install.GameDir, _steam, fallback);
+            {
+                catalog = RimWorldModCatalog.Scan(
+                    root, _steam, fallback, install.GameVersion);
+            }
         }
         issues.AddRange(catalog.Issues);
         return catalog;
@@ -689,6 +1109,76 @@ public sealed class RimWorldWorkspace
         return ids
             .Select(id => byId.TryGetValue(id, out var canonical) ? canonical : id)
             .ToArray();
+    }
+
+    /// <summary>Dependency records for a mod, using the flat id list when an older file declared no
+    /// richer metadata.</summary>
+    private static IEnumerable<RimWorldDependency> EffectiveDependencies(RimWorldMod mod) =>
+        mod.DependencyDetails.Count > 0
+            ? mod.DependencyDetails
+            : mod.Dependencies.Select(RimWorldDependency.FromPackageId);
+
+    private static string DependencyMissingMessage(RimWorldMod mod, RimWorldDependency dependency)
+    {
+        var name = string.IsNullOrWhiteSpace(dependency.DisplayName)
+            ? string.Empty
+            : $" ({dependency.DisplayName})";
+        var alternatives = dependency.AlternativePackageIds is { Count: > 0 } alternativeIds
+            ? " Alternatives: " + string.Join(", ", alternativeIds) + "."
+            : string.Empty;
+        var workshop = dependency.WorkshopId is { } id
+            ? $" Install it with: rl rimworld mods install {id}"
+            : string.Empty;
+        return $"'{mod.PackageId}' needs '{dependency.PackageId}'{name}, which is not installed."
+            + alternatives + workshop;
+    }
+
+    /// <summary>Warns when an active mod has a <c>LoadFolders.xml</c> with no entry for the running
+    /// 1.5+ game version, or names a folder that is not on disk. Both mean the mod contributes less
+    /// content than its author intended, not that the load order is wrong.</summary>
+    private static void AddLoadFolderDiagnostics(
+        RimWorldInstall install,
+        IReadOnlyList<RimWorldMod> activeMods,
+        List<RimWorldDiagnostic> issues)
+    {
+        if (string.IsNullOrWhiteSpace(install.GameVersion) || activeMods.Count == 0)
+            return;
+        var activeIds = activeMods.Select(mod => mod.PackageId).ToArray();
+        foreach (var mod in activeMods)
+        {
+            if (mod.Source == RimWorldModSource.Official)
+                continue;
+            var folders = RimWorldLoadFolders.Read(mod.Path, install.GameVersion, activeIds);
+            if (!folders.HasFile)
+                continue;
+            if (folders.Issue is { } issue)
+            {
+                issues.Add(RimWorldDiagnostic.Warning(
+                    RimWorldDiagnosticCodes.LoadFolderMissing,
+                    $"'{mod.PackageId}': {issue}",
+                    mod.PackageId,
+                    [mod.Path]));
+                continue;
+            }
+            if (!folders.MatchedVersion)
+            {
+                issues.Add(RimWorldDiagnostic.Warning(
+                    RimWorldDiagnosticCodes.NoLoadFolder,
+                    $"'{mod.PackageId}' has LoadFolders.xml but no v{install.GameVersion} entry; "
+                    + "the mod contributes no versioned folders under this game version.",
+                    mod.PackageId,
+                    [mod.Path]));
+                continue;
+            }
+            foreach (var folder in folders.MissingFolders)
+            {
+                issues.Add(RimWorldDiagnostic.Warning(
+                    RimWorldDiagnosticCodes.LoadFolderMissing,
+                    $"'{mod.PackageId}' lists load folder '{folder}', which does not exist.",
+                    mod.PackageId,
+                    [mod.Path]));
+            }
+        }
     }
 
     private static InvalidOperationException RunningMessage() =>

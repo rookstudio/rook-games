@@ -46,6 +46,14 @@ public static class RimWorldNames
         '/', '\\', '\0', ':', '*', '?', '"', '<', '>', '|',
     ];
 
+    private static readonly HashSet<string> WindowsReservedNames =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            "CON", "PRN", "AUX", "NUL",
+            "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+            "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+        };
+
     /// <summary>Whether a package id is usable: non-empty, no whitespace, and namespaced with a dot
     /// as RimWorld requires.</summary>
     public static bool IsValidPackageId(string? packageId) =>
@@ -59,8 +67,11 @@ public static class RimWorldNames
         && name.Length <= 120
         && name is not "." and not ".."
         && name.Trim().Length == name.Length
+        && !name.EndsWith(".", StringComparison.Ordinal)
+        && !name.EndsWith(' ')
         && !name.Any(InvalidCharacters.Contains)
-        && !name.Any(char.IsControl);
+        && !name.Any(char.IsControl)
+        && !WindowsReservedNames.Contains(name.Split('.')[0]);
 
     /// <summary>Throws with an actionable message when a profile name is not a safe path segment.</summary>
     public static string RequireProfileName(string? name)
@@ -201,7 +212,36 @@ public static class RimWorldDiscovery
         };
     }
 
-    /// <summary>Known direct-install and GOG directories, in preference order.</summary>
+    /// <summary>The configuration roots RimWorld may write, in discovery preference order. On Windows
+    /// the 1.7 location comes first and the older Studio name remains as the fallback; other
+    /// platforms have a single root.</summary>
+    public static IReadOnlyList<string> DefaultConfigDirs(
+        RimWorldPlatform platform,
+        string? home = null,
+        string? xdgConfigHome = null)
+    {
+        if (platform != RimWorldPlatform.Windows)
+            return [DefaultConfigDir(platform, home, xdgConfigHome)];
+        var userHome = string.IsNullOrWhiteSpace(home)
+            ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
+            : home;
+        if (string.IsNullOrWhiteSpace(userHome))
+            throw new InvalidOperationException("The current user's home directory is unavailable.");
+        return
+        [
+            Path.Combine(userHome, "AppData", "LocalLow", "Ludeon Studios", "RimWorld"),
+            Path.Combine(
+                userHome,
+                "AppData",
+                "LocalLow",
+                "Ludeon Studios",
+                "RimWorld by Ludeon Studios"),
+        ];
+    }
+
+    /// <summary>Known direct-install and GOG directories, in preference order. Parent directories
+    /// precede their nested <c>game</c> directory so the enclosing install path is chosen when both
+    /// describe the same files.</summary>
     public static IReadOnlyList<string> KnownGameDirs(RimWorldPlatform platform, string? home = null)
     {
         var userHome = string.IsNullOrWhiteSpace(home)
@@ -222,15 +262,20 @@ public static class RimWorldDiscovery
                     if (string.IsNullOrWhiteSpace(programFiles))
                         continue;
                     paths.Add(Path.Combine(programFiles, "GOG Galaxy", "Games", "RimWorld"));
+                    paths.Add(Path.Combine(programFiles, "GOG Games", "RimWorld"));
                     paths.Add(Path.Combine(programFiles, "RimWorld"));
                     paths.Add(Path.Combine(programFiles, "Steam", "steamapps", "common", "RimWorld"));
                 }
                 paths.Add(Path.Combine(userHome, "GOG Games", "RimWorld"));
+                paths.Add(Path.Combine(userHome, "GOG", "Games", "RimWorld"));
+                paths.Add(Path.Combine(userHome, "GOG", "Games", "RimWorld", "game"));
                 break;
             case RimWorldPlatform.MacOS:
                 paths.Add(Path.Combine(userHome, "Applications", "RimWorld.app"));
                 paths.Add("/Applications/RimWorld.app");
                 paths.Add(Path.Combine(userHome, "GOG Games", "RimWorld"));
+                paths.Add(Path.Combine(userHome, "GOG", "Games", "RimWorld"));
+                paths.Add(Path.Combine(userHome, "GOG", "Games", "RimWorld", "game"));
                 break;
             default:
                 paths.Add(Path.Combine(userHome, "GOG Games", "RimWorld"));
@@ -238,22 +283,137 @@ public static class RimWorldDiscovery
                 paths.Add(Path.Combine(userHome, "rimworld"));
                 paths.Add(Path.Combine(userHome, "RimWorld"));
                 paths.Add(Path.Combine(userHome, ".local", "share", "RimWorld"));
+                paths.Add(Path.Combine(userHome, "GOG", "Games", "RimWorld"));
+                paths.Add(Path.Combine(userHome, "GOG", "Games", "RimWorld", "game"));
+                paths.Add(Path.Combine(userHome, "GOG Games", "RimWorld", "game"));
                 break;
         }
         return paths;
     }
 
-    /// <summary>True when a directory has the minimum shapes a RimWorld install exposes.</summary>
+    /// <summary>Finds the directory that holds <c>Data</c> and mod content for a selected install
+    /// path. Handles a direct install, GOG's nested <c>game</c> directory, and macOS bundles where
+    /// content lives in <c>Contents/Resources</c> or beside the bundle. Returns null when no content
+    /// directory exists.</summary>
+    public static string? ResolveContentDir(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return null;
+        string full;
+        try
+        {
+            full = Path.GetFullPath(path);
+        }
+        catch (Exception exception) when (exception is ArgumentException or PathTooLongException
+            or NotSupportedException)
+        {
+            return null;
+        }
+        if (IsContentDir(full))
+            return full;
+        var nested = Path.Combine(full, "game");
+        if (IsContentDir(nested))
+            return nested;
+        // A macOS GOG/direct layout can keep RimWorld.app below the selected folder rather than
+        // above it; both the bundle root and its Contents/Resources can hold Data.
+        foreach (var name in new[] { "RimWorld.app", "RimWorldMac.app" })
+        {
+            var child = Path.Combine(full, name);
+            if (!Directory.Exists(child))
+                continue;
+            if (IsContentDir(child))
+                return child;
+            var resources = Path.Combine(child, "Contents", "Resources");
+            if (IsContentDir(resources))
+                return resources;
+        }
+        if (IsBundlePath(full))
+        {
+            var resources = Path.Combine(full, "Contents", "Resources");
+            if (IsContentDir(resources))
+                return resources;
+        }
+        var bundle = FindBundleDir(full);
+        if (bundle is not null)
+        {
+            var resources = Path.Combine(bundle, "Contents", "Resources");
+            if (IsContentDir(resources))
+                return resources;
+            var besideBundle = Path.GetDirectoryName(bundle);
+            if (!string.IsNullOrEmpty(besideBundle) && IsContentDir(besideBundle))
+                return besideBundle;
+        }
+        return null;
+    }
+
+    /// <summary>The nearest <c>.app</c> directory at or above the selected path, or null when the
+    /// path is not inside or under a macOS bundle.</summary>
+    public static string? FindBundleDir(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return null;
+        string current;
+        try
+        {
+            current = Path.GetFullPath(path);
+        }
+        catch (Exception exception) when (exception is ArgumentException or PathTooLongException
+            or NotSupportedException)
+        {
+            return null;
+        }
+        if (File.Exists(current))
+        {
+            var parent = Path.GetDirectoryName(current);
+            if (string.IsNullOrEmpty(parent))
+                return null;
+            current = parent;
+        }
+        while (!string.IsNullOrEmpty(current))
+        {
+            if (IsBundlePath(current) && Directory.Exists(current))
+                return current;
+            var parent = Path.GetDirectoryName(current);
+            if (string.IsNullOrEmpty(parent))
+                break;
+            current = parent;
+        }
+        return null;
+    }
+
+    private static bool IsContentDir(string path) =>
+        Directory.Exists(path)
+        && Directory.Exists(Path.Combine(path, "Data"))
+        && (File.Exists(Path.Combine(path, "Version.txt"))
+            || File.Exists(Path.Combine(path, "Data", "Version.txt"))
+            || Directory.Exists(Path.Combine(path, "Data", "Core")));
+
+    private static bool IsBundlePath(string path) =>
+        Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
+            .EndsWith(".app", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>True when a directory has the minimum shapes a RimWorld install exposes: a content
+    /// directory or a runnable native entrypoint.</summary>
     public static bool LooksLikeGame(string? path)
     {
         if (string.IsNullOrWhiteSpace(path) || !Directory.Exists(path))
             return false;
-        return Directory.Exists(Path.Combine(path, "Data"))
-            || File.Exists(Path.Combine(path, "Version.txt"))
-            || File.Exists(Path.Combine(path, "Data", "Version.txt"))
-            || File.Exists(Path.Combine(path, "RimWorldLinux"))
-            || File.Exists(Path.Combine(path, "RimWorldWin64.exe"))
-            || Directory.Exists(Path.Combine(path, "RimWorld.app"));
+        if (ResolveContentDir(path) is not null)
+            return true;
+        foreach (var name in new[]
+        {
+            "RimWorld",
+            "RimWorld.exe",
+            "RimWorldLinux",
+            "RimWorldWin64.exe",
+            "RimWorldWin.exe",
+        })
+        {
+            if (File.Exists(Path.Combine(path, name)))
+                return true;
+        }
+        var bundle = FindBundleDir(path);
+        return bundle is not null && ResolveContentDir(bundle) is not null;
     }
 
     /// <summary>Resolves the game and configuration roots from every local source.</summary>
@@ -291,11 +451,18 @@ public static class RimWorldDiscovery
                     && Directory.Exists(path));
             if (!usable)
             {
-                rejected.Add(path);
+                rejected.Add(DescribeCandidate(path));
                 continue;
             }
             var resolved = Path.GetFullPath(path);
-            var version = ReadVersion(resolved);
+            var content = ResolveContentDir(resolved);
+            var contentDir = content is null ? null : Path.GetFullPath(content);
+            if (contentDir is not null
+                && string.Equals(contentDir, resolved, StringComparison.Ordinal))
+            {
+                contentDir = null;
+            }
+            var version = ReadVersion(contentDir ?? resolved);
             return new RimWorldInstall(
                 resolved,
                 config.Path,
@@ -304,12 +471,17 @@ public static class RimWorldDiscovery
                 source,
                 config.Detail,
                 source == "steam",
-                source == "steam" ? resolved : null);
+                source == "steam" ? resolved : null)
+            {
+                ContentDir = contentDir,
+                BundleDir = FindBundleDir(resolved),
+            };
         }
 
         var detail = rejected.Count == 0
             ? "No RimWorld directory was configured or found in the known locations."
-            : "No RimWorld install was found; checked: " + string.Join(", ", rejected);
+            : "No RimWorld install was found; checked: " + string.Join(", ", rejected)
+                + "; " + config.Detail;
         return new RimWorldInstall(
             null,
             config.Path,
@@ -321,7 +493,22 @@ public static class RimWorldDiscovery
             null);
     }
 
-    /// <summary>Reads the version from <c>Version.txt</c> or <c>Data/Version.txt</c>.</summary>
+    private static string DescribeCandidate(string path)
+    {
+        try
+        {
+            var full = Path.GetFullPath(path);
+            return Directory.Exists(full) ? full : $"{full} (missing)";
+        }
+        catch (Exception exception) when (exception is ArgumentException or PathTooLongException
+            or NotSupportedException)
+        {
+            return path;
+        }
+    }
+
+    /// <summary>Reads the version from a content directory's <c>Version.txt</c> or
+    /// <c>Data/Version.txt</c>.</summary>
     public static RimWorldVersion? ReadVersion(string gameDir)
     {
         foreach (var relative in new[] { "Version.txt", Path.Combine("Data", "Version.txt") })
@@ -363,8 +550,28 @@ public static class RimWorldDiscovery
             return (Path.GetFullPath(options.EnvironmentConfigDir),
                 "configuration from RL_RIMWORLD_CONFIG");
         }
-        return (DefaultConfigDir(platform, home, xdgConfigHome),
-            "default configuration root");
+        var candidates = DefaultConfigDirs(platform, home, xdgConfigHome);
+        foreach (var candidate in candidates)
+        {
+            if (File.Exists(Path.Combine(candidate, "Config", "ModsConfig.xml")))
+            {
+                return (Path.GetFullPath(candidate),
+                    $"configuration root {candidate} (ModsConfig.xml present)");
+            }
+        }
+        foreach (var candidate in candidates)
+        {
+            if (Directory.Exists(Path.Combine(candidate, "Config")))
+            {
+                return (Path.GetFullPath(candidate),
+                    $"configuration root {candidate} (Config directory present)");
+            }
+        }
+        var fallback = platform == RimWorldPlatform.Windows
+            ? candidates[^1]
+            : candidates[0];
+        return (Path.GetFullPath(fallback),
+            $"default configuration root {fallback}");
     }
 }
 

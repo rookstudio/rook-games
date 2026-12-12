@@ -3,7 +3,10 @@
   "kind": "game",
   "contributes": {
     "games": [
-      { "id": "eco:rimworld", "name": "RimWorld" }
+      {
+        "id": "eco:rimworld",
+        "name": "RimWorld"
+      }
     ]
   },
   "distribution": "registry",
@@ -22,6 +25,9 @@
     "rimworld:install",
     "rimworld:mods",
     "rimworld:launch",
-    "rimworld:backups"
+    "rimworld:backups",
+    "rimworld:deps",
+    "rimworld:rules",
+    "rimworld:updates"
   ]
 }

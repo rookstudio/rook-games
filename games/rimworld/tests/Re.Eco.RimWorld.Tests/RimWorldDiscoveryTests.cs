@@ -146,4 +146,107 @@ public sealed class RimWorldDiscoveryTests : IDisposable
         mac.Should().Contain(path => path.EndsWith(
             Path.Combine("Applications", "RimWorld.app"), StringComparison.Ordinal));
     }
+
+    [Fact]
+    public void FindsANestedGogGameDirectoryAndRecordsItsContentDir()
+    {
+        var game = _tree.CreateGame("home/GOG Games/RimWorld/game");
+
+        var install = RimWorldDiscovery.Resolve(new RimWorldDiscoveryOptions(
+            Home: _tree.Combine("home"),
+            Platform: RimWorldPlatform.Linux));
+
+        var parent = Path.GetFullPath(_tree.Combine("home/GOG Games/RimWorld"));
+        install.GameDir.Should().Be(parent);
+        install.ContentDir.Should().Be(Path.GetFullPath(game));
+        install.ContentRoot.Should().Be(Path.GetFullPath(game));
+        install.ModsDir.Should().Be(Path.Combine(Path.GetFullPath(game), "Mods"));
+        install.Source.Should().Be("known-path");
+        install.Found.Should().BeTrue();
+    }
+
+    [Fact]
+    public void FindsAMacApplicationBundleAndItsContentDirectory()
+    {
+        var bundle = _tree.Combine("home/Applications/RimWorld.app");
+        var resources = Path.Combine(bundle, "Contents", "Resources");
+        Directory.CreateDirectory(Path.Combine(resources, "Data", "Core", "About"));
+        File.WriteAllText(
+            Path.Combine(resources, "Data", "Core", "About", "About.xml"),
+            TestTree.AboutXml("ludeon.rimworld", "Core"));
+        File.WriteAllText(Path.Combine(resources, "Version.txt"), "1.7.0 rev1");
+        Directory.CreateDirectory(Path.Combine(bundle, "Contents", "MacOS"));
+        File.WriteAllText(Path.Combine(bundle, "Contents", "MacOS", "RimWorld"), string.Empty);
+
+        var install = RimWorldDiscovery.Resolve(new RimWorldDiscoveryOptions(
+            Home: _tree.Combine("home"),
+            Platform: RimWorldPlatform.MacOS));
+
+        install.GameDir.Should().Be(Path.GetFullPath(bundle));
+        install.ContentDir.Should().Be(Path.GetFullPath(resources));
+        install.BundleDir.Should().Be(Path.GetFullPath(bundle));
+        install.Version.Should().Be("1.7.0 rev1");
+        install.GameVersion.Should().Be("1.7");
+        install.Source.Should().Be("known-path");
+    }
+
+    [Fact]
+    public void FindsAContentDirectoryBelowASelectedFolderThatHoldsTheBundle()
+    {
+        var parent = _tree.Combine("home/GOG Games/RimWorld");
+        var bundle = Path.Combine(parent, "RimWorld.app");
+        _tree.Write(
+            "home/GOG Games/RimWorld/RimWorld.app/Contents/Resources/Data/Core/About/About.xml",
+            TestTree.AboutXml("ludeon.rimworld", "Core"));
+        _tree.Write(
+            "home/GOG Games/RimWorld/RimWorld.app/Contents/Resources/Version.txt",
+            "1.7.0 rev1");
+        _tree.Write(
+            "home/GOG Games/RimWorld/RimWorld.app/Contents/MacOS/RimWorld",
+            string.Empty);
+
+        var install = RimWorldDiscovery.Resolve(new RimWorldDiscoveryOptions(
+            Home: _tree.Combine("home"),
+            Platform: RimWorldPlatform.MacOS));
+
+        install.Found.Should().BeTrue();
+        install.GameDir.Should().Be(Path.GetFullPath(parent));
+        install.ContentDir.Should().Be(Path.GetFullPath(
+            Path.Combine(bundle, "Contents", "Resources")));
+        install.GameVersion.Should().Be("1.7");
+    }
+
+    [Fact]
+    public void PrefersTheWindows17ConfigRootWhenItHoldsModsConfig()
+    {
+        var home = _tree.Combine("home");
+        var root = Path.Combine(
+            home, "AppData", "LocalLow", "Ludeon Studios", "RimWorld");
+        _tree.Write(
+            "home/AppData/LocalLow/Ludeon Studios/RimWorld/Config/ModsConfig.xml",
+            "<ModsConfigData />");
+
+        var install = RimWorldDiscovery.Resolve(new RimWorldDiscoveryOptions(
+            Home: home,
+            Platform: RimWorldPlatform.Windows));
+
+        install.ConfigDir.Should().Be(Path.GetFullPath(root));
+        install.Detail.Should().Contain("ModsConfig.xml");
+        install.ModsConfigPath.Should().Be(
+            Path.Combine(Path.GetFullPath(root), "Config", "ModsConfig.xml"));
+    }
+
+    [Fact]
+    public void ContentResolutionFindsABundleFromItsExecutable()
+    {
+        var bundle = _tree.Combine("split/RimWorld.app");
+        var resources = Path.Combine(bundle, "Contents", "Resources");
+        Directory.CreateDirectory(Path.Combine(resources, "Data", "Core"));
+        Directory.CreateDirectory(Path.Combine(bundle, "Contents", "MacOS"));
+        var binary = Path.Combine(bundle, "Contents", "MacOS", "RimWorld");
+        File.WriteAllText(binary, string.Empty);
+
+        RimWorldDiscovery.FindBundleDir(binary).Should().Be(Path.GetFullPath(bundle));
+        RimWorldDiscovery.ResolveContentDir(binary).Should().Be(Path.GetFullPath(resources));
+    }
 }

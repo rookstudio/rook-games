@@ -162,12 +162,19 @@ internal sealed class RimWorldGameStatus(
                         ? "rl rimworld play --allow-launch"
                         : "rl rimworld mods validate"),
         };
+        var rules = status.RulesApplied > 0
+            ? $"; {status.RulesApplied} load-order rules applied"
+            : string.Empty;
+        var updates = status.OutdatedWorkshopItems > 0
+            ? $"; {status.OutdatedWorkshopItems} Workshop updates"
+            : string.Empty;
         var summary = !status.Found
             ? "RimWorld was not found locally. Point the launcher at a GOG or direct install."
             : status.GameRunning
-                ? $"{status.ModCount} mods installed, {status.ActiveCount} active; RimWorld is running"
+                ? $"{status.ModCount} mods installed, {status.ActiveCount} active{updates}; "
+                    + "RimWorld is running"
                 : $"{status.ModCount} mods installed, {status.ActiveCount} active; "
-                    + $"game {status.GameVersion ?? "version unknown"}";
+                    + $"game {status.GameVersion ?? "version unknown"}{rules}{updates}";
         var profiles = workspace.ListProfiles().Profiles;
         var targets = new List<GameTarget>
         {

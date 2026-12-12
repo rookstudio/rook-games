@@ -100,6 +100,82 @@ public sealed class RimWorldSorterTests
     }
 
     [Fact]
+    public void AnAlternativePackageIdSatisfiesADependency()
+    {
+        var dependency = new RimWorldDependency("dep.primary", "Primary", null, ["dep.alternative"]);
+        var dependent = TestTree.Mod("b.dependent") with
+        {
+            Dependencies = ["dep.primary"],
+            DependencyDetails = [dependency],
+        };
+
+        var result = RimWorldSorter.Sort(
+            [dependent, TestTree.Mod("a.other"), TestTree.Mod("dep.alternative")],
+            "1.7");
+
+        result.MissingDependencies.Should().BeEmpty();
+        result.Order.Should().Equal("a.other", "dep.alternative", "b.dependent");
+    }
+
+    [Fact]
+    public void CommunityRulesAddEdgesTiersAndIncompatibilities()
+    {
+        var rules = RimWorldRules.Parse("""
+            {
+              "rules": {
+                "b.dependent": { "loadAfter": { "a.base": { "name": "Base" } } },
+                "z.bottom": { "loadBottom": { "value": true } },
+                "y.top": { "loadTop": { "value": true } },
+                "c.enemy": { "incompatibleWith": { "d.enemy": {} } },
+                "f.framework": { "isFramework": true }
+              }
+            }
+            """);
+
+        var result = RimWorldSorter.Sort(
+            [
+                TestTree.Mod("z.bottom"),
+                TestTree.Mod("b.dependent"),
+                TestTree.Mod("a.base"),
+                TestTree.Mod("y.top"),
+                TestTree.Mod("c.enemy"),
+                TestTree.Mod("d.enemy"),
+                TestTree.Mod("f.framework"),
+            ],
+            "1.7",
+            rules: rules);
+
+        result.Order.Should().Equal(
+            "y.top", "a.base", "b.dependent", "c.enemy", "d.enemy", "f.framework", "z.bottom");
+        result.RulesApplied.Should().Be(5);
+        result.IncompatiblePairs.Should().ContainSingle()
+            .Which.Should().Contain("c.enemy").And.Contain("d.enemy");
+        result.Diagnostics.Should().Contain(diagnostic =>
+            diagnostic.Code == RimWorldDiagnosticCodes.UnusedFramework
+            && diagnostic.PackageId == "f.framework");
+    }
+
+    [Fact]
+    public void ReportsATopRuleThatAHardDependencyCouldNotHonor()
+    {
+        var rules = RimWorldRules.Parse("""
+            { "rules": { "a.top": { "loadTop": { "value": true } } } }
+            """);
+        var result = RimWorldSorter.Sort(
+            [
+                TestTree.Mod("a.top", dependencies: ["z.base"]),
+                TestTree.Mod("z.base"),
+            ],
+            "1.7",
+            rules: rules);
+
+        result.Order.Should().Equal("z.base", "a.top");
+        result.Diagnostics.Should().Contain(diagnostic =>
+            diagnostic.Code == RimWorldDiagnosticCodes.RuleConflict
+            && diagnostic.PackageId == "a.top");
+    }
+
+    [Fact]
     public void TieBreaksAlphabeticallySoRepeatedRunsAreStable()
     {
         var mods = new[]

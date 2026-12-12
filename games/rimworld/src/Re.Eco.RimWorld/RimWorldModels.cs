@@ -29,8 +29,33 @@ public enum RimWorldPlatform
     MacOS,
 }
 
+/// <summary>One declared dependency. RimWorld 1.6 lets a dependency name alternative package ids
+/// and a Steam Workshop link, so a sorter can accept either installed variant and tell a person
+/// where to download the missing one.</summary>
+public sealed record RimWorldDependency(
+    string PackageId,
+    string? DisplayName = null,
+    ulong? WorkshopId = null,
+    IReadOnlyList<string>? AlternativePackageIds = null)
+{
+    /// <summary>Every id that satisfies this dependency, primary first.</summary>
+    public IEnumerable<string> AllPackageIds =>
+        AlternativePackageIds is { Count: > 0 }
+            ? new[] { PackageId }.Concat(AlternativePackageIds)
+            : [PackageId];
+
+    /// <summary>Whether an active package id satisfies this dependency.</summary>
+    public bool IsSatisfiedBy(string packageId) =>
+        string.Equals(PackageId, packageId, StringComparison.OrdinalIgnoreCase)
+        || (AlternativePackageIds?.Contains(packageId, StringComparer.OrdinalIgnoreCase) ?? false);
+
+    /// <summary>The simple form used by files that only declare a package id.</summary>
+    public static RimWorldDependency FromPackageId(string packageId) => new(packageId);
+}
+
 /// <summary>One parsed <c>About.xml</c>. Missing optional fields stay empty rather than null so
-/// sorting and validation read one shape.</summary>
+/// sorting and validation read one shape. <see cref="DependencyDetails"/> carries the 1.6
+/// alternatives and Workshop links; <see cref="Dependencies"/> remains the flat id list.</summary>
 public sealed record RimWorldAbout(
     string Name,
     string? Author,
@@ -42,7 +67,21 @@ public sealed record RimWorldAbout(
     IReadOnlyList<string> LoadBefore,
     IReadOnlyList<string> ForceLoadAfter,
     IReadOnlyList<string> ForceLoadBefore,
-    IReadOnlyList<string> IncompatibleWith);
+    IReadOnlyList<string> IncompatibleWith)
+{
+    /// <summary>Dependency records with names, alternatives and Workshop ids, when the file declared
+    /// them. Empty means <see cref="Dependencies"/> is the complete answer.</summary>
+    public IReadOnlyList<RimWorldDependency> DependencyDetails { get; init; } = [];
+
+    /// <summary>Every author from <c>authors</c>, or the split <c>author</c> text.</summary>
+    public IReadOnlyList<string> Authors { get; init; } = [];
+
+    /// <summary>The mod's own link, usually its Workshop or forum page.</summary>
+    public string? Url { get; init; }
+
+    /// <summary>The short description a manager can show without reading the whole document.</summary>
+    public string? Description { get; init; }
+}
 
 /// <summary>An installed mod plus the identity fields RimWorld reads from <c>About.xml</c>.</summary>
 public sealed record RimWorldMod(
@@ -64,9 +103,39 @@ public sealed record RimWorldMod(
     /// <summary>Whether the id appears in <c>ModsConfig.xml</c>, compared case-insensitively.</summary>
     public bool Active { get; init; }
 
+    /// <summary>Dependency records with names, alternatives and Workshop ids, when the file declared
+    /// them. Empty means <see cref="RimWorldMod.Dependencies"/> is the complete answer.</summary>
+    public IReadOnlyList<RimWorldDependency> DependencyDetails { get; init; } = [];
+
+    /// <summary>Every author from <c>authors</c>, or the split <c>author</c> text.</summary>
+    public IReadOnlyList<string> Authors { get; init; } = [];
+
+    /// <summary>The mod's own page, usually its Workshop or forum link.</summary>
+    public string? Url { get; init; }
+
+    /// <summary>The short description from <c>About.xml</c>.</summary>
+    public string? Description { get; init; }
+
     /// <summary>The first active-version token the game reports, for a compact display.</summary>
     public string? SupportedVersionText =>
         SupportedVersions.Count == 0 ? null : string.Join(", ", SupportedVersions);
+
+    /// <summary>Whether one active id satisfies a declared dependency, honouring 1.6
+    /// <c>alternativePackageIds</c>.</summary>
+    public bool Satisfies(RimWorldDependency dependency, string activePackageId) =>
+        dependency.IsSatisfiedBy(activePackageId);
+
+    /// <summary>The dependency record for a package id, or a simple id-only record when the file
+    /// declared no richer metadata.</summary>
+    public RimWorldDependency Dependency(string packageId)
+    {
+        foreach (var dependency in DependencyDetails)
+        {
+            if (string.Equals(dependency.PackageId, packageId, StringComparison.OrdinalIgnoreCase))
+                return dependency;
+        }
+        return RimWorldDependency.FromPackageId(packageId);
+    }
 }
 
 /// <summary>Two installed mods that claim the same package id. Both paths are kept so a person can
@@ -129,6 +198,28 @@ public static class RimWorldDiagnosticCodes
 
     /// <summary><c>ModsConfig.xml</c> exists but cannot be read.</summary>
     public const string UnreadableModsConfig = "unreadable-mods-config";
+
+    /// <summary><c>LoadFolders.xml</c> lists no folder for the running game version.</summary>
+    public const string NoLoadFolder = "no-load-folder";
+
+    /// <summary>A folder named by <c>LoadFolders.xml</c> does not exist on disk.</summary>
+    public const string LoadFolderMissing = "load-folder-missing";
+
+    /// <summary>A community or user rule cannot be honored because another rule or dependency
+    /// forces the opposite order.</summary>
+    public const string RuleConflict = "rule-conflict";
+
+    /// <summary>A rule marks a framework mod that no active mod depends on.</summary>
+    public const string UnusedFramework = "unused-framework";
+
+    /// <summary>A rules file exists but cannot be parsed.</summary>
+    public const string UnreadableRules = "unreadable-rules";
+
+    /// <summary>Enabling a mod enabled one of its installed dependencies.</summary>
+    public const string AutoEnabled = "auto-enabled";
+
+    /// <summary>Disabling a mod leaves another active mod without a dependency.</summary>
+    public const string BrokenDependency = "broken-dependency";
 }
 
 /// <summary>The result of scanning every install surface: official content, local mods and
@@ -150,14 +241,25 @@ public sealed record RimWorldInstall(
     bool FromSteam,
     string? SteamInstallDir)
 {
+    /// <summary>The directory that actually holds <c>Data</c> and <c>Mods</c>. A macOS app bundle or
+    /// a split GOG layout can put them below the selected game path; null means <see cref="GameDir"/>
+    /// is already the content directory.</summary>
+    public string? ContentDir { get; init; }
+
+    /// <summary>The macOS <c>.app</c> bundle that owns the executable, when the layout has one.</summary>
+    public string? BundleDir { get; init; }
+
     /// <summary>Whether a usable game directory was found.</summary>
     public bool Found => GameDir is not null;
 
+    /// <summary>The directory every mod path is resolved against.</summary>
+    public string? ContentRoot => ContentDir ?? GameDir;
+
     /// <summary>The game's mod directory, when the game was found.</summary>
-    public string? ModsDir => GameDir is null ? null : Path.Combine(GameDir, "Mods");
+    public string? ModsDir => ContentRoot is null ? null : Path.Combine(ContentRoot, "Mods");
 
     /// <summary>The game's official content directory, when the game was found.</summary>
-    public string? DataDir => GameDir is null ? null : Path.Combine(GameDir, "Data");
+    public string? DataDir => ContentRoot is null ? null : Path.Combine(ContentRoot, "Data");
 
     /// <summary><c>ModsConfig.xml</c> under the resolved configuration root.</summary>
     public string ModsConfigPath => Path.Combine(ConfigDir, "Config", "ModsConfig.xml");
@@ -196,6 +298,12 @@ public sealed record RimWorldStatus(
     /// installed id's canonical spelling. When the file is absent or unreadable, the official
     /// content fallback the game would create stands in for it.</summary>
     public IReadOnlyList<string> ActiveMods { get; init; } = [];
+
+    /// <summary>Community and user sorting rules that match at least one active mod.</summary>
+    public int RulesApplied { get; init; }
+
+    /// <summary>Recorded Workshop items Steam has republished since the launcher recorded them.</summary>
+    public int OutdatedWorkshopItems { get; init; }
 }
 
 /// <summary>The exact command form of <see cref="RimWorldStatus.Next"/>: the CLI route without the
@@ -217,6 +325,12 @@ public sealed record RimWorldModsView(IReadOnlyList<RimWorldMod> Mods)
 
     /// <summary>The search text, when the command was a search.</summary>
     public string? Query { get; init; }
+
+    /// <summary>Non-fatal findings from the last mutation, such as an auto-enabled dependency.</summary>
+    public IReadOnlyList<RimWorldDiagnostic> Warnings { get; init; } = [];
+
+    /// <summary>Dependencies enabled because an explicitly enabled mod requires them.</summary>
+    public IReadOnlyList<string> AutoEnabled { get; init; } = [];
 }
 
 /// <summary>The result of computing a load order. <see cref="Order"/> is complete only when no
@@ -236,6 +350,9 @@ public sealed record RimWorldSortResult(
     /// write unsafe.</summary>
     public bool HasBlockingIssues =>
         CycleMembers.Count > 0 || MissingDependencies.Count > 0 || MissingActiveMods.Count > 0;
+
+    /// <summary>Community and user rules that matched an active mod.</summary>
+    public int RulesApplied { get; init; }
 }
 
 /// <summary>The typed payload of <c>rl rimworld mods.sort</c>.</summary>
@@ -252,6 +369,9 @@ public sealed record RimWorldSortView(
 {
     /// <summary>Active ids that are not installed and would be dropped by an ordinary apply.</summary>
     public IReadOnlyList<string> MissingActiveMods { get; init; } = [];
+
+    /// <summary>Community and user rules that matched an active mod.</summary>
+    public int RulesApplied { get; init; }
 }
 
 /// <summary>The typed payload of <c>rl rimworld mods.validate</c>.</summary>
@@ -268,7 +388,80 @@ public sealed record RimWorldValidationView(
 {
     /// <summary>The configuration file the validation read.</summary>
     public string? ModsConfigPath { get; init; }
+
+    /// <summary>Community and user rules that matched an active mod.</summary>
+    public int RulesApplied { get; init; }
+
+    /// <summary>Active mods whose <c>LoadFolders.xml</c> has no folder for the running version.</summary>
+    public int LoadFolderIssues { get; init; }
 }
+
+/// <summary>One package a mod declares, seen from the installed catalog.</summary>
+public sealed record RimWorldDependencyEntry(
+    string PackageId,
+    string? DisplayName,
+    ulong? WorkshopId,
+    IReadOnlyList<string> AlternativePackageIds,
+    IReadOnlyList<string> RequiredBy,
+    bool Installed,
+    bool Active,
+    string? Path)
+{
+    /// <summary>Whether the dependency can be downloaded from a declared Workshop link.</summary>
+    public bool Downloadable => WorkshopId is not null;
+
+    /// <summary>The command that installs this dependency when a Workshop id is known.</summary>
+    public string? InstallCommand =>
+        WorkshopId is { } id ? $"rl rimworld mods install {id}" : null;
+}
+
+/// <summary>The typed payload of <c>rl rimworld mods deps</c>: missing, inactive and satisfied
+/// dependencies for the installed set, each with the mods that require it.</summary>
+public sealed record RimWorldDependencyView(
+    IReadOnlyList<RimWorldDependencyEntry> Missing,
+    IReadOnlyList<RimWorldDependencyEntry> Inactive,
+    IReadOnlyList<RimWorldDependencyEntry> Satisfied,
+    IReadOnlyList<RimWorldDiagnostic> Diagnostics)
+{
+    /// <summary>Dependencies with a declared Workshop link that a command can fetch.</summary>
+    public IReadOnlyList<RimWorldDependencyEntry> Downloadable { get; init; } = [];
+
+    /// <summary>The next useful command.</summary>
+    public string Next { get; init; } = "rl rimworld mods sort";
+}
+
+/// <summary>One rule shown by <c>rl rimworld rules list</c>.</summary>
+public sealed record RimWorldRuleSummary(
+    string PackageId,
+    string? Comment,
+    int LoadAfter,
+    int LoadBefore,
+    int IncompatibleWith,
+    bool LoadTop,
+    bool LoadBottom,
+    bool IsFramework,
+    IReadOnlyList<string> ActiveTargets);
+
+/// <summary>The typed payload of <c>rl rimworld rules list</c>.</summary>
+public sealed record RimWorldRulesView(
+    int Count,
+    IReadOnlyList<string> Sources,
+    IReadOnlyList<RimWorldRuleSummary> Rules,
+    IReadOnlyList<string> Warnings)
+{
+    /// <summary>Rules whose source package is installed.</summary>
+    public int InstalledCount { get; init; }
+
+    /// <summary>Rules that match an active mod.</summary>
+    public int ActiveCount { get; init; }
+}
+
+/// <summary>The typed payload of <c>rl rimworld rules import</c>.</summary>
+public sealed record RimWorldRulesImportView(
+    string Source,
+    string Target,
+    int Count,
+    bool Replaced);
 
 /// <summary>One saved profile as a listing shows it.</summary>
 public sealed record RimWorldProfileSummary(

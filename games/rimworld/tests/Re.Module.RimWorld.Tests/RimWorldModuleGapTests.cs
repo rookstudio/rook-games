@@ -126,6 +126,125 @@ public sealed class RimWorldModuleGapTests
     }
 
     [Fact]
+    public async Task EnableAutoEnablesInstalledDependenciesAndReportsThem()
+    {
+        using var fixture = new RimWorldFixture();
+        fixture.CreateMod("Base", "base.mod", name: "Base");
+        fixture.CreateMod(
+            "Dependent", "dependent.mod", name: "Dependent", dependencies: ["base.mod"]);
+        fixture.WriteConfig([]);
+        await using var host = await fixture.StartAsync();
+
+        var enable = await host.RunAsync(
+            "--json", "rimworld", "mods", "enable", "dependent.mod");
+
+        enable.Succeeded.Should().BeTrue(enable.StandardError);
+        var payload = Payload(enable.StandardOutput);
+        payload.GetProperty("autoEnabled").EnumerateArray()
+            .Select(item => item.GetString()).Should().Equal("base.mod");
+        ReadActive(fixture.ModsConfigPath).Should().BeEquivalentTo("base.mod", "dependent.mod");
+    }
+
+    [Fact]
+    public async Task DepsReportsAMissingWorkshopDependencyWithAnInstallCommand()
+    {
+        using var fixture = new RimWorldFixture();
+        fixture.CreateRawMod(
+            "Needy",
+            """
+            <ModMetaData>
+              <name>Needy</name><author>Test Author</author>
+              <packageId>author.needy</packageId>
+              <modDependencies>
+                <li>
+                  <packageId>missing.dep</packageId>
+                  <displayName>Missing Dependency</displayName>
+                  <steamWorkshopUrl>steam://url/CommunityFilePage/2557224146</steamWorkshopUrl>
+                </li>
+              </modDependencies>
+            </ModMetaData>
+            """);
+        fixture.WriteConfig(["author.needy"]);
+        await using var host = await fixture.StartAsync();
+
+        var deps = await host.RunAsync("--json", "rimworld", "mods", "deps");
+
+        deps.Succeeded.Should().BeTrue(deps.StandardError);
+        var payload = Payload(deps.StandardOutput);
+        var missing = payload.GetProperty("missing").EnumerateArray().Single();
+        missing.GetProperty("packageId").GetString().Should().Be("missing.dep");
+        missing.GetProperty("workshopId").GetUInt64().Should().Be(2557224146);
+        missing.GetProperty("installCommand").GetString().Should().Contain("2557224146");
+        payload.GetProperty("next").GetString().Should().Contain("mods install");
+    }
+
+    [Fact]
+    public async Task PlaySteamRefusesAStorelessInstallWithoutStartingAnything()
+    {
+        using var fixture = new RimWorldFixture();
+        fixture.WriteConfig(["ludeon.rimworld"]);
+        await using var host = await fixture.StartAsync();
+
+        var play = await host.RunAsync("--json", "rimworld", "play", "--steam", "--allow-launch");
+
+        play.Succeeded.Should().BeFalse();
+        (play.StandardOutput + play.StandardError).Should().Contain("did not come from Steam");
+    }
+
+    [Fact]
+    public async Task PlaySortRefusesABlockedOrderBeforeStartingTheGame()
+    {
+        using var fixture = new RimWorldFixture();
+        fixture.CreateMod("Alpha", "a.alpha", loadBefore: ["b.beta"]);
+        fixture.CreateMod("Beta", "b.beta", loadBefore: ["a.alpha"]);
+        fixture.WriteConfig(["a.alpha", "b.beta"]);
+        await using var host = await fixture.StartAsync();
+
+        var play = await host.RunAsync("--json", "rimworld", "play", "--sort", "--allow-launch");
+
+        play.Succeeded.Should().BeFalse();
+        (play.StandardOutput + play.StandardError).Should().Contain("--force");
+        ReadActive(fixture.ModsConfigPath).Should().Equal("a.alpha", "b.beta");
+    }
+
+    [Fact]
+    public async Task RulesImportListAndSortRunThroughTheCli()
+    {
+        using var fixture = new RimWorldFixture();
+        fixture.CreateMod("First", "a.first", name: "First");
+        fixture.CreateMod("Second", "b.second", name: "Second");
+        fixture.WriteConfig(["a.first", "b.second"]);
+        var rules = Path.Combine(fixture.Root, "communityRules.json");
+        File.WriteAllText(
+            rules,
+            """{ "rules": { "a.first": { "loadBottom": { "value": true } } } }""");
+        await using var host = await fixture.StartAsync();
+
+        var refused = await host.RunAsync("--json", "rimworld", "rules", "import", rules);
+        refused.Succeeded.Should().BeFalse();
+        (refused.StandardOutput + refused.StandardError).Should().Contain("--yes");
+
+        var imported = await host.RunAsync(
+            "--json", "rimworld", "rules", "import", rules, "--yes");
+        imported.Succeeded.Should().BeTrue(imported.StandardError);
+        Payload(imported.StandardOutput).GetProperty("count").GetInt32().Should().Be(1);
+
+        var listed = await host.RunAsync("--json", "rimworld", "rules", "list", "--all");
+        listed.Succeeded.Should().BeTrue(listed.StandardError);
+        var listPayload = Payload(listed.StandardOutput);
+        listPayload.GetProperty("count").GetInt32().Should().Be(1);
+        listPayload.GetProperty("rules").EnumerateArray().Single()
+            .GetProperty("packageId").GetString().Should().Be("a.first");
+
+        var sort = await host.RunAsync("--json", "rimworld", "mods", "sort");
+        sort.Succeeded.Should().BeTrue(sort.StandardError);
+        var sortPayload = Payload(sort.StandardOutput);
+        sortPayload.GetProperty("order").EnumerateArray()
+            .Select(item => item.GetString()).Should().Equal("b.second", "a.first");
+        sortPayload.GetProperty("rulesApplied").GetInt32().Should().Be(1);
+    }
+
+    [Fact]
     public async Task ModsImportExtractsAZipAndNeverOverwritesTheTarget()
     {
         using var fixture = new RimWorldFixture();

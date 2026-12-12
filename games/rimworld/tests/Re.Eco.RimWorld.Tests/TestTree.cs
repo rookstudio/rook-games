@@ -42,6 +42,14 @@ internal sealed class TestTree : IDisposable
         return root;
     }
 
+    public string CreateRawMod(string directoryName, string aboutXml)
+    {
+        var root = Path.Combine(Root, "RimWorld", "Mods", directoryName);
+        Directory.CreateDirectory(Path.Combine(root, "About"));
+        File.WriteAllText(Path.Combine(root, "About", "About.xml"), aboutXml);
+        return root;
+    }
+
     public string CreateMod(
         string game,
         string directoryName,

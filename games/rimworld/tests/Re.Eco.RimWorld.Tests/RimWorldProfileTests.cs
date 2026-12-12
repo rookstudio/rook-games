@@ -1,8 +1,10 @@
+using System.Xml.Linq;
 using FluentAssertions;
 
 namespace Re.Eco.RimWorld.Tests;
 
-/// <summary>Profiles are ordinary JSON files under the launcher's data root. Names are one safe path
+/// <summary>Profiles are ordinary JSON files under the launcher's data root, with
+/// <c>ModsConfig.xml</c> import/export for RimPy/RimSort interchange. Names are one safe path
 /// segment and overwrite is never implicit.</summary>
 public sealed class RimWorldProfileTests : IDisposable
 {
@@ -72,6 +74,78 @@ public sealed class RimWorldProfileTests : IDisposable
         imported.Profile.Name.Should().Be("copy");
         imported.Profile.ActiveMods.Should().Equal("a.one", "b.two");
         store.List().Select(file => file.Profile.Name).Should().BeEquivalentTo("source", "copy");
+    }
+
+    [Fact]
+    public void ExportsAndImportsModsConfigXml()
+    {
+        var store = new RimWorldProfileStore(_tree.Combine("profiles"), new TestJournal());
+        store.Save(Profile("source", ["b.two", "a.one", "b.two"]), overwrite: false);
+        var destination = _tree.Combine("ModsConfig.xml");
+
+        var exported = store.Export("source", destination);
+
+        exported.Path.Should().Be(Path.GetFullPath(destination));
+        File.ReadAllBytes(destination)[0].Should().Be((byte)'<');
+        var document = XDocument.Load(destination);
+        document.Root!.Name.LocalName.Should().Be("ModsConfigData");
+        document.Root.Element("version")!.Value.Should().Be("1.6");
+        document.Root.Element("activeMods")!.Elements("li").Select(li => li.Value)
+            .Should().Equal("b.two", "a.one", "b.two");
+        document.Root.Element("knownExpansions").Should().NotBeNull();
+
+        var named = store.Import(destination, "fromxml", overwrite: false);
+        var fromStem = store.Import(destination, name: null, overwrite: false);
+
+        named.Profile.Name.Should().Be("fromxml");
+        named.Profile.GameVersion.Should().Be("1.6");
+        named.Profile.ActiveMods.Should().Equal("b.two", "a.one", "b.two");
+        fromStem.Profile.Name.Should().Be("ModsConfig");
+        fromStem.Profile.ActiveMods.Should().Equal("b.two", "a.one", "b.two");
+    }
+
+    [Fact]
+    public void ReadsModsConfigWithoutActiveModsAsAnEmptyList()
+    {
+        var path = _tree.Write(
+            "Config/ModsConfig.xml",
+            "<ModsConfigData><version>1.7.2</version></ModsConfigData>");
+
+        var profile = RimWorldProfileStore.ReadExternal(path);
+
+        profile.Name.Should().Be("ModsConfig");
+        profile.GameVersion.Should().Be("1.7");
+        profile.ActiveMods.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void DetectsModsConfigXmlByItsFirstByte()
+    {
+        var path = _tree.Write(
+            "loadorder",
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?><ModsConfigData>"
+            + "<version>1.6.4633 rev1270</version><activeMods><li>a.one</li></activeMods>"
+            + "</ModsConfigData>");
+
+        var profile = RimWorldProfileStore.ReadExternal(path);
+
+        profile.GameVersion.Should().Be("1.6");
+        profile.ActiveMods.Should().Equal("a.one");
+    }
+
+    [Theory]
+    [InlineData("<ModsConfigData><version>1.6")]
+    [InlineData("<NotModsConfig />")]
+    public void RefusesMalformedModsConfigXmlWithoutWriting(string xml)
+    {
+        var store = new RimWorldProfileStore(_tree.Combine("profiles"), new TestJournal());
+        var path = _tree.Write("broken.xml", xml);
+
+        var import = () => store.Import(path, "broken", overwrite: false);
+
+        import.Should().Throw<InvalidOperationException>().WithMessage("*ModsConfig.xml*");
+        store.List().Should().BeEmpty();
+        Directory.Exists(_tree.Combine("profiles")).Should().BeFalse();
     }
 
     [Fact]

@@ -17,16 +17,17 @@ public static class RimWorldModCatalog
     public static RimWorldCatalogResult Scan(
         string? gameDir,
         SteamEnvironment? steam = null,
-        IReadOnlyCollection<string>? activePackageIds = null)
+        IReadOnlyCollection<string>? activePackageIds = null,
+        string? gameVersion = null)
     {
         var mods = new List<RimWorldMod>();
         var issues = new List<RimWorldDiagnostic>();
         if (!string.IsNullOrWhiteSpace(gameDir) && Directory.Exists(gameDir))
         {
-            ScanOfficial(gameDir, mods, issues);
-            ScanLocal(gameDir, mods, issues);
+            ScanOfficial(gameDir, gameVersion, mods, issues);
+            ScanLocal(gameDir, gameVersion, mods, issues);
         }
-        ScanWorkshop(steam, mods, issues);
+        ScanWorkshop(steam, gameVersion, mods, issues);
 
         var active = (activePackageIds ?? [])
             .Where(id => !string.IsNullOrWhiteSpace(id))
@@ -72,23 +73,32 @@ public static class RimWorldModCatalog
 
     private static void ScanOfficial(
         string gameDir,
+        string? gameVersion,
         List<RimWorldMod> mods,
         List<RimWorldDiagnostic> issues)
     {
         var data = Path.Combine(gameDir, "Data");
         if (!Directory.Exists(data))
             return;
-        foreach (var name in OfficialContentOrder)
+        // Scan every official folder rather than a fixed DLC list: a new expansion must appear
+        // without a launcher release, while the known ids keep their canonical load order.
+        var order = OfficialContentOrder
+            .Select((name, position) => (name, position))
+            .ToDictionary(item => item.name, item => item.position, StringComparer.OrdinalIgnoreCase);
+        foreach (var root in Directory.GetDirectories(data)
+            .Where(directory => File.Exists(Path.Combine(
+                directory, RimWorldAboutReader.AboutRelativePath)))
+            .OrderBy(directory => order.TryGetValue(
+                Path.GetFileName(directory), out var position) ? position : int.MaxValue)
+            .ThenBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase))
         {
-            var root = Path.Combine(data, name);
-            if (!File.Exists(Path.Combine(root, RimWorldAboutReader.AboutRelativePath)))
-                continue;
-            Add(root, RimWorldModSource.Official, null, mods, issues);
+            Add(root, RimWorldModSource.Official, null, gameVersion, mods, issues);
         }
     }
 
     private static void ScanLocal(
         string gameDir,
+        string? gameVersion,
         List<RimWorldMod> mods,
         List<RimWorldDiagnostic> issues)
     {
@@ -100,7 +110,7 @@ public static class RimWorldModCatalog
         {
             if (File.Exists(Path.Combine(directory, RimWorldAboutReader.AboutRelativePath)))
             {
-                Add(directory, RimWorldModSource.Local, null, mods, issues);
+                Add(directory, RimWorldModSource.Local, null, gameVersion, mods, issues);
                 continue;
             }
             var nested = Directory.GetDirectories(directory)
@@ -117,12 +127,13 @@ public static class RimWorldModCatalog
                 continue;
             }
             foreach (var child in nested)
-                Add(child, RimWorldModSource.Local, null, mods, issues);
+                Add(child, RimWorldModSource.Local, null, gameVersion, mods, issues);
         }
     }
 
     private static void ScanWorkshop(
         SteamEnvironment? steam,
+        string? gameVersion,
         List<RimWorldMod> mods,
         List<RimWorldDiagnostic> issues)
     {
@@ -154,7 +165,7 @@ public static class RimWorldModCatalog
                     if (ulong.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed))
                         id = parsed;
                 }
-                Add(item, RimWorldModSource.Workshop, id, mods, issues);
+                Add(item, RimWorldModSource.Workshop, id, gameVersion, mods, issues);
             }
         }
     }
@@ -163,10 +174,11 @@ public static class RimWorldModCatalog
         string root,
         RimWorldModSource source,
         ulong? publishedFileId,
+        string? gameVersion,
         List<RimWorldMod> mods,
         List<RimWorldDiagnostic> issues)
     {
-        var parsed = RimWorldAboutReader.Read(root);
+        var parsed = RimWorldAboutReader.Read(root, gameVersion);
         if (parsed.Issue is not null)
         {
             issues.Add(parsed.Issue);
@@ -187,6 +199,12 @@ public static class RimWorldModCatalog
             about.IncompatibleWith,
             source,
             Path.GetFullPath(root),
-            publishedFileId));
+            publishedFileId)
+        {
+            DependencyDetails = about.DependencyDetails,
+            Authors = about.Authors,
+            Url = about.Url,
+            Description = about.Description,
+        });
     }
 }

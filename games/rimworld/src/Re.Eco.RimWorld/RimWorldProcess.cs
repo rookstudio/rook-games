@@ -9,7 +9,7 @@ public static class RimWorldProcess
 {
     /// <summary>Process names RimWorld uses on the supported platforms.</summary>
     public static readonly IReadOnlyList<string> Names =
-        ["RimWorldLinux", "RimWorldWin64", "RimWorld", "RimWorldWin"];
+        ["RimWorldMac", "RimWorldLinux", "RimWorldWin64", "RimWorld", "RimWorldWin"];
 
     /// <summary>True when a RimWorld process is visible to this account.</summary>
     public static bool IsRunning()

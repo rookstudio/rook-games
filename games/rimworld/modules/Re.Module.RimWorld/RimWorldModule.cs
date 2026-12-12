@@ -51,7 +51,8 @@ public sealed class RimWorldModule : ILauncherModule
             options.Setting("RL_RIMWORLD_CONFIG"),
             steam,
             processes: processes,
-            steamClient: steamClient);
+            steamClient: steamClient,
+            workshopCatalog: workshopCatalog);
 
         // One storage declaration serves the workspace's plans and the platform's own surfaces; the
         // journal is the only thing that may act on it, and it is bound before any command runs.

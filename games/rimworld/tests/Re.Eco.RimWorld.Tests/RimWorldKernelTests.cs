@@ -186,6 +186,66 @@ public sealed class RimWorldKernelTests : IDisposable
             .WithMessage("*No RimWorld executable was found*");
     }
 
+    [Fact]
+    public void FindsThe17LinuxEntrypointBeforeOlderNames()
+    {
+        var game = _tree.CreateGame();
+        File.WriteAllText(Path.Combine(game, "RimWorld"), string.Empty);
+
+        var executable = RimWorldLaunch.FindExecutable(game, RuntimePlatform.Linux);
+
+        executable.Should().NotBeNull();
+        executable!.Program.Should().Be(Path.Combine(game, "RimWorld"));
+        executable.Arguments.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void FindsTheWindowsExeBeforeOlderNames()
+    {
+        var game = _tree.Combine("windows");
+        Directory.CreateDirectory(game);
+        File.WriteAllText(Path.Combine(game, "RimWorldWin64.exe"), string.Empty);
+        File.WriteAllText(Path.Combine(game, "RimWorld.exe"), string.Empty);
+
+        var executable = RimWorldLaunch.FindExecutable(game, RuntimePlatform.Windows);
+
+        executable.Should().NotBeNull();
+        executable!.Program.Should().Be(Path.Combine(game, "RimWorld.exe"));
+    }
+
+    [Fact]
+    public void FindsTheMacBundleBinaryFromTheBundleAndTheDiscoveryResult()
+    {
+        var bundle = _tree.Combine("mac/RimWorld.app");
+        var resources = Path.Combine(bundle, "Contents", "Resources");
+        Directory.CreateDirectory(Path.Combine(resources, "Data", "Core"));
+        Directory.CreateDirectory(Path.Combine(bundle, "Contents", "MacOS"));
+        var binary = Path.Combine(bundle, "Contents", "MacOS", "RimWorld");
+        File.WriteAllText(binary, string.Empty);
+
+        var fromBundle = RimWorldLaunch.FindExecutable(bundle, RuntimePlatform.MacOS);
+        fromBundle.Should().NotBeNull();
+        fromBundle!.Program.Should().Be(binary);
+
+        var install = new RimWorldInstall(
+            _tree.Combine("elsewhere"),
+            _tree.Combine("config"),
+            "1.7.0 rev1",
+            "1.7",
+            "known-path",
+            null,
+            FromSteam: false,
+            SteamInstallDir: null)
+        {
+            ContentDir = resources,
+            BundleDir = bundle,
+        };
+
+        var fromInstall = RimWorldLaunch.FindExecutable(install, RuntimePlatform.MacOS);
+        fromInstall.Should().NotBeNull();
+        fromInstall!.Program.Should().Be(binary);
+    }
+
     private RimWorldWorkspace Workspace(string? game, string? config)
     {
         var workspace = new RimWorldWorkspace(

@@ -80,18 +80,22 @@ internal sealed class RimWorldOperations(
                 ("rimworld.mods.disable", RimWorldModsToggleInput value) => Toggle(value, false),
                 ("rimworld.mods.sort", RimWorldSortInput value) => Sort(value),
                 ("rimworld.mods.validate", RimWorldValidateInput) => Validate(),
+                ("rimworld.mods.deps", RimWorldModsDepsInput value) => Dependencies(value),
                 ("rimworld.mods.import", RimWorldImportInput value) => Import(value),
                 ("rimworld.mods.install", RimWorldWorkshopInstallInput value) =>
                     await InstallWorkshopAsync(value, ct),
                 ("rimworld.mods.update", RimWorldWorkshopUpdateInput value) =>
                     await UpdateWorkshopAsync(value, ct),
-                ("rimworld.mods.outdated", RimWorldWorkshopOutdatedInput) => OutdatedWorkshop(),
+                ("rimworld.mods.outdated", RimWorldWorkshopOutdatedInput value) =>
+                    await OutdatedWorkshopAsync(value, ct).ConfigureAwait(false),
                 ("rimworld.profiles.list", RimWorldProfilesListInput) => Profiles(),
                 ("rimworld.profiles.save", RimWorldProfileSaveInput value) => SaveProfile(value),
                 ("rimworld.profiles.apply", RimWorldProfileApplyInput value) => ApplyProfile(value),
                 ("rimworld.profiles.delete", RimWorldProfileDeleteInput value) => DeleteProfile(value),
                 ("rimworld.profiles.export", RimWorldProfileExportInput value) => ExportProfile(value),
                 ("rimworld.profiles.import", RimWorldProfileImportInput value) => ImportProfile(value),
+                ("rimworld.rules.list", RimWorldRulesListInput value) => RulesList(value),
+                ("rimworld.rules.import", RimWorldRulesImportInput value) => ImportRules(value),
                 _ => ProductCommandResult.Failure(
                     $"RimWorld operation '{operation}' is not available in this build."),
             };
@@ -114,6 +118,8 @@ internal sealed class RimWorldOperations(
             new("Mods", $"{status.ModCount} installed, {status.ActiveCount} active"),
             new("Mods config", status.ModsConfigPresent ? "present" : "missing"),
             new("Load order", status.LoadOrderClean ? "clean" : "needs sort"),
+            new("Rules", status.RulesApplied.ToString(CultureInfo.InvariantCulture)),
+            new("Workshop updates", status.OutdatedWorkshopItems.ToString(CultureInfo.InvariantCulture)),
             new("Warnings", status.SortDiagnostics.Count(item => item.Severity != "info")
                 .ToString(CultureInfo.InvariantCulture)),
             new("Running", status.GameRunning ? "yes" : "no"),
@@ -163,6 +169,16 @@ internal sealed class RimWorldOperations(
                         status.LoadOrderClean ? "clean" : "needs sort",
                         status.LoadOrderClean ? Emphasis.Positive : Emphasis.Warning),
                     ProductPresentation.Fact(
+                        FetchIcon.Loader,
+                        "Rules",
+                        status.RulesApplied.ToString(CultureInfo.InvariantCulture),
+                        status.RulesApplied > 0 ? Emphasis.Accent : Emphasis.Muted),
+                    ProductPresentation.Fact(
+                        FetchIcon.Installed,
+                        "Workshop updates",
+                        status.OutdatedWorkshopItems.ToString(CultureInfo.InvariantCulture),
+                        status.OutdatedWorkshopItems > 0 ? Emphasis.Warning : Emphasis.Muted),
+                    ProductPresentation.Fact(
                         FetchIcon.Warning,
                         "Warnings",
                         status.SortDiagnostics.Count(item => item.Severity != "info")
@@ -210,17 +226,31 @@ internal sealed class RimWorldOperations(
         RimWorldPlayInput input,
         CancellationToken ct)
     {
+        if (input.Sort && input.AllowLaunch)
+        {
+            try
+            {
+                var status = workspace.Status();
+                if (!status.Found)
+                    return PlayFailure("rimworld.not-found", status.Detail ?? "RimWorld was not found.");
+                if (!status.LoadOrderClean)
+                    workspace.ApplySort(force: false);
+            }
+            catch (InvalidOperationException exception)
+            {
+                return PlayFailure("rimworld.sort-refused", exception.Message);
+            }
+        }
         var install = workspace.ResolveInstall();
         var arguments = RimWorldLaunch.ParseArguments(input.Args);
-        var gameDir = install.GameDir;
-        var executable = gameDir is null
-            ? null
-            : RimWorldLaunch.FindExecutable(
-                gameDir, RuntimePlatformExtensions.From(workspace.Platform));
+        // Discovery resolves a 1.7 executable inside a bundle or a nested GOG content directory;
+        // the install overload keeps the working area and entrypoint on the same layout.
+        var executable = RimWorldLaunch.FindExecutable(install);
 
-        // Steam owns only the case where the install came from it and no native executable exists.
-        // That handoff is external; every native start goes through the shared workflow below.
-        if (executable is null && install.FromSteam)
+        // A Steam-owned install can be handed to the client on request, and must be when no native
+        // executable exists. That handoff is external; every native start goes through the shared
+        // workflow below.
+        if (input.Steam || (executable is null && install.FromSteam))
         {
             var steam = await workspace
                 .LaunchViaSteamAsync(input.AllowLaunch, arguments, ct)
@@ -382,6 +412,11 @@ internal sealed class RimWorldOperations(
             new("Active", view.Mods.Count(mod => mod.Active).ToString(CultureInfo.InvariantCulture)),
             new("Next", "rl rimworld mods sort"),
         };
+        if (view.AutoEnabled.Count > 0)
+            fields.Add(new ResultField(
+                "Dependencies enabled", string.Join(", ", view.AutoEnabled)));
+        foreach (var warning in view.Warnings)
+            fields.Add(new ResultField(warning.Code, warning.Message));
         return new RichProductResult(
             true,
             fields,
@@ -413,12 +448,22 @@ internal sealed class RimWorldOperations(
         if (ids.Count == 0)
             return ProductCommandResult.Failure("Name at least one Workshop id or link.");
 
+        var catalog = workshopCatalog ?? new RimWorldWorkshopCatalog();
+        RimWorldWorkshopExpansion expansion;
+        try
+        {
+            expansion = await catalog.ExpandAsync(ids, ct).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            return ProductCommandResult.Failure(exception.Message);
+        }
+        var expandedIds = expansion.Files.Count > 0 ? expansion.Files.ToArray() : ids.ToArray();
+
         RimWorldWorkshopResolution resolution;
         try
         {
-            resolution = await (workshopCatalog ?? new RimWorldWorkshopCatalog())
-                .ResolveAsync(ids, ct)
-                .ConfigureAwait(false);
+            resolution = await catalog.ResolveAsync(expandedIds, ct).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -426,14 +471,16 @@ internal sealed class RimWorldOperations(
         }
 
         var known = resolution.Entries.Select(entry => entry.Id).ToHashSet();
-        var resolvable = ids.Where(id => known.Contains(id) || resolution.Warnings.Count == 0)
+        var resolvable = expandedIds
+            .Where(id => known.Contains(id) || resolution.Warnings.Count == 0)
             .ToArray();
 
         RimWorldWorkshopInstall installed;
         try
         {
-            installed = await workspace.Workshop
-                .InstallAsync(resolvable, input.AllowLaunch, ct)
+            installed = await workspace
+                .InstallWorkshopWithDependenciesAsync(
+                    resolvable, input.AllowLaunch, input.Deps, ct)
                 .ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
@@ -441,10 +488,10 @@ internal sealed class RimWorldOperations(
             return ProductCommandResult.Failure(exception.Message);
         }
 
-        if (installed.Record is { } record)
-            workspace.SaveWorkshopRecord(record);
-
-        var warnings = resolution.Warnings.Concat(installed.Warnings).ToArray();
+        var warnings = expansion.Warnings
+            .Concat(resolution.Warnings)
+            .Concat(installed.Warnings)
+            .ToList();
         var packageIds = installed.Installed
             .Select(item => item.PackageId)
             .Order(StringComparer.OrdinalIgnoreCase)
@@ -467,11 +514,14 @@ internal sealed class RimWorldOperations(
         {
             view = workspace.ListMods(includeInactive: true);
         }
+        warnings.AddRange(view.Warnings.Select(warning => warning.Message));
 
         var fields = new List<ResultField>
         {
             new("Installed", string.Join(", ", packageIds)),
             new("Recorded", workspace.Workshop.RecordPath),
+            new("Collections", expansion.Collections.Count.ToString(CultureInfo.InvariantCulture)),
+            new("Dependencies", input.Deps ? "requested" : "not requested"),
             new("Enabled", input.Enable ? "yes" : "no"),
             new("Next", packageIds.Length > 0 && !input.Enable
                 ? "rl rimworld mods enable " + string.Join(",", packageIds)
@@ -495,8 +545,15 @@ internal sealed class RimWorldOperations(
         RimWorldWorkshopInstall result;
         try
         {
-            result = await workspace.Workshop.UpdateAsync(input.AllowLaunch, ct)
-                .ConfigureAwait(false);
+            result = input.Online
+                ? await workspace.Workshop.UpdateAsync(
+                        workspace.ListMods(includeInactive: true).Mods,
+                        online: true,
+                        input.AllowLaunch,
+                        ct)
+                    .ConfigureAwait(false)
+                : await workspace.Workshop.UpdateAsync(input.AllowLaunch, ct)
+                    .ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -509,14 +566,15 @@ internal sealed class RimWorldOperations(
         var view = workspace.ListMods(includeInactive: true);
         var fields = new List<ResultField>
         {
+            new("Check", input.Online ? "online" : "recorded"),
             new("Refreshed", result.Refreshed.Count.ToString(CultureInfo.InvariantCulture)),
             new("Updated", string.Join(", ", result.Installed.Select(item => item.PackageId))),
             new("Next", "rl rimworld mods sort"),
         };
         foreach (var warning in result.Warnings)
             fields.Add(new ResultField("Warning", warning));
-        if (result.Refreshed.Count == 0)
-            fields.Add(new ResultField("Summary", "Every recorded Workshop item is current."));
+        if (result.Refreshed.Count == 0 && result.Installed.Count == 0)
+            fields.Add(new ResultField("Summary", "Every checked Workshop item is current."));
         return new RichProductResult(
             true,
             fields,
@@ -524,12 +582,30 @@ internal sealed class RimWorldOperations(
             view);
     }
 
-    private ProductCommandResult OutdatedWorkshop()
+    private async Task<ProductCommandResult> OutdatedWorkshopAsync(
+        RimWorldWorkshopOutdatedInput input,
+        CancellationToken ct)
     {
-        var report = workspace.Workshop.Outdated();
+        RimWorldWorkshopReport report;
+        try
+        {
+            report = input.Online
+                ? await workspace.Workshop.CheckAsync(
+                        workspace.ListMods(includeInactive: true).Mods,
+                        online: true,
+                        ct)
+                    .ConfigureAwait(false)
+                : workspace.Workshop.Outdated();
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            return ProductCommandResult.Failure(exception.Message);
+        }
+
         var view = workspace.ListMods(includeInactive: true);
         var fields = new List<ResultField>
         {
+            new("Check", report.CheckedOnline ? "online" : "recorded"),
             new("Recorded", report.Items.Count.ToString(CultureInfo.InvariantCulture)),
             new("Updates", report.Updates.Count.ToString(CultureInfo.InvariantCulture)),
         };
@@ -543,7 +619,11 @@ internal sealed class RimWorldOperations(
         foreach (var warning in report.Warnings)
             fields.Add(new ResultField("Warning", warning));
         if (report.Updates.Count == 0)
-            fields.Add(new ResultField("Summary", "Every recorded Workshop item is current."));
+            fields.Add(new ResultField(
+                "Summary",
+                report.CheckedOnline
+                    ? "Every installed Workshop item is current."
+                    : "Every recorded Workshop item is current; pass --online to check every installed item."));
         return new RichProductResult(
             true,
             fields,
@@ -567,10 +647,13 @@ internal sealed class RimWorldOperations(
             outcome.ModsConfigPath);
         if (sort.MissingActiveMods.Count > 0)
             view = view with { MissingActiveMods = sort.MissingActiveMods };
+        if (sort.RulesApplied > 0)
+            view = view with { RulesApplied = sort.RulesApplied };
         var fields = new List<ResultField>
         {
             new("Order", $"{sort.Order.Count.ToString(CultureInfo.InvariantCulture)} mods"),
             new("Applied", outcome.Applied ? "yes" : "no"),
+            new("Rules", sort.RulesApplied.ToString(CultureInfo.InvariantCulture)),
             new("Config", DisplayText.Home(outcome.ModsConfigPath)),
         };
         if (sort.CycleMembers.Count > 0)
@@ -618,10 +701,107 @@ internal sealed class RimWorldOperations(
             new("Cycles", view.CycleCount.ToString(CultureInfo.InvariantCulture)),
             new("Incompatible", view.IncompatibleCount.ToString(CultureInfo.InvariantCulture)),
             new("Unsupported", view.UnsupportedVersionCount.ToString(CultureInfo.InvariantCulture)),
+            new("Rules", view.RulesApplied.ToString(CultureInfo.InvariantCulture)),
+            new("Load folders", view.LoadFolderIssues.ToString(CultureInfo.InvariantCulture)),
         };
         foreach (var diagnostic in view.Diagnostics.Where(item => item.Severity != "info"))
             fields.Add(new ResultField(diagnostic.Code, diagnostic.Message));
         return new ProductCommandResult(true, fields, view);
+    }
+
+    private ProductCommandResult Dependencies(RimWorldModsDepsInput input)
+    {
+        var view = workspace.Dependencies(input.All);
+        var fields = new List<ResultField>
+        {
+            new("Missing", view.Missing.Count.ToString(CultureInfo.InvariantCulture)),
+            new("Inactive", view.Inactive.Count.ToString(CultureInfo.InvariantCulture)),
+            new("Satisfied", view.Satisfied.Count.ToString(CultureInfo.InvariantCulture)),
+            new("Downloadable", view.Downloadable.Count.ToString(CultureInfo.InvariantCulture)),
+            new("Next", view.Next),
+        };
+        foreach (var entry in view.Missing)
+        {
+            fields.Add(new ResultField(
+                entry.PackageId,
+                (entry.DisplayName is null ? string.Empty : entry.DisplayName + "; ")
+                + "required by " + string.Join(", ", entry.RequiredBy)
+                + (entry.InstallCommand is null ? string.Empty : "; " + entry.InstallCommand)));
+        }
+        foreach (var diagnostic in view.Diagnostics.Where(item => item.Severity == "error"))
+            fields.Add(new ResultField(diagnostic.Code, diagnostic.Message));
+        var rows = view.Missing.Concat(view.Inactive)
+            .Select(entry => new[]
+            {
+                ProductPresentation.Cell(
+                    entry.Installed ? "inactive" : "missing",
+                    entry.Installed ? Emphasis.Warning : Emphasis.Negative),
+                ProductPresentation.Cell(entry.PackageId),
+                ProductPresentation.Cell(entry.DisplayName ?? "—", Emphasis.Muted),
+                ProductPresentation.Cell(string.Join(", ", entry.RequiredBy), Emphasis.Muted),
+                ProductPresentation.Cell(entry.InstallCommand ?? "—", Emphasis.Muted),
+            })
+            .ToArray();
+        var presentation = rows.Length == 0
+            ? ProductPresentation.Panel("RimWorld dependencies", fields)
+            : ProductPresentation.Table(
+                "RimWorld dependencies",
+                ["State", "Package", "Name", "Required by", "Install"],
+                rows);
+        return new RichProductResult(true, fields, presentation, view);
+    }
+
+    private ProductCommandResult RulesList(RimWorldRulesListInput input)
+    {
+        var view = workspace.RulesView(input.All);
+        var fields = new List<ResultField>
+        {
+            new("Rules", view.Count.ToString(CultureInfo.InvariantCulture)),
+            new("Installed", view.InstalledCount.ToString(CultureInfo.InvariantCulture)),
+            new("Active", view.ActiveCount.ToString(CultureInfo.InvariantCulture)),
+        };
+        foreach (var source in view.Sources)
+            fields.Add(new ResultField("Source", DisplayText.Home(source)));
+        foreach (var warning in view.Warnings)
+            fields.Add(new ResultField("Warning", warning));
+        var rows = view.Rules
+            .Select(rule => new[]
+            {
+                ProductPresentation.Cell(rule.PackageId),
+                ProductPresentation.Cell(rule.LoadAfter.ToString(CultureInfo.InvariantCulture), Emphasis.Muted),
+                ProductPresentation.Cell(rule.LoadBefore.ToString(CultureInfo.InvariantCulture), Emphasis.Muted),
+                ProductPresentation.Cell(rule.IncompatibleWith.ToString(CultureInfo.InvariantCulture), Emphasis.Muted),
+                ProductPresentation.Cell(
+                    rule.LoadBottom ? "bottom" : rule.LoadTop ? "top" : rule.IsFramework ? "framework" : "—",
+                    rule.LoadBottom || rule.LoadTop ? Emphasis.Accent : Emphasis.Muted),
+                ProductPresentation.Cell(rule.Comment ?? "—", Emphasis.Muted),
+            })
+            .ToArray();
+        var presentation = rows.Length == 0
+            ? ProductPresentation.Panel("RimWorld rules", fields)
+            : ProductPresentation.Table(
+                "RimWorld rules",
+                ["Package", "After", "Before", "Incompatible", "Tier", "Comment"],
+                rows);
+        return new RichProductResult(true, fields, presentation, view);
+    }
+
+    private ProductCommandResult ImportRules(RimWorldRulesImportInput input)
+    {
+        var view = workspace.ImportRules(input.Path, input.User, input.Overwrite, input.Yes);
+        var fields = new List<ResultField>
+        {
+            new("Source", DisplayText.Home(view.Source)),
+            new("Target", DisplayText.Home(view.Target)),
+            new("Rules", view.Count.ToString(CultureInfo.InvariantCulture)),
+            new("Replaced", view.Replaced ? "yes" : "no"),
+            new("Next", "rl rimworld mods sort"),
+        };
+        return new RichProductResult(
+            true,
+            fields,
+            ProductPresentation.Panel("RimWorld rules imported", fields),
+            view);
     }
 
     private ProductCommandResult Import(RimWorldImportInput input)

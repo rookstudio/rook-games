@@ -46,13 +46,15 @@ public sealed record RimWorldSetupInput(
     PayloadType = "RimWorldPlayView",
     Execution = CommandExecution.ExternalHandoff,
     Description =
-        "Starts RimWorld directly from its install directory, without Steam. With --allow-launch "
-        + "the process is handed off; without it the command only prints the exact launch. Steam is "
-        + "used only when the install came from Steam and no native executable exists.",
+        "Starts RimWorld directly from its install directory. With --allow-launch the process is "
+        + "handed off; without it the command only prints the exact launch. --steam hands a "
+        + "Steam-owned install to the Steam client even when a native executable exists. Steam is "
+        + "also used automatically when the install came from Steam and no native executable exists.",
     Examples = new[]
     {
         "rl rimworld play",
         "rl rimworld play --allow-launch",
+        "rl rimworld play --allow-launch --steam",
         "rl rimworld play --allow-launch --args \"-quicktest\"",
     })]
 public sealed class RimWorldPlayCommand(IRimWorldOperations service)
@@ -62,6 +64,10 @@ public sealed class RimWorldPlayCommand(IRimWorldOperations service)
 public sealed record RimWorldPlayInput(
     [property: Flag("--allow-launch", help: "Actually start RimWorld; without it the command only previews.",
         Effect = ParamEffect.Process)] bool AllowLaunch = false,
+    [property: Flag("--sort", help: "Apply a clean load order before starting the game.",
+        Effect = ParamEffect.Write)] bool Sort = false,
+    [property: Flag("--steam", help: "Launch a Steam-owned install through the Steam client.",
+        Effect = ParamEffect.Process)] bool Steam = false,
     [property: Option("--args", help: "Extra arguments passed to the game executable.")]
     string? Args = null);
 
@@ -168,6 +174,61 @@ public sealed record RimWorldImportInput(
     [property: Flag("--yes", help: "Confirm writing into the game's Mods folder.",
         Effect = ParamEffect.Write)] bool Yes = false);
 
+/// <summary>Reports missing, inactive and satisfied dependencies for installed mods.</summary>
+[Command("re.product/rimworld.mods.deps", Summary = "Inspect RimWorld mod dependencies",
+    PayloadType = "RimWorldDependencyView",
+    Execution = CommandExecution.ReadOnly,
+    Description =
+        "Reports every dependency the installed mods declare, split into missing, inactive and "
+        + "satisfied. A dependency with a steamWorkshopUrl names the install command that fetches it.",
+    Examples = new[] { "rl rimworld mods deps", "rl rimworld mods deps --all" })]
+public sealed class RimWorldModsDepsCommand(IRimWorldOperations service)
+    : ProductCommand<IRimWorldOperations, RimWorldModsDepsInput>(service, "rimworld.mods.deps");
+
+/// <summary>Input for the dependency report.</summary>
+public sealed record RimWorldModsDepsInput(
+    [property: Flag("--all", help: "Include dependencies of inactive mods.")] bool All = false);
+
+/// <summary>Lists community and user sorting rules.</summary>
+[Command("re.product/rimworld.rules.list", Summary = "List RimWorld sorting rules",
+    PayloadType = "RimWorldRulesView",
+    Execution = CommandExecution.ReadOnly,
+    Description =
+        "Lists the RimPy/RimSort-compatible community and user rules loaded from the launcher's "
+        + "RimWorld data root. By default only rules for installed mods are shown.",
+    Examples = new[] { "rl rimworld rules list", "rl rimworld rules list --all" })]
+public sealed class RimWorldRulesListCommand(IRimWorldOperations service)
+    : ProductCommand<IRimWorldOperations, RimWorldRulesListInput>(service, "rimworld.rules.list");
+
+/// <summary>Input for the rules listing.</summary>
+public sealed record RimWorldRulesListInput(
+    [property: Flag("--all", help: "Include rules for mods that are not installed.")] bool All = false);
+
+/// <summary>Validates and imports a RimPy/RimSort rules file.</summary>
+[Command("re.product/rimworld.rules.import", Summary = "Import RimWorld sorting rules",
+    PayloadType = "RimWorldRulesImportView",
+    Description =
+        "Validates a communityRules.json or userRules.json file and copies it into the launcher's "
+        + "RimWorld data root. --user writes userRules.json; the default writes communityRules.json.",
+    Examples = new[]
+    {
+        "rl rimworld rules import ./communityRules.json --yes",
+        "rl rimworld rules import ./userRules.json --user --yes",
+    })]
+public sealed class RimWorldRulesImportCommand(IRimWorldOperations service)
+    : ProductCommand<IRimWorldOperations, RimWorldRulesImportInput>(service, "rimworld.rules.import");
+
+/// <summary>Input for the rules import.</summary>
+public sealed record RimWorldRulesImportInput(
+    [property: Argument("path", help: "RimPy/RimSort rules JSON file.", Control = ParamControl.File)]
+    string Path,
+    [property: Flag("--user", help: "Write userRules.json instead of communityRules.json.",
+        Effect = ParamEffect.Write)] bool User = false,
+    [property: Flag("--overwrite", help: "Replace an existing rules file.",
+        Effect = ParamEffect.Write)] bool Overwrite = false,
+    [property: Flag("--yes", help: "Confirm writing into launcher data.",
+        Effect = ParamEffect.Write)] bool Yes = false);
+
 /// <summary>Lists saved load-order profiles.</summary>
 [Command("re.product/rimworld.profiles.list", Summary = "List RimWorld profiles",
     PayloadType = "RimWorldProfilesView",
@@ -255,7 +316,8 @@ public sealed record RimWorldProfileImportInput(
     [property: Flag("--overwrite", help: "Replace an existing profile.",
         Effect = ParamEffect.Write)] bool Overwrite = false);
 
-/// <summary>Installs Workshop content through the Steam client's own download pipeline.</summary>
+/// <summary>Installs Workshop content through the Steam client's undocumented download command.
+/// It is opt-in, explicitly consented and not a subscription.</summary>
 [Command("re.product/rimworld.mods.install", Summary = "Install RimWorld Workshop mods",
     PayloadType = "RimWorldModsView",
     Execution = CommandExecution.LongRunning,
@@ -280,6 +342,8 @@ public sealed record RimWorldWorkshopInstallInput(
     string Ids,
     [property: Flag("--enable", help: "Enable the installed package ids after the download.",
         Effect = ParamEffect.Write)] bool Enable = false,
+    [property: Flag("--deps", help: "Also download dependencies that declare a steamWorkshopUrl.",
+        Effect = ParamEffect.Process)] bool Deps = false,
     [property: Flag("--allow-launch", help: "Allow the Steam client to be started for the download.",
         Effect = ParamEffect.Process)] bool AllowLaunch = false);
 
@@ -298,7 +362,9 @@ public sealed class RimWorldWorkshopUpdateCommand(IRimWorldOperations service)
 /// <summary>Input for a Workshop refresh.</summary>
 public sealed record RimWorldWorkshopUpdateInput(
     [property: Flag("--allow-launch", help: "Allow the Steam client to be started for the download.",
-        Effect = ParamEffect.Process)] bool AllowLaunch = false);
+        Effect = ParamEffect.Process)] bool AllowLaunch = false,
+    [property: Flag("--online", help: "Check every installed Workshop mod against Valve's public metadata.",
+        Effect = ParamEffect.Network)] bool Online = false);
 
 /// <summary>Reports recorded Workshop items Steam published a newer build of.</summary>
 [Command("re.product/rimworld.mods.outdated", Summary = "Check RimWorld Workshop mods for updates",
@@ -310,4 +376,6 @@ public sealed class RimWorldWorkshopOutdatedCommand(IRimWorldOperations service)
         service, "rimworld.mods.outdated");
 
 /// <summary>Input for the Workshop comparison.</summary>
-public sealed record RimWorldWorkshopOutdatedInput();
+public sealed record RimWorldWorkshopOutdatedInput(
+    [property: Flag("--online", help: "Check every installed Workshop mod against Valve's public metadata.",
+        Effect = ParamEffect.Network)] bool Online = false);
