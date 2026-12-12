@@ -289,7 +289,7 @@ internal sealed class HytaleDiagnosticGame(HytaleGame game) : IDiagnostics
                     MaxLineCharacters = 64 * 1024,
                 },
                 ct).ConfigureAwait(false);
-            return string.Join('\n', tail.Lines);
+            return string.Join('\n', tail.Records.Select(record => record.Text));
         }
         catch (LogTailException)
         {

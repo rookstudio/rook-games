@@ -68,7 +68,8 @@ public sealed class HytaleLogsTests
             tail.SourceId.Should().Be("game-two.log");
             tail.Kind.Should().Be("game");
             tail.Path.Should().Be(two);
-            tail.Lines.Should().Equal("alpha", "beta", "gamma", "delta", "epsilon");
+            tail.Entries.Select(entry => entry.Text).Should().Equal(
+                "alpha", "beta", "gamma", "delta", "epsilon");
             tail.Warning.Should().BeNull();
         }
         finally
@@ -94,10 +95,11 @@ public sealed class HytaleLogsTests
 
             var explicitTail = await logs.TailAsync(instance.Id, "game-one.log", lines: 100);
             explicitTail.SourceId.Should().Be("game-one.log");
-            explicitTail.Lines.Should().Equal("first", "second", "third");
+            explicitTail.Entries.Select(entry => entry.Text).Should().Equal(
+                "first", "second", "third");
 
             var lastTwo = await logs.TailAsync(instance.Id, "game-two.log", lines: 2);
-            lastTwo.Lines.Should().Equal("delta", "epsilon");
+            lastTwo.Entries.Select(entry => entry.Text).Should().Equal("delta", "epsilon");
         }
         finally
         {
@@ -126,14 +128,71 @@ public sealed class HytaleLogsTests
 
             var lastTwo = await logs.TailAsync(
                 instance.Id, "game-server.log", lines: 2, filter: "ERROR");
-            lastTwo.Lines.Should().Equal("error two", "error three");
+            lastTwo.Entries.Select(entry => entry.Text).Should().Equal("error two", "error three");
             lastTwo.TotalLines.Should().Be(3);
             lastTwo.StartLine.Should().Be(1);
 
             var older = await logs.TailAsync(
                 instance.Id, "game-server.log", lines: 2, filter: "error", skip: 2);
-            older.Lines.Should().Equal("error one");
+            older.Entries.Select(entry => entry.Text).Should().Equal("error one");
             older.StartLine.Should().Be(0);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ParsesLevelsAndFiltersByMinimumSeverity()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var (game, instance) = await PrepareAsync(root);
+            var logs = new HytaleLogs(game);
+            var log = Path.Combine(instance.UserDataDirectory, "Logs", "server.log");
+            Write(
+                log,
+                "[12:00:00] [main/INFO] started",
+                "[12:00:01] [main/WARN] slow",
+                "[12:00:02] [main/ERROR] failed",
+                "no level");
+            Stamp(log, 10, 0);
+
+            var tail = await logs.TailAsync(
+                instance.Id, "game-server.log", lines: 10, level: "warn");
+
+            tail.Entries.Select(entry => entry.Text).Should().Equal(
+                "[12:00:01] [main/WARN] slow",
+                "[12:00:02] [main/ERROR] failed");
+            tail.Entries.Select(entry => entry.Level).Should().Equal("warn", "error");
+            tail.Levels.Should().Equal(
+                new HytaleLogLevelCount("error", 1),
+                new HytaleLogLevelCount("warn", 1));
+            tail.TotalLines.Should().Be(2);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task RefusesAnUnknownLevelFilter()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var (game, instance) = await PrepareAsync(root);
+            var logs = new HytaleLogs(game);
+            Write(Path.Combine(instance.UserDataDirectory, "Logs", "one.log"), "[INFO] one");
+
+            var act = () => logs.TailAsync(
+                instance.Id, "game-one.log", lines: 10, level: "verbose");
+
+            await act.Should().ThrowAsync<HytaleException>()
+                .WithMessage("*Unknown Hytale log level*");
         }
         finally
         {
@@ -159,7 +218,7 @@ public sealed class HytaleLogsTests
             Stamp(two, 10, 10);
 
             var tail = await logs.TailAsync(instance.Id, "game-two.log", lines: 100);
-            var text = string.Join('\n', tail.Lines);
+            var text = string.Join('\n', tail.Entries.Select(entry => entry.Text));
 
             text.Should().NotContain("SECRET123");
             text.Should().NotContain("CLI456");
@@ -195,7 +254,7 @@ public sealed class HytaleLogsTests
 
             var tail = await logs.TailAsync(instance.Id, "crash-client.log", lines: 10);
             tail.Kind.Should().Be("crash");
-            tail.Lines.Should().ContainSingle().Which.Should().Be("report line");
+            tail.Entries.Should().ContainSingle().Which.Text.Should().Be("report line");
         }
         finally
         {

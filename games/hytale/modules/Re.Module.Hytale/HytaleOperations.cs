@@ -242,13 +242,12 @@ internal sealed class HytaleOperations(
         IExecutionContext context,
         CancellationToken ct)
     {
+        if (string.Equals(input.Mirror?.Trim(), "auto", StringComparison.OrdinalIgnoreCase))
+            return await InstallAutoMirrorAsync(input, ct);
         if (!string.IsNullOrWhiteSpace(input.Mirror))
             return await InstallMirrorAsync(input, ct);
-
         if (!string.IsNullOrWhiteSpace(input.Version))
-            return ProductCommandResult.Refusal(
-                "hytale.version-without-mirror",
-                "--version selects a mirror build; add --mirror NAME.");
+            return await InstallAutoMirrorAsync(input, ct);
 
         var archive = string.IsNullOrWhiteSpace(input.Archive)
             ? null
@@ -351,34 +350,82 @@ internal sealed class HytaleOperations(
                 input.Force,
                 InstallProgress(),
                 ct).ConfigureAwait(false);
-            var fields = new List<ResultField>
-            {
-                new("Mirror", $"{mirror.Name} ({mirror.Id})"),
-                new("Version", result.Version),
-                new("Patchline", result.Patchline),
-                new("Game", result.GameDirectory),
-                new("Client", result.ClientExecutable),
-                new("Assets", result.HasAssets ? "present" : "missing"),
-                new("Archive", DisplayText.Home(result.ArchivePath)),
-                new("Next", "rl hytale setup --name <name>"),
-            };
-            return new RichProductResult(
-                true,
-                fields,
-                ProductPresentation.Panel("Hytale client installed from mirror", fields),
-                new HytaleInstallResultView(
-                    result.Version,
-                    result.Patchline,
-                    result.GameDirectory,
-                    result.ClientExecutable,
-                    result.HasAssets,
-                    result.ArchivePath,
-                    result.ArchiveBytes));
+            return MirrorInstalled(mirror, result, []);
         }
         catch (HytaleInstallException exception)
         {
             return ProductCommandResult.Failed(HytaleProductError.Map(exception));
         }
+    }
+
+    private async Task<ProductCommandResult> InstallAutoMirrorAsync(
+        HytaleInstallInput input,
+        CancellationToken ct)
+    {
+        if (!input.AllowDownload)
+        {
+            return ProductCommandResult.Refusal(
+                "hytale.download-consent",
+                "Installing from a mirror needs --allow-download.");
+        }
+
+        try
+        {
+            var stored = await mirrors.ListAsync(ct).ConfigureAwait(false);
+            if (stored.Count == 0)
+            {
+                return ProductCommandResult.Refusal(
+                    "hytale.mirror-none",
+                    "No Hytale mirror is configured. Run: rl hytale mirror add");
+            }
+
+            var choice = await installer.InstallFromMirrorsAsync(
+                stored,
+                input.Patchline,
+                input.Version,
+                input.Force,
+                InstallProgress(),
+                ct).ConfigureAwait(false);
+            return MirrorInstalled(choice.Mirror, choice.Result, choice.Skipped);
+        }
+        catch (HytaleInstallException exception)
+        {
+            return ProductCommandResult.Failed(HytaleProductError.Map(exception));
+        }
+    }
+
+    private static RichProductResult MirrorInstalled(
+        HytaleMirror mirror,
+        HytaleInstallResult result,
+        IReadOnlyList<string> skipped)
+    {
+        var fields = new List<ResultField>
+        {
+            new("Mirror", $"{mirror.Name} ({mirror.Id})"),
+            new("Version", result.Version),
+            new("Patchline", result.Patchline),
+            new("Game", result.GameDirectory),
+            new("Client", result.ClientExecutable),
+            new("Assets", result.HasAssets ? "present" : "missing"),
+            new("Archive", DisplayText.Home(result.ArchivePath)),
+        };
+        if (skipped.Count > 0)
+            fields.Add(new ResultField("Skipped", string.Join("; ", skipped)));
+        fields.Add(new ResultField("Next", "rl hytale setup --name <name>"));
+        return new RichProductResult(
+            true,
+            fields,
+            ProductPresentation.Panel("Hytale client installed from mirror", fields),
+            new HytaleInstallResultView(
+                result.Version,
+                result.Patchline,
+                result.GameDirectory,
+                result.ClientExecutable,
+                result.HasAssets,
+                result.ArchivePath,
+                result.ArchiveBytes,
+                $"{mirror.Name} ({mirror.Id})",
+                skipped.Count == 0 ? null : skipped));
     }
 
     private async Task<ProductCommandResult> AddMirrorAsync(

@@ -43,6 +43,13 @@ public sealed record HytaleInstallResult(
     public int? Build { get; init; }
 }
 
+/// <summary>One mirror install plus the mirror that actually served the bytes. A fallback leaves
+/// the ranked failures in order so a surface can explain which sources were skipped.</summary>
+public sealed record HytaleMirrorInstall(
+    HytaleMirror Mirror,
+    HytaleInstallResult Result,
+    IReadOnlyList<string> Skipped);
+
 /// <summary>The client tree one applied patch left behind. The caller records the new build only
 /// after this proof succeeds.</summary>
 internal sealed record HytalePatchApplyResult(
@@ -515,7 +522,93 @@ public sealed class HytaleInstaller
     {
         ArgumentNullException.ThrowIfNull(mirror);
         using var operationLock = AcquireOperationLock();
-        var release = await ResolveLatestAsync(mirror, patchline, version, ct)
+        var branch = Patchline(patchline);
+        EnsureInstallTarget(branch, force);
+        var choice = await InstallMirrorAttemptAsync(
+            mirror, branch, version, force, progress, ct).ConfigureAwait(false);
+        return choice.Result;
+    }
+
+    /// <summary>Resolves and installs one full build from the ranked enabled mirrors, falling back
+    /// when a source cannot resolve or download its build. The first mirror that serves a verified
+    /// archive wins; extraction begins only after that choice, so a failed download never leaves a
+    /// half-promoted client tree.</summary>
+    public async Task<HytaleMirrorInstall> InstallFromMirrorsAsync(
+        IReadOnlyList<HytaleMirror> mirrors,
+        string patchline,
+        string? version,
+        bool force,
+        IProgress<HytaleInstallProgress>? progress,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(mirrors);
+        using var operationLock = AcquireOperationLock();
+        var branch = Patchline(patchline);
+        EnsureInstallTarget(branch, force);
+        var skipped = new List<string>();
+        var ranked = RankMirrors(mirrors, skipped);
+        if (ranked.Count == 0)
+        {
+            throw new HytaleInstallException(
+                skipped.Count == 0
+                    ? "No enabled Hytale mirror is configured. Run: rl hytale mirror add"
+                    : "No enabled Hytale mirror is usable: " + string.Join("; ", skipped));
+        }
+
+        foreach (var mirror in ranked)
+        {
+            HytaleClientRelease release;
+            string archive;
+            try
+            {
+                release = await ResolveMirrorReleaseAsync(mirror, branch, version, ct)
+                    .ConfigureAwait(false);
+                archive = await DownloadMirrorArchiveAsync(release, progress, ct)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                skipped.Add($"{mirror.Name} ({mirror.Id}): {exception.Message}");
+                continue;
+            }
+
+            var result = await InstallArchiveAsync(
+                release, archive, force, progress, ct).ConfigureAwait(false);
+            return new HytaleMirrorInstall(mirror, result, skipped);
+        }
+
+        throw new HytaleInstallException(
+            "No Hytale mirror produced a verified build: " + string.Join("; ", skipped));
+    }
+
+    private async Task<HytaleMirrorInstall> InstallMirrorAttemptAsync(
+        HytaleMirror mirror,
+        string branch,
+        string? version,
+        bool force,
+        IProgress<HytaleInstallProgress>? progress,
+        CancellationToken ct)
+    {
+        var release = await ResolveMirrorReleaseAsync(mirror, branch, version, ct)
+            .ConfigureAwait(false);
+        var archive = await DownloadMirrorArchiveAsync(release, progress, ct)
+            .ConfigureAwait(false);
+        var result = await InstallArchiveAsync(release, archive, force, progress, ct)
+            .ConfigureAwait(false);
+        return new HytaleMirrorInstall(mirror, result, []);
+    }
+
+    private async Task<HytaleClientRelease> ResolveMirrorReleaseAsync(
+        HytaleMirror mirror,
+        string branch,
+        string? version,
+        CancellationToken ct)
+    {
+        var release = await ResolveLatestAsync(mirror, branch, version, ct)
             .ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(release.Sha256))
         {
@@ -523,15 +616,17 @@ public sealed class HytaleInstaller
                 "The mirror descriptor must declare Pattern.Sha256 or JsonIndex.Sha256 for the "
                 + "resolved build; refusing to install unverified mirror bytes.");
         }
-        var target = Target(release.Patchline);
-        if (Directory.Exists(target) && !force)
-        {
-            throw new HytaleInstallException(
-                $"Hytale is already installed at '{target}'. Pass --force to replace it.");
-        }
 
-        var archive = await DownloadMirrorArchiveAsync(release, progress, ct)
-            .ConfigureAwait(false);
+        return release;
+    }
+
+    private async Task<HytaleInstallResult> InstallArchiveAsync(
+        HytaleClientRelease release,
+        string archive,
+        bool force,
+        IProgress<HytaleInstallProgress>? progress,
+        CancellationToken ct)
+    {
         HytaleInstallResult result;
         if (LooksLikeZip(archive))
         {
@@ -576,6 +671,50 @@ public sealed class HytaleInstaller
 
         await RecordAsync(result, release.Source, release.Sha256, ct).ConfigureAwait(false);
         return result;
+    }
+
+    private void EnsureInstallTarget(string patchline, bool force)
+    {
+        var target = Target(patchline);
+        if (Directory.Exists(target) && !force)
+        {
+            throw new HytaleInstallException(
+                $"Hytale is already installed at '{target}'. Pass --force to replace it.");
+        }
+    }
+
+    private static List<HytaleMirror> RankMirrors(
+        IReadOnlyList<HytaleMirror> mirrors,
+        List<string> skipped)
+    {
+        var ranked = new List<(HytaleMirror Mirror, int Priority)>();
+        foreach (var mirror in mirrors
+            .Where(mirror => mirror is not null)
+            .GroupBy(mirror => mirror.Id, StringComparer.Ordinal)
+            .Select(group => group.First()))
+        {
+            HytaleMirrorPolicy policy;
+            try
+            {
+                policy = HytaleMirrorResolver.ReadPolicy(mirror.DescriptorJson);
+            }
+            catch (Exception exception) when (exception is HytaleInstallException
+                or System.Text.Json.JsonException)
+            {
+                skipped.Add($"{mirror.Name} ({mirror.Id}): {exception.Message}");
+                continue;
+            }
+
+            if (!policy.Enabled)
+                continue;
+            ranked.Add((mirror, policy.Priority));
+        }
+
+        return ranked
+            .OrderByDescending(item => item.Priority)
+            .ThenBy(item => item.Mirror.Id, StringComparer.Ordinal)
+            .Select(item => item.Mirror)
+            .ToList();
     }
 
     private async Task<string> DownloadMirrorArchiveAsync(

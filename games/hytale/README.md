@@ -43,7 +43,7 @@ when the machine has none.
 rl hytale status
 rl hytale install [--patchline release|pre-release] [--allow-download] [--force]
 rl hytale install --archive PATH
-rl hytale install --mirror NAME [--build N] [--allow-download] [--force]
+rl hytale install --mirror NAME|auto [--build N] [--allow-download] [--force]
 rl hytale mirror add NAME FILE|URL [--allow-download]
 rl hytale mirror list
 rl hytale mirror remove NAME --yes
@@ -101,7 +101,8 @@ rl hytale worlds list [INSTANCE]
 rl hytale worlds show WORLD [--instance NAME]
 rl hytale worlds delete WORLD --yes [--instance NAME]
 rl hytale logs list [INSTANCE]
-rl hytale logs tail [INSTANCE] [--source ID] [--lines N] [--filter TEXT] [--skip N]
+rl hytale logs tail [INSTANCE] [--source ID] [--lines N] [--level LEVEL]
+                     [--filter TEXT] [--skip N]
 rl hytale import-hyprism
 rl hytale doctor
 
@@ -141,6 +142,12 @@ descriptor forms go through the same resolver, which enforces HTTPS, SHA-256 sha
 priority order. A `.zip` full build uses the normal extraction path; a `.pwr` full build is applied
 by Butler into a staging tree first. Rook never bundles a mirror, and it does not follow a patch
 chain: use a mirror that publishes a full build.
+
+`install --mirror auto` ranks every enabled mirror by `Priority` (descending) and id, then resolves
+and downloads in that order. A source that cannot resolve or verify its download is skipped and the
+next one is tried; extraction starts only after a verified archive is chosen, so fallback never
+leaves a half-promoted client. `--build N` without `--mirror` also uses this automatic ranking.
+Automatic selection never contacts a disabled mirror; naming one explicitly still does.
 
 `play --detach` returns once the OS accepted the client process and prints the durable session id;
 `rl session logs <id>` follows the supervised output and `rl session stop <id>` stops it. Without
@@ -381,8 +388,10 @@ module does not rename a world or rewrite its settings.
 The module exposes `UserData/Saves` as a save set, so the platform's `rl saves
 list|create|restore|delete` surface can capture and restore worlds without a game-specific archive
 format. `rl hytale logs list` names the newest game log, crash report and JVM fatal log;
-`rl hytale logs tail` reads a bounded tail, can filter by literal text and page backwards with
-`--skip`, and redacts session tokens. Diagnostics read those same
+`rl hytale logs tail` reads a bounded tail and returns parsed `{ text, level }` entries plus
+per-level counts for the matching window. `--level` applies a minimum severity (trace, debug, info,
+warn, error or fatal), `--filter` matches literal text, `--skip` pages backwards, and every line is
+redacted for session tokens. Diagnostics read those same
 sources, redact session material, and report actionable causes: Java mismatch, missing assets, a
 missing mod dependency, a rejected online session, heap exhaustion, a graphics driver fault and an
 unreadable world.

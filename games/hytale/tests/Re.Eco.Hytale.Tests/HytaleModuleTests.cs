@@ -1,5 +1,8 @@
 using System.IO.Compression;
+using System.Net;
+using System.Net.Sockets;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text.Json;
 using FluentAssertions;
 using Re.Abi;
@@ -91,6 +94,50 @@ public sealed class HytaleModuleTests
             preview.StandardOutput.Should().Contain("--auth-mode");
             preview.StandardOutput.Should().Contain("offline");
             preview.StandardOutput.Should().Contain("Player");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task LogTailPayloadCarriesParsedLevels()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var game = Path.Combine(root, "game");
+            TestTree.Client(game);
+            var javaHome = Path.Combine(root, "jre");
+            TestTree.Java(javaHome);
+            await using var host = await StartAsync(root, game);
+            var setup = await host.RunAsync(
+                "hytale", "setup", "--name", "Player",
+                "--java", HytaleLayout.JavaIn(javaHome));
+            setup.Succeeded.Should().BeTrue(setup.StandardOutput + setup.StandardError);
+            var userData = Path.Combine(
+                root, "rook-data", "rook", "hytale", "instances", "default", "UserData");
+            Directory.CreateDirectory(Path.Combine(userData, "Logs"));
+            await File.WriteAllLinesAsync(
+                Path.Combine(userData, "Logs", "latest.log"),
+                [
+                    "[12:00:00] [main/INFO] started",
+                    "[12:00:01] [main/WARN] slow",
+                    "[12:00:02] [main/ERROR] failed",
+                ]);
+
+            var run = await host.RunAsync(
+                "--json", "hytale", "logs", "tail", "--level", "error");
+
+            run.Succeeded.Should().BeTrue(run.StandardOutput + run.StandardError);
+            var payload = Payload(run.StandardOutput);
+            var entries = payload.GetProperty("entries");
+            entries.GetArrayLength().Should().Be(1);
+            entries[0].GetProperty("text").GetString().Should().Contain("failed");
+            entries[0].GetProperty("level").GetString().Should().Be("error");
+            payload.GetProperty("levels")[0].GetProperty("level").GetString().Should().Be("error");
+            payload.GetProperty("levels")[0].GetProperty("count").GetInt32().Should().Be(1);
         }
         finally
         {
@@ -377,6 +424,126 @@ public sealed class HytaleModuleTests
         finally
         {
             Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task InstallsFromAnAutomaticallySelectedMirror()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var archive = Path.Combine(root, "mirror.zip");
+            using (var zip = ZipFile.Open(archive, ZipArchiveMode.Create))
+            {
+                using (var client = new StreamWriter(
+                    zip.CreateEntry("Client/HytaleClient").Open()))
+                {
+                    client.Write("client");
+                }
+                using var assets = new StreamWriter(zip.CreateEntry("Assets.zip").Open());
+                assets.Write("assets");
+            }
+
+            var bytes = await File.ReadAllBytesAsync(archive);
+            var hash = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+            await using var server = new LoopbackArchiveServer(bytes);
+            var descriptor = Path.Combine(root, "community.mirror.json");
+            await File.WriteAllTextAsync(
+                descriptor,
+                $$"""
+                {
+                  "Priority": 10,
+                  "Pattern": {
+                    "BaseUrl": "{{server.BaseUrl}}",
+                    "FullBuildUrl": "{{server.BaseUrl}}build.zip",
+                    "Sha256": "{{hash}}",
+                    "VersionDiscovery": { "Method": "static-list", "StaticVersions": [9] }
+                  }
+                }
+                """);
+            var data = Path.Combine(root, "Hytale");
+            await using var host = await StartAsync(
+                root, gameDirectory: null, rootSetting: data);
+            var add = await host.RunAsync(
+                "--json", "hytale", "mirror", "add", "Community", descriptor);
+            add.Succeeded.Should().BeTrue(add.StandardOutput + add.StandardError);
+
+            var install = await host.RunAsync(
+                "--json", "hytale", "install", "--mirror", "auto", "--allow-download");
+
+            install.Succeeded.Should().BeTrue(install.StandardOutput + install.StandardError);
+            var payload = Payload(install.StandardOutput);
+            payload.GetProperty("version").GetString().Should().Be("9");
+            payload.GetProperty("mirror").GetString().Should().Contain("Community");
+            var clientPath = payload.GetProperty("clientExecutable").GetString()!;
+            File.Exists(clientPath).Should().BeTrue();
+            clientPath.Should().StartWith(data);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private sealed class LoopbackArchiveServer : IAsyncDisposable
+    {
+        private readonly TcpListener _listener;
+        private readonly byte[] _archive;
+        private readonly Task _serve;
+
+        public LoopbackArchiveServer(byte[] archive)
+        {
+            _archive = archive;
+            _listener = new TcpListener(IPAddress.Loopback, 0);
+            _listener.Start();
+            var port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+            BaseUrl = $"http://127.0.0.1:{port}/";
+            _serve = ServeAsync();
+        }
+
+        public string BaseUrl { get; }
+
+        private async Task ServeAsync()
+        {
+            while (true)
+            {
+                TcpClient client;
+                try
+                {
+                    client = await _listener.AcceptTcpClientAsync();
+                }
+                catch (Exception exception) when (exception is SocketException
+                    or ObjectDisposedException)
+                {
+                    return;
+                }
+
+                using (client)
+                {
+                    var stream = client.GetStream();
+                    var request = new byte[8192];
+                    _ = await stream.ReadAsync(request);
+                    var header = System.Text.Encoding.ASCII.GetBytes(
+                        $"HTTP/1.1 200 OK\r\nContent-Length: {_archive.Length}\r\n"
+                        + "Connection: close\r\n\r\n");
+                    await stream.WriteAsync(header);
+                    await stream.WriteAsync(_archive);
+                }
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            _listener.Stop();
+            try
+            {
+                await _serve;
+            }
+            catch (Exception exception) when (exception is SocketException
+                or ObjectDisposedException)
+            {
+            }
         }
     }
 

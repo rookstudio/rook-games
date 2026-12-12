@@ -129,7 +129,9 @@ public sealed record HytaleInstallResultView(
     string ClientExecutable,
     bool HasAssets,
     string ArchivePath,
-    long ArchiveBytes);
+    long ArchiveBytes,
+    string? Mirror = null,
+    IReadOnlyList<string>? Skipped = null);
 
 /// <summary>One user-managed mirror as a machine surface reads it.</summary>
 public sealed record HytaleMirrorView(

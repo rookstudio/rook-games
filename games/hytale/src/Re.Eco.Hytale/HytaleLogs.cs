@@ -14,6 +14,12 @@ public sealed record HytaleLogSource(
     long Bytes,
     DateTimeOffset LastWrite);
 
+/// <summary>One redacted log line and the severity its prefix declares.</summary>
+public sealed record HytaleLogEntry(string Text, string Level);
+
+/// <summary>How many matching lines carried one severity before paging.</summary>
+public sealed record HytaleLogLevelCount(string Level, int Count);
+
 /// <summary>A bounded tail of one Hytale log with session material redacted. `Truncated` means the
 /// returned window or a line was shortened, never that the requested line count was smaller than
 /// the file.</summary>
@@ -21,7 +27,8 @@ public sealed record HytaleLogTail(
     string SourceId,
     string Kind,
     string Path,
-    IReadOnlyList<string> Lines,
+    IReadOnlyList<HytaleLogEntry> Entries,
+    IReadOnlyList<HytaleLogLevelCount> Levels,
     bool Truncated,
     string? Warning,
     int TotalLines = 0,
@@ -89,12 +96,14 @@ public sealed class HytaleLogs(HytaleGame game)
         int lines,
         string? filter = null,
         int skip = 0,
+        string? level = null,
         CancellationToken ct = default)
     {
         var instance = await game.ResolveInstanceAsync(instanceReference, ct).ConfigureAwait(false);
         var sources = Describe(instance, ct);
         var source = ResolveSource(instance, sources, sourceId);
-        return await ReadTailAsync(source, lines, filter, skip, ct).ConfigureAwait(false);
+        return await ReadTailAsync(source, lines, filter, skip, level, ct)
+            .ConfigureAwait(false);
     }
 
     private static HytaleLogSource ResolveSource(
@@ -303,9 +312,23 @@ public sealed class HytaleLogs(HytaleGame game)
         int lines,
         string? filter,
         int skip,
+        string? level,
         CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
+        LogLevel? minimum = null;
+        if (!string.IsNullOrWhiteSpace(level))
+        {
+            if (!LogLevelParser.TryParse(level, out var parsed))
+            {
+                throw new HytaleException(
+                    $"Unknown Hytale log level '{level}'. Use trace, debug, info, warn, error "
+                    + "or fatal.");
+            }
+
+            minimum = parsed;
+        }
+
         LogTail tail;
         try
         {
@@ -318,6 +341,7 @@ public sealed class HytaleLogs(HytaleGame game)
                     MaxLineCharacters = MaximumLineCharacters,
                     Filter = filter,
                     Skip = Math.Clamp(skip, 0, MaximumTailLines * 100),
+                    MinimumLevel = minimum,
                 },
                 ct).ConfigureAwait(false);
         }
@@ -337,20 +361,29 @@ public sealed class HytaleLogs(HytaleGame game)
                 exception);
         }
 
-        var returned = new List<string>(tail.Lines.Count);
+        var returned = new List<HytaleLogEntry>(tail.Records.Count);
         var shortened = tail.ShortenedLines;
-        foreach (var line in tail.Lines)
+        foreach (var record in tail.Records)
         {
             ct.ThrowIfCancellationRequested();
-            var redacted = Redact(line);
+            var redacted = Redact(record.Text);
             if (redacted.Length > MaximumLineCharacters)
             {
                 redacted = redacted[..(MaximumLineCharacters - 3)] + "...";
                 shortened++;
             }
 
-            returned.Add(redacted);
+            returned.Add(new HytaleLogEntry(
+                redacted,
+                record.Level.ToString().ToLowerInvariant()));
         }
+
+        var levels = tail.LevelCounts
+            .OrderByDescending(pair => pair.Key)
+            .Select(pair => new HytaleLogLevelCount(
+                pair.Key.ToString().ToLowerInvariant(),
+                pair.Value))
+            .ToArray();
 
         var warnings = new List<string>();
         if (tail.Windowed)
@@ -377,6 +410,7 @@ public sealed class HytaleLogs(HytaleGame game)
             source.Kind,
             source.Path,
             returned,
+            levels,
             tail.Windowed || shortened > 0,
             warnings.Count == 0 ? null : string.Join(' ', warnings),
             tail.TotalLines,

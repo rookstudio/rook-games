@@ -86,22 +86,30 @@ internal sealed class HytaleLogOperations(HytaleGame game) : IHytaleLogOperation
         CancellationToken ct)
     {
         var tail = await _logs.TailAsync(
-            input.Instance, input.Source, input.Lines, input.Filter, input.Skip, ct)
-            .ConfigureAwait(false);
+            input.Instance,
+            input.Source,
+            input.Lines,
+            input.Filter,
+            input.Skip,
+            input.Level,
+            ct).ConfigureAwait(false);
         var fields = new List<ResultField>
         {
             new("Source", tail.SourceId),
             new("Kind", tail.Kind),
             new("Path", DisplayText.Home(tail.Path)),
             new("Summary",
-                $"{tail.Lines.Count.ToString(CultureInfo.InvariantCulture)} of "
+                $"{tail.Entries.Count.ToString(CultureInfo.InvariantCulture)} of "
                 + $"{tail.TotalLines.ToString(CultureInfo.InvariantCulture)} matching line(s) "
                 + $"from {tail.StartLine.ToString(CultureInfo.InvariantCulture)}; "
                 + (tail.Truncated ? "truncated" : "complete")),
+            new("Levels", Levels(tail.Levels)),
         };
         if (!string.IsNullOrWhiteSpace(tail.Warning))
             fields.Add(new ResultField("Warning", tail.Warning));
-        fields.Add(new ResultField("Log", string.Join('\n', tail.Lines)));
+        fields.Add(new ResultField(
+            "Log",
+            string.Join('\n', tail.Entries.Select(entry => entry.Text))));
         return new RichProductResult(
             true,
             fields,
@@ -110,12 +118,20 @@ internal sealed class HytaleLogOperations(HytaleGame game) : IHytaleLogOperation
                 tail.SourceId,
                 tail.Kind,
                 tail.Path,
-                tail.Lines,
+                tail.Entries,
+                tail.Levels,
                 tail.Truncated,
                 tail.Warning,
                 tail.TotalLines,
                 tail.StartLine));
     }
+
+    private static string Levels(IReadOnlyList<HytaleLogLevelCount> levels) =>
+        levels.Count == 0
+            ? "none"
+            : string.Join(
+                ", ",
+                levels.Select(level => $"{level.Level} {level.Count.ToString(CultureInfo.InvariantCulture)}"));
 
     private static string Stamp(DateTimeOffset value) =>
         value.ToString("u", CultureInfo.InvariantCulture);
@@ -149,8 +165,9 @@ public sealed record HytaleLogsListInput(
 [Payload(typeof(HytaleLogTail))]
 [Command("re.product/hytale.logs.tail", Summary = "Tail a Hytale log", Execution = CommandExecution.ReadOnly,
     Description =
-        "Reads at most the last 256 KiB of one source, returns the requested trailing lines and "
-        + "redacts session tokens. It never follows links, writes or starts the game.",
+        "Reads at most the last 256 KiB of one source, returns parsed level/text entries and "
+        + "redacts session tokens. --level filters by minimum severity and --filter matches the "
+        + "line text. It never follows links, writes or starts the game.",
     Examples = new[]
     {
         "rl hytale logs list",
@@ -176,4 +193,7 @@ public sealed record HytaleLogsTailInput(
     string? Filter = null,
     [property: Option("--skip", help:
         "Skip this many matching lines from the end before taking --lines; 0-200000.")]
-    int Skip = 0);
+    int Skip = 0,
+    [property: Option("--level", help:
+        "Minimum level to keep: trace, debug, info, warn, error or fatal.")]
+    string? Level = null);

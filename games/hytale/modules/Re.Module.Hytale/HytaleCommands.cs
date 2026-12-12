@@ -116,13 +116,15 @@ public sealed record HytaleSetupInput(
         "Uses the official Hytale downloader device-code flow to download and verify the stock "
         + "client, then extracts it under Hytale/install/<patchline>/package/game/latest. It does "
         + "not require the official launcher. A Hytale account with game access or a user-added "
-        + "mirror is still required; no public mirror is bundled. Use --mirror for a stored "
-        + "descriptor or --archive for a package you already have.",
+        + "mirror is still required; no public mirror is bundled. Use --mirror NAME for one "
+        + "stored descriptor, --mirror auto to rank every enabled mirror and fall back when one "
+        + "cannot resolve or download, or --archive for a package you already have.",
     Examples = new[]
     {
         "rl hytale install --allow-download",
         "rl hytale install --archive ~/Downloads/hytale.zip",
         "rl hytale install --patchline pre-release --allow-download",
+        "rl hytale install --mirror auto --allow-download",
     })]
 public sealed class HytaleInstallCommand(IHytaleOperations service)
     : ProductCommand<IHytaleOperations, HytaleInstallInput>(service, "hytale.install");
@@ -138,10 +140,12 @@ public sealed record HytaleInstallInput(
         Control = ParamControl.File)]
     string? Archive = null,
     [property: Option("--mirror", help:
-        "Install a full build from a mirror added with 'rl hytale mirror add'.")]
+        "A mirror id or name from 'rl hytale mirror list', or 'auto' to rank every enabled "
+        + "mirror and fall back when one fails.")]
     string? Mirror = null,
     [property: Option("--build", help:
-        "A specific mirror build number; absent selects the newest full build.")]
+        "A specific mirror build number; absent selects the newest full build. It implies "
+        + "--mirror auto when no mirror is named.")]
     string? Version = null,
     [property: Flag("--allow-download", help:
         "Allow the official Hytale download or a mirror transfer.",

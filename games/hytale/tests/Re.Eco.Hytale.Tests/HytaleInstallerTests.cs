@@ -342,6 +342,160 @@ public sealed class HytaleInstallerTests
         }
     }
 
+    [Fact]
+    public async Task FallsBackToTheNextEnabledMirrorWhenADownloadFails()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var archive = ArchiveBytes("Client/HytaleClient", "client", "Assets.zip", "assets");
+            var hash = Convert.ToHexString(SHA256.HashData(archive)).ToLowerInvariant();
+            var handler = new FallbackMirrorHandler(archive);
+            var http = new HttpClient(handler);
+            var installer = new HytaleInstaller(
+                http,
+                Path.Combine(root, "Hytale"),
+                "https://auth.test",
+                "https://data.test",
+                static (_, _) => Task.CompletedTask,
+                http);
+            var broken = new HytaleMirror(
+                "broken",
+                "Broken",
+                "fixture",
+                $$"""
+                {
+                  "Priority": 100,
+                  "Pattern": {
+                    "BaseUrl": "https://broken.test",
+                    "FullBuildUrl": "https://broken.test/build.zip",
+                    "Sha256": "{{hash}}",
+                    "VersionDiscovery": { "Method": "static-list", "StaticVersions": [9] }
+                  }
+                }
+                """,
+                DateTimeOffset.UtcNow);
+            var healthy = new HytaleMirror(
+                "healthy",
+                "Healthy",
+                "fixture",
+                $$"""
+                {
+                  "Pattern": {
+                    "BaseUrl": "https://healthy.test",
+                    "FullBuildUrl": "https://healthy.test/build.zip",
+                    "Sha256": "{{hash}}",
+                    "VersionDiscovery": { "Method": "static-list", "StaticVersions": [9] }
+                  }
+                }
+                """,
+                DateTimeOffset.UtcNow);
+
+            var choice = await installer.InstallFromMirrorsAsync(
+                [broken, healthy],
+                patchline: "release",
+                version: null,
+                force: false,
+                progress: null);
+
+            choice.Mirror.Id.Should().Be("healthy");
+            choice.Result.Version.Should().Be("9");
+            choice.Skipped.Should().ContainSingle().Which.Should().Contain("Broken");
+            File.Exists(choice.Result.ClientExecutable).Should().BeTrue();
+            handler.Paths.Should().Contain(path => path.Contains("broken.test"));
+            handler.Paths.Should().Contain(path => path.Contains("healthy.test"));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task AutomaticMirrorSelectionSkipsDisabledAndOrdersByPriority()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var archive = ArchiveBytes("Client/HytaleClient", "client", "Assets.zip", "assets");
+            var hash = Convert.ToHexString(SHA256.HashData(archive)).ToLowerInvariant();
+            var handler = new FallbackMirrorHandler(archive);
+            var http = new HttpClient(handler);
+            var installer = new HytaleInstaller(
+                http,
+                Path.Combine(root, "Hytale"),
+                "https://auth.test",
+                "https://data.test",
+                static (_, _) => Task.CompletedTask,
+                http);
+            var disabled = new HytaleMirror(
+                "disabled",
+                "Disabled",
+                "fixture",
+                $$"""
+                {
+                  "Priority": 1000,
+                  "Enabled": false,
+                  "Pattern": {
+                    "BaseUrl": "https://disabled.test",
+                    "FullBuildUrl": "https://disabled.test/build.zip",
+                    "Sha256": "{{hash}}",
+                    "VersionDiscovery": { "Method": "static-list", "StaticVersions": [9] }
+                  }
+                }
+                """,
+                DateTimeOffset.UtcNow);
+            var first = new HytaleMirror(
+                "first",
+                "First",
+                "fixture",
+                $$"""
+                {
+                  "Priority": 10,
+                  "Pattern": {
+                    "BaseUrl": "https://first.test",
+                    "FullBuildUrl": "https://first.test/build.zip",
+                    "Sha256": "{{hash}}",
+                    "VersionDiscovery": { "Method": "static-list", "StaticVersions": [9] }
+                  }
+                }
+                """,
+                DateTimeOffset.UtcNow);
+            var second = new HytaleMirror(
+                "second",
+                "Second",
+                "fixture",
+                $$"""
+                {
+                  "Priority": 1,
+                  "Pattern": {
+                    "BaseUrl": "https://second.test",
+                    "FullBuildUrl": "https://second.test/build.zip",
+                    "Sha256": "{{hash}}",
+                    "VersionDiscovery": { "Method": "static-list", "StaticVersions": [9] }
+                  }
+                }
+                """,
+                DateTimeOffset.UtcNow);
+
+            var choice = await installer.InstallFromMirrorsAsync(
+                [second, disabled, first],
+                patchline: "release",
+                version: null,
+                force: false,
+                progress: null);
+
+            choice.Mirror.Id.Should().Be("first");
+            handler.Paths.Should().NotContain(path => path.Contains("disabled.test"));
+            handler.Paths.Should().Contain(path => path.Contains("first.test"));
+            handler.Paths.Should().NotContain(path => path.Contains("second.test"));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private static byte[] ArchiveBytes(params string[] pairs)
     {
         using var stream = new MemoryStream();
@@ -402,6 +556,25 @@ public sealed class HytaleInstallerTests
             {
                 Content = new ByteArrayContent("PWR"u8.ToArray()),
             });
+    }
+
+    private sealed class FallbackMirrorHandler(byte[] archive) : HttpMessageHandler
+    {
+        public List<string> Paths { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            var uri = request.RequestUri!;
+            Paths.Add(uri.Host + uri.AbsolutePath);
+            if (uri.Host == "broken.test")
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(archive),
+            });
+        }
     }
 
     private sealed class ZipHandler(byte[] archive) : HttpMessageHandler
