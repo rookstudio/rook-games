@@ -141,9 +141,12 @@ internal static partial class MinecraftDiagnostics
             ? await LogTailReader.ReadSinceAsync(
                 file, new LogCursor(offset), options, ct).ConfigureAwait(false)
             : await LogTailReader.ReadAsync(file, options, ct).ConfigureAwait(false);
+        var entries = tail.Records
+            .Select(record => record with { Text = LogRedactor.Redact(record.Text) })
+            .ToArray();
         return new MinecraftLogTail(
             Path.GetFileName(file),
-            tail.Records,
+            entries,
             tail.LevelCounts,
             tail.Truncated || tail.TotalLines > tail.Records.Count,
             tail.NextOffset);
@@ -174,7 +177,9 @@ internal static partial class MinecraftDiagnostics
                 MaxLineCharacters = MaxLogLineChars,
             },
             ct).ConfigureAwait(false);
-        return string.Join('\n', tail.Records.Select(record => record.Text));
+        return string.Join(
+            '\n',
+            tail.Records.Select(record => LogRedactor.Redact(record.Text)));
     }
 
     private static bool IsLogFile(string file) =>

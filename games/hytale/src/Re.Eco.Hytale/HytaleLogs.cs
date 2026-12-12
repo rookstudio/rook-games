@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Security;
-using System.Text.RegularExpressions;
 using Re.GameKit;
 
 namespace Re.Eco.Hytale;
@@ -60,15 +59,6 @@ public sealed class HytaleLogs(HytaleGame game)
 
     private static readonly string[] UserDataLogPatterns = ["*.log", "*.txt"];
     private static readonly string[] SystemLogPatterns = ["hs_err_pid*.log", "replay_pid*.log"];
-
-    private static readonly Regex SensitiveValue = new(
-        @"(?i)\b(identity[-_]?token|session[-_]?token|access[-_]?token|refresh[-_]?token|"
-            + @"authorization|bearer)\b\s*[:=]\s*[^\s,;""']+",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
-
-    private static readonly Regex SensitiveArgument = new(
-        @"(?i)(--identity-token|--session-token)(\s+|=)(?:""[^""]*""|'[^']*'|[^\s,;""']+)",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     /// <summary>Lists the log and crash files an instance can produce, newest first. At most 64
     /// sources are returned; links and files outside the instance's own roots are omitted.</summary>
@@ -371,7 +361,7 @@ public sealed class HytaleLogs(HytaleGame game)
         foreach (var record in tail.Records)
         {
             ct.ThrowIfCancellationRequested();
-            var redacted = Redact(record.Text);
+            var redacted = LogRedactor.Redact(record.Text);
             if (redacted.Length > MaximumLineCharacters)
             {
                 redacted = redacted[..(MaximumLineCharacters - 3)] + "...";
@@ -422,12 +412,6 @@ public sealed class HytaleLogs(HytaleGame game)
             tail.StartLine,
             tail.NextOffset,
             tail.Reset);
-    }
-
-    private static string Redact(string line)
-    {
-        var value = SensitiveValue.Replace(line, "$1=[redacted]");
-        return SensitiveArgument.Replace(value, "$1$2[redacted]");
     }
 
     private static StringComparison PathComparison =>

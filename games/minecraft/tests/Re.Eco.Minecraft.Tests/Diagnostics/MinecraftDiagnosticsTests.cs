@@ -69,6 +69,23 @@ public sealed class MinecraftDiagnosticsTests
     }
 
     [Fact]
+    public async Task Redacts_credentials_in_a_log_tail()
+    {
+        using var temp = new TempDirectory();
+        var logs = Directory.CreateDirectory(Path.Combine(temp.Path, "logs")).FullName;
+        await File.WriteAllTextAsync(
+            Path.Combine(logs, "latest.log"),
+            "[INFO]: identity-token=SECRET123\n[INFO]: plain\n");
+
+        var tail = await MinecraftDiagnostics.ReadLogAsync(temp.Path, name: null, lines: 10);
+
+        tail.Content.Should().NotContain("SECRET123");
+        tail.Content.Should().Contain("identity-token=[redacted]");
+        tail.Entries.Select(entry => entry.Level).Should().Equal(
+            LogLevel.Info, LogLevel.Info);
+    }
+
+    [Fact]
     public async Task Reads_a_gzip_rotated_log()
     {
         using var temp = new TempDirectory();
