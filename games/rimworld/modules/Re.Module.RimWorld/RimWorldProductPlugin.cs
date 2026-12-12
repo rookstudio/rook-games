@@ -116,6 +116,7 @@ internal sealed class RimWorldOperations(
             new("Version", status.Version ?? "unknown"),
             new("Install", status.InstallSource),
             new("Mods", $"{status.ModCount} installed, {status.ActiveCount} active"),
+            new("DLC", DlcText(status)),
             new("Mods config", status.ModsConfigPresent ? "present" : "missing"),
             new("Load order", status.LoadOrderClean ? "clean" : "needs sort"),
             new("Rules", status.RulesApplied.ToString(CultureInfo.InvariantCulture)),
@@ -146,6 +147,7 @@ internal sealed class RimWorldOperations(
                     ProductPresentation.Fact(
                         FetchIcon.Data, "Config", DisplayText.Home(status.ConfigDir)),
                 ]),
+            new("DLC", DlcFacts(status)),
             new(
                 "Mods",
                 [
@@ -201,6 +203,54 @@ internal sealed class RimWorldOperations(
             RimWorldLogo.Art);
         return new FetchProductResult(true, fields, view, status);
     }
+
+    private static string DlcText(RimWorldStatus status)
+    {
+        var installed = status.Dlc.Where(item => item.ContentPresent).ToArray();
+        var missing = status.Dlc.Count(item => item.SteamRecorded && !item.ContentPresent);
+        if (installed.Length == 0 && missing == 0)
+            return "none detected";
+        var text = $"{installed.Length} installed";
+        if (installed.Length > 0)
+            text += $" ({string.Join(", ", installed.Select(item => item.Name))})";
+        if (missing > 0)
+            text += $"; {missing} missing";
+        return text;
+    }
+
+    private static IReadOnlyList<FetchFact> DlcFacts(RimWorldStatus status)
+    {
+        if (status.Dlc.Count == 0)
+        {
+            return
+            [
+                ProductPresentation.Fact(
+                    FetchIcon.Package, "DLC", "none detected", Emphasis.Muted),
+            ];
+        }
+
+        return status.Dlc
+            .Select(item => ProductPresentation.Fact(
+                item.ContentPresent ? FetchIcon.Installed : FetchIcon.Warning,
+                item.Name,
+                DlcValue(item),
+                DlcTone(item)))
+            .ToArray();
+    }
+
+    private static string DlcValue(RimWorldDlcContent item) => item switch
+    {
+        { SteamRecorded: true, ContentPresent: true } =>
+            $"installed; Steam app {item.SteamAppId}",
+        { SteamRecorded: true } => $"Steam app {item.SteamAppId}; content missing",
+        { ContentPresent: true } => "content present; no Steam app id",
+        _ => "not installed",
+    };
+
+    private static Emphasis DlcTone(RimWorldDlcContent item) =>
+        item.SteamRecorded && !item.ContentPresent
+            ? Emphasis.Warning
+            : item.ContentPresent ? Emphasis.Positive : Emphasis.Muted;
 
     private ProductCommandResult Setup(RimWorldSetupInput input)
     {

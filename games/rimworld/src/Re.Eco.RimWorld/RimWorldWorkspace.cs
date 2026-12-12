@@ -135,6 +135,8 @@ public sealed class RimWorldWorkspace
                         mod.PackageId, id, StringComparison.OrdinalIgnoreCase))?.PackageId ?? id)
                 .ToArray();
         var orderClean = sort.Order.SequenceEqual(activeIds, StringComparer.OrdinalIgnoreCase);
+        var dlc = RimWorldDlc.Inspect(install.ContentRoot, _steam);
+        issues.AddRange(dlc.Issues);
         // An unreadable ModsConfig is an error even though the catalog can fall back to official
         // content for display: nothing may claim the order is clean or recommend launching.
         var blocking = sort.HasBlockingIssues
@@ -173,6 +175,7 @@ public sealed class RimWorldWorkspace
             ActiveMods = activeIds,
             RulesApplied = sort.RulesApplied,
             OutdatedWorkshopItems = Workshop.Outdated().Updates.Count,
+            Dlc = dlc.Content,
         };
     }
 

@@ -75,6 +75,13 @@ Shows the game directory, version, install source, configuration file, mod count
 rules, recorded Workshop updates and whether the game is running. This is the shared fetch-style
 status page, not a wall of facts.
 
+It also reconciles the official `Data/<Dlc>` folders with the DLC app ids Steam records in app
+294100's `InstalledDepots` (the `dlcappid` field). `status` reports each expansion separately and
+warns when Steam records a DLC whose content folder is missing, or when another DLC is installed
+but the Steam manifest does not record it. A GOG or direct install has no Steam app id and reports
+the folders without inventing a mismatch. These are local manifest and directory facts, not an
+entitlement check.
+
 ```bash
 rl rimworld setup [--game-dir PATH] [--config-dir PATH] [--clear]
 ```

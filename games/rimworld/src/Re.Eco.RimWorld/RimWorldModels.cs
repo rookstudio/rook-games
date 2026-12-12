@@ -220,6 +220,15 @@ public static class RimWorldDiagnosticCodes
 
     /// <summary>Disabling a mod leaves another active mod without a dependency.</summary>
     public const string BrokenDependency = "broken-dependency";
+
+    /// <summary>Steam records a DLC app but its content folder is missing.</summary>
+    public const string DlcContentMissing = "dlc-content-missing";
+
+    /// <summary>A DLC folder is present while Steam records other DLC but not this app.</summary>
+    public const string DlcManifestMismatch = "dlc-manifest-mismatch";
+
+    /// <summary>Steam records a DLC app with no known RimWorld folder mapping.</summary>
+    public const string DlcUnknownApp = "dlc-unknown-app";
 }
 
 /// <summary>The result of scanning every install surface: official content, local mods and
@@ -304,6 +313,9 @@ public sealed record RimWorldStatus(
 
     /// <summary>Recorded Workshop items Steam has republished since the launcher recorded them.</summary>
     public int OutdatedWorkshopItems { get; init; }
+
+    /// <summary>Official expansion content reconciled between Steam depots and the Data folders.</summary>
+    public IReadOnlyList<RimWorldDlcContent> Dlc { get; init; } = [];
 }
 
 /// <summary>The exact command form of <see cref="RimWorldStatus.Next"/>: the CLI route without the
