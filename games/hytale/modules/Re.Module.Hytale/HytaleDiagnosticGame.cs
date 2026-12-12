@@ -1,6 +1,6 @@
-using System.Text;
 using System.Text.RegularExpressions;
 using Re.Eco.Hytale;
+using Re.GameKit;
 using Re.Product;
 
 namespace Re.Module.Hytale;
@@ -278,26 +278,24 @@ internal sealed class HytaleDiagnosticGame(HytaleGame game) : IDiagnostics
         int tailLines,
         CancellationToken ct)
     {
-        await using var stream = new FileStream(
-            path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
-            64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
-        var start = Math.Max(0, stream.Length - MaximumTailBytes);
-        if (start > 0)
-            stream.Seek(start, SeekOrigin.Begin);
-        using var reader = new StreamReader(
-            stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true,
-            bufferSize: 64 * 1024, leaveOpen: true);
-        var text = await reader.ReadToEndAsync(ct).ConfigureAwait(false);
-        if (start > 0)
+        try
         {
-            var firstBreak = text.IndexOf('\n', StringComparison.Ordinal);
-            if (firstBreak >= 0)
-                text = text[(firstBreak + 1)..];
+            var tail = await LogTailReader.ReadAsync(
+                path,
+                new LogTailOptions
+                {
+                    Lines = Math.Clamp(tailLines, 1, 2000),
+                    MaxBytes = MaximumTailBytes,
+                    MaxLineCharacters = 64 * 1024,
+                },
+                ct).ConfigureAwait(false);
+            return string.Join('\n', tail.Lines);
         }
-
-        var lines = text.Split('\n');
-        var take = Math.Clamp(tailLines, 1, 2000);
-        return string.Join('\n', lines.Length <= take ? lines : lines[^take..]);
+        catch (LogTailException)
+        {
+            // A linked or vanished source is not evidence; the diagnostic run stays useful.
+            return string.Empty;
+        }
     }
 
     private static IEnumerable<DiagnosticFinding> Analyze(DiagnosticSource source, string text)

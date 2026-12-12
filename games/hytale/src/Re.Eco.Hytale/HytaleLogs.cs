@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Security;
-using System.Text;
 using System.Text.RegularExpressions;
+using Re.GameKit;
 
 namespace Re.Eco.Hytale;
 
@@ -306,43 +306,26 @@ public sealed class HytaleLogs(HytaleGame game)
         CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        string text;
-        var windowed = false;
-        long bytes;
+        LogTail tail;
         try
         {
-            if ((File.GetAttributes(source.Path) & FileAttributes.ReparsePoint) != 0)
-            {
-                throw new HytaleException(
-                    $"Hytale log '{source.Path}' is a link and is never followed. "
-                    + $"Run: {ListCommand}");
-            }
-
-            await using var stream = new FileStream(
+            tail = await LogTailReader.ReadAsync(
                 source.Path,
-                FileMode.Open,
-                FileAccess.Read,
-                FileShare.ReadWrite | FileShare.Delete,
-                64 * 1024,
-                FileOptions.Asynchronous | FileOptions.SequentialScan);
-            bytes = stream.CanSeek ? stream.Length : source.Bytes;
-            if (stream.CanSeek && bytes > MaximumTailBytes)
-            {
-                stream.Seek(bytes - MaximumTailBytes, SeekOrigin.Begin);
-                windowed = true;
-            }
-
-            using var reader = new StreamReader(
-                stream,
-                Encoding.UTF8,
-                detectEncodingFromByteOrderMarks: true,
-                bufferSize: 64 * 1024,
-                leaveOpen: true);
-            text = await reader.ReadToEndAsync(ct).ConfigureAwait(false);
+                new LogTailOptions
+                {
+                    Lines = Math.Clamp(lines, 1, MaximumTailLines),
+                    MaxBytes = MaximumTailBytes,
+                    MaxLineCharacters = MaximumLineCharacters,
+                    Filter = filter,
+                    Skip = Math.Clamp(skip, 0, MaximumTailLines * 100),
+                },
+                ct).ConfigureAwait(false);
         }
-        catch (HytaleException)
+        catch (LogTailException exception)
         {
-            throw;
+            throw new HytaleException(
+                $"{exception.Message} Run: {ListCommand}",
+                exception);
         }
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException or ArgumentException
@@ -354,31 +337,9 @@ public sealed class HytaleLogs(HytaleGame game)
                 exception);
         }
 
-        if (windowed)
-        {
-            // The seek can land in the middle of a line; that partial line is not evidence.
-            var firstBreak = text.IndexOf('\n');
-            text = firstBreak >= 0 ? text[(firstBreak + 1)..] : string.Empty;
-        }
-
-        var parsed = new List<string>();
-        foreach (var raw in text.Split('\n'))
-            parsed.Add(raw.EndsWith('\r') ? raw[..^1] : raw);
-        if (parsed.Count > 0 && parsed[^1].Length == 0)
-            parsed.RemoveAt(parsed.Count - 1);
-
-        var matching = string.IsNullOrWhiteSpace(filter)
-            ? parsed
-            : parsed.Where(line => line.Contains(
-                filter.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
-        var take = Math.Clamp(lines, 1, MaximumTailLines);
-        var skipCount = Math.Clamp(skip, 0, MaximumTailLines * 100);
-        var end = Math.Max(0, matching.Count - skipCount);
-        var start = Math.Max(0, end - take);
-        var selected = matching.GetRange(start, end - start);
-        var returned = new List<string>(selected.Count);
-        var shortened = 0;
-        foreach (var line in selected)
+        var returned = new List<string>(tail.Lines.Count);
+        var shortened = tail.ShortenedLines;
+        foreach (var line in tail.Lines)
         {
             ct.ThrowIfCancellationRequested();
             var redacted = Redact(line);
@@ -392,13 +353,13 @@ public sealed class HytaleLogs(HytaleGame game)
         }
 
         var warnings = new List<string>();
-        if (windowed)
+        if (tail.Windowed)
         {
             warnings.Add(
                 "Read the last "
                 + (MaximumTailBytes / 1024).ToString(CultureInfo.InvariantCulture)
                 + " KiB of "
-                + bytes.ToString(CultureInfo.InvariantCulture)
+                + tail.FileBytes.ToString(CultureInfo.InvariantCulture)
                 + " bytes; older output is omitted.");
         }
 
@@ -416,10 +377,10 @@ public sealed class HytaleLogs(HytaleGame game)
             source.Kind,
             source.Path,
             returned,
-            windowed || shortened > 0,
+            tail.Windowed || shortened > 0,
             warnings.Count == 0 ? null : string.Join(' ', warnings),
-            matching.Count,
-            start);
+            tail.TotalLines,
+            tail.StartLine);
     }
 
     private static string Redact(string line)
