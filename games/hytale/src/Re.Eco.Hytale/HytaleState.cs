@@ -724,16 +724,15 @@ public sealed class HytaleState
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
         ArgumentNullException.ThrowIfNull(change);
-        var write = await _atomic.UpdateAsync<HytaleInstanceState>(
-            InstanceEntity(id),
-            entity =>
-            {
-                var current = NormalizeEntity(entity);
-                var next = change(current);
-                ArgumentNullException.ThrowIfNull(next);
-                return new HytaleInstanceState(CurrentSchema, next);
-            },
-            ct).ConfigureAwait(false);
+        Func<HytaleInstanceState, HytaleInstanceState> update = entity =>
+        {
+            var current = NormalizeEntity(entity);
+            var next = change(current);
+            ArgumentNullException.ThrowIfNull(next);
+            return new HytaleInstanceState(CurrentSchema, next);
+        };
+        var write = await _atomic.UpdateAsync(InstanceEntity(id), update, ct)
+            .ConfigureAwait(false);
         return write.Status switch
         {
             StoreWriteStatus.Written => write.Value!.Value,
