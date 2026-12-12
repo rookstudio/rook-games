@@ -680,9 +680,11 @@ internal sealed class TerrariaOperations(
         var name = session.PersonaName is { Length: > 0 } persona
             ? persona
             : session.AccountName;
-        return session.Known && name is { Length: > 0 }
+        if (!session.Known)
+            return ("no remembered login", Emphasis.Muted);
+        return name is { Length: > 0 }
             ? ($"{name} · ownership unverified", Emphasis.Neutral)
-            : ("no remembered login", Emphasis.Muted);
+            : ("remembered login · identity not read", Emphasis.Muted);
     }
 
     private static (string Text, Emphasis Tone) BootstrapState(TerrariaBootstrapState bootstrap) =>

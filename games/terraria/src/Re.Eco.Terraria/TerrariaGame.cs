@@ -82,8 +82,8 @@ public sealed class TerrariaGame(
         };
     }
 
-    /// <summary>Opens Steam's install flow. For tModLoader it also requests vanilla Terraria,
-    /// because tModLoader is an add-on app that needs the base game files.</summary>
+    /// <summary>Opens Steam's direct-install deep link. For tModLoader it also requests vanilla
+    /// Terraria, because tModLoader is an add-on app that needs the base game files.</summary>
     public async Task<TerrariaActionResult> InstallAsync(
         TerrariaEdition edition,
         bool allowLaunch,

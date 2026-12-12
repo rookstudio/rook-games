@@ -17,12 +17,12 @@ public sealed class TerrariaStatusCommand(ITerrariaOperations service)
 /// <summary>Input for the status read.</summary>
 public sealed record TerrariaStatusInput();
 
-/// <summary>Opens Steam's install flow for one edition.</summary>
+/// <summary>Opens Steam's direct-install deep link for one edition.</summary>
 [Command("re.product/terraria.install", Summary = "Install Terraria or tModLoader through Steam",
     Execution = CommandExecution.ExternalHandoff,
     Description =
-        "Terraria is supported only through Steam. This opens Steam's own install flow for "
-        + "tModLoader (the default) and, when needed, the vanilla Terraria app it depends on. "
+        "Terraria is supported only through Steam. This opens Steam's direct-install deep link "
+        + "for tModLoader (the default) and, when needed, the vanilla Terraria app it depends on. "
         + "Steam performs the download; use 'rl terraria status' to see when it is complete.",
     Examples = new[]
     {
@@ -38,7 +38,7 @@ public sealed record TerrariaInstallInput(
         "vanilla or tmodloader; defaults to tmodloader. tModLoader also needs the vanilla app.")]
     TerrariaEdition? Edition = null,
     [property: Flag("--allow-launch", help:
-        "Actually ask Steam to open its install flow; without it the command only describes the "
+        "Actually open Steam's install deep link; without it the command only describes the "
         + "request.", Effect = ParamEffect.Process)]
     bool AllowLaunch = false);
 
@@ -93,13 +93,16 @@ public sealed record TerrariaModsSearchInput(
     [property: Option("--limit", help: "Maximum results, 1-100; defaults to 20.")]
     int? Limit = null);
 
-/// <summary>Downloads and enables Workshop mods plus their dependencies.</summary>
+/// <summary>Downloads and enables Workshop mods plus their dependencies through the Steam
+/// client's undocumented command. It is opt-in and not a subscription.</summary>
 [Command("re.product/terraria.mods.install", Summary = "Install tModLoader Workshop mods",
     Execution = CommandExecution.LongRunning,
     Description =
         "Resolves each Workshop id or internal name, asks the Steam client to download the item, "
         + "waits for the content to settle, then adds the mod and its dependencies to "
-        + "tModLoader's enabled.json. Existing downloads are reused unless --force is passed.",
+        + "tModLoader's enabled.json. Valve does not document this client command; it is an "
+        + "opt-in convenience, not a subscription. Existing downloads are reused unless --force "
+        + "is passed.",
     Examples = new[]
     {
         "rl terraria mods install CalamityMod --allow-sources --allow-launch",

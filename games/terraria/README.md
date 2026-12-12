@@ -40,10 +40,10 @@ rl terraria mods update --allow-sources --allow-launch
 rl terraria mods disable CalamityMod
 ```
 
-`install` opens Steam's own install flow. Steam owns update, verify and uninstall; the launcher
-does not expose fake versions of those actions. Steam downloads in the background, so the command
-returns when Steam accepts the request, not when the download finishes. `status` reads the
-manifest again and reports the truth. The game status maps Steam `StateFlags` to
+`install` opens Steam's `steam://install/<appid>` direct link (Valve uses this form in its
+Steamworks documentation). Steam owns update, verify and uninstall; the launcher does not expose
+fake versions of those actions. The command returns when Steam accepts the request, not when the
+download finishes. `status` reads the manifest again and reports the truth. The game status maps Steam `StateFlags` to
 `not-installed`, `queued`, `installing`, `update-pending`, `installed`, `files-corrupt`, or
 `unavailable`; a request that Steam accepted is never reported as installed. The overview also
 carries local `installEvidence`: the safe source token (`steam-appmanifest`), the manifest build id,
@@ -61,7 +61,9 @@ Installing:
 
 1. resolves the request and its `mod_references` closure;
 2. asks the running Steam client for
-   `+workshop_download_item 1281930 <id> ...` (one invocation for all missing items);
+   `+workshop_download_item 1281930 <id> ...` (one invocation for all missing items). Valve does
+   not document this client command: it is an explicit, opt-in convenience, not a subscription,
+   and Steam will not auto-update the result;
 3. waits until each item directory contains stable `.tmod` files with a `TMOD` header and no
    temporary download files;
 4. writes the requested internal names and dependencies to `enabled.json`.
