@@ -724,7 +724,7 @@ public sealed class HytaleState
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
         ArgumentNullException.ThrowIfNull(change);
-        var write = await _atomic.UpdateAsync(
+        var write = await _atomic.UpdateAsync<HytaleInstanceState>(
             InstanceEntity(id),
             entity =>
             {

@@ -333,9 +333,18 @@ public sealed class HytaleInstaller
         ArgumentNullException.ThrowIfNull(mirror);
         var branch = Patchline(patchline);
         var source = new HytaleMirrorSource(_mirrors, mirror.Id, mirror.DescriptorJson, branch);
-        var build = await new ArtifactSourceResolver([source])
-            .ResolveAsync(version, ct)
-            .ConfigureAwait(false);
+        ArtifactBuild build;
+        try
+        {
+            build = await new ArtifactSourceResolver([source])
+                .ResolveAsync(version, ct)
+                .ConfigureAwait(false);
+        }
+        catch (ArtifactSourceException exception)
+        {
+            throw new HytaleInstallException(exception.Message, exception);
+        }
+
         if (build.Download is null)
         {
             throw new HytaleInstallException(
