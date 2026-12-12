@@ -324,11 +324,14 @@ archive. `rl game verify` reports `ChecksKind: update-pending` for an interrupte
 hundreds of misleading file findings, and `rl game repair` refuses to restore an old build over a
 partially patched tree.
 
-The patch endpoint publishes no provider SHA-256 and the module has no pinned signature key. Patch
-files are downloaded over HTTPS, recorded by the host's observed-integrity cache, applied by
-Butler, and proven by the post-step file baseline. The `pwrHead` and `sig` URLs are parsed and
-rejected unless HTTPS but are not cryptographically verified; no result claims otherwise. An
-interrupted patch-file download restarts that file; a completed build is never re-downloaded.
+The patch endpoint publishes a wharf `.pwr.sig` next to each patch. The module downloads it with
+the patch, parses its container and 64 KiB block hashes (NONE, Brotli or gzip), and verifies the
+tree Butler produced before recording the new build. This is a block-integrity signature, not a
+publisher public-key signature: it proves the patched tree matches the container the endpoint
+published, not who published it. The `.pwr` bytes themselves are still covered by the host's
+observed-integrity cache and the post-step file baseline. The `pwrHead` URL is parsed and rejected
+unless HTTPS but is not used. An interrupted patch-file download restarts that file; a completed
+build is never re-downloaded.
 When the official route is unavailable, an explicit or automatic update installs the full archive
 and says so in `Warnings`.
 
@@ -511,8 +514,8 @@ Check the output and the instance tree, not only the exit code:
   not a game setting.
 - Differential updates need a selected Hytale account with game access and a marker that records
   the numeric official build. An imported tree or a marker without a build falls back to the full
-  archive. Patch signature URLs are not verified because Rook ships no pinned key; see
-  **Differential updates**. `rl hytale install --force` remains the full-reinstall route. Nothing
+  archive. Patch `.pwr.sig` wharf block signatures are verified; a publisher public-key
+  signature is not published, so none is claimed. See **Differential updates**. `rl hytale install --force` remains the full-reinstall route. Nothing
   updates automatically.
 - A Hytale client is a native process that launches Java internally. The module supervises the
   native process, not the inner JVM, and reports its exit code.

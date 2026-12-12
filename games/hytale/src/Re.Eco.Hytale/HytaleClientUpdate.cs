@@ -272,7 +272,7 @@ public sealed class HytaleClientUpdate(
                 + " to verify and install the full archive.");
         }
 
-        var patches = new List<(HytalePatchStep Step, string Path)>(plan.Steps.Count);
+        var patches = new List<(HytalePatchStep Step, string Path, string? Signature)>(plan.Steps.Count);
         long totalBytes = 0;
         foreach (var step in plan.Steps)
         {
@@ -301,6 +301,8 @@ public sealed class HytaleClientUpdate(
                     $"The official patch {step.From}->{step.To} downloaded no bytes.");
             }
 
+            var signature = await installer.DownloadPatchSignatureAsync(step, ct)
+                .ConfigureAwait(false);
             totalBytes += content.Bytes;
             if (totalBytes > HytalePatches.MaxPatchChainBytes)
             {
@@ -311,7 +313,7 @@ public sealed class HytaleClientUpdate(
                     + HytaleClientLocation.UpdateCommand);
             }
 
-            patches.Add((step, content.Path));
+            patches.Add((step, content.Path, signature));
         }
 
         var targetVersion = plan.TargetVersion
@@ -327,12 +329,12 @@ public sealed class HytaleClientUpdate(
         {
             for (var index = 0; index < patches.Count; index++)
             {
-                var (step, path) = patches[index];
+                var (step, path, signature) = patches[index];
                 progress?.Report(new GameUpdateProgress(
                     $"patch {index + 1}/{patches.Count}", index, patches.Count,
                     (double)index / patches.Count));
-                await installer.ApplyPatchAsync(path, install.Patchline, step, null, ct)
-                    .ConfigureAwait(false);
+                await installer.ApplyPatchAsync(
+                    path, signature, install.Patchline, step, null, ct).ConfigureAwait(false);
                 var label = step.VersionName
                     ?? step.To.ToString(CultureInfo.InvariantCulture);
                 // The marker is the journal: record the completed build and its fresh baseline

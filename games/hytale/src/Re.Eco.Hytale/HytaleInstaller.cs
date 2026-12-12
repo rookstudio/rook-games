@@ -501,10 +501,18 @@ public sealed class HytaleInstaller
         CancellationToken ct = default) =>
         _patches.DownloadAsync(step, progress, ct);
 
+    /// <summary>Downloads the optional wharf signature for one patch step.</summary>
+    internal Task<string?> DownloadPatchSignatureAsync(
+        HytalePatchStep step,
+        CancellationToken ct = default) =>
+        _patches.DownloadSignatureAsync(step, ct);
+
     /// <summary>Applies one downloaded patch over the official `latest` tree and proves the client
-    /// and assets still exist. It writes no marker: the update service owns the from/to state.</summary>
+    /// and assets still exist. When the endpoint published a signature, the resulting container is
+    /// verified before the update service records the build. It writes no marker itself.</summary>
     internal async Task<HytalePatchApplyResult> ApplyPatchAsync(
         string patchPath,
+        string? signaturePath,
         string patchline,
         HytalePatchStep step,
         IProgress<HytaleInstallProgress>? progress = null,
@@ -524,6 +532,11 @@ public sealed class HytaleInstaller
         progress?.Report(new HytaleInstallProgress(
             $"patch {step.From}->{step.To}", 0, 0));
         await _butler.ApplyAsync(patchPath, target, ct).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(signaturePath))
+        {
+            var signature = HytalePatchSignature.Parse(signaturePath);
+            await signature.VerifyAsync(target, ct).ConfigureAwait(false);
+        }
         var client = HytaleLayout.ClientExecutable(target);
         if (!File.Exists(client))
         {

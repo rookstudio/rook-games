@@ -92,6 +92,9 @@ internal sealed class HytalePatches
     /// differential steps are normally smaller.</summary>
     internal const long MaxPatchBytes = 8L * 1024 * 1024 * 1024;
 
+    /// <summary>The largest wharf signature accepted. It contains block hashes, not file data.</summary>
+    internal const long MaxSignatureBytes = 64L * 1024 * 1024;
+
     /// <summary>The largest total chain this launcher accepts before applying any step.</summary>
     internal const long MaxPatchChainBytes = 16L * 1024 * 1024 * 1024;
 
@@ -213,6 +216,27 @@ internal sealed class HytalePatches
             progress is null ? null : new Progress(progress),
             ct).ConfigureAwait(false);
         return result;
+    }
+
+    /// <summary>Downloads the optional wharf signature that belongs to one patch step. The
+    /// signature is an observed cache entry like the patch; its own block hashes are checked
+    /// against the patched tree by <see cref="HytalePatchSignature"/>.</summary>
+    public async Task<string?> DownloadSignatureAsync(
+        HytalePatchStep step,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(step);
+        if (step.Sig is null)
+            return null;
+        var result = await _content.FetchObservedAsync(
+            new ObservedContentRequest(
+                step.Sig,
+                CacheDirectory,
+                MaxSignatureBytes,
+                CacheExtension: ".sig",
+                AllowFileUri: false),
+            ct: ct).ConfigureAwait(false);
+        return result.Path;
     }
 
     private static HytalePatchPlan? Chain(HytalePatchResponse raw, int fromBuild)
