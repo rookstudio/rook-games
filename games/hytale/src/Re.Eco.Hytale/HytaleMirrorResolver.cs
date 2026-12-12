@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Re.GameKit;
 
 namespace Re.Eco.Hytale;
 
@@ -15,10 +16,21 @@ public sealed record HytaleMirrorBuild(
 
 /// <summary>Source policy carried by a mirror descriptor. Priority is a ranking hint; Enabled
 /// lets an operator keep a descriptor without offering it to automatic source selection.</summary>
+public sealed record HytaleMirrorSpeedTest(
+    Uri? PingUri,
+    TimeSpan Timeout,
+    long SampleBytes);
+
+public sealed record HytaleMirrorCache(
+    TimeSpan IndexTtl,
+    TimeSpan SpeedTestTtl);
+
 public sealed record HytaleMirrorPolicy(
     int Priority,
     bool Enabled,
-    IReadOnlyDictionary<string, string>? Headers);
+    IReadOnlyDictionary<string, string>? Headers,
+    HytaleMirrorSpeedTest? SpeedTest = null,
+    HytaleMirrorCache? Cache = null);
 
 /// <summary>Reads HyPrism-compatible <c>.mirror.json</c> descriptors and resolves one full build.
 /// This is deliberately a full-build reader: it does not invent a differential chain or trust a
@@ -28,24 +40,31 @@ public sealed partial class HytaleMirrorResolver
     private readonly HttpClient _http;
     private readonly string _os;
     private readonly string _arch;
+    private readonly ArtifactCache _cache;
 
     /// <summary>Creates a resolver for the current platform.</summary>
-    public HytaleMirrorResolver(HttpClient http)
+    public HytaleMirrorResolver(HttpClient http, ArtifactCache? cache = null)
         : this(
             http,
             OperatingSystem.IsWindows() ? "windows" : OperatingSystem.IsMacOS() ? "darwin" : "linux",
             System.Runtime.InteropServices.RuntimeInformation.OSArchitecture
                 == System.Runtime.InteropServices.Architecture.Arm64
                 ? "arm64"
-                : "amd64")
+                : "amd64",
+            cache)
     {
     }
 
-    internal HytaleMirrorResolver(HttpClient http, string os, string arch)
+    internal HytaleMirrorResolver(
+        HttpClient http,
+        string os,
+        string arch,
+        ArtifactCache? cache = null)
     {
         _http = http ?? throw new ArgumentNullException(nameof(http));
         _os = os;
         _arch = arch;
+        _cache = cache ?? new ArtifactCache();
     }
 
     /// <summary>Loads a descriptor from a local file, an HTTPS URL, or inline JSON. URL loading
@@ -193,6 +212,7 @@ public sealed partial class HytaleMirrorResolver
                 mappedBranch,
                 branch,
                 headers,
+                ReadCache(root).IndexTtl,
                 ct).ConfigureAwait(false))
             : version.Trim();
         var template = Text(pattern, "FullBuildUrl")
@@ -318,15 +338,10 @@ public sealed partial class HytaleMirrorResolver
         var apiUrl = Absolute(string.Empty, Text(config, "ApiUrl") ?? string.Empty)
             ?? throw new HytaleInstallException("JsonIndex.ApiUrl is not an absolute URL.");
         RequireHttps(apiUrl, "json index");
-        using var response = await GetAsync(apiUrl, headers, ct).ConfigureAwait(false);
-        if (!response.IsSuccessStatusCode)
-        {
-            throw new HytaleInstallException(
-                $"Could not read the Hytale json index: HTTP {(int)response.StatusCode}.");
-        }
-        return await JsonDocument.ParseAsync(
-            await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false),
-            cancellationToken: ct).ConfigureAwait(false);
+        var text = await ReadCachedTextAsync(
+            apiUrl, headers, ReadCache(root).IndexTtl, "read the Hytale json index", ct)
+            .ConfigureAwait(false);
+        return JsonDocument.Parse(text);
     }
 
     private IReadOnlyDictionary<string, string> JsonIndexFiles(
@@ -469,6 +484,7 @@ public sealed partial class HytaleMirrorResolver
             Map(pattern, "BranchMapping", branch),
             branch,
             ReadHeaders(root),
+            ReadCache(root).IndexTtl,
             ct).ConfigureAwait(false);
     }
 
@@ -480,6 +496,7 @@ public sealed partial class HytaleMirrorResolver
         string branch,
         string displayBranch,
         IReadOnlyDictionary<string, string>? headers,
+        TimeSpan indexTtl,
         CancellationToken ct)
     {
         var discovery = Object(pattern, "VersionDiscovery");
@@ -502,16 +519,13 @@ public sealed partial class HytaleMirrorResolver
                 Expand(url, baseUrl, os, arch, branch, "0"))
                 ?? throw new HytaleInstallException("The mirror's version URL is invalid.");
             RequireHttps(requestUrl, "version discovery");
-            using var response = await GetAsync(requestUrl, headers, ct).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode)
-            {
-                throw new HytaleInstallException(
-                    $"Could not list Hytale mirror versions: HTTP "
-                    + $"{(int)response.StatusCode} {response.ReasonPhrase}.");
-            }
-            using var document = await JsonDocument.ParseAsync(
-                await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false),
-                cancellationToken: ct).ConfigureAwait(false);
+            using var document = JsonDocument.Parse(
+                await ReadCachedTextAsync(
+                    requestUrl,
+                    headers,
+                    indexTtl,
+                    "list Hytale mirror versions",
+                    ct).ConfigureAwait(false));
             var path = Text(discovery, "BuildJsonPath") ?? Text(discovery, "JsonPath");
             var values = Select(document.RootElement, path);
             return OrderedFromElements(values);
@@ -527,16 +541,13 @@ public sealed partial class HytaleMirrorResolver
                 Expand(url, baseUrl, os, arch, branch, "0"))
                 ?? throw new HytaleInstallException("The mirror's manifest URL is invalid.");
             RequireHttps(requestUrl, "manifest discovery");
-            using var response = await GetAsync(requestUrl, headers, ct).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode)
-            {
-                throw new HytaleInstallException(
-                    $"Could not read the Hytale mirror manifest: HTTP "
-                    + $"{(int)response.StatusCode} {response.ReasonPhrase}.");
-            }
-            using var document = await JsonDocument.ParseAsync(
-                await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false),
-                cancellationToken: ct).ConfigureAwait(false);
+            using var document = JsonDocument.Parse(
+                await ReadCachedTextAsync(
+                    requestUrl,
+                    headers,
+                    indexTtl,
+                    "read the Hytale mirror manifest",
+                    ct).ConfigureAwait(false));
             if (!TryProperty(document.RootElement, "files", out var files)
                 || files.ValueKind != JsonValueKind.Object)
             {
@@ -605,14 +616,9 @@ public sealed partial class HytaleMirrorResolver
                 Expand(url, baseUrl, os, arch, branch, "0"))
                 ?? throw new HytaleInstallException("The mirror's index URL is invalid.");
             RequireHttps(requestUrl, "html index");
-            using var response = await GetAsync(requestUrl, headers, ct).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode)
-            {
-                throw new HytaleInstallException(
-                    $"Could not read the Hytale mirror index: HTTP "
-                    + $"{(int)response.StatusCode} {response.ReasonPhrase}.");
-            }
-            var html = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            var html = await ReadCachedTextAsync(
+                requestUrl, headers, indexTtl, "read the Hytale mirror index", ct)
+                .ConfigureAwait(false);
             var htmlPattern = Text(discovery, "HtmlPattern") ?? @"(?<version>\d+)\.pwr";
             var regex = new Regex(htmlPattern, RegexOptions.IgnoreCase, TimeSpan.FromSeconds(2));
             var values = regex.Matches(html).Select(match =>
@@ -819,7 +825,69 @@ public sealed partial class HytaleMirrorResolver
             };
         }
 
-        return new HytaleMirrorPolicy(priority, enabled, ReadHeaders(root));
+        return new HytaleMirrorPolicy(
+            priority,
+            enabled,
+            ReadHeaders(root),
+            ReadSpeedTest(root),
+            ReadCache(root));
+    }
+
+    private static HytaleMirrorSpeedTest ReadSpeedTest(JsonElement root)
+    {
+        var section = Object(root, "SpeedTest");
+        var baseUrl = Text(Object(root, "Pattern"), "BaseUrl")
+            ?? Text(Object(root, "JsonIndex"), "ApiUrl")
+            ?? string.Empty;
+        var pingText = Text(section, "PingUrl");
+        var ping = Absolute(
+            baseUrl,
+            string.IsNullOrWhiteSpace(pingText) ? baseUrl : pingText!);
+        // An unreachable or non-HTTPS ping is a failed probe, not a reason to reject an
+        // otherwise valid install source. The shared tester applies the transport policy.
+        var timeout = Math.Clamp(OptionalInt(section, "PingTimeoutSeconds") ?? 5, 1, 30);
+        var sample = Math.Clamp(
+            OptionalInt(section, "SpeedTestSizeBytes") ?? 10 * 1024 * 1024,
+            0,
+            64 * 1024 * 1024);
+        return new HytaleMirrorSpeedTest(
+            ping,
+            TimeSpan.FromSeconds(timeout),
+            sample);
+    }
+
+    private static HytaleMirrorCache ReadCache(JsonElement root)
+    {
+        var section = Object(root, "Cache");
+        var index = Math.Clamp(OptionalInt(section, "IndexTtlMinutes") ?? 30, 0, 1440);
+        var speed = Math.Clamp(
+            OptionalInt(section, "SpeedTestTtlMinutes") ?? 60,
+            0,
+            1440);
+        return new HytaleMirrorCache(
+            TimeSpan.FromMinutes(index),
+            TimeSpan.FromMinutes(speed));
+    }
+
+    private async Task<string> ReadCachedTextAsync(
+        Uri uri,
+        IReadOnlyDictionary<string, string>? headers,
+        TimeSpan ttl,
+        string action,
+        CancellationToken ct)
+    {
+        var key = $"artifact-index:{uri.AbsoluteUri}";
+        if (_cache.TryGet<string>(key, out var cached))
+            return cached;
+        using var response = await GetAsync(uri, headers, ct).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new HytaleInstallException(
+                $"Could not {action}: HTTP {(int)response.StatusCode} {response.ReasonPhrase}.");
+        }
+        var text = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        _cache.Set(key, text, ttl);
+        return text;
     }
 
     private async Task<HttpResponseMessage> GetAsync(

@@ -150,6 +150,19 @@ public sealed record HytaleMirrorView(
 /// <summary>The user-managed mirror listing.</summary>
 public sealed record HytaleMirrorList(IReadOnlyList<HytaleMirrorView> Mirrors);
 
+/// <summary>One mirror's measured latency and sample throughput.</summary>
+public sealed record HytaleMirrorSpeedView(
+    string Id,
+    string Name,
+    bool Available,
+    long PingMilliseconds,
+    double? MegabytesPerSecond,
+    string? Error,
+    DateTimeOffset TestedAt);
+
+/// <summary>The mirror speed results.</summary>
+public sealed record HytaleMirrorSpeedList(IReadOnlyList<HytaleMirrorSpeedView> Mirrors);
+
 /// <summary>One removed mirror.</summary>
 public sealed record HytaleMirrorRemoveView(string MirrorId, bool Removed);
 

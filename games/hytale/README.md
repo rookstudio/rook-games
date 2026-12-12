@@ -46,6 +46,7 @@ rl hytale install --archive PATH
 rl hytale install --mirror NAME|auto [--build N] [--allow-download] [--force]
 rl hytale mirror add NAME FILE|URL [--allow-download]
 rl hytale mirror list
+rl hytale mirror check [--mirror NAME] [--patchline BRANCH] [--refresh] --allow-network
 rl hytale mirror remove NAME --yes
 
 rl hytale setup --name NAME [--source ID|--game-dir PATH] [--user-data PATH]
@@ -102,6 +103,8 @@ rl hytale worlds show WORLD [--instance NAME]
 rl hytale worlds delete WORLD --yes [--instance NAME]
 rl hytale logs list [INSTANCE]
 rl hytale logs tail [INSTANCE] [--source ID] [--lines N] [--level LEVEL]
+rl hytale logs follow [INSTANCE] [--source ID] [--level LEVEL] [--cursor OFFSET]
+                        [--interval SECONDS] [--background]
                      [--filter TEXT] [--skip N] [--cursor OFFSET]
 rl hytale import-hyprism
 rl hytale doctor
@@ -139,7 +142,12 @@ build download, so a private mirror can require a token without putting it in th
 `Priority` (an integer from -1000 to 1000) and `Enabled` (boolean) root fields feed the shared
 artifact-source resolver; disabled mirrors are never offered to automatic selection. Both
 descriptor forms go through the same resolver, which enforces HTTPS, SHA-256 shape and a stable
-priority order. A `.zip` full build uses the normal extraction path; a `.pwr` full build is applied
+priority order. Optional root `SpeedTest` and `Cache` objects map to the same shared artifact
+policy: `SpeedTest.PingUrl`, `PingTimeoutSeconds` and `SpeedTestSizeBytes` describe a bounded probe,
+while `Cache.IndexTtlMinutes` and `SpeedTestTtlMinutes` set discovery and measurement lifetimes.
+`mirror check --allow-network` pings each enabled mirror and samples its resolved build; results are
+cached in-process for the descriptor TTL and `--refresh` bypasses them. Probe headers use the same
+root `Headers` object. A `.zip` full build uses the normal extraction path; a `.pwr` full build is applied
 by Butler into a staging tree first. Rook never bundles a mirror, and it does not follow a patch
 chain: use a mirror that publishes a full build.
 
@@ -392,12 +400,14 @@ format. `rl hytale logs list` names the newest game log, crash report and JVM fa
 per-level counts for the matching window. `--level` applies a minimum severity (trace, debug, info,
 warn, error or fatal), `--filter` matches literal text, `--skip` pages backwards, and `--cursor`
 reads only complete lines after a previous `Next cursor`, which supports live polling without
-re-reading the window. Every line is redacted for session tokens. The shared reader also exposes
-`FollowAsync` for a surface that can keep an async enumerator; the CLI surface stays a cursor
-snapshot. Diagnostics read those same
-sources, redact session material, and report actionable causes: Java mismatch, missing assets, a
-missing mod dependency, a rejected online session, heap exhaustion, a graphics driver fault and an
-unreadable world.
+re-reading the window. `rl hytale logs follow` streams new complete lines until Ctrl-C and starts at
+the current end unless a cursor is given. With `--background` the stream is hosted by the daemon:
+the command returns an operation id, `rl attach <id> --follow` renders the live records, and Ctrl-C
+detaches without stopping the daemon child. Every line is redacted for session tokens; the shared
+`LogStream` frame carries the level so a daemon attach does not parse a prefix. Diagnostics read
+those same sources, redact session material, and report actionable causes: Java mismatch, missing
+assets, a missing mod dependency, a rejected online session, heap exhaustion, a graphics driver
+fault and an unreadable world.
 
 The ecosystem contributes a byte-exact snapshot scope covering `UserData/Saves` and
 `UserData/Mods`; logs, caches and the game tree are excluded. `rl hytale doctor` reports local

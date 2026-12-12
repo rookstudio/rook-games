@@ -1,5 +1,6 @@
 using System.Globalization;
 using Re.Abi;
+using Re.Application.Operations;
 using Re.Vocab.Core;
 using Re.Contracts.Commands;
 using Re.Eco.Minecraft.Diagnostics;
@@ -55,6 +56,45 @@ public sealed record LogsShowInput(
         "Read complete lines after this byte offset from a previous Next cursor value.")]
     string? Cursor = null);
 
+/// <summary>Streams newly appended lines from one log until interrupted.</summary>
+[Command("re.product/minecraft.logs.follow", Summary = "Follow a Minecraft log",
+    Execution = CommandExecution.LongRunning,
+    Description =
+        "Streams new complete lines from one plain log, redacted and level-filtered, until Ctrl-C. "
+        + "With no --cursor it starts at the current end. --background hosts the stream in the "
+        + "daemon; take its operation id to 'rl attach', and Ctrl-C detaches without stopping it.",
+    Examples = new[]
+    {
+        "rl minecraft logs follow --level error",
+        "rl minecraft logs follow --background --instance MyPack",
+        "rl --json attach logs:minecraft:MyPack:latest --follow",
+    })]
+internal sealed class LogsFollowCommand(IDiagnosticOperations service)
+    : ProductCommand<IDiagnosticOperations, LogsFollowInput>(service, "logs.follow");
+
+/// <summary>Input for following one log.</summary>
+public sealed record LogsFollowInput(
+    [property: Option("--instance", help: "Instance whose log to follow; defaults to the selected one."),
+        Completer(typeof(InstanceCompleter))]
+    string? Instance = null,
+    [property: Option("--file", help: "Plain log file name inside the instance's logs directory.")]
+    string? File = null,
+    [property: Option("--grep", help:
+        "Only stream lines containing this text (case-insensitive).")]
+    string? Grep = null,
+    [property: Option("--level", help:
+        "Only stream lines logged at this level: TRACE, DEBUG, INFO, WARN, ERROR or FATAL.")]
+    string? Level = null,
+    [property: Option("--cursor", help:
+        "Start after this byte offset from a previous Next cursor value instead of at the end.")]
+    string? Cursor = null,
+    [property: Option("--interval", help:
+        "Poll interval in seconds, 1-60; defaults to 1.")]
+    int Interval = 1,
+    [property: Flag("--background", help:
+        "Host the follow in the daemon and print its operation id so it survives the CLI.")]
+    bool Background = false);
+
 /// <summary>Lists crash reports.</summary>
 [Payload(typeof(MinecraftCrashListView))]
 [Command("re.product/minecraft.crash.list", Summary = "List Minecraft crash reports",
@@ -85,7 +125,9 @@ public sealed record CrashShowInput(
     string? Instance = null);
 
 internal sealed class DiagnosticProductPlugin(
-    KernelWorkspace? workspace) : IPlugin
+    KernelWorkspace? workspace,
+    DaemonGateway? daemon = null,
+    bool machineReadable = false) : IPlugin
 {
     internal static readonly PluginId Id = new("re.product.diagnostics");
     private IStore? _store;
@@ -93,7 +135,7 @@ internal sealed class DiagnosticProductPlugin(
     public void Configure(IPluginBuilder builder)
     {
         builder.Export<IDiagnosticOperations>(_ =>
-            new DiagnosticOperationsAdapter(Store(), workspace));
+            new DiagnosticOperationsAdapter(Store(), workspace, daemon, machineReadable));
         builder.Export<ICrashListing>(_ => new CrashListing(Store(), workspace));
         builder.AddCommandsFromAssembly(
             typeof(DiagnosticProductPlugin).Assembly, typeof(IDiagnosticOperations));
@@ -158,7 +200,9 @@ internal sealed class CrashListing(IStore store, KernelWorkspace? workspace) : I
 
 internal sealed class DiagnosticOperationsAdapter(
     IStore store,
-    KernelWorkspace? workspace) : IDiagnosticOperations
+    KernelWorkspace? workspace,
+    DaemonGateway? daemon = null,
+    bool machineReadable = false) : IDiagnosticOperations
 {
     private readonly MinecraftInstanceRegistry _instances = new(store);
 
@@ -174,6 +218,7 @@ internal sealed class DiagnosticOperationsAdapter(
             {
                 ("logs.list", LogsListInput value) => await ListLogsAsync(value, ct),
                 ("logs.show", LogsShowInput value) => await ShowLogAsync(value, ct),
+                ("logs.follow", LogsFollowInput value) => await FollowLogAsync(value, ct),
                 ("crash.list", CrashListInput value) => await ListCrashesAsync(value, ct),
                 ("crash.show", CrashShowInput value) => await ShowCrashAsync(value, ct),
                 _ => ProductCommandResult.Failure(
@@ -219,6 +264,84 @@ internal sealed class DiagnosticOperationsAdapter(
                 instance.Id,
                 logs.Select(log => new MinecraftLogFileView(
                     log.Name, log.SizeBytes, log.ModifiedUtc)).ToArray()));
+    }
+
+    private async Task<ProductCommandResult> FollowLogAsync(
+        LogsFollowInput input,
+        CancellationToken ct)
+    {
+        var interval = TimeSpan.FromSeconds(Math.Clamp(input.Interval, 1, 60));
+        if (input.Background)
+        {
+            if (await DaemonBackground.UnavailableAsync(daemon, ct).ConfigureAwait(false)
+                is { } unavailable)
+            {
+                return unavailable;
+            }
+
+            var argv = new List<string> { "minecraft", "logs", "follow" };
+            if (!string.IsNullOrWhiteSpace(input.Instance))
+                argv.AddRange(["--instance", input.Instance]);
+            if (!string.IsNullOrWhiteSpace(input.File))
+                argv.AddRange(["--file", input.File]);
+            if (!string.IsNullOrWhiteSpace(input.Grep))
+                argv.AddRange(["--grep", input.Grep]);
+            if (!string.IsNullOrWhiteSpace(input.Level))
+                argv.AddRange(["--level", input.Level]);
+            if (!string.IsNullOrWhiteSpace(input.Cursor))
+                argv.AddRange(["--cursor", input.Cursor]);
+            argv.AddRange(["--interval", interval.TotalSeconds.ToString(
+                CultureInfo.InvariantCulture)]);
+            var operationId = "logs:minecraft:"
+                + OperationToken(input.Instance, "selected")
+                + ":" + OperationToken(input.File, "latest");
+            return await DaemonBackground.SubmitCommandAsync(
+                daemon!,
+                argv,
+                operationId,
+                TimeSpan.FromHours(24),
+                ct).ConfigureAwait(false);
+        }
+
+        long? cursor = null;
+        if (!string.IsNullOrWhiteSpace(input.Cursor))
+        {
+            if (!long.TryParse(
+                    input.Cursor.Trim(),
+                    NumberStyles.None,
+                    CultureInfo.InvariantCulture,
+                    out var offset))
+            {
+                return ProductCommandResult.Refusal(
+                    "minecraft.logs.cursor",
+                    "--cursor must be a non-negative byte offset from Next cursor.");
+            }
+
+            cursor = offset;
+        }
+
+        var (instance, root) = await ResolveAsync(input.Instance, ct);
+        try
+        {
+            await foreach (var batch in MinecraftDiagnostics.FollowLogAsync(
+                root,
+                input.File,
+                input.Grep,
+                input.Level,
+                cursor,
+                interval,
+                ct: ct).ConfigureAwait(false))
+            {
+                foreach (var record in batch.Entries)
+                    LogStream.Write(Console.Error, record, machineReadable);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Ctrl-C closes the view; the log file and its cursor remain untouched.
+        }
+
+        return ProductCommandResult.Success("Log", $"follow stopped ({instance.Id})");
     }
 
     private async Task<ProductCommandResult> ShowLogAsync(
@@ -372,6 +495,19 @@ internal sealed class DiagnosticOperationsAdapter(
     private static MinecraftCrashView View(string instance, MinecraftCrashReport report) => new(
         instance, report.File, report.Description, report.Time, report.MinecraftVersion,
         report.Cause, report.TopFrame, report.SizeBytes, report.ModifiedUtc, null);
+
+    private static string OperationToken(string? value, string fallback)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return fallback;
+        var token = new string(value.Trim()
+            .Select(character => char.IsAsciiLetterOrDigit(character)
+                ? char.ToLowerInvariant(character)
+                : '-')
+            .ToArray())
+            .Trim('-');
+        return token.Length == 0 ? fallback : token;
+    }
 
     private static string Human(long bytes) => bytes switch
     {

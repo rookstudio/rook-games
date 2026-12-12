@@ -210,6 +210,40 @@ public sealed class HytaleLogsTests
     }
 
     [Fact]
+    public async Task FollowYieldsNewCompleteBatchesFromACursor()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var (game, instance) = await PrepareAsync(root);
+            var logs = new HytaleLogs(game);
+            var log = Path.Combine(instance.UserDataDirectory, "Logs", "server.log");
+            Write(log, "[INFO] old");
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await using var stream = logs.FollowAsync(
+                instance.Id,
+                "game-server.log",
+                cursor: 0,
+                interval: TimeSpan.FromMilliseconds(20),
+                ct: cts.Token).GetAsyncEnumerator(cts.Token);
+
+            (await stream.MoveNextAsync()).Should().BeTrue();
+            stream.Current.Entries.Select(entry => entry.Text).Should().Equal("[INFO] old");
+            await File.AppendAllTextAsync(log, "[WARN] new\n");
+
+            (await stream.MoveNextAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5)))
+                .Should().BeTrue();
+            stream.Current.Entries.Should().ContainSingle()
+                .Which.Level.Should().Be("warn");
+            stream.Current.Entries[0].Text.Should().Be("[WARN] new");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task RefusesAnUnknownLevelFilter()
     {
         var root = TestTree.NewRoot();

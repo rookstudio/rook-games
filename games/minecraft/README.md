@@ -115,6 +115,8 @@ rl minecraft world delete WORLD --yes [--instance INSTANCE]
 rl minecraft logs list [--instance INSTANCE]
 rl minecraft logs show [--file NAME] [--tail N] [--grep TEXT] [--level INFO|WARN|ERROR|DEBUG]
                         [--cursor OFFSET] [--instance INSTANCE]
+rl minecraft logs follow [--file NAME] [--grep TEXT] [--level LEVEL] [--cursor OFFSET]
+                        [--interval SECONDS] [--background] [--instance INSTANCE]
 rl minecraft crash list [--instance INSTANCE]
 rl minecraft crash show FILE [--instance INSTANCE]
 rl minecraft resourcepack list|add FILE|remove NAME|enable NAME|disable NAME|order NAME --index N [--instance INSTANCE]
@@ -143,6 +145,9 @@ rl content update policy eco:minecraft --mode on-launch
 rl content update list --game eco:minecraft --check
 rl content update apply eco:minecraft --instance INSTANCE --yes
 ```
+
+`logs follow` streams newly appended complete lines and redacts credentials; `--background` hands
+the stream to the daemon, whose operation id can be re-attached with `rl attach <id> --follow`.
 
 With the optional `netplay` provider installed, Minecraft contributes a LAN adapter:
 

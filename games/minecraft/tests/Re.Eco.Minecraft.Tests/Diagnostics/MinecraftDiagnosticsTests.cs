@@ -69,6 +69,32 @@ public sealed class MinecraftDiagnosticsTests
     }
 
     [Fact]
+    public async Task Follow_yields_new_complete_batches_from_a_cursor()
+    {
+        using var temp = new TempDirectory();
+        var logs = Directory.CreateDirectory(Path.Combine(temp.Path, "logs")).FullName;
+        var path = Path.Combine(logs, "latest.log");
+        await File.WriteAllTextAsync(path, "[INFO]: old\n");
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await using var stream = MinecraftDiagnostics.FollowLogAsync(
+            temp.Path,
+            name: null,
+            cursor: 0,
+            interval: TimeSpan.FromMilliseconds(20),
+            ct: cts.Token).GetAsyncEnumerator(cts.Token);
+
+        (await stream.MoveNextAsync()).Should().BeTrue();
+        stream.Current.Entries.Select(entry => entry.Text).Should().Equal("[INFO]: old");
+        await File.AppendAllTextAsync(path, "[WARN]: new\n");
+
+        (await stream.MoveNextAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5)))
+            .Should().BeTrue();
+        stream.Current.Entries.Should().ContainSingle()
+            .Which.Level.Should().Be(LogLevel.Warn);
+        stream.Current.Entries[0].Text.Should().Be("[WARN]: new");
+    }
+
+    [Fact]
     public async Task Redacts_credentials_in_a_log_tail()
     {
         using var temp = new TempDirectory();

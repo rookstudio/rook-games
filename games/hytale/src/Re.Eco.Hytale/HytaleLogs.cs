@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Security;
 using Re.GameKit;
 
@@ -97,6 +98,41 @@ public sealed class HytaleLogs(HytaleGame game)
         var source = ResolveSource(instance, sources, sourceId);
         return await ReadTailAsync(source, lines, filter, skip, level, cursor, ct)
             .ConfigureAwait(false);
+    }
+
+    /// <summary>Follows one source and yields each non-empty batch of newly appended lines. With
+    /// no cursor it starts at the current end, so replaying old output stays an explicit
+    /// <see cref="TailAsync"/> read. Redaction, line caps and level filtering are the same as a
+    /// bounded tail; the caller persists <see cref="HytaleLogTail.NextCursor"/> or keeps the
+    /// enumerator alive.</summary>
+    public async IAsyncEnumerable<HytaleLogTail> FollowAsync(
+        string? instanceReference,
+        string? sourceId,
+        string? filter = null,
+        string? level = null,
+        long? cursor = null,
+        TimeSpan? interval = null,
+        int lines = MaximumTailLines,
+        [EnumeratorCancellation] CancellationToken ct = default)
+    {
+        var instance = await game.ResolveInstanceAsync(instanceReference, ct).ConfigureAwait(false);
+        var sources = Describe(instance, ct);
+        var source = ResolveSource(instance, sources, sourceId);
+        var offset = cursor ?? new FileInfo(source.Path).Length;
+        var poll = interval ?? TimeSpan.FromSeconds(1);
+        if (poll <= TimeSpan.Zero)
+            throw new HytaleException("A log follow interval must be positive.");
+
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            var tail = await ReadTailAsync(
+                source, lines, filter, 0, level, offset, ct).ConfigureAwait(false);
+            offset = tail.NextCursor;
+            if (tail.Entries.Count > 0)
+                yield return tail;
+            await Task.Delay(poll, ct).ConfigureAwait(false);
+        }
     }
 
     private static HytaleLogSource ResolveSource(

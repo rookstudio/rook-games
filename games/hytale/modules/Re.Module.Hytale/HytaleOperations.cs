@@ -44,6 +44,8 @@ internal sealed class HytaleOperations(
                 ("hytale.mirror.add", HytaleMirrorAddInput value) =>
                     await AddMirrorAsync(value, ct),
                 ("hytale.mirror.list", HytaleMirrorListInput) => await MirrorsAsync(ct),
+                ("hytale.mirror.check", HytaleMirrorCheckInput value) =>
+                    await CheckMirrorsAsync(value, ct),
                 ("hytale.mirror.remove", HytaleMirrorRemoveInput value) =>
                     await RemoveMirrorAsync(value, ct),
                 ("hytale.play", HytalePlayInput value) => await PlayAsync(value, ct),
@@ -484,6 +486,76 @@ internal sealed class HytaleOperations(
             fields,
             ProductPresentation.Panel("Hytale mirrors", fields),
             new HytaleMirrorList(views));
+    }
+
+    private async Task<ProductCommandResult> CheckMirrorsAsync(
+        HytaleMirrorCheckInput input,
+        CancellationToken ct)
+    {
+        if (!input.AllowNetwork)
+        {
+            return ProductCommandResult.Refusal(
+                "hytale.mirror-check-consent",
+                "Measuring a mirror needs --allow-network.");
+        }
+
+        IReadOnlyList<HytaleMirror> source;
+        if (string.IsNullOrWhiteSpace(input.Mirror))
+        {
+            source = await mirrors.ListAsync(ct).ConfigureAwait(false);
+        }
+        else
+        {
+            source = [await mirrors.ResolveAsync(input.Mirror.Trim(), ct).ConfigureAwait(false)];
+        }
+        if (source.Count == 0)
+        {
+            return ProductCommandResult.Failure(
+                "No Hytale mirror is configured. Run: rl hytale mirror add");
+        }
+
+        var results = await installer.SpeedTestMirrorsAsync(
+            source, input.Patchline, input.Refresh, ct).ConfigureAwait(false);
+        var fields = results.Select(result => new ResultField(
+            result.Mirror.Name,
+            result.Result.Available
+                ? $"{result.Result.PingMilliseconds} ms"
+                    + (result.Result.MegabytesPerSecond is { } speed
+                        ? $"; {speed.ToString("0.0", CultureInfo.InvariantCulture)} MB/s"
+                        : "; ping only")
+                : result.Result.Error ?? "unavailable")).ToList();
+        var table = ProductPresentation.Table(
+            "Hytale mirror speed",
+            ["Mirror", "Ping", "Speed", "State"],
+            results.Select(result => new[]
+            {
+                ProductPresentation.Cell(result.Mirror.Name, Emphasis.Accent),
+                ProductPresentation.Cell(
+                    $"{result.Result.PingMilliseconds} ms", Emphasis.Muted),
+                ProductPresentation.Cell(
+                    result.Result.MegabytesPerSecond is { } speed
+                        ? $"{speed.ToString("0.0", CultureInfo.InvariantCulture)} MB/s"
+                        : "not sampled",
+                    Emphasis.Muted),
+                ProductPresentation.Cell(
+                    result.Result.Available
+                        ? "available"
+                        : result.Result.Error ?? "unavailable",
+                    result.Result.Available ? Emphasis.Positive : Emphasis.Warning),
+            }));
+        return new RichProductResult(
+            true,
+            fields,
+            table,
+            new HytaleMirrorSpeedList(
+                results.Select(result => new HytaleMirrorSpeedView(
+                    result.Mirror.Id,
+                    result.Mirror.Name,
+                    result.Result.Available,
+                    result.Result.PingMilliseconds,
+                    result.Result.MegabytesPerSecond,
+                    result.Result.Error,
+                    result.Result.TestedAt)).ToArray()));
     }
 
     private async Task<ProductCommandResult> RemoveMirrorAsync(

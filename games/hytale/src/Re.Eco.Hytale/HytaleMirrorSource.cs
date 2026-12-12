@@ -5,12 +5,13 @@ namespace Re.Eco.Hytale;
 /// <summary>Adapts one stored Hytale mirror descriptor to the shared artifact-source seam. Both
 /// the pattern and json-index descriptor forms are resolved by <see cref="HytaleMirrorResolver"/>,
 /// so ranking, headers and transport validation stay platform-owned.</summary>
-public sealed class HytaleMirrorSource : IArtifactSource
+public sealed class HytaleMirrorSource : IArtifactSource, IArtifactSpeedTestSource
 {
     private readonly HytaleMirrorResolver _resolver;
     private readonly string _descriptorJson;
     private readonly string _branch;
     private readonly IReadOnlyDictionary<string, string>? _headers;
+    private readonly ArtifactSpeedTestOptions? _speedTest;
 
     /// <summary>Creates a source for one mirror and one patchline.</summary>
     public HytaleMirrorSource(
@@ -28,6 +29,14 @@ public sealed class HytaleMirrorSource : IArtifactSource
         Priority = policy.Priority;
         Enabled = policy.Enabled;
         _headers = policy.Headers;
+        _speedTest = policy.SpeedTest?.PingUri is { } ping
+            ? new ArtifactSpeedTestOptions(
+                ping,
+                policy.SpeedTest.Timeout,
+                policy.SpeedTest.SampleBytes,
+                policy.Cache?.SpeedTestTtl ?? TimeSpan.FromMinutes(60),
+                policy.Headers)
+            : null;
         _descriptorJson = descriptorJson;
         _branch = branch.Trim();
     }
@@ -40,6 +49,9 @@ public sealed class HytaleMirrorSource : IArtifactSource
 
     /// <inheritdoc />
     public bool Enabled { get; }
+
+    /// <inheritdoc />
+    public ArtifactSpeedTestOptions? SpeedTest => _speedTest;
 
     /// <inheritdoc />
     public async Task<IReadOnlyList<ArtifactBuild>> ListAsync(CancellationToken ct = default)

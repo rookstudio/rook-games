@@ -1,6 +1,7 @@
 using Re.Abi;
 using Re.Accounts;
 using Re.Application.Launching;
+using Re.Application.Operations;
 using Re.Eco.Hytale;
 using Re.GameKit;
 using Re.Module.Sdk;
@@ -44,6 +45,7 @@ public sealed class HytaleModule : ILauncherModule
         var launch = services.Find<LaunchWorkflow>();
         var processes = services.Find<IProcessQuery>();
         var playStats = services.Find<IPlayStats>();
+        var daemon = services.Find<DaemonGateway>();
 
         var discovery = new HytaleDiscovery(new HytaleDiscoveryOptions(
             Root: options.Setting("RL_HYTALE_ROOT"),
@@ -109,7 +111,8 @@ public sealed class HytaleModule : ILauncherModule
                 options.MachineReadable,
                 options.Progress,
                 playStats,
-                accounts));
+                accounts,
+                daemon));
         builder.AddPlugin(
             HytaleCatalogPlugin.Id,
             new HytaleCatalogPlugin(game, catalog, options.MachineReadable));

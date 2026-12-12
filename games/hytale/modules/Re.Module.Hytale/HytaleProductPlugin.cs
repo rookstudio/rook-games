@@ -1,5 +1,6 @@
 using Re.Abi;
 using Re.Application.Launching;
+using Re.Application.Operations;
 using Re.Contracts.Commands;
 using Re.Eco.Hytale;
 using Re.Module.Sdk;
@@ -19,7 +20,8 @@ internal sealed class HytaleProductPlugin(
     bool machineReadable = false,
     IProgress<Re.Application.OperationProgress>? progress = null,
     IPlayStats? stats = null,
-    HytaleAccounts? accounts = null) : IPlugin
+    HytaleAccounts? accounts = null,
+    DaemonGateway? daemon = null) : IPlugin
 {
     internal static readonly PluginId Id = new("re.product.hytale");
 
@@ -33,7 +35,8 @@ internal sealed class HytaleProductPlugin(
         builder.Export<IHytaleWorldOperations>(_ => new HytaleWorldOperations(game));
         builder.Export<IHytaleInstanceAdminOperations>(
             _ => new HytaleInstanceAdminOperations(game));
-        builder.Export<IHytaleLogOperations>(_ => new HytaleLogOperations(game));
+        builder.Export<IHytaleLogOperations>(_ =>
+            new HytaleLogOperations(game, daemon, machineReadable));
         builder.AddHytaleCommands();
         builder.AddHytaleWorldCommands();
         builder.AddCommandsFromAssembly(

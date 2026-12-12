@@ -195,6 +195,38 @@ public sealed class HytaleMirrorListCommand(IHytaleOperations service)
 /// <summary>Input for the mirror listing.</summary>
 public sealed record HytaleMirrorListInput();
 
+/// <summary>Measures the latency and sample throughput of configured mirrors.</summary>
+[Payload(typeof(HytaleMirrorSpeedList))]
+[Command("re.product/hytale.mirror.check", Summary = "Measure Hytale mirrors",
+    Execution = CommandExecution.ReadOnly,
+    Description =
+        "Pings each enabled mirror and, when its newest build resolves, reads a bounded sample to "
+        + "estimate throughput. Results reuse the descriptor's Cache TTL; --refresh bypasses a "
+        + "cached measurement. This is a network read and needs --allow-network.",
+    Examples = new[]
+    {
+        "rl hytale mirror check --allow-network",
+        "rl hytale mirror check --mirror community --refresh --allow-network",
+    })]
+public sealed class HytaleMirrorCheckCommand(IHytaleOperations service)
+    : ProductCommand<IHytaleOperations, HytaleMirrorCheckInput>(
+        service, "hytale.mirror.check");
+
+/// <summary>Input for measuring mirrors.</summary>
+public sealed record HytaleMirrorCheckInput(
+    [property: Option("--mirror", help:
+        "A mirror id or name; absent checks every configured mirror.")]
+    string? Mirror = null,
+    [property: Option("--patchline", help:
+        "Patchline whose newest build supplies the sample: release (default) or pre-release.")]
+    string Patchline = "release",
+    [property: Flag("--refresh", help: "Ignore a cached speed measurement.")]
+    bool Refresh = false,
+    [property: Flag("--allow-network", help:
+        "Allow the mirror ping and sample transfer.",
+        Effect = ParamEffect.Network)]
+    bool AllowNetwork = false);
+
 /// <summary>Removes one user-managed mirror.</summary>
 [Payload(typeof(HytaleMirrorRemoveView))]
 [Command("re.product/hytale.mirror.remove", Summary = "Remove a Hytale mirror",

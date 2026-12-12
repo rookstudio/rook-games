@@ -50,6 +50,12 @@ public sealed record HytaleMirrorInstall(
     HytaleInstallResult Result,
     IReadOnlyList<string> Skipped);
 
+/// <summary>One mirror's probe outcome. A failed or disabled mirror is still returned so a list
+/// can show why it was not selected.</summary>
+public sealed record HytaleMirrorSpeed(
+    HytaleMirror Mirror,
+    ArtifactSpeedTestResult Result);
+
 /// <summary>The client tree one applied patch left behind. The caller records the new build only
 /// after this proof succeeds.</summary>
 internal sealed record HytalePatchApplyResult(
@@ -98,6 +104,8 @@ public sealed class HytaleInstaller
     private readonly string _oauthBase;
     private readonly string _assetBase;
     private readonly Func<TimeSpan, CancellationToken, Task> _delay;
+    private readonly ArtifactCache _artifactCache = new();
+    private readonly ArtifactSpeedTester _speedTester;
 
     /// <summary>Creates an installer over the host's HTTP client and the standard Hytale data root.</summary>
     public HytaleInstaller(
@@ -132,7 +140,8 @@ public sealed class HytaleInstaller
         };
         ArgumentException.ThrowIfNullOrWhiteSpace(officialRoot);
         _officialRoot = Path.GetFullPath(officialRoot);
-        _mirrors = new HytaleMirrorResolver(_downloadHttp);
+        _mirrors = new HytaleMirrorResolver(_downloadHttp, _artifactCache);
+        _speedTester = new ArtifactSpeedTester(_downloadHttp, _artifactCache);
         _butler = new HytaleButler(_downloadHttp, _officialRoot);
         _patches = new HytalePatches(
             _http,
@@ -368,6 +377,78 @@ public sealed class HytaleInstaller
             Build = build.Build,
             Headers = build.Headers,
         };
+    }
+
+    /// <summary>Pings every enabled mirror through the shared artifact speed tester. A sample
+    /// download is taken from the resolved build when one is available; resolution and index
+    /// responses use the same per-process TTL cache. <paramref name="refresh"/> bypasses cached
+    /// measurements, not the descriptor itself.</summary>
+    public async Task<IReadOnlyList<HytaleMirrorSpeed>> SpeedTestMirrorsAsync(
+        IReadOnlyList<HytaleMirror> mirrors,
+        string patchline,
+        bool refresh = false,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(mirrors);
+        var branch = Patchline(patchline);
+        var results = new List<HytaleMirrorSpeed>(mirrors.Count);
+        foreach (var mirror in mirrors)
+        {
+            HytaleMirrorPolicy policy;
+            try
+            {
+                policy = HytaleMirrorResolver.ReadPolicy(mirror.DescriptorJson);
+            }
+            catch (Exception exception) when (exception is HytaleInstallException
+                or JsonException)
+            {
+                results.Add(new HytaleMirrorSpeed(
+                    mirror,
+                    new ArtifactSpeedTestResult(
+                        mirror.Id,
+                        false,
+                        0,
+                        null,
+                        DateTimeOffset.UtcNow,
+                        exception.Message)));
+                continue;
+            }
+
+            if (!policy.Enabled)
+            {
+                results.Add(new HytaleMirrorSpeed(
+                    mirror,
+                    new ArtifactSpeedTestResult(
+                        mirror.Id,
+                        false,
+                        0,
+                        null,
+                        DateTimeOffset.UtcNow,
+                        "The mirror is disabled.")));
+                continue;
+            }
+
+            var source = new HytaleMirrorSource(
+                _mirrors, mirror.Id, mirror.DescriptorJson, branch);
+            var probes = await new ArtifactSourceResolver([source])
+                .SpeedTestAsync(_speedTester, refresh, ct)
+                .ConfigureAwait(false);
+            if (probes.Count == 0)
+            {
+                results.Add(new HytaleMirrorSpeed(
+                    mirror,
+                    new ArtifactSpeedTestResult(
+                        mirror.Id,
+                        false,
+                        0,
+                        null,
+                        DateTimeOffset.UtcNow,
+                        "The descriptor has no speed-test endpoint.")));
+                continue;
+            }
+            results.Add(new HytaleMirrorSpeed(mirror, probes[0]));
+        }
+        return results;
     }
 
     /// <summary>Lists the full-build versions one stored mirror advertises for a patchline.</summary>

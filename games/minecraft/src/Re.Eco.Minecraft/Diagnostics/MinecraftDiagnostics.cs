@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Runtime.CompilerServices;
 using Re.GameKit;
 
 namespace Re.Eco.Minecraft.Diagnostics;
@@ -141,6 +142,68 @@ internal static partial class MinecraftDiagnostics
             ? await LogTailReader.ReadSinceAsync(
                 file, new LogCursor(offset), options, ct).ConfigureAwait(false)
             : await LogTailReader.ReadAsync(file, options, ct).ConfigureAwait(false);
+        return Map(file, tail);
+    }
+
+    /// <summary>Follows one plain log from the current end, yielding each non-empty batch of new
+    /// complete lines. Gzip logs are refused because they have no stable byte cursor.</summary>
+    public static async IAsyncEnumerable<MinecraftLogTail> FollowLogAsync(
+        string instanceRoot,
+        string? name,
+        string? grep = null,
+        string? level = null,
+        long? cursor = null,
+        TimeSpan? interval = null,
+        int lines = 2000,
+        [EnumeratorCancellation] CancellationToken ct = default)
+    {
+        var directory = Path.Combine(instanceRoot, "logs");
+        var file = ResolveLog(directory, name);
+        if (!File.Exists(file))
+            throw new FileNotFoundException($"Log '{name ?? "latest.log"}' does not exist.", file);
+        file = ResolveWithin(instanceRoot, file);
+        if (file.EndsWith(".gz", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("A gzip log cannot be followed; choose a plain log.");
+        if (lines <= 0 || lines > MaxLogTailLines)
+            throw new ArgumentOutOfRangeException(
+                nameof(lines), $"A log follow must be between 1 and {MaxLogTailLines} lines.");
+
+        LogLevel? exact = null;
+        if (!string.IsNullOrWhiteSpace(level))
+        {
+            if (!LogLevelParser.TryParse(level, out var parsed))
+                throw new ArgumentException(
+                    "--level must be TRACE, DEBUG, INFO, WARN, ERROR or FATAL.",
+                    nameof(level));
+            exact = parsed;
+        }
+
+        var options = new LogTailOptions
+        {
+            Lines = lines,
+            MaxBytes = MaxPlainTailBytes,
+            MaxLineCharacters = MaxLogLineChars,
+            Filter = grep,
+            ExactLevel = exact,
+        };
+        var poll = interval ?? TimeSpan.FromSeconds(1);
+        if (poll <= TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(interval), "A follow interval must be positive.");
+        var offset = cursor ?? new FileInfo(file).Length;
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            var tail = await LogTailReader.ReadSinceAsync(
+                file, new LogCursor(offset), options, ct).ConfigureAwait(false);
+            offset = tail.NextOffset;
+            if (tail.Records.Count > 0)
+                yield return Map(file, tail);
+            await Task.Delay(poll, ct).ConfigureAwait(false);
+        }
+    }
+
+    private static MinecraftLogTail Map(string file, LogTail tail)
+    {
         var entries = tail.Records
             .Select(record => record with { Text = LogRedactor.Redact(record.Text) })
             .ToArray();

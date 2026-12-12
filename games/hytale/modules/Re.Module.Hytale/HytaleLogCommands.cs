@@ -1,5 +1,6 @@
 using System.Globalization;
 using Re.Abi;
+using Re.Application.Operations;
 using Re.Contracts.Commands;
 using Re.Eco.Hytale;
 using Re.GameKit;
@@ -19,7 +20,10 @@ public sealed record HytaleLogList(
 
 /// <summary>Adapts the raw log reads to the shared product result shape. It never tails without
 /// the ecosystem's byte cap and redaction.</summary>
-internal sealed class HytaleLogOperations(HytaleGame game) : IHytaleLogOperations
+internal sealed class HytaleLogOperations(
+    HytaleGame game,
+    DaemonGateway? daemon = null,
+    bool machineReadable = false) : IHytaleLogOperations
 {
     private readonly HytaleLogs _logs = new(game);
 
@@ -37,6 +41,8 @@ internal sealed class HytaleLogOperations(HytaleGame game) : IHytaleLogOperation
                     await ListAsync(value.Instance, ct),
                 ("hytale.logs.tail", HytaleLogsTailInput value) =>
                     await TailAsync(value, ct),
+                ("hytale.logs.follow", HytaleLogsFollowInput value) =>
+                    await FollowAsync(value, ct),
                 _ => ProductCommandResult.Failure(
                     $"Hytale log operation '{operation}' is not available in this build."),
             };
@@ -79,6 +85,100 @@ internal sealed class HytaleLogOperations(HytaleGame game) : IHytaleLogOperation
             fields,
             table,
             new HytaleLogList(resolved.Id, sources));
+    }
+
+    private async Task<ProductCommandResult> FollowAsync(
+        HytaleLogsFollowInput input,
+        CancellationToken ct)
+    {
+        var interval = TimeSpan.FromSeconds(Math.Clamp(input.Interval, 1, 60));
+        if (input.Background)
+        {
+            if (await DaemonBackground.UnavailableAsync(daemon, ct).ConfigureAwait(false)
+                is { } unavailable)
+            {
+                return unavailable;
+            }
+
+            var argv = new List<string> { "hytale", "logs", "follow" };
+            if (!string.IsNullOrWhiteSpace(input.Instance))
+                argv.AddRange(["--instance", input.Instance]);
+            if (!string.IsNullOrWhiteSpace(input.Source))
+                argv.AddRange(["--source", input.Source]);
+            if (!string.IsNullOrWhiteSpace(input.Filter))
+                argv.AddRange(["--filter", input.Filter]);
+            if (!string.IsNullOrWhiteSpace(input.Level))
+                argv.AddRange(["--level", input.Level]);
+            if (!string.IsNullOrWhiteSpace(input.Cursor))
+                argv.AddRange(["--cursor", input.Cursor]);
+            argv.AddRange(["--interval", interval.TotalSeconds.ToString(
+                CultureInfo.InvariantCulture)]);
+            var operationId = "logs:hytale:"
+                + HytaleIds.Slug(input.Instance ?? "selected")
+                + ":" + HytaleIds.Slug(input.Source ?? "newest");
+            return await DaemonBackground.SubmitCommandAsync(
+                daemon!,
+                argv,
+                operationId,
+                TimeSpan.FromHours(24),
+                ct).ConfigureAwait(false);
+        }
+
+        long? cursor = null;
+        if (!string.IsNullOrWhiteSpace(input.Cursor))
+        {
+            if (!long.TryParse(
+                    input.Cursor.Trim(),
+                    NumberStyles.None,
+                    CultureInfo.InvariantCulture,
+                    out var offset))
+            {
+                return ProductCommandResult.Refusal(
+                    "hytale.logs.cursor",
+                    "--cursor must be a non-negative byte offset from Next cursor.");
+            }
+
+            cursor = offset;
+        }
+
+        try
+        {
+            await foreach (var batch in _logs.FollowAsync(
+                input.Instance,
+                input.Source,
+                input.Filter,
+                input.Level,
+                cursor,
+                interval,
+                ct: ct).ConfigureAwait(false))
+            {
+                if (batch.Reset)
+                {
+                    LogStream.Write(
+                        Console.Error,
+                        new LogRecord(
+                            $"Log '{batch.SourceId}' was truncated or rotated; continuing.",
+                            LogLevel.Info),
+                        machineReadable);
+                }
+                foreach (var entry in batch.Entries)
+                {
+                    var level = LogLevelParser.TryParse(entry.Level, out var parsed)
+                        ? parsed
+                        : LogLevel.Unknown;
+                    LogStream.Write(
+                        Console.Error,
+                        new LogRecord(entry.Text, level),
+                        machineReadable);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Ctrl-C closes the view; the source and its cursor remain untouched.
+        }
+
+        return ProductCommandResult.Success("Log", "follow stopped");
     }
 
     private async Task<ProductCommandResult> TailAsync(
@@ -198,6 +298,47 @@ public sealed record HytaleLogsListInput(
     })]
 public sealed class HytaleLogsTailCommand(IHytaleLogOperations service)
     : ProductCommand<IHytaleLogOperations, HytaleLogsTailInput>(service, "hytale.logs.tail");
+
+/// <summary>Streams newly appended lines from one log until interrupted.</summary>
+[Command("re.product/hytale.logs.follow", Summary = "Follow a Hytale log",
+    Execution = CommandExecution.LongRunning,
+    Description =
+        "Streams new complete lines from one source, redacted and level-filtered, until Ctrl-C. "
+        + "With no --cursor it starts at the current end. --background hosts the stream in the "
+        + "daemon; take its operation id to 'rl attach', and Ctrl-C detaches without stopping it.",
+    Examples = new[]
+    {
+        "rl hytale logs follow --level warn",
+        "rl hytale logs follow --background --instance MyPack",
+        "rl --json attach logs:hytale:mypack:newest --follow",
+    })]
+public sealed class HytaleLogsFollowCommand(IHytaleLogOperations service)
+    : ProductCommand<IHytaleLogOperations, HytaleLogsFollowInput>(service, "hytale.logs.follow");
+
+/// <summary>Input for following one raw log.</summary>
+public sealed record HytaleLogsFollowInput(
+    [property: Argument("instance", required: false, help:
+        "The instance id or name; defaults to the selected instance."),
+        Completer(typeof(HytaleInstanceCompleter))]
+    string? Instance = null,
+    [property: Option("--source", help:
+        "A source id from 'rl hytale logs list'; absent follows the newest source.")]
+    string? Source = null,
+    [property: Option("--filter", help:
+        "Return only lines containing this literal text, case-insensitively.")]
+    string? Filter = null,
+    [property: Option("--level", help:
+        "Minimum level to keep: trace, debug, info, warn, error or fatal.")]
+    string? Level = null,
+    [property: Option("--cursor", help:
+        "Start after this byte offset from a previous Next cursor value instead of at the end.")]
+    string? Cursor = null,
+    [property: Option("--interval", help:
+        "Poll interval in seconds, 1-60; defaults to 1.")]
+    int Interval = 1,
+    [property: Flag("--background", help:
+        "Host the follow in the daemon and print its operation id so it survives the CLI.")]
+    bool Background = false);
 
 /// <summary>Input for the bounded tail.</summary>
 public sealed record HytaleLogsTailInput(

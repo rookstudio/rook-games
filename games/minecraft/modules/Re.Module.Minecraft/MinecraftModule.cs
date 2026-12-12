@@ -156,7 +156,7 @@ public sealed class MinecraftModule : ILauncherModule
             new WorldProductPlugin(workspace, paths.Data));
         builder.AddPlugin(
             DiagnosticProductPlugin.Id,
-            new DiagnosticProductPlugin(workspace));
+            new DiagnosticProductPlugin(workspace, daemon, options.MachineReadable));
         builder.AddPlugin(
             CopyProductPlugin.Id,
             new CopyProductPlugin(workspace, icons));
