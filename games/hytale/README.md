@@ -103,9 +103,9 @@ rl hytale worlds show WORLD [--instance NAME]
 rl hytale worlds delete WORLD --yes [--instance NAME]
 rl hytale logs list [INSTANCE]
 rl hytale logs tail [INSTANCE] [--source ID] [--lines N] [--level LEVEL]
+                     [--filter TEXT] [--skip N] [--cursor OFFSET]
 rl hytale logs follow [INSTANCE] [--source ID] [--level LEVEL] [--cursor OFFSET]
                         [--interval SECONDS] [--background]
-                     [--filter TEXT] [--skip N] [--cursor OFFSET]
 rl hytale import-hyprism
 rl hytale doctor
 
