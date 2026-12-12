@@ -32,7 +32,9 @@ public sealed record HytaleLogTail(
     bool Truncated,
     string? Warning,
     int TotalLines = 0,
-    int StartLine = 0);
+    int StartLine = 0,
+    long NextCursor = 0,
+    bool Reset = false);
 
 /// <summary>Finds and tails Hytale's own logs without a launcher console: the game log under
 /// `UserData/Logs`, crash reports under `UserData/CrashReports` and `UserData/Crashes`, and the JVM
@@ -97,12 +99,13 @@ public sealed class HytaleLogs(HytaleGame game)
         string? filter = null,
         int skip = 0,
         string? level = null,
+        long? cursor = null,
         CancellationToken ct = default)
     {
         var instance = await game.ResolveInstanceAsync(instanceReference, ct).ConfigureAwait(false);
         var sources = Describe(instance, ct);
         var source = ResolveSource(instance, sources, sourceId);
-        return await ReadTailAsync(source, lines, filter, skip, level, ct)
+        return await ReadTailAsync(source, lines, filter, skip, level, cursor, ct)
             .ConfigureAwait(false);
     }
 
@@ -313,6 +316,7 @@ public sealed class HytaleLogs(HytaleGame game)
         string? filter,
         int skip,
         string? level,
+        long? cursor,
         CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
@@ -332,18 +336,19 @@ public sealed class HytaleLogs(HytaleGame game)
         LogTail tail;
         try
         {
-            tail = await LogTailReader.ReadAsync(
-                source.Path,
-                new LogTailOptions
-                {
-                    Lines = Math.Clamp(lines, 1, MaximumTailLines),
-                    MaxBytes = MaximumTailBytes,
-                    MaxLineCharacters = MaximumLineCharacters,
-                    Filter = filter,
-                    Skip = Math.Clamp(skip, 0, MaximumTailLines * 100),
-                    MinimumLevel = minimum,
-                },
-                ct).ConfigureAwait(false);
+            var options = new LogTailOptions
+            {
+                Lines = Math.Clamp(lines, 1, MaximumTailLines),
+                MaxBytes = MaximumTailBytes,
+                MaxLineCharacters = MaximumLineCharacters,
+                Filter = filter,
+                Skip = Math.Clamp(skip, 0, MaximumTailLines * 100),
+                MinimumLevel = minimum,
+            };
+            tail = cursor is { } offset
+                ? await LogTailReader.ReadSinceAsync(
+                    source.Path, new LogCursor(offset), options, ct).ConfigureAwait(false)
+                : await LogTailReader.ReadAsync(source.Path, options, ct).ConfigureAwait(false);
         }
         catch (LogTailException exception)
         {
@@ -414,7 +419,9 @@ public sealed class HytaleLogs(HytaleGame game)
             tail.Windowed || shortened > 0,
             warnings.Count == 0 ? null : string.Join(' ', warnings),
             tail.TotalLines,
-            tail.StartLine);
+            tail.StartLine,
+            tail.NextOffset,
+            tail.Reset);
     }
 
     private static string Redact(string line)

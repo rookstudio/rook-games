@@ -38,11 +38,34 @@ public sealed class MinecraftDiagnosticsTests
         var errors = await MinecraftDiagnostics.ReadLogAsync(
             temp.Path, name: null, lines: 10, grep: "BOOM", level: "error");
         errors.Content.Should().Be("[10:00:03] [main/ERROR]: boom");
+        errors.Entries.Should().ContainSingle()
+            .Which.Level.Should().Be(LogLevel.Error);
+        errors.Levels[LogLevel.Error].Should().Be(1);
 
         var infos = await MinecraftDiagnostics.ReadLogAsync(
             temp.Path, name: null, lines: 10, level: "INFO");
         infos.Content.Should().Contain("starting").And.Contain("sodium loaded")
             .And.NotContain("warning").And.NotContain("boom");
+    }
+
+    [Fact]
+    public async Task Cursor_reads_only_complete_new_lines()
+    {
+        using var temp = new TempDirectory();
+        var logs = Directory.CreateDirectory(Path.Combine(temp.Path, "logs")).FullName;
+        var path = Path.Combine(logs, "latest.log");
+        await File.WriteAllTextAsync(path, "one\npart");
+
+        var first = await MinecraftDiagnostics.ReadLogAsync(
+            temp.Path, name: null, lines: 10, cursor: 0);
+        first.Entries.Select(entry => entry.Text).Should().Equal("one");
+        first.NextOffset.Should().Be(4);
+
+        await File.AppendAllTextAsync(path, "ial\ntwo\n");
+        var second = await MinecraftDiagnostics.ReadLogAsync(
+            temp.Path, name: null, lines: 10, cursor: first.NextOffset);
+        second.Entries.Select(entry => entry.Text).Should().Equal("partial", "two");
+        second.NextOffset.Should().Be(new FileInfo(path).Length);
     }
 
     [Fact]
@@ -94,7 +117,8 @@ public sealed class MinecraftDiagnosticsTests
         tail.Truncated.Should().BeTrue();
         tail.Lines.Should().Be(1);
         tail.Content.Length.Should().Be(64 * 1024);
-        tail.Content.All(character => character == 'x').Should().BeTrue();
+        tail.Content.Should().StartWith(new string('x', 100));
+        tail.Content.Should().EndWith("...");
     }
 
     [Fact]

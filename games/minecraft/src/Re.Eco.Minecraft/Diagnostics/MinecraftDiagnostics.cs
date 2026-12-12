@@ -1,4 +1,3 @@
-using System.IO.Compression;
 using System.Text;
 using System.Text.RegularExpressions;
 using Re.GameKit;
@@ -9,8 +8,21 @@ namespace Re.Eco.Minecraft.Diagnostics;
 internal sealed record MinecraftLogFile(string Name, long SizeBytes, DateTimeOffset ModifiedUtc);
 
 /// <summary>The requested tail of one log file. A file with more lines than requested is marked
-/// truncated so a surface can say "showing the last N lines" without lying about the whole file.</summary>
-internal sealed record MinecraftLogTail(string Name, int Lines, bool Truncated, string Content);
+/// truncated so a surface can say "showing the last N lines" without lying about the whole file.
+/// Entries carry the shared parsed level so a surface never infers it from the file name.</summary>
+internal sealed record MinecraftLogTail(
+    string Name,
+    IReadOnlyList<LogRecord> Entries,
+    IReadOnlyDictionary<LogLevel, int> Levels,
+    bool Truncated,
+    long NextOffset)
+{
+    /// <summary>The number of returned entries.</summary>
+    public int Lines => Entries.Count;
+
+    /// <summary>The plain-text projection used by the current panel and existing callers.</summary>
+    public string Content => string.Join('\n', Entries.Select(entry => entry.Text));
+}
 
 /// <summary>The launcher-relevant fields of one crash report. The full report stays on disk; this is
 /// the projection a list and a one-screen detail read.</summary>
@@ -83,15 +95,15 @@ internal static partial class MinecraftDiagnostics
     }
 
     /// <summary>Reads the last <paramref name="lines"/> lines of one log, defaulting to the newest
-    /// log. Gzip archives are decompressed under a byte budget, and an uncompressed log is read from
-    /// a tail window; only <see cref="MaxLogLineChars"/> characters are kept per line. The result is
-    /// marked truncated whenever the window or a cap stopped the read.</summary>
+    /// log. The shared reader owns the plain tail window, the gzip decompression budget, the
+    /// per-line cap, literal and exact-level filters, and line parsing.</summary>
     public static async Task<MinecraftLogTail> ReadLogAsync(
         string instanceRoot,
         string? name,
         int lines,
         string? grep = null,
         string? level = null,
+        long? cursor = null,
         CancellationToken ct = default)
     {
         if (lines <= 0 || lines > MaxLogTailLines)
@@ -103,73 +115,43 @@ internal static partial class MinecraftDiagnostics
             throw new FileNotFoundException($"Log '{name ?? "latest.log"}' does not exist.", file);
         file = ResolveWithin(instanceRoot, file);
 
-        await using var physical = new FileStream(
-            file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-        GZipStream? gzip = null;
-        var windowed = false;
-        try
-        {
-            Stream payload = physical;
-            if (file.EndsWith(".gz", StringComparison.OrdinalIgnoreCase))
-            {
-                gzip = new GZipStream(physical, CompressionMode.Decompress, leaveOpen: true);
-                payload = gzip;
-            }
-            else
-            {
-                windowed = SeekPlainTail(physical);
-            }
-
-            var budget = new BudgetStream(payload, MaxLogBytes);
-            var tail = await ReadTailAsync(budget, lines, ct).ConfigureAwait(false);
-            var filtered = Filter(tail.Lines, grep, level);
-            return new MinecraftLogTail(
-                Path.GetFileName(file),
-                filtered.Count,
-                Truncated: windowed || budget.Exhausted || tail.Total > tail.Lines.Count || tail.Capped,
-                string.Join('\n', filtered));
-        }
-        finally
-        {
-            gzip?.Dispose();
-        }
-    }
-
-    /// <summary>Applies the optional substring and level filters to an already bounded tail. A
-    /// filter never widens the read: it selects from the same bytes the unfiltered command would
-    /// show, so a multi-gigabyte log is never rescanned to find an older match.</summary>
-    private static IReadOnlyList<string> Filter(
-        IEnumerable<string> lines, string? grep, string? level)
-    {
-        IEnumerable<string> selected = lines;
-        if (!string.IsNullOrWhiteSpace(grep))
-            selected = selected.Where(line => line.Contains(grep, StringComparison.OrdinalIgnoreCase));
+        LogLevel? exact = null;
         if (!string.IsNullOrWhiteSpace(level))
         {
-            var wanted = level.Trim();
-            selected = selected.Where(line =>
-                string.Equals(LogLevel(line), wanted, StringComparison.OrdinalIgnoreCase));
+            if (!LogLevelParser.TryParse(level, out var parsed))
+            {
+                throw new ArgumentException(
+                    "--level must be TRACE, DEBUG, INFO, WARN, ERROR or FATAL.",
+                    nameof(level));
+            }
+
+            exact = parsed;
         }
-        return selected.ToArray();
+
+        var options = new LogTailOptions
+        {
+            Lines = lines,
+            MaxBytes = MaxPlainTailBytes,
+            MaxDecompressedBytes = MaxLogBytes,
+            MaxLineCharacters = MaxLogLineChars,
+            Filter = grep,
+            ExactLevel = exact,
+        };
+        var tail = cursor is { } offset
+            ? await LogTailReader.ReadSinceAsync(
+                file, new LogCursor(offset), options, ct).ConfigureAwait(false)
+            : await LogTailReader.ReadAsync(file, options, ct).ConfigureAwait(false);
+        return new MinecraftLogTail(
+            Path.GetFileName(file),
+            tail.Records,
+            tail.LevelCounts,
+            tail.Truncated || tail.TotalLines > tail.Records.Count,
+            tail.NextOffset);
     }
 
-    private static string? LogLevel(string line)
-    {
-        // Minecraft's console layout is [HH:mm:ss] [thread/LEVEL]: ...; a continuation line has no
-        // level and therefore cannot match a level filter.
-        var close = line.IndexOf("]:", StringComparison.Ordinal);
-        if (close < 0)
-            return null;
-        var slash = line.LastIndexOf('/', close);
-        if (slash < 0)
-            return null;
-        var start = slash + 1;
-        return start >= close ? null : line[start..close];
-    }
-
-    /// <summary>Reads the trailing lines of one plain text file inside the instance, using the same
-    /// tail window, byte budget and line cap as a log read. It is used for a JVM fatal-error file so
-    /// <c>doctor</c> cannot pull an unbounded file into its report.</summary>
+    /// <summary>Reads the trailing lines of one plain text file inside the instance through the
+    /// shared bounded reader. It is used for a JVM fatal-error file so <c>doctor</c> cannot pull an
+    /// unbounded file into its report.</summary>
     public static async Task<string> ReadFileTailAsync(
         string instanceRoot,
         string path,
@@ -182,86 +164,17 @@ internal static partial class MinecraftDiagnostics
         var file = ResolveWithin(instanceRoot, path);
         if (!File.Exists(file))
             throw new FileNotFoundException($"'{path}' does not exist.", file);
-        await using var physical = new FileStream(
-            file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-        SeekPlainTail(physical);
-        var budget = new BudgetStream(physical, MaxLogBytes);
-        var tail = await ReadTailAsync(budget, lines, ct).ConfigureAwait(false);
-        return string.Join('\n', tail.Lines);
-    }
-
-    /// <summary>Moves an uncompressed log cursor to the start of its tail window and returns true
-    /// when earlier bytes were skipped. A partial first line is discarded so the result starts on a
-    /// line boundary.</summary>
-    private static bool SeekPlainTail(FileStream stream)
-    {
-        if (stream.Length <= MaxPlainTailBytes)
-            return false;
-        stream.Seek(stream.Length - MaxPlainTailBytes, SeekOrigin.Begin);
-        var value = stream.ReadByte();
-        while (value >= 0 && value != '\n')
-            value = stream.ReadByte();
-        return true;
-    }
-
-    private static async Task<(Queue<string> Lines, int Total, bool Capped)> ReadTailAsync(
-        Stream payload,
-        int lines,
-        CancellationToken ct)
-    {
-        var ring = new Queue<string>(lines);
-        var total = 0;
-        var capped = false;
-        var line = new StringBuilder();
-        var lineOverCap = false;
-        var buffer = new char[8192];
-        using var reader = new StreamReader(
-            payload, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, leaveOpen: true);
-        int read;
-        while ((read = await reader.ReadAsync(buffer.AsMemory(), ct).ConfigureAwait(false)) > 0)
-        {
-            var span = buffer.AsSpan(0, read);
-            while (!span.IsEmpty)
+        var tail = await LogTailReader.ReadAsync(
+            file,
+            new LogTailOptions
             {
-                var newline = span.IndexOf('\n');
-                var chunk = newline < 0 ? span : span[..newline];
-                Append(chunk);
-                if (newline < 0)
-                    break;
-                Emit();
-                span = span[(newline + 1)..];
-            }
-        }
-        if (line.Length > 0 || lineOverCap)
-            Emit();
-        return (ring, total, capped);
-
-        void Append(ReadOnlySpan<char> chunk)
-        {
-            if (lineOverCap || chunk.IsEmpty)
-                return;
-            var room = MaxLogLineChars - line.Length;
-            if (chunk.Length > room)
-            {
-                line.Append(chunk[..room]);
-                lineOverCap = true;
-                return;
-            }
-            line.Append(chunk);
-        }
-
-        void Emit()
-        {
-            if (!lineOverCap && line.Length > 0 && line[^1] == '\r')
-                line.Length--;
-            capped |= lineOverCap;
-            ring.Enqueue(line.ToString());
-            total++;
-            if (ring.Count > lines)
-                ring.Dequeue();
-            line.Clear();
-            lineOverCap = false;
-        }
+                Lines = lines,
+                MaxBytes = MaxPlainTailBytes,
+                MaxDecompressedBytes = MaxLogBytes,
+                MaxLineCharacters = MaxLogLineChars,
+            },
+            ct).ConfigureAwait(false);
+        return string.Join('\n', tail.Records.Select(record => record.Text));
     }
 
     private static bool IsLogFile(string file) =>
@@ -481,73 +394,6 @@ internal static partial class MinecraftDiagnostics
             ? null
             : string.Join(' ', descriptionLines);
         return (description, time, version, cause, topFrame);
-    }
-
-    /// <summary>A read-only pass-through that stops after a fixed number of bytes. Exhaustion is
-    /// sticky and visible to the caller, which reports the read as truncated rather than pretending
-    /// the file ended.</summary>
-    private sealed class BudgetStream(Stream inner, long budget) : Stream
-    {
-        private long _remaining = budget;
-
-        public bool Exhausted { get; private set; }
-
-        public override bool CanRead => true;
-        public override bool CanSeek => false;
-        public override bool CanWrite => false;
-        public override long Length => throw new NotSupportedException();
-
-        public override long Position
-        {
-            get => throw new NotSupportedException();
-            set => throw new NotSupportedException();
-        }
-
-        public override int Read(byte[] buffer, int offset, int count) =>
-            Read(buffer.AsSpan(offset, count));
-
-        public override int Read(Span<byte> buffer)
-        {
-            if (_remaining <= 0)
-            {
-                Exhausted = true;
-                return 0;
-            }
-            var allowed = (int)Math.Min(buffer.Length, _remaining);
-            var read = inner.Read(buffer[..allowed]);
-            _remaining -= read;
-            return read;
-        }
-
-        public override Task<int> ReadAsync(
-            byte[] buffer, int offset, int count, CancellationToken ct) =>
-            ReadAsync(buffer.AsMemory(offset, count), ct).AsTask();
-
-        public override async ValueTask<int> ReadAsync(
-            Memory<byte> buffer, CancellationToken ct = default)
-        {
-            if (_remaining <= 0)
-            {
-                Exhausted = true;
-                return 0;
-            }
-            var allowed = (int)Math.Min(buffer.Length, _remaining);
-            var read = await inner.ReadAsync(buffer[..allowed], ct).ConfigureAwait(false);
-            _remaining -= read;
-            return read;
-        }
-
-        public override void Flush()
-        {
-        }
-
-        public override long Seek(long offset, SeekOrigin origin) =>
-            throw new NotSupportedException();
-
-        public override void SetLength(long value) => throw new NotSupportedException();
-
-        public override void Write(byte[] buffer, int offset, int count) =>
-            throw new NotSupportedException();
     }
 
     [GeneratedRegex(

@@ -136,6 +136,7 @@ public sealed class HytaleModuleTests
             entries.GetArrayLength().Should().Be(1);
             entries[0].GetProperty("text").GetString().Should().Contain("failed");
             entries[0].GetProperty("level").GetString().Should().Be("error");
+            payload.GetProperty("nextCursor").GetInt64().Should().BeGreaterThan(0);
             payload.GetProperty("levels")[0].GetProperty("level").GetString().Should().Be("error");
             payload.GetProperty("levels")[0].GetProperty("count").GetInt32().Should().Be(1);
         }

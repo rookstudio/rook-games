@@ -165,7 +165,8 @@ public sealed class MinecraftWorldDiagnosticContentTests
             "--json", "minecraft", "logs", "show", "--grep", "BOOM", "--level", "error");
         var payload = MinecraftModuleFixture.Payload(filtered.StandardOutput);
         payload.GetProperty("lines").GetInt32().Should().Be(1);
-        payload.GetProperty("content").GetString().Should().Contain("boom");
+        payload.GetProperty("entries")[0].GetProperty("text").GetString().Should().Contain("boom");
+        payload.GetProperty("entries")[0].GetProperty("level").GetString().Should().Be("error");
 
         var invalid = await fixture.Host.RunAsync(
             "minecraft", "logs", "show", "--level", "LOUD");
@@ -204,9 +205,11 @@ public sealed class MinecraftWorldDiagnosticContentTests
             "--json", "minecraft", "logs", "show", "--tail", "2");
         var tailPayload = MinecraftModuleFixture.Payload(tail.StandardOutput);
         tailPayload.GetProperty("lines").GetInt32().Should().Be(2);
-        tailPayload.GetProperty("content").GetString()
-            .Should().Contain("line 3").And.Contain("line 4")
-            .And.NotContain("line 1");
+        var entries = tailPayload.GetProperty("entries");
+        entries.GetArrayLength().Should().Be(2);
+        entries[0].GetProperty("text").GetString().Should().Be("line 3");
+        entries[1].GetProperty("text").GetString().Should().Be("line 4");
+        tailPayload.GetProperty("nextCursor").GetInt64().Should().BeGreaterThan(0);
 
         var crashesList = await fixture.Ok("--json", "minecraft", "crash", "list");
         var report = MinecraftModuleFixture.Payload(crashesList.StandardOutput)

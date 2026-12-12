@@ -85,6 +85,23 @@ internal sealed class HytaleLogOperations(HytaleGame game) : IHytaleLogOperation
         HytaleLogsTailInput input,
         CancellationToken ct)
     {
+        long? cursor = null;
+        if (!string.IsNullOrWhiteSpace(input.Cursor))
+        {
+            if (!long.TryParse(
+                    input.Cursor.Trim(),
+                    NumberStyles.None,
+                    CultureInfo.InvariantCulture,
+                    out var offset))
+            {
+                return ProductCommandResult.Refusal(
+                    "hytale.logs.cursor",
+                    "--cursor must be a non-negative byte offset from Next cursor.");
+            }
+
+            cursor = offset;
+        }
+
         var tail = await _logs.TailAsync(
             input.Instance,
             input.Source,
@@ -92,6 +109,7 @@ internal sealed class HytaleLogOperations(HytaleGame game) : IHytaleLogOperation
             input.Filter,
             input.Skip,
             input.Level,
+            cursor,
             ct).ConfigureAwait(false);
         var fields = new List<ResultField>
         {
@@ -104,6 +122,9 @@ internal sealed class HytaleLogOperations(HytaleGame game) : IHytaleLogOperation
                 + $"from {tail.StartLine.ToString(CultureInfo.InvariantCulture)}; "
                 + (tail.Truncated ? "truncated" : "complete")),
             new("Levels", Levels(tail.Levels)),
+            new("Next cursor",
+                tail.NextCursor.ToString(CultureInfo.InvariantCulture)
+                + (tail.Reset ? " (reset)" : string.Empty)),
         };
         if (!string.IsNullOrWhiteSpace(tail.Warning))
             fields.Add(new ResultField("Warning", tail.Warning));
@@ -123,7 +144,9 @@ internal sealed class HytaleLogOperations(HytaleGame game) : IHytaleLogOperation
                 tail.Truncated,
                 tail.Warning,
                 tail.TotalLines,
-                tail.StartLine));
+                tail.StartLine,
+                tail.NextCursor,
+                tail.Reset));
     }
 
     private static string Levels(IReadOnlyList<HytaleLogLevelCount> levels) =>
@@ -196,4 +219,7 @@ public sealed record HytaleLogsTailInput(
     int Skip = 0,
     [property: Option("--level", help:
         "Minimum level to keep: trace, debug, info, warn, error or fatal.")]
-    string? Level = null);
+    string? Level = null,
+    [property: Option("--cursor", help:
+        "Read complete lines after this byte offset from a previous Next cursor value.")]
+    string? Cursor = null);

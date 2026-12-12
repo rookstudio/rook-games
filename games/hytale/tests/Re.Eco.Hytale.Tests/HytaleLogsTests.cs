@@ -179,6 +179,37 @@ public sealed class HytaleLogsTests
     }
 
     [Fact]
+    public async Task CursorReturnsOnlyCompleteNewLines()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var (game, instance) = await PrepareAsync(root);
+            var logs = new HytaleLogs(game);
+            var log = Path.Combine(instance.UserDataDirectory, "Logs", "server.log");
+            Directory.CreateDirectory(Path.GetDirectoryName(log)!);
+            await File.WriteAllTextAsync(log, "one\npart");
+            Stamp(log, 10, 0);
+
+            var first = await logs.TailAsync(
+                instance.Id, "game-server.log", lines: 10, cursor: 0);
+            first.Entries.Select(entry => entry.Text).Should().Equal("one");
+            first.NextCursor.Should().Be(4);
+            first.Reset.Should().BeFalse();
+
+            await File.AppendAllTextAsync(log, "ial\ntwo\n");
+            var second = await logs.TailAsync(
+                instance.Id, "game-server.log", lines: 10, cursor: first.NextCursor);
+            second.Entries.Select(entry => entry.Text).Should().Equal("partial", "two");
+            second.NextCursor.Should().Be(new FileInfo(log).Length);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task RefusesAnUnknownLevelFilter()
     {
         var root = TestTree.NewRoot();

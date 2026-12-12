@@ -1,3 +1,4 @@
+using System.Globalization;
 using Re.Abi;
 using Re.Vocab.Core;
 using Re.Contracts.Commands;
@@ -49,7 +50,10 @@ public sealed record LogsShowInput(
     string? Grep = null,
     [property: Option("--level", help:
         "Only show tail lines logged at this level: TRACE, DEBUG, INFO, WARN, ERROR or FATAL.")]
-    string? Level = null);
+    string? Level = null,
+    [property: Option("--cursor", help:
+        "Read complete lines after this byte offset from a previous Next cursor value.")]
+    string? Cursor = null);
 
 /// <summary>Lists crash reports.</summary>
 [Payload(typeof(MinecraftCrashListView))]
@@ -222,9 +226,7 @@ internal sealed class DiagnosticOperationsAdapter(
         CancellationToken ct)
     {
         var (instance, root) = await ResolveAsync(input.Instance, ct);
-        if (input.Level is { } level
-            && level.Trim().ToUpperInvariant() is not ("TRACE" or "DEBUG" or "INFO" or "WARN"
-                or "ERROR" or "FATAL"))
+        if (input.Level is { } level && !LogLevelParser.TryParse(level, out _))
         {
             return new ProductCommandResult(false,
             [
@@ -233,8 +235,25 @@ internal sealed class DiagnosticOperationsAdapter(
                     "--level must be TRACE, DEBUG, INFO, WARN, ERROR or FATAL."),
             ]);
         }
+        long? cursor = null;
+        if (!string.IsNullOrWhiteSpace(input.Cursor))
+        {
+            if (!long.TryParse(
+                    input.Cursor.Trim(),
+                    NumberStyles.None,
+                    CultureInfo.InvariantCulture,
+                    out var offset))
+            {
+                return ProductCommandResult.Refusal(
+                    "minecraft.logs.cursor",
+                    "--cursor must be a non-negative byte offset from Next cursor.");
+            }
+
+            cursor = offset;
+        }
+
         var tail = await MinecraftDiagnostics.ReadLogAsync(
-            root, input.File, input.Tail ?? 200, input.Grep, input.Level, ct);
+            root, input.File, input.Tail ?? 200, input.Grep, input.Level, cursor, ct);
         var fields = new[]
         {
             new ResultField("Instance", instance.Id),
@@ -243,13 +262,29 @@ internal sealed class DiagnosticOperationsAdapter(
             new ResultField("Truncated", tail.Truncated ? "yes" : "no"),
             new ResultField("Grep", input.Grep ?? "none"),
             new ResultField("Level", input.Level ?? "all"),
+            new ResultField(
+                "Levels",
+                string.Join(
+                    ", ",
+                    tail.Levels.OrderByDescending(pair => pair.Key)
+                        .Select(pair => $"{pair.Key.ToString().ToLowerInvariant()} {pair.Value}"))),
+            new ResultField("Next cursor", tail.NextOffset.ToString()),
             new ResultField("Log", tail.Content),
         };
         return new RichProductResult(
             true, fields,
             ProductPresentation.Panel($"Log: {tail.Name}", fields),
             new MinecraftLogTailView(
-                instance.Id, tail.Name, tail.Lines, tail.Truncated, tail.Content));
+                instance.Id,
+                tail.Name,
+                tail.Lines,
+                tail.Truncated,
+                tail.Entries.Select(entry => new MinecraftLogEntry(
+                    entry.Text, entry.Level.ToString().ToLowerInvariant())).ToArray(),
+                tail.Levels.OrderByDescending(pair => pair.Key)
+                    .Select(pair => new MinecraftLogLevelCount(
+                        pair.Key.ToString().ToLowerInvariant(), pair.Value)).ToArray(),
+                tail.NextOffset));
     }
 
     private async Task<ProductCommandResult> ListCrashesAsync(
@@ -355,13 +390,21 @@ public sealed record MinecraftLogListView(
     string Instance,
     IReadOnlyList<MinecraftLogFileView> Files);
 
+/// <summary>One parsed log line in a machine-readable tail.</summary>
+public sealed record MinecraftLogEntry(string Text, string Level);
+
+/// <summary>How many returned log lines carried one severity.</summary>
+public sealed record MinecraftLogLevelCount(string Level, int Count);
+
 /// <summary>The tail of one log.</summary>
 public sealed record MinecraftLogTailView(
     string Instance,
     string File,
     int Lines,
     bool Truncated,
-    string Content);
+    IReadOnlyList<MinecraftLogEntry> Entries,
+    IReadOnlyList<MinecraftLogLevelCount> Levels,
+    long NextCursor);
 
 /// <summary>One crash report summary.</summary>
 public sealed record MinecraftCrashView(

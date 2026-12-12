@@ -102,7 +102,7 @@ rl hytale worlds show WORLD [--instance NAME]
 rl hytale worlds delete WORLD --yes [--instance NAME]
 rl hytale logs list [INSTANCE]
 rl hytale logs tail [INSTANCE] [--source ID] [--lines N] [--level LEVEL]
-                     [--filter TEXT] [--skip N]
+                     [--filter TEXT] [--skip N] [--cursor OFFSET]
 rl hytale import-hyprism
 rl hytale doctor
 
@@ -390,8 +390,11 @@ list|create|restore|delete` surface can capture and restore worlds without a gam
 format. `rl hytale logs list` names the newest game log, crash report and JVM fatal log;
 `rl hytale logs tail` reads a bounded tail and returns parsed `{ text, level }` entries plus
 per-level counts for the matching window. `--level` applies a minimum severity (trace, debug, info,
-warn, error or fatal), `--filter` matches literal text, `--skip` pages backwards, and every line is
-redacted for session tokens. Diagnostics read those same
+warn, error or fatal), `--filter` matches literal text, `--skip` pages backwards, and `--cursor`
+reads only complete lines after a previous `Next cursor`, which supports live polling without
+re-reading the window. Every line is redacted for session tokens. The shared reader also exposes
+`FollowAsync` for a surface that can keep an async enumerator; the CLI surface stays a cursor
+snapshot. Diagnostics read those same
 sources, redact session material, and report actionable causes: Java mismatch, missing assets, a
 missing mod dependency, a rejected online session, heap exhaustion, a graphics driver fault and an
 unreadable world.
