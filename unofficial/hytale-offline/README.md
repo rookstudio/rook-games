@@ -48,6 +48,9 @@ rl hytale-offline status
 rl hytale-offline node start
 rl hytale-offline node status
 rl hytale-offline node stop
+rl hytale-offline trust status
+rl hytale-offline trust install --yes
+rl hytale-offline trust remove --yes
 rl hytale-offline patch --accept-client-patch
 rl hytale-offline play --allow-launch --accept-client-patch
 rl hytale-offline play --profile Player --args "-windowed" --allow-launch --accept-client-patch
@@ -63,6 +66,9 @@ separate from `--allow-launch` because it changes the executable.
 that started it. When a node is answering, `play` attaches to it and does not bind a second listener;
 without one, `play` keeps the in-process fallback. `node stop` uses the per-run control secret from
 the module data root; it never kills a pid and refuses a foreign listener or a rotated secret.
+`trust install --yes` adds the local CA to the current user's Root store on Windows or the login
+keychain on macOS. Linux launches already set `SSL_CERT_FILE`, so no store change is made there;
+`trust remove --yes` removes the entry again.
 
 ## Data
 
@@ -85,6 +91,7 @@ files under:
 ```text
 <data>/hytale-offline/
   local-ca.pem
+  local-ca.cer
   loopback-server.pfx
   java-truststore.p12
   token-key.json
@@ -104,9 +111,9 @@ backup or the patch marker; run `hytale-offline restore` first.
 - The client build must expose the length-prefixed NativeAOT strings this patcher recognizes.
 - The loopback server listens only on `127.0.0.1`; the port is configurable and must be free.
   Requests with a foreign `Host` header and bodies over 2 MiB are rejected.
-- Linux is the tested host. The environment trust variables are also emitted on macOS and Windows,
-  but the client may use a different trust store there; this module does not install a native
-  Windows root or macOS keychain trust entry.
+- Linux is the tested host. Windows and macOS trust installation is implemented with the
+  user-level `certutil`/`security` tools, but those paths have not been verified against a live
+  native client in this workspace.
 - `node start` requires a running daemon. Without one, `play` uses the in-process server, which
   stops when the launch command or launcher exits.
 - The node control endpoint is loopback-only and authenticated with a per-run secret. The token

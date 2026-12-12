@@ -17,7 +17,8 @@ internal sealed class HytaleOfflinePlugin(
     LaunchWorkflow? workflow,
     HytaleOfflineCertificates? certificates = null,
     HytaleOfflineNode? node = null,
-    DaemonGateway? daemon = null) : IPlugin
+    DaemonGateway? daemon = null,
+    HytaleOfflineNativeTrust? trust = null) : IPlugin
 {
     internal static readonly PluginId Id = new("re.product.hytale-offline");
 
@@ -38,7 +39,8 @@ internal sealed class HytaleOfflinePlugin(
                 workflow,
                 certificates,
                 node,
-                daemon));
+                daemon,
+                trust));
         builder.Export<IStorageBoundaryProvider>(_ => new HytaleOfflineStorage(game));
         builder.Export<ILaunchable>(_ => launch);
         builder.AddHytaleOfflineCommands();

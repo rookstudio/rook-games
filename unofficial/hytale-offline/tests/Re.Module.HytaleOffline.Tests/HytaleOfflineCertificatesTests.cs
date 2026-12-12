@@ -15,6 +15,7 @@ public sealed class HytaleOfflineCertificatesTests
             certificates.ServerThumbprint.Should().NotBeNullOrWhiteSpace();
             certificates.ServerNotAfter.Should().BeAfter(DateTimeOffset.UtcNow.AddDays(30));
             File.Exists(certificates.CaPemPath).Should().BeTrue();
+            File.Exists(certificates.CaDerPath).Should().BeTrue();
             File.Exists(certificates.ServerPfxPath).Should().BeTrue();
             File.Exists(certificates.JavaTrustStorePath).Should().BeTrue();
             if (!OperatingSystem.IsWindows())
@@ -22,6 +23,7 @@ public sealed class HytaleOfflineCertificatesTests
                 foreach (var path in new[]
                 {
                     certificates.CaPemPath,
+                    certificates.CaDerPath,
                     certificates.ServerPfxPath,
                     certificates.JavaTrustStorePath,
                 })

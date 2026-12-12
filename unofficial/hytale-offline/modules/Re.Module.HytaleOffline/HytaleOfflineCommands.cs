@@ -158,6 +158,51 @@ public sealed class HytaleOfflineNodeRunCommand(IHytaleOfflineOperations service
 /// <summary>Input for the node process.</summary>
 public sealed record HytaleOfflineNodeRunInput;
 
+/// <summary>Shows whether the loopback CA is in the native user store.</summary>
+[Command("re.product/hytale-offline.trust.status",
+    Summary = "Show native trust for the Hytale local-test CA",
+    Examples = new[] { "rl hytale-offline trust status" })]
+public sealed class HytaleOfflineTrustStatusCommand(IHytaleOfflineOperations service)
+    : ProductCommand<IHytaleOfflineOperations, HytaleOfflineTrustStatusInput>(
+        service, "hytale-offline.trust.status");
+
+/// <summary>Input for the native trust status read.</summary>
+public sealed record HytaleOfflineTrustStatusInput;
+
+/// <summary>Installs the loopback CA in the current user's native store.</summary>
+[Command("re.product/hytale-offline.trust.install",
+    Summary = "Trust the Hytale local-test CA",
+    Description =
+        "Installs the module's local CA in the current user's native store: the Root store on "
+        + "Windows or the login keychain on macOS. Linux launches already set SSL_CERT_FILE. "
+        + "Requires --yes.",
+    Examples = new[] { "rl hytale-offline trust install --yes" })]
+public sealed class HytaleOfflineTrustInstallCommand(IHytaleOfflineOperations service)
+    : ProductCommand<IHytaleOfflineOperations, HytaleOfflineTrustInstallInput>(
+        service, "hytale-offline.trust.install");
+
+/// <summary>Input for installing native trust.</summary>
+public sealed record HytaleOfflineTrustInstallInput(
+    [property: Flag("--yes", help: "Allow changing the current user's trust store.",
+        Effect = ParamEffect.Write)]
+    bool Yes = false);
+
+/// <summary>Removes the loopback CA from the current user's native store.</summary>
+[Command("re.product/hytale-offline.trust.remove",
+    Summary = "Remove native trust for the Hytale local-test CA",
+    Description =
+        "Removes the module's local CA from the current user's native store. Requires --yes.",
+    Examples = new[] { "rl hytale-offline trust remove --yes" })]
+public sealed class HytaleOfflineTrustRemoveCommand(IHytaleOfflineOperations service)
+    : ProductCommand<IHytaleOfflineOperations, HytaleOfflineTrustRemoveInput>(
+        service, "hytale-offline.trust.remove");
+
+/// <summary>Input for removing native trust.</summary>
+public sealed record HytaleOfflineTrustRemoveInput(
+    [property: Flag("--yes", help: "Allow changing the current user's trust store.",
+        Effect = ParamEffect.Write)]
+    bool Yes = false);
+
 /// <summary>Registers the local-test commands.</summary>
 public static class HytaleOfflineCommandRegistration
 {

@@ -63,6 +63,7 @@ public sealed class HytaleOfflineModule : ILauncherModule
             }
         }
         var certificates = new HytaleOfflineCertificates(data);
+        var trust = new HytaleOfflineNativeTrust(certificates);
         var tokens = new HytaleOfflineTokens(port, Path.Combine(data, "token-key.json"));
         var node = new HytaleOfflineNode(tokens, certificates, data);
         var launch = new HytaleOfflineLaunch(
@@ -79,6 +80,7 @@ public sealed class HytaleOfflineModule : ILauncherModule
                 workflow,
                 certificates,
                 node,
-                services.Find<DaemonGateway>()));
+                services.Find<DaemonGateway>(),
+                trust));
     }
 }

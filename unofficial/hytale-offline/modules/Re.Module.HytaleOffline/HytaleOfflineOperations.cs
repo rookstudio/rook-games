@@ -16,7 +16,8 @@ internal sealed class HytaleOfflineOperations(
     LaunchWorkflow? workflow,
     HytaleOfflineCertificates? certificates = null,
     HytaleOfflineNode? node = null,
-    DaemonGateway? daemon = null) : IHytaleOfflineOperations
+    DaemonGateway? daemon = null,
+    HytaleOfflineNativeTrust? trust = null) : IHytaleOfflineOperations
 {
     public async Task<ProductCommandResult> ExecuteAsync(
         string operation,
@@ -44,6 +45,12 @@ internal sealed class HytaleOfflineOperations(
                     await NodeStopAsync(ct).ConfigureAwait(false),
                 ("hytale-offline.node.run", HytaleOfflineNodeRunInput) =>
                     await NodeRunAsync(ct).ConfigureAwait(false),
+                ("hytale-offline.trust.status", HytaleOfflineTrustStatusInput) =>
+                    await TrustStatusAsync(ct).ConfigureAwait(false),
+                ("hytale-offline.trust.install", HytaleOfflineTrustInstallInput value) =>
+                    await TrustInstallAsync(value, ct).ConfigureAwait(false),
+                ("hytale-offline.trust.remove", HytaleOfflineTrustRemoveInput value) =>
+                    await TrustRemoveAsync(value, ct).ConfigureAwait(false),
                 _ => ProductCommandResult.Failure(
                     $"Hytale local-test operation '{operation}' is not available in this build."),
             };
@@ -215,6 +222,7 @@ internal sealed class HytaleOfflineOperations(
         catch (HytaleException)
         {
         }
+        var trustState = trust is null ? null : await trust.StatusAsync(ct).ConfigureAwait(false);
         var next = !File.Exists(client)
             ? "rl hytale install --allow-download"
             : current is null
@@ -247,9 +255,10 @@ internal sealed class HytaleOfflineOperations(
                             + certificates.ServerNotAfter.ToString("u", CultureInfo.InvariantCulture)),
                 new ResultField(
                     "Trust",
-                    OperatingSystem.IsLinux()
-                        ? "Linux CA bundle + Java PKCS#12 trust store"
-                        : "Java PKCS#12 trust store; native OS trust is not installed"),
+                    trustState?.Detail
+                        ?? (OperatingSystem.IsLinux()
+                            ? "Linux CA bundle + Java PKCS#12 trust store"
+                            : "Java PKCS#12 trust store; native OS trust is not installed")),
                 new ResultField(
                     "Auth data",
                     certificates is null ? "not available" : DisplayText.Home(certificates.Root)),
@@ -443,6 +452,80 @@ internal sealed class HytaleOfflineOperations(
                 new ResultField("Node", "stopped"),
                 new ResultField("Detail", result.Detail),
                 new ResultField("Next", "rl hytale-offline node status"),
+            ]);
+    }
+
+    private async Task<ProductCommandResult> TrustStatusAsync(CancellationToken ct)
+    {
+        if (trust is null)
+            return ProductCommandResult.Failure(
+                "Native trust is not available in this build.");
+        var state = await trust.StatusAsync(ct).ConfigureAwait(false);
+        return new ProductCommandResult(
+            true,
+            [
+                new ResultField("Platform", state.Host.ToString()),
+                new ResultField("Supported", state.Supported ? "yes" : "no"),
+                new ResultField("Installed", state.Installed ? "yes" : "no"),
+                new ResultField("Detail", state.Detail),
+                new ResultField(
+                    "Certificate",
+                    certificates is null ? "not available" : DisplayText.Home(certificates.CaPemPath)),
+                new ResultField(
+                    "Next",
+                    state.Installed
+                        ? "rl hytale-offline trust remove --yes"
+                        : "rl hytale-offline trust install --yes"),
+            ]);
+    }
+
+    private async Task<ProductCommandResult> TrustInstallAsync(
+        HytaleOfflineTrustInstallInput input,
+        CancellationToken ct)
+    {
+        if (!input.Yes)
+        {
+            return Refused(
+                "hytale-offline.trust-consent",
+                "Changing the current user's trust store needs --yes.",
+                "rl hytale-offline trust install --yes");
+        }
+        if (trust is null)
+            return ProductCommandResult.Failure(
+                "Native trust is not available in this build.");
+        var state = await trust.InstallAsync(ct).ConfigureAwait(false);
+        return new ProductCommandResult(
+            true,
+            [
+                new ResultField("Platform", state.Host.ToString()),
+                new ResultField("Installed", state.Installed ? "yes" : "no"),
+                new ResultField("Detail", state.Detail),
+                new ResultField("Next", "rl hytale-offline status"),
+            ]);
+    }
+
+    private async Task<ProductCommandResult> TrustRemoveAsync(
+        HytaleOfflineTrustRemoveInput input,
+        CancellationToken ct)
+    {
+        if (!input.Yes)
+        {
+            return Refused(
+                "hytale-offline.trust-consent",
+                "Changing the current user's trust store needs --yes.",
+                "rl hytale-offline trust remove --yes");
+        }
+        if (trust is null)
+            return ProductCommandResult.Failure(
+                "Native trust is not available in this build.");
+        var state = await trust.RemoveAsync(ct).ConfigureAwait(false);
+        return new ProductCommandResult(
+            true,
+            [
+                new ResultField("Platform", state.Host.ToString()),
+                new ResultField("Installed", state.Installed ? "yes" : "no"),
+                new ResultField("Detail", state.Detail),
+                new ResultField("Next", "rl hytale-offline trust status"),
             ]);
     }
 

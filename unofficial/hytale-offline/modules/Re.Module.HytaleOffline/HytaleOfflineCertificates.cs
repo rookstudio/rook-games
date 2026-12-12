@@ -11,6 +11,7 @@ internal sealed class HytaleOfflineCertificates : IDisposable
     public const string Password = "hytale-offline";
 
     private readonly X509Certificate2 _server;
+    private readonly X509Certificate2 _ca;
 
     public HytaleOfflineCertificates(string root)
     {
@@ -20,6 +21,7 @@ internal sealed class HytaleOfflineCertificates : IDisposable
         RestrictRoot();
 
         CaPemPath = Path.Combine(Root, "local-ca.pem");
+        CaDerPath = Path.Combine(Root, "local-ca.cer");
         ServerPfxPath = Path.Combine(Root, "loopback-server.pfx");
         JavaTrustStorePath = Path.Combine(Root, "java-truststore.p12");
 
@@ -29,17 +31,25 @@ internal sealed class HytaleOfflineCertificates : IDisposable
             ServerPfxPath,
             Password,
             X509KeyStorageFlags.Exportable | X509KeyStorageFlags.EphemeralKeySet);
+        _ca = X509CertificateLoader.LoadCertificateFromFile(CaPemPath);
+        Write(CaDerPath, _ca.Export(X509ContentType.Cert));
     }
 
     public string Root { get; }
 
     public string CaPemPath { get; }
 
+    /// <summary>The CA as DER, the form Windows `certutil` imports.</summary>
+    public string CaDerPath { get; }
+
     public string ServerPfxPath { get; }
 
     public string JavaTrustStorePath { get; }
 
     public X509Certificate2 ServerCertificate => _server;
+
+    /// <summary>The local CA's SHA-1 thumbprint, the identifier `certutil` and `security` use.</summary>
+    public string CaThumbprint => _ca.Thumbprint;
 
     /// <summary>The server certificate's SHA-256 thumbprint for status and trust diagnostics.</summary>
     public string ServerThumbprint => _server.Thumbprint;
@@ -52,7 +62,11 @@ internal sealed class HytaleOfflineCertificates : IDisposable
         + $"-Djavax.net.ssl.trustStorePassword={Password} "
         + "-Djavax.net.ssl.trustStoreType=PKCS12";
 
-    public void Dispose() => _server.Dispose();
+    public void Dispose()
+    {
+        _server.Dispose();
+        _ca.Dispose();
+    }
 
     private bool Valid()
     {
