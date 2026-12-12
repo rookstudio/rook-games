@@ -116,6 +116,7 @@ internal sealed class TerrariaOperations(
             new("Target supported", status.Target.Supported ? "yes" : "no"),
             new("Workshop hint", status.Target.WorkshopHint),
             new("Mods", $"{status.Mods.Count} installed, {enabled} enabled"),
+            new("DLC apps", DlcText(status)),
             new("tModLoader save", status.Layout.TModLoaderRoot),
             new("Next", status.Next),
         };
@@ -154,6 +155,13 @@ internal sealed class TerrariaOperations(
                         FetchIcon.Mods,
                         "Mods",
                         $"{status.Mods.Count} installed · {enabled} enabled"),
+                    ProductPresentation.Fact(
+                        FetchIcon.Package,
+                        "DLC apps",
+                        DlcText(status),
+                        status.Vanilla.DlcAppIds.Count + status.TModLoader.DlcAppIds.Count == 0
+                            ? Emphasis.Muted
+                            : Emphasis.Neutral),
                     ProductPresentation.Fact(
                         FetchIcon.Data, "Save", DisplayText.Home(status.Layout.TModLoaderRoot)),
                     ProductPresentation.Fact(
@@ -699,7 +707,21 @@ internal sealed class TerrariaOperations(
             ? ("needs tModLoader", Emphasis.Muted)
             : status.Bootstrap.Pending
                 ? ("after first launch", Emphasis.Warning)
-                : ($"readable ({TerrariaSteam.TModLoaderAppId})", Emphasis.Positive);
+                : status.WorkshopIssues.Count > 0
+                    ? ($"{status.WorkshopIssues.Count} missing", Emphasis.Warning)
+                    : ($"readable ({TerrariaSteam.TModLoaderAppId})", Emphasis.Positive);
+
+    private static string DlcText(TerrariaStatus status)
+    {
+        var ids = status.Vanilla.DlcAppIds
+            .Concat(status.TModLoader.DlcAppIds)
+            .Distinct()
+            .Order()
+            .ToArray();
+        return ids.Length == 0
+            ? "none recorded"
+            : string.Join(", ", ids.Select(id => id.ToString(CultureInfo.InvariantCulture)));
+    }
 
     private static string GameDir(TerrariaStatus status)
     {

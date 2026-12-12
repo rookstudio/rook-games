@@ -115,6 +115,8 @@ internal sealed class DrgOperations(
             new("Runtime", app.Runtime),
             new("Main pak", app.MainPakPresent ? app.MainPak ?? "present" : "missing"),
             new("Build", app.BuildId ?? "—"),
+            new("DLC apps", DlcText(app)),
+            new("Shared depots", app.SharedDepots.Count.ToString(CultureInfo.InvariantCulture)),
             new("Profile", status.ActiveProfile is { } profile
                 ? profile.Readable
                     ? $"{profile.Name} · {profile.Enabled}/{profile.Mods} enabled"
@@ -199,6 +201,16 @@ internal sealed class DrgOperations(
                         "Main pak",
                         app.MainPakPresent ? "present" : "missing",
                         app.MainPakPresent ? Emphasis.Positive : Emphasis.Negative),
+                    ProductPresentation.Fact(
+                        FetchIcon.Package,
+                        "DLC apps",
+                        DlcText(app),
+                        app.DlcAppIds.Count == 0 ? Emphasis.Muted : Emphasis.Neutral),
+                    ProductPresentation.Fact(
+                        FetchIcon.Data,
+                        "Shared depots",
+                        app.SharedDepots.Count.ToString(CultureInfo.InvariantCulture),
+                        app.SharedDepots.Count == 0 ? Emphasis.Muted : Emphasis.Neutral),
                 ]),
             new(
                 "Profile health",
@@ -1110,6 +1122,13 @@ internal sealed class DrgOperations(
     private static IReadOnlyList<string> Names(string values) =>
         values.Split(
             [',', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+    private static string DlcText(DrgAppState app) =>
+        app.DlcAppIds.Count == 0
+            ? "none recorded"
+            : string.Join(
+                ", ",
+                app.DlcAppIds.Select(id => id.ToString(CultureInfo.InvariantCulture)));
 
     private static string Integration(DrgIntegrationState state) => state.Kind switch
     {

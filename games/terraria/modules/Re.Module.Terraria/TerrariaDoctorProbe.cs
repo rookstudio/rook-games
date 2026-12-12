@@ -13,6 +13,9 @@ internal sealed class TerrariaDoctorProbe(TerrariaGame game) : IDoctorProbe
     internal const string ModsDirectoryAbsent = "terraria.mods-directory-absent";
     internal const string BootstrapPending = "terraria.bootstrap-pending";
     internal const string EnabledListUnwritable = "terraria.enabled-list-unwritable";
+    internal const string WorkshopContentMissing = "terraria.workshop-content-missing";
+    internal const string ModFileIssue = "terraria.mod-file-issue";
+    internal const string SteamDlc = "terraria.steam-dlc";
 
     /// <inheritdoc />
     public string Id => "terraria.steam";
@@ -40,6 +43,52 @@ internal sealed class TerrariaDoctorProbe(TerrariaGame game) : IDoctorProbe
                 ManifestUnreadable,
                 DoctorSeverity.Warning,
                 "repair-steam-manifest"));
+        }
+
+        var dlc = status.Vanilla.DlcAppIds
+            .Concat(status.TModLoader.DlcAppIds)
+            .Distinct()
+            .Order()
+            .ToArray();
+        if (dlc.Length > 0)
+        {
+            findings.Add(new DoctorFinding(
+                SteamDlc, DoctorSeverity.Information, "check-steam-dlc")
+            {
+                Message = "Steam records DLC app id(s) "
+                    + string.Join(", ", dlc)
+                    + "; Terraria has no content-folder mapping to reconcile.",
+                Details = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["appIds"] = string.Join(",", dlc),
+                },
+            });
+        }
+
+        foreach (var issue in status.WorkshopIssues)
+        {
+            findings.Add(new DoctorFinding(
+                WorkshopContentMissing, DoctorSeverity.Warning,
+                "reinstall-terraria-workshop-content")
+            {
+                Message = issue.Reason,
+                Details = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["appId"] = issue.AppId.ToString(
+                        System.Globalization.CultureInfo.InvariantCulture),
+                    ["itemId"] = issue.ItemId.ToString(
+                        System.Globalization.CultureInfo.InvariantCulture),
+                },
+            });
+        }
+
+        foreach (var issue in status.ModIssues)
+        {
+            findings.Add(new DoctorFinding(
+                ModFileIssue, DoctorSeverity.Warning, "repair-tmodloader-mod")
+            {
+                Message = $"{issue.File}: {issue.Reason}",
+            });
         }
 
         if (!status.Vanilla.Installed)

@@ -74,6 +74,21 @@ public static class DrgDoctor
             app.MainPakPresent,
             app.MainPak ?? "missing",
             "Verify the Steam files, then retry: rl drg status"));
+        var missingShared = app.SharedDepots
+            .Where(depot => game.Environment?.FindApp(depot.AppId) is null)
+            .ToArray();
+        checks.Add(new DrgCheck(
+            "drg.shared-depots",
+            "Steam shared depots",
+            missingShared.Length == 0 ? DrgCheckStatus.Pass : DrgCheckStatus.Warning,
+            missingShared.Length == 0
+                ? $"{app.SharedDepots.Count} shared depot(s) recorded."
+                : "Shared depot(s) name an app with no local manifest: "
+                    + string.Join(", ", missingShared.Select(depot =>
+                        $"{depot.DepotId} -> {depot.AppId}")),
+            missingShared.Length == 0
+                ? null
+                : "Verify the game files in Steam, then run: rl drg doctor"));
         checks.Add(Check(
             "drg.profile",
             "Active profile",

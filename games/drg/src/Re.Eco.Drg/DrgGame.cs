@@ -146,7 +146,11 @@ public sealed class DrgGame(
                 : SteamInstallState.NotInstalled),
             app?.BuildId,
             app?.LastUpdated,
-            app?.StateFlags ?? 0);
+            app?.StateFlags ?? 0)
+        {
+            DlcAppIds = app?.DlcAppIds ?? [],
+            SharedDepots = app?.SharedDepots ?? [],
+        };
     }
 
     /// <summary>Whether a DRG client is visible to this account.</summary>

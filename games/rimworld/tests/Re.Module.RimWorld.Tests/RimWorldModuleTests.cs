@@ -220,6 +220,16 @@ public sealed class RimWorldModuleTests
     }
 
     [Fact]
+    public async Task RegistersTheLocalDoctorProbe()
+    {
+        using var fixture = new RimWorldFixture();
+        await using var host = await fixture.StartAsync();
+
+        host.DoctorProbes.Should().ContainSingle()
+            .Which.Id.Should().Be("rimworld.local");
+    }
+
+    [Fact]
     public async Task GameStatusReportsTheInstallAndItsCapabilities()
     {
         using var fixture = new RimWorldFixture();

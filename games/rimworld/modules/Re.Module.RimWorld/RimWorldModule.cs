@@ -73,5 +73,6 @@ public sealed class RimWorldModule : ILauncherModule
                 services.Find<LaunchWorkflow>(),
                 workshopCatalog));
         builder.AddShareGame(new RimWorldShareGame(workspace));
+        builder.AddDoctorProbe(new RimWorldDoctorProbe(workspace));
     }
 }

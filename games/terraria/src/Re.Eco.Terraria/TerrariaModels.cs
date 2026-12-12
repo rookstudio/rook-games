@@ -20,7 +20,12 @@ public sealed record TerrariaApp(
     string? BuildId,
     DateTimeOffset? UpdatedAt,
     string InstallState,
-    int StateFlags);
+    int StateFlags)
+{
+    /// <summary>DLC app ids Steam records in this app's <c>InstalledDepots</c>. An empty list means
+    /// Steam recorded no <c>dlcappid</c>; it does not prove the app has no DLC.</summary>
+    public IReadOnlyList<uint> DlcAppIds { get; init; } = [];
+}
 
 /// <summary>The host target a Steam-backed game is read on. tModLoader ships native Linux and
 /// Windows builds; the Workshop path is the same, but the Steam client that owns the download
@@ -49,6 +54,12 @@ public sealed record TerrariaStatus(
 
     /// <summary>App manifests that could not be read or safely resolved.</summary>
     public IReadOnlyList<SteamManifestIssue> ManifestIssues { get; init; } = [];
+
+    /// <summary>Malformed or ambiguous mod files that the listing skipped.</summary>
+    public IReadOnlyList<TerrariaModIssue> ModIssues { get; init; } = [];
+
+    /// <summary>Workshop items Steam records for tModLoader whose content directory is absent.</summary>
+    public IReadOnlyList<TerrariaWorkshopIssue> WorkshopIssues { get; init; } = [];
 
     /// <summary>First-launch bootstrap evidence for tModLoader.</summary>
     public TerrariaBootstrapState Bootstrap { get; init; } =
@@ -121,6 +132,14 @@ public sealed record TerrariaModToggle(string Mod, bool Enabled);
 
 /// <summary>A local .tmod file that was skipped or an identity collision that was observed.</summary>
 public sealed record TerrariaModIssue(string File, string Reason);
+
+/// <summary>A Workshop item Steam records for an app but whose content directory is absent. This
+/// is local manifest evidence, not a subscription or an entitlement check.</summary>
+public sealed record TerrariaWorkshopIssue(
+    uint AppId,
+    ulong ItemId,
+    string? Path,
+    string Reason);
 
 /// <summary>The typed payload of a tModLoader mod listing.</summary>
 public sealed record TerrariaModsView(IReadOnlyList<TerrariaMod> Mods)

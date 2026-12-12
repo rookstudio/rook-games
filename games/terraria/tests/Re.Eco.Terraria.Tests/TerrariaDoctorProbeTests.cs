@@ -96,6 +96,65 @@ public sealed class TerrariaDoctorProbeTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task RecordedWorkshopItemWithoutContentIsAWarning()
+    {
+        var root = Path.Combine(_root, "steam");
+        WriteApp(root, 105600, "Terraria");
+        WriteApp(root, 1281930, "tModLoader");
+        var workshop = Path.Combine(root, "steamapps", "workshop");
+        Directory.CreateDirectory(workshop);
+        File.WriteAllText(
+            Path.Combine(workshop, "appworkshop_1281930.acf"),
+            """
+            "AppWorkshop"
+            {
+                "appid" "1281930"
+                "WorkshopItemsInstalled"
+                {
+                    "42" { "size" "7" "timeupdated" "1700000000" "manifest" "1" }
+                }
+            }
+            """);
+        var environment = SteamEnvironment.Discover(
+            [105600, 1281930],
+            new SteamDiscoveryOptions(Root: root, Home: _root))!;
+        var (game, _) = Game(environment, Layout());
+
+        var findings = await new TerrariaDoctorProbe(game).InspectAsync();
+
+        var finding = findings.Should().ContainSingle(item =>
+            item.Code == TerrariaDoctorProbe.WorkshopContentMissing).Subject;
+        finding.Severity.Should().Be(DoctorSeverity.Warning);
+        finding.Details!["itemId"].Should().Be("42");
+    }
+
+    [Fact]
+    public async Task SteamDlcIdsAreInformationWithoutAContentMapping()
+    {
+        var root = Path.Combine(_root, "steam");
+        WriteApp(root, 105600, "Terraria");
+        WriteApp(
+            root, 1281930, "tModLoader",
+            extraAcf: """
+                "InstalledDepots"
+                {
+                    "1281931" { "manifest" "1" "size" "1" "dlcappid" "1281935" }
+                }
+                """);
+        var environment = SteamEnvironment.Discover(
+            [105600, 1281930],
+            new SteamDiscoveryOptions(Root: root, Home: _root))!;
+        var (game, _) = Game(environment, Layout());
+
+        var findings = await new TerrariaDoctorProbe(game).InspectAsync();
+
+        findings.Should().Contain(finding =>
+            finding.Code == TerrariaDoctorProbe.SteamDlc
+            && finding.Severity == DoctorSeverity.Information
+            && finding.Details!["appIds"] == "1281935");
+    }
+
     private TerrariaLayout Layout() =>
         TerrariaLayout.FromDataRoot(Path.Combine(_root, "save"));
 
@@ -130,7 +189,11 @@ public sealed class TerrariaDoctorProbeTests : IDisposable
         return (new TerrariaGame(layout, environment, steam, mods, discovery), mods);
     }
 
-    private static void WriteApp(string root, uint id, string name)
+    private static void WriteApp(
+        string root,
+        uint id,
+        string name,
+        string extraAcf = "")
     {
         var install = Path.Combine(root, "steamapps", "common", name);
         Directory.CreateDirectory(install);
@@ -142,6 +205,7 @@ public sealed class TerrariaDoctorProbeTests : IDisposable
                 "name" "{{name}}"
                 "StateFlags" "4"
                 "installdir" "{{name}}"
+            {{extraAcf}}
             }
             """);
     }

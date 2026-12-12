@@ -14,7 +14,16 @@ public sealed record DrgAppState(
     string InstallState,
     string? BuildId,
     DateTimeOffset? UpdatedAt,
-    int StateFlags);
+    int StateFlags)
+{
+    /// <summary>DLC app ids Steam records in this app's <c>InstalledDepots</c>. The game has
+    /// cosmetic DLC with no local content folder to reconcile, so this is evidence, not a health
+    /// verdict.</summary>
+    public IReadOnlyList<uint> DlcAppIds { get; init; } = [];
+
+    /// <summary>The depots this app consumes from another app, such as a redistributable.</summary>
+    public IReadOnlyList<SteamSharedDepot> SharedDepots { get; init; } = [];
+}
 
 /// <summary>How the installed <c>mods_P.pak</c> relates to the active profile.</summary>
 public enum DrgIntegrationKind

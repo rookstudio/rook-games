@@ -100,11 +100,14 @@ rl drg profiles delete <name> --yes
   file; `mods update` skips the download when the published file id is unchanged.
 - `mods backups` / `mods rollback` retain the last five Rook-built `mods_P.pak` files and restore one
   with the bundled hook, atomically. A bad update is reversible without rebuilding.
-- `doctor` checks Steam discovery, the install, the main pak, the active profile, pak readability,
-  integration freshness, hook identity, the hook log, Steam's own launch-option string, and whether
-  the game is running. The same findings are exposed to the launcher-wide `rl doctor`.
-- `status` includes the profile audit, conflicts, hook-log state and Steam launch-option state, so a
-  failed hook is visible before launch rather than as the in-game MINT slide-in.
+- `doctor` checks Steam discovery, the install, the main pak, shared-depot owners, the active
+  profile, pak readability, integration freshness, hook identity, the hook log, Steam's own
+  launch-option string, and whether the game is running. The same findings are exposed to the
+  launcher-wide `rl doctor`.
+- `status` includes the profile audit, conflicts, hook-log state, Steam launch-option state, DLC app
+  ids and shared-depot count. DLC ids are local `dlcappid` evidence; cosmetic DLC has no local
+  content folder to reconcile. A failed hook is visible before launch rather than as the in-game
+  MINT slide-in.
 - `mods list` and `profiles list` are rich tables; additions are validated before any library blob is
   written, and every profile mutation is serialized by a launcher-root lock.
 - Profile cloning, multi-line URL lists, and `play --allow-write` (rebuild a stale profile

@@ -63,7 +63,7 @@ public sealed class TerrariaGame(
     /// <summary>Reads only local Steam manifests and mod files; no network and no writes.</summary>
     public async Task<TerrariaStatus> StatusAsync(CancellationToken ct)
     {
-        var modList = await mods.ListAsync(ct).ConfigureAwait(false);
+        var modView = await mods.ListWithIssuesAsync(ct).ConfigureAwait(false);
         return new TerrariaStatus(
             Environment is not null,
             Environment?.Root,
@@ -73,13 +73,35 @@ public sealed class TerrariaGame(
             App(TerrariaEdition.Vanilla),
             App(TerrariaEdition.TModLoader),
             Layout,
-            modList)
+            modView.Mods)
         {
             Discovery = Discovery,
             ManifestIssues = Environment?.ManifestIssues ?? [],
+            ModIssues = modView.Issues,
+            WorkshopIssues = WorkshopIssues(),
             Bootstrap = Bootstrap,
             Target = Target(Bootstrap, App(TerrariaEdition.TModLoader)),
         };
+    }
+
+    private IReadOnlyList<TerrariaWorkshopIssue> WorkshopIssues()
+    {
+        if (Environment is null)
+            return [];
+        var state = Environment.WorkshopState(TerrariaSteam.TModLoaderAppId);
+        var issues = new List<TerrariaWorkshopIssue>();
+        foreach (var item in state.Items)
+        {
+            if (Environment.WorkshopItem(TerrariaSteam.TModLoaderAppId, item.ItemId) is null)
+            {
+                issues.Add(new TerrariaWorkshopIssue(
+                    TerrariaSteam.TModLoaderAppId,
+                    item.ItemId,
+                    null,
+                    "Steam records this Workshop item but its content directory is missing."));
+            }
+        }
+        return issues;
     }
 
     /// <summary>Opens Steam's direct-install deep link. For tModLoader it also requests vanilla
@@ -279,6 +301,9 @@ public sealed class TerrariaGame(
                 ?? (Environment is null
                     ? SteamInstallState.Unavailable
                     : SteamInstallState.NotInstalled),
-            app?.StateFlags ?? 0);
+            app?.StateFlags ?? 0)
+        {
+            DlcAppIds = app?.DlcAppIds ?? [],
+        };
     }
 }

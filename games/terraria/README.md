@@ -153,6 +153,11 @@ operations and attach to their replay through Tools -> Transport operations.
   login: ...`); this is not proof of the current session or ownership. Ownership stays unknown:
   local Steam files describe installation and login, not licenses or family sharing, so a launch
   refusal remains the authoritative ownership signal.
+- `status` reports the DLC app ids Steam records for both apps. They are local depot evidence, not
+  an entitlement check.
+- The module's `doctor` probe reports recorded tModLoader Workshop items whose content directory is
+  gone, malformed or ambiguous mod files, and DLC ids that have no local content mapping. It reads
+  local metadata only; `rl terraria mods list` remains the authoritative mod listing.
 - Windows and macOS packaging are not exercised by this repository's Linux gate.
 
 ## Verification

@@ -82,6 +82,11 @@ but the Steam manifest does not record it. A GOG or direct install has no Steam 
 the folders without inventing a mismatch. These are local manifest and directory facts, not an
 entitlement check.
 
+The module also registers a read-only `doctor` probe. It reports a missing install, missing
+`ModsConfig.xml`, DLC manifest/content mismatches, recorded Workshop items whose content is gone,
+load-order errors and Workshop updates. It never walks Workshop item bytes, starts Steam or writes
+`ModsConfig.xml`; run `rl rimworld mods verify` for the explicit size check.
+
 ```bash
 rl rimworld setup [--game-dir PATH] [--config-dir PATH] [--clear]
 ```
