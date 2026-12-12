@@ -8,6 +8,7 @@ namespace Re.Module.Minecraft;
 /// offline account, resolves or creates the selected instance, installs it when needed and launches
 /// it when consented to.</summary>
 [Command("re.product/minecraft.play", Summary = "Set up and launch Minecraft in one step",
+    PayloadType = "LauncherPlayView",
     Execution = CommandExecution.ExternalHandoff,
     Description =
         "A guided first run. It uses the selected account, or creates a local offline account when "
@@ -63,6 +64,10 @@ public sealed record PlayInput(
         "Consent to starting the game process. Without it an interactive run asks, and a "
         + "non-interactive run fails with the exact command.", Effect = ParamEffect.Process)]
     bool AllowLaunch = false,
+    [property: Flag("--offline", help:
+        "Launch under the offline identity even when an online account is selected. The account "
+        + "selection itself is unchanged.")]
+    bool Offline = false,
     [property: Flag("--yes", help:
         "Consent to every declared download source and to starting the game. Never prompts.",
         Effect = ParamEffect.Network | ParamEffect.Process)]

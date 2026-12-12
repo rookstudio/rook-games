@@ -5,6 +5,7 @@ namespace Re.Module.Minecraft;
 
 /// <summary>Creates a named Minecraft instance.</summary>
 [Command("re.product/minecraft.instance.create", Summary = "Create a named Minecraft instance",
+    PayloadType = "LauncherInstanceView",
     Examples = new[] { "rl minecraft instance create MyPack --game-version 1.20.1", "rl minecraft instance create Fabric120 --game-version 1.20.1 --loader fabric --loader-version 0.15.11" })]
 public sealed class InstanceCreateCommand(IInstanceOperations service)
     : ProductCommand<IInstanceOperations, InstanceCreateInput>(service, "instance.create");
@@ -28,7 +29,31 @@ public sealed record InstanceCreateInput(
     [property: Option("--group", help: "Group label for the instance list.")]
     string? Group = null,
     [property: Option("--notes", help: "Free-form notes shown with the instance.")]
-    string? Notes = null);
+    string? Notes = null,
+    [property: Option("--min-memory", help:
+        "Minimum JVM heap in MiB; omitted inherits the per-game default.")]
+    int? MinMemoryMiB = null,
+    [property: Option("--max-memory", help:
+        "Maximum JVM heap in MiB; omitted inherits the per-game default.")]
+    int? MaxMemoryMiB = null,
+    [property: Option("--width", help:
+        "Game window width in pixels; omitted inherits the per-game default.")]
+    int? Width = null,
+    [property: Option("--height", help:
+        "Game window height in pixels; omitted inherits the per-game default.")]
+    int? Height = null,
+    [property: Flag("--fullscreen", help: "Start the game fullscreen.")]
+    bool Fullscreen = false,
+    [property: Flag("--windowed", help: "Start the game windowed, overriding a fullscreen default.")]
+    bool Windowed = false,
+    [property: Option("--jvm-args", help:
+        "Whitespace-separated JVM argument tokens; omitted inherits the per-game default.")]
+    string? JvmArgs = null,
+    [property: Option("--java", help:
+        "Java policy: automatic, managed, or an absolute Java executable; omitted inherits the "
+        + "per-game default."),
+        Completer(typeof(JavaRuntimeCompleter))]
+    string? Java = null);
 
 /// <summary>Lists named instances.</summary>
 [Command("re.product/minecraft.instance.list", Summary = "List Minecraft instances",
@@ -46,6 +71,7 @@ public sealed record InstanceListInput(
 
 /// <summary>Shows a named instance.</summary>
 [Command("re.product/minecraft.instance.show", Summary = "Show a Minecraft instance",
+    PayloadType = "LauncherInstanceView",
     Examples = new[] { "rl minecraft instance show MyPack" })]
 public sealed class InstanceShowCommand(IInstanceOperations service)
     : ProductCommand<IInstanceOperations, InstanceShowInput>(service, "instance.show");
@@ -58,6 +84,7 @@ public sealed record InstanceShowInput(
 
 /// <summary>Selects the instance used by default.</summary>
 [Command("re.product/minecraft.instance.use", Summary = "Select the default Minecraft instance",
+    PayloadType = "LauncherInstanceView",
     Examples = new[] { "rl minecraft instance use MyPack" })]
 public sealed class InstanceUseCommand(IInstanceOperations service)
     : ProductCommand<IInstanceOperations, InstanceUseInput>(service, "instance.use");
@@ -70,6 +97,7 @@ public sealed record InstanceUseInput(
 
 /// <summary>Renames a named instance.</summary>
 [Command("re.product/minecraft.instance.rename", Summary = "Rename a Minecraft instance",
+    PayloadType = "LauncherInstanceView",
     Examples = new[] { "rl minecraft instance rename MyPack BetterName" })]
 public sealed class InstanceRenameCommand(IInstanceOperations service)
     : ProductCommand<IInstanceOperations, InstanceRenameInput>(service, "instance.rename");
@@ -100,6 +128,7 @@ public sealed record InstanceDeleteInput(
 
 /// <summary>Builds an instance operation plan without applying effects.</summary>
 [Command("re.product/minecraft.instance.plan", Summary = "Show the changes needed by an instance",
+    PayloadType = "LauncherInstallPlanView",
     Examples = new[] { "rl minecraft instance plan MyPack" })]
 public sealed class InstancePlanCommand(IInstanceOperations service)
     : ProductCommand<IInstanceOperations, InstancePlanInput>(service, "instance.plan");
@@ -112,6 +141,7 @@ public sealed record InstancePlanInput(
 
 /// <summary>Installs or updates an instance from its desired state.</summary>
 [Command("re.product/minecraft.instance.install", Summary = "Install a Minecraft instance",
+    PayloadType = "LauncherInstallResult",
     Execution = CommandExecution.LongRunning,
     Preflight = "re.product/minecraft.instance.plan",
     Description =
@@ -136,6 +166,7 @@ public sealed record InstanceInstallInput(
 
 /// <summary>Launches a named instance through the application launch pipeline.</summary>
 [Command("re.product/minecraft.instance.launch", Summary = "Launch a Minecraft instance",
+    PayloadType = "LauncherLaunchResult",
     Execution = CommandExecution.LongRunning,
     Description =
         "Launch an instance. By default this only previews the launch plan; pass --allow-launch to actually start the game.",
@@ -156,10 +187,19 @@ public sealed record InstanceLaunchInput(
     [property: Flag("--allow-launch", help:
         "Actually start the game process; without it the command previews the launch without "
         + "starting it.", Effect = ParamEffect.Process)]
-    bool AllowLaunch = false);
+    bool AllowLaunch = false,
+    [property: Flag("--offline", help:
+        "Play without an online session: an online account is used only for its name and the game "
+        + "runs under the offline identity. Does not change the account or the instance.")]
+    bool Offline = false,
+    [property: Flag("--detach", help:
+        "Return as soon as the process starts and keep the session durable in the daemon. "
+        + "Refused when the instance declares a post-exit hook.")]
+    bool Detach = false);
 
 /// <summary>Repairs managed state without overwriting user-owned data.</summary>
 [Command("re.product/minecraft.instance.repair", Summary = "Repair a Minecraft instance",
+    PayloadType = "LauncherInstallResult",
     Execution = CommandExecution.LongRunning,
     Preflight = "re.product/minecraft.instance.plan",
     Description =
@@ -184,6 +224,7 @@ public sealed record InstanceRepairInput(
 
 /// <summary>Changes the Minecraft version or loader an instance pins.</summary>
 [Command("re.product/minecraft.instance.set-version", Summary = "Change an instance's Minecraft version",
+    PayloadType = "LauncherInstanceView",
     Description =
         "Change the game version and optionally the loader of an existing instance. User data, "
         + "launch settings and the storage root stay in place; the install seal is cleared, so run "
@@ -214,9 +255,38 @@ public sealed record InstanceSetVersionInput(
     [property: Flag("--vanilla", help: "Remove the loader and pin a vanilla instance.")]
     bool Vanilla = false);
 
+/// <summary>Updates a loader to the newest release compatible with the instance's Minecraft
+/// version.</summary>
+[Command("re.product/minecraft.instance.update-loader",
+    Summary = "Update an instance's mod loader",
+    PayloadType = "LauncherInstanceView",
+    Description =
+        "Move a modded instance to the newest loader release compatible with its pinned Minecraft "
+        + "version, or to an exact --loader-version. The game version, user data and launch settings "
+        + "stay put; the install seal is cleared, so run 'instance install' before launching.",
+    Examples = new[]
+    {
+        "rl minecraft instance update-loader Fabric120",
+        "rl minecraft instance update-loader Fabric120 --loader-version 0.16.5",
+    })]
+internal sealed class InstanceUpdateLoaderCommand(IInstanceOperations service)
+    : ProductCommand<IInstanceOperations, InstanceUpdateLoaderInput>(
+        service, "instance.update-loader");
+
+/// <summary>Input for updating a loader. An omitted version resolves the newest compatible release
+/// from the version catalog; an explicit version is used as given and proved by install.</summary>
+public sealed record InstanceUpdateLoaderInput(
+    [property: Argument("instance", help: "The modded instance to update (name or id; Tab-completes)."),
+        Completer(typeof(InstanceCompleter))]
+    string Instance,
+    [property: Option("--loader-version", help:
+        "Pin this exact loader version instead of resolving the newest compatible one.")]
+    string? LoaderVersion = null);
+
 /// <summary>Configures an instance's launch settings — memory, window size, fullscreen and the
 /// server to auto-join — without touching its game version, loader or account.</summary>
 [Command("re.product/minecraft.instance.configure", Summary = "Configure instance launch settings",
+    PayloadType = "LauncherInstanceView",
     Examples = new[] { "rl minecraft instance configure MyPack --max-memory 4096", "rl minecraft instance configure MyPack --width 1280 --height 720 --fullscreen" })]
 public sealed class InstanceConfigureCommand(IInstanceOperations service)
     : ProductCommand<IInstanceOperations, InstanceConfigureInput>(service, "instance.configure");
@@ -239,9 +309,14 @@ public sealed record InstanceConfigureInput(
     [property: Option("--width", help: "Game window width in pixels.")] int? Width = null,
     [property: Option("--height", help: "Game window height in pixels.")] int? Height = null,
     [property: Option("--server", help:
-        "Server address to auto-join on launch; an empty value clears it.")]
+        "Server address to auto-join on launch; an empty value clears it. Mutually exclusive "
+        + "with --quick-play-world.")]
     string? Server = null,
     [property: Option("--port", help: "Port of the auto-join server (default 25565).")] int? Port = null,
+    [property: Option("--quick-play-world", help:
+        "World folder to open on launch through Quick Play (1.20+); an empty value clears it. "
+        + "Mutually exclusive with --server.")]
+    string? QuickPlayWorld = null,
     [property: Flag("--fullscreen", help: "Start the game in fullscreen.")] bool Fullscreen = false,
     [property: Flag("--windowed", help: "Start the game windowed.")] bool Windowed = false,
     [property: Option("--jvm-args", help:

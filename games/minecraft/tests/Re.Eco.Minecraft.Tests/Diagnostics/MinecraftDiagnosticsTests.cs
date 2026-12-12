@@ -24,6 +24,28 @@ public sealed class MinecraftDiagnosticsTests
     }
 
     [Fact]
+    public async Task Tail_filters_by_grep_and_log_level()
+    {
+        using var temp = new TempDirectory();
+        var logs = Directory.CreateDirectory(Path.Combine(temp.Path, "logs")).FullName;
+        await File.WriteAllTextAsync(
+            Path.Combine(logs, "latest.log"),
+            "[10:00:00] [main/INFO]: starting\n"
+            + "[10:00:01] [main/WARN]: a warning\n"
+            + "[10:00:02] [Render thread/INFO]: sodium loaded\n"
+            + "[10:00:03] [main/ERROR]: boom\n");
+
+        var errors = await MinecraftDiagnostics.ReadLogAsync(
+            temp.Path, name: null, lines: 10, grep: "BOOM", level: "error");
+        errors.Content.Should().Be("[10:00:03] [main/ERROR]: boom");
+
+        var infos = await MinecraftDiagnostics.ReadLogAsync(
+            temp.Path, name: null, lines: 10, level: "INFO");
+        infos.Content.Should().Contain("starting").And.Contain("sodium loaded")
+            .And.NotContain("warning").And.NotContain("boom");
+    }
+
+    [Fact]
     public async Task Reads_a_gzip_rotated_log()
     {
         using var temp = new TempDirectory();
@@ -49,6 +71,103 @@ public sealed class MinecraftDiagnosticsTests
         var act = () => MinecraftDiagnostics.ReadLogAsync(temp.Path, "../secret.log", 10);
 
         await act.Should().ThrowAsync<PathSafetyException>();
+    }
+
+    [Fact]
+    public async Task Caps_a_gzip_bomb_and_a_single_huge_line()
+    {
+        using var temp = new TempDirectory();
+        var logs = Directory.CreateDirectory(Path.Combine(temp.Path, "logs")).FullName;
+        var path = Path.Combine(logs, "huge.log.gz");
+        await using (var output = File.Create(path))
+        await using (var gzip = new GZipStream(output, CompressionLevel.Fastest))
+        {
+            var chunk = Enumerable.Repeat((byte)'x', 64 * 1024).ToArray();
+            // 65 MiB of one line: past the 64 MiB decompressed budget and far past the 64 KiB
+            // line cap, but only a few dozen KiB on disk.
+            for (var index = 0; index < 65 * 16; index++)
+                await gzip.WriteAsync(chunk);
+        }
+
+        var tail = await MinecraftDiagnostics.ReadLogAsync(temp.Path, "huge.log.gz", 10);
+
+        tail.Truncated.Should().BeTrue();
+        tail.Lines.Should().Be(1);
+        tail.Content.Length.Should().Be(64 * 1024);
+        tail.Content.All(character => character == 'x').Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Reads_only_the_tail_window_of_a_large_plain_log()
+    {
+        using var temp = new TempDirectory();
+        var logs = Directory.CreateDirectory(Path.Combine(temp.Path, "logs")).FullName;
+        var path = Path.Combine(logs, "latest.log");
+        await using (var output = File.Create(path))
+        await using (var writer = new StreamWriter(output, Encoding.UTF8))
+        {
+            var filler = new string('a', 1024);
+            for (var index = 0; index < 17 * 1024; index++)
+                await writer.WriteLineAsync(filler);
+            await writer.WriteLineAsync("last-one");
+            await writer.WriteLineAsync("last-two");
+            await writer.WriteLineAsync("last-three");
+        }
+
+        var tail = await MinecraftDiagnostics.ReadLogAsync(temp.Path, name: null, lines: 3);
+
+        tail.Content.Should().Be("last-one\nlast-two\nlast-three");
+        tail.Lines.Should().Be(3);
+        tail.Truncated.Should().BeTrue();
+    }
+
+    [Fact]
+    public void Skips_unreadable_log_entries_and_refuses_an_escaping_link()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+        using var temp = new TempDirectory();
+        using var other = new TempDirectory();
+        var logs = Directory.CreateDirectory(Path.Combine(temp.Path, "logs")).FullName;
+        File.WriteAllText(Path.Combine(logs, "latest.log"), "ok\n");
+        File.CreateSymbolicLink(
+            Path.Combine(logs, "dangling.log"), Path.Combine(logs, "missing.log"));
+        var outside = other.Combine("outside.txt");
+        File.WriteAllText(outside, "secret\n");
+        File.CreateSymbolicLink(Path.Combine(logs, "escape.log"), outside);
+
+        var listed = MinecraftDiagnostics.ListLogs(temp.Path);
+
+        listed.Select(file => file.Name).Should().BeEquivalentTo("latest.log");
+        var act = () => MinecraftDiagnostics.ReadLogAsync(temp.Path, "escape.log", 10);
+        act.Should().ThrowAsync<PathSafetyException>();
+    }
+
+    [Fact]
+    public void Lists_crash_reports_despite_unreadable_entries_and_refuses_escaping_links()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+        using var temp = new TempDirectory();
+        using var other = new TempDirectory();
+        var crashes = Directory.CreateDirectory(
+            Path.Combine(temp.Path, "crash-reports")).FullName;
+        File.WriteAllText(
+            Path.Combine(crashes, "crash-ok.txt"),
+            "Description: kept\nTime: 2024-01-01\n");
+        File.CreateSymbolicLink(
+            Path.Combine(crashes, "dangling.txt"), Path.Combine(crashes, "missing.txt"));
+        var outside = other.Combine("outside.txt");
+        File.WriteAllText(outside, "Description: secret\n");
+        File.CreateSymbolicLink(Path.Combine(crashes, "crash-escape.txt"), outside);
+
+        var reports = MinecraftDiagnostics.ListCrashes(temp.Path);
+
+        reports.Select(report => report.File).Should().BeEquivalentTo("crash-ok.txt");
+        var act = () => MinecraftDiagnostics.FindCrash(temp.Path, "crash-escape.txt");
+        act.Should().Throw<PathSafetyException>();
+        var excerpt = () => MinecraftDiagnostics.ReadCrashExcerpt(temp.Path, "crash-escape.txt");
+        excerpt.Should().Throw<PathSafetyException>();
     }
 
     [Fact]

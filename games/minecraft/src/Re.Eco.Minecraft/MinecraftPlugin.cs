@@ -48,6 +48,7 @@ public sealed class MinecraftPlugin : IPlugin
     private readonly string _metadataCache;
     private readonly string? _javaTarget;
     private readonly IJavaRuntimeLocator? _javaLocator;
+    private readonly string? _worldRoot;
     private readonly MinecraftEngine _engine;
     private readonly MinecraftStorageBoundaryProvider _storageBoundaries = new();
     private readonly MinecraftSettings _settings = new();
@@ -82,13 +83,16 @@ public sealed class MinecraftPlugin : IPlugin
     /// exact-target inspection in tests.</param>
     /// <param name="curseForgeApiKey">The CurseForge API key; null or blank ships without the
     /// CurseForge mod provider, since its API refuses an unkeyed caller.</param>
+    /// <param name="worldRoot">The kernel world root used to materialize local component jars;
+    /// null keeps local components unavailable but every metadata-only path works.</param>
     public MinecraftPlugin(
         HttpClient? http,
         IMetaSource? metadata,
         string? metadataCache,
         string? javaTarget = null,
         IJavaRuntimeLocator? javaLocator = null,
-        string? curseForgeApiKey = null)
+        string? curseForgeApiKey = null,
+        string? worldRoot = null)
     {
         _curseForgeApiKey = string.IsNullOrWhiteSpace(curseForgeApiKey) ? null : curseForgeApiKey;
         _ownsHttp = http is null;
@@ -101,6 +105,7 @@ public sealed class MinecraftPlugin : IPlugin
         _metadataCache = metadataCache ?? DefaultMetadataCache();
         _javaTarget = javaTarget;
         _javaLocator = javaLocator;
+        _worldRoot = worldRoot;
         _engine = new MinecraftEngine(_http, _metadata, _metadataCache, _javaLocator);
 
         // ReLib's Modrinth provider claims two one-time properties on the transport it is given -
@@ -148,7 +153,7 @@ public sealed class MinecraftPlugin : IPlugin
         builder.Export<IReconcilable>(_ => new MinecraftPlan(
             _engine, _instances, _managedJava, _mods, _packs));
         builder.Export<ILaunchable>(_ => new MinecraftLaunch(
-            _engine, _instances, _managedJava, _mods, _javaTarget));
+            _engine, _instances, _managedJava, _mods, _javaTarget, _worldRoot));
         builder.Export<ISnapshotable>(_ => new MinecraftSnapshots(_storageBoundaries));
     }
 
@@ -179,6 +184,12 @@ public sealed class MinecraftPlugin : IPlugin
     /// governed by the active store so <c>version refresh</c> persists what a listing reads. The
     /// store is bound at activation, so a catalog created before the plugin is active is un-governed
     /// (live only) — every production caller resolves it after activation.</summary>
+    /// <summary>Creates the component editor over the active store and this plugin's metadata
+    /// source. The source is the same one plans resolve against, so add validates exactly the
+    /// component a later plan would fetch.</summary>
+    internal MinecraftComponentService CreateComponentService(IStore store) =>
+        new(new MinecraftInstanceRegistry(store), _metadata, _worldRoot);
+
     internal IMinecraftVersionCatalog CreateVersionCatalog() =>
         new MinecraftVersionCatalog(
             new MinecraftCatalog(_metadata),
@@ -543,6 +554,16 @@ public sealed class MinecraftPlugin : IPlugin
         _curseForgeApiKey is null
             ? null
             : new Packs.CurseForge.CurseForgePackResolver(_curseForgeApiKey, _http);
+
+    /// <summary>The browser <c>pack search --provider curseforge</c> and <c>pack install --provider
+    /// curseforge</c> read the catalogue through, or null when no API key was configured. The
+    /// CurseForge API refuses an unkeyed caller, so a keyless build refuses discovery with a
+    /// diagnostic that names <c>RELIB_CURSEFORGE_API_KEY</c> rather than sending a request that can
+    /// only fail.</summary>
+    internal Packs.CurseForgePackBrowser? CreateCurseForgePackBrowser() =>
+        _curseForgeApiKey is null
+            ? null
+            : new Packs.CurseForgePackBrowser(_curseForgeApiKey, _http);
 
     /// <summary>Creates the durable per-instance pack desired-state registry over this plugin's
     /// active store. An import inspects an archive purely and records the desired generation Pending;

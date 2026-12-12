@@ -45,6 +45,7 @@ internal sealed class MinecraftPackRegistry
         string instanceId,
         InspectedPack pack,
         PackImportOptions? options = null,
+        PackProvenance? provenance = null,
         CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
@@ -58,6 +59,17 @@ internal sealed class MinecraftPackRegistry
         // planner sees.
         var probed = MarkExistingOverrides(pack, instance.StorageRoot);
         var pending = PackDesiredStatePlanner.PlanImport(probed, current, options);
+        if (provenance is not null)
+        {
+            // A caller that resolved the pack over the network knows its real provider identity; the
+            // archive only declares a slug. Record the resolved identity with the pending revision so
+            // a daemon confirm promotes the same identity the inline path writes to the instance.
+            pending = pending with
+            {
+                State = pending.State with { Provenance = provenance },
+            };
+        }
+
         await _store.SetAsync(Entity(instance.Id), pending.State, ct).ConfigureAwait(false);
         return pending;
     }

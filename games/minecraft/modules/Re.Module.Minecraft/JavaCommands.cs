@@ -44,6 +44,9 @@ public sealed class JavaInstallCommand(IJavaOperations service)
 /// <summary>Input for managed Java installation.</summary>
 public sealed record JavaInstallInput(
     [property: Argument("major", help: "Java major version to install, e.g. 8, 17 or 21.")] int Major,
+    [property: Option("--instance", help:
+        "Instance whose Java requirement is served; defaults to the selected instance.")]
+    string? Instance = null,
     [property: Option("--allow-sources", help:
         "Allow the network downloads a managed runtime needs, by host prefix or 'all'. The install "
         + "is refused without consent.", Effect = ParamEffect.Network)]

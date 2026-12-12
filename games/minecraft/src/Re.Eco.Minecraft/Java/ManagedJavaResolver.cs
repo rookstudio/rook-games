@@ -27,7 +27,7 @@ internal sealed class ManagedJavaResolver : IManagedJavaResolver
         var resolved = await new MinecraftInstanceResolver(_instances)
             .ResolveAsync(new Re.Abi.EntityRef(MinecraftPlugin.Kind, instance.Id), adoptLegacy: false, ct)
             .ConfigureAwait(false);
-        var profile = await _engine.ResolveAsync(resolved.Roots, ct).ConfigureAwait(false);
+        var profile = await _engine.ResolveAsync(resolved.Roots, resolved.Instance.Components, ct).ConfigureAwait(false);
         var requirement = profile.JavaRequirement ?? new JavaRequirement();
 
         // The runtime tree is content-addressed under the instance's own storage root, so the

@@ -124,6 +124,44 @@ public sealed class LaunchTests
             "--userType", "legacy");
     }
 
+    [Fact]
+    public async Task QuickPlayWorldAddsTheSingleplayerFlag()
+    {
+        await using var eco = await Ecosystem.StartAsync(new Fake());
+        var instance = await eco.CreateInstanceAsync(new CreateMinecraftInstance(
+            "quick", "Quick", Fake.Version,
+            Launch: new MinecraftLaunchSettings { QuickPlayWorld = "My World" }));
+        var starter = new RecordingStarter();
+
+        var outcome = await eco.LaunchInstanceAsync(
+            instance.Id, starter, new LaunchRequest(LaunchIdentity.Named("Test_Player")));
+
+        outcome.Successful.Should().BeTrue();
+        starter.Request!.Arguments.Should().ContainInOrder(
+            "--quickPlaySingleplayer", "My World");
+        starter.Request!.Arguments.Should().NotContain("--quickPlayMultiplayer");
+    }
+
+    [Fact]
+    public async Task OfflineLaunchOfAnOnlineIdentityUsesTheOfflineUuidAndLegacyToken()
+    {
+        await using var eco = await Ecosystem.StartAsync(new Fake());
+        var starter = new RecordingStarter();
+        const string profileId = "12345678-1234-5678-9abc-def012345678";
+
+        var outcome = await eco.LaunchAsync(
+            starter,
+            new LaunchRequest(
+                LaunchIdentity.Named($"msa|Test_Player|{profileId}"), Offline: true));
+
+        outcome.Successful.Should().BeTrue();
+        starter.Request!.Arguments.Should().ContainInOrder(
+            "--username", "Test_Player",
+            "--uuid", MinecraftLaunch.OfflineUuid("Test_Player"),
+            "--accessToken", "0",
+            "--userType", "legacy");
+    }
+
     [Theory]
     [InlineData("msa|ab|12345678-1234-5678-9abc-def012345678")]
     [InlineData("msa|invalid-name|12345678-1234-5678-9abc-def012345678")]
@@ -729,15 +767,38 @@ public sealed class LaunchTests
         starter.Calls.Should().Be(0);
     }
 
-    private static Re.Eco.Minecraft.Java.ManagedJavaGeneration ManagedJava(string root)
+    [Fact]
+    public async Task ManagedJavaWithTheWrongMajorIsRefusedBeforeTheStarter()
+    {
+        await using var eco = await Ecosystem.StartAsync(new Fake());
+        var instance = await eco.CreateInstanceAsync(new CreateMinecraftInstance(
+            "managed", "Managed", Fake.Version,
+            Java: new MinecraftJavaPolicy(MinecraftJavaMode.Managed)));
+        // The profile requires 17; an active generation for 21 is a stale pin from another version.
+        var generation = ManagedJava(instance.StorageRoot, major: 21);
+        var pending = await eco.PrepareManagedJavaAsync(instance.Id, generation);
+        await eco.ConfirmManagedJavaAsync(instance.Id, 1, pending.Generation);
+        var starter = new RecordingStarter();
+        var subject = new EntityRef(MinecraftPlugin.Kind, instance.Id);
+
+        var describe = () => eco.Launch.DescribeAsync(
+            subject, new LaunchRequest(LaunchIdentity.Named("Test_Player")), CancellationToken.None);
+
+        await describe.Should().ThrowAsync<InvalidOperationException>()
+            .WithMessage("*managed Java 21*requires Java 17*");
+        starter.Calls.Should().Be(0);
+    }
+
+    private static Re.Eco.Minecraft.Java.ManagedJavaGeneration ManagedJava(
+        string root, int major = 17)
     {
         var generation = "abc123def456abc123def456";
         var generationTarget = $"{root}/runtime/{generation}";
         var target = $"{root}/runtime-sources/{generation}/0000-runtime.tar.gz";
         return new Re.Eco.Minecraft.Java.ManagedJavaGeneration(
             "adoptium",
-            "temurin-17.0.10+7",
-            17,
+            $"temurin-{major}.0.10+7",
+            major,
             generation,
             generationTarget,
             $"{generationTarget}/bin/java",

@@ -161,6 +161,73 @@ public sealed class MinecraftModuleTests
     }
 
     [Fact]
+    public async Task QuickPlayWorldAndServerAreOneChoice()
+    {
+        await using var fixture = await MinecraftModuleFixture.StartAsync();
+        await fixture.CreateInstanceAsync("Demo");
+
+        var world = await fixture.Ok(
+            "minecraft", "instance", "configure", "Demo", "--quick-play-world", "My World");
+        world.StandardOutput.Should().Contain("My World");
+
+        await fixture.Ok(
+            "minecraft", "instance", "configure", "Demo", "--server", "mc.example.test");
+        var show = await fixture.Ok("minecraft", "instance", "show", "Demo");
+        show.StandardOutput.Should().Contain("mc.example.test")
+            .And.Contain("Quick Play world")
+            .And.NotContain("My World");
+    }
+
+    [Fact]
+    public async Task CreateFlagsInheritDefaultsAndExplicitValuesWin()
+    {
+        await using var fixture = await MinecraftModuleFixture.StartAsync();
+        await fixture.Ok(
+            "minecraft", "defaults", "set", "--min-memory", "1024", "--max-memory", "6144");
+
+        await fixture.Ok(
+            "minecraft", "instance", "create", "Created", "--game-version", "1.20.1",
+            "--max-memory", "8192", "--width", "1280");
+
+        var show = await fixture.Ok("minecraft", "instance", "show", "Created");
+        show.StandardOutput.Should().Contain("1024-8192 MiB")
+            .And.Contain("1280x480")
+            .And.Contain("automatic");
+
+        await fixture.Ok("minecraft", "defaults", "set", "--fullscreen");
+        await fixture.Ok(
+            "minecraft", "instance", "create", "Windowed", "--game-version", "1.20.1",
+            "--windowed");
+        var windowed = await fixture.Ok("minecraft", "instance", "show", "Windowed");
+        windowed.StandardOutput.Should().Contain("854x480")
+            .And.NotContain("(fullscreen)");
+    }
+
+    [Fact]
+    public async Task UpdateLoaderPinsAnExactVersionAndRefusesVanilla()
+    {
+        await using var fixture = await MinecraftModuleFixture.StartAsync();
+        await fixture.CreateInstanceAsync("Demo", loader: "fabric", loaderVersion: "0.15.11");
+        await fixture.CreateInstanceAsync("Plain");
+
+        var updated = await fixture.Ok(
+            "minecraft", "instance", "update-loader", "Demo",
+            "--loader-version", "0.16.0");
+        updated.StandardOutput.Should().Contain("0.16.0").And.Contain("seal reset");
+
+        var same = await fixture.Ok(
+            "minecraft", "instance", "update-loader", "Demo",
+            "--loader-version", "0.16.0");
+        same.StandardOutput.Should().Contain("already up to date");
+
+        var vanilla = await fixture.Host.RunAsync(
+            "minecraft", "instance", "update-loader", "Plain",
+            "--loader-version", "0.16.0");
+        vanilla.Succeeded.Should().BeFalse();
+        (vanilla.StandardOutput + vanilla.StandardError).Should().Contain("vanilla");
+    }
+
+    [Fact]
     public async Task GroupsNotesAndLaunchSettingsRoundTrip()
     {
         await using var fixture = await MinecraftModuleFixture.StartAsync();

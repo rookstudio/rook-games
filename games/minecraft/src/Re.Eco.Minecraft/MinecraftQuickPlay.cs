@@ -52,6 +52,17 @@ internal static class MinecraftQuickPlay
         if (IsPlainRelease(version, out var major, out var minor))
             return Compare(major, minor, FirstReleaseMajor, FirstReleaseMinor) >= 0;
 
+        // A pre-release or release candidate is named on top of the release it precedes. The
+        // legacy pair was already removed by 23w14a, so a 1.20 (or later) pre/rc reads Quick Play
+        // exactly as its release does. A pre-1.20 pre/rc must keep the pair it still reads.
+        var dash = version.IndexOf('-', StringComparison.Ordinal);
+        if (dash > 0
+            && IsPlainRelease(version[..dash], out var preMajor, out var preMinor)
+            && Compare(preMajor, preMinor, FirstReleaseMajor, FirstReleaseMinor) >= 0)
+        {
+            return true;
+        }
+
         return IsSnapshot(version, out var snapshotYear, out var week)
             && Compare(snapshotYear, week, FirstSnapshotYear, FirstSnapshotWeek) >= 0;
     }

@@ -12,7 +12,7 @@ outside `gate.sh`: it needs network access, about 1.2 GiB, an X11 display and `x
 
 cd rook
 ./scripts/check-minecraft-live.sh artifacts/rl-publish/rl \
-  ../rook-games/games/minecraft/artifacts/modules/minecraft-1.0.0.tar.gz
+  ../rook-games/games/minecraft/artifacts/modules/minecraft-0.1.0-pre.tar.gz
 ```
 
 The script creates a throwaway XDG home, installs the supplied module package, logs in an offline

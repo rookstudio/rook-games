@@ -66,6 +66,74 @@ public sealed class MinecraftContentPacksTests
             temp.Path, "MyPack.zip", enabled: true);
 
         act.Should().Throw<InvalidDataException>();
+        var order = () => MinecraftContentPacks.SetResourceIndex(temp.Path, "MyPack.zip", 0);
+        order.Should().Throw<InvalidDataException>();
+        File.ReadAllText(options).Should().Be(original);
+    }
+
+    [Fact]
+    public void Reorders_resource_packs_and_preserves_unknown_entries()
+    {
+        using var temp = new TempDirectory();
+        var directory = Directory.CreateDirectory(
+            Path.Combine(temp.Path, "resourcepacks")).FullName;
+        WritePack(Path.Combine(directory, "First.zip"), 22, "First");
+        WritePack(Path.Combine(directory, "Second.zip"), 22, "Second");
+        var options = Path.Combine(temp.Path, "options.txt");
+        File.WriteAllText(
+            options,
+            "fov:0.5\nresourcePacks:[\"vanilla\",\"file/First.zip\",\"feature/one\","
+            + "\"file/Second.zip\",\"feature/two\"]\n");
+
+        MinecraftContentPacks.SetResourceIndex(temp.Path, "Second.zip", 1);
+
+        File.ReadAllText(options).Should().Be(
+            "fov:0.5\nresourcePacks:[\"vanilla\",\"file/Second.zip\",\"file/First.zip\","
+            + "\"feature/one\",\"feature/two\"]\n");
+
+        var outOfRange = () => MinecraftContentPacks.SetResourceIndex(
+            temp.Path, "First.zip", 5);
+        outOfRange.Should().Throw<ArgumentOutOfRangeException>();
+        File.ReadAllText(options).Should().Be(
+            "fov:0.5\nresourcePacks:[\"vanilla\",\"file/Second.zip\",\"file/First.zip\","
+            + "\"feature/one\",\"feature/two\"]\n");
+    }
+
+    [Fact]
+    public void Refuses_to_order_a_resource_pack_that_is_disabled_or_missing()
+    {
+        using var temp = new TempDirectory();
+        var directory = Directory.CreateDirectory(
+            Path.Combine(temp.Path, "resourcepacks")).FullName;
+        WritePack(Path.Combine(directory, "First.zip"), 22, "First");
+        WritePack(Path.Combine(directory, "Second.zip"), 22, "Second");
+        var options = Path.Combine(temp.Path, "options.txt");
+        const string original = "resourcePacks:[\"vanilla\",\"file/First.zip\"]\n";
+        File.WriteAllText(options, original);
+
+        var disabled = () => MinecraftContentPacks.SetResourceIndex(
+            temp.Path, "Second.zip", 0);
+        disabled.Should().Throw<InvalidOperationException>();
+
+        var missing = () => MinecraftContentPacks.SetResourceIndex(
+            temp.Path, "Missing.zip", 0);
+        missing.Should().Throw<FileNotFoundException>();
+        File.ReadAllText(options).Should().Be(original);
+    }
+
+    [Fact]
+    public void Refuses_to_order_when_resource_packs_is_not_an_array()
+    {
+        using var temp = new TempDirectory();
+        Directory.CreateDirectory(Path.Combine(temp.Path, "resourcepacks"));
+        WritePack(Path.Combine(temp.Path, "resourcepacks", "MyPack.zip"), 22, "A test pack");
+        var options = Path.Combine(temp.Path, "options.txt");
+        const string original = "resourcePacks:\"not-an-array\"\n";
+        File.WriteAllText(options, original);
+
+        var order = () => MinecraftContentPacks.SetResourceIndex(temp.Path, "MyPack.zip", 0);
+
+        order.Should().Throw<InvalidDataException>();
         File.ReadAllText(options).Should().Be(original);
     }
 
@@ -110,6 +178,113 @@ public sealed class MinecraftContentPacksTests
         packs[0].Name.Should().Be("Complementary.zip");
         packs[0].Enabled.Should().BeTrue();
         packs[0].PackFormat.Should().BeNull();
+    }
+
+    [Fact]
+    public void Selects_and_disables_shaders_through_iris()
+    {
+        using var temp = new TempDirectory();
+        var directory = Directory.CreateDirectory(Path.Combine(temp.Path, "shaderpacks")).FullName;
+        File.WriteAllBytes(Path.Combine(directory, "Complementary.zip"), [1, 2, 3]);
+        var config = Directory.CreateDirectory(Path.Combine(temp.Path, "config")).FullName;
+        var iris = Path.Combine(config, "iris.properties");
+        File.WriteAllText(iris, "shaderPack=Old.zip\r\nenableShaders=false\r\nother=keep\r\n");
+
+        MinecraftContentPacks.SelectShader(temp.Path, "Complementary.zip");
+
+        File.ReadAllText(iris).Should().Be(
+            "shaderPack=Complementary.zip\r\nenableShaders=true\r\nother=keep\r\n");
+        MinecraftContentPacks.List(temp.Path, ContentPackKind.Shader)
+            .Single(pack => pack.Name == "Complementary.zip").Enabled.Should().BeTrue();
+
+        MinecraftContentPacks.DisableShader(temp.Path);
+
+        File.ReadAllText(iris).Should().Be(
+            "shaderPack=Complementary.zip\r\nenableShaders=false\r\nother=keep\r\n");
+        MinecraftContentPacks.List(temp.Path, ContentPackKind.Shader)
+            .Single(pack => pack.Name == "Complementary.zip").Enabled.Should().BeFalse();
+    }
+
+    [Fact]
+    public void Selects_and_disables_shaders_through_optifine()
+    {
+        using var temp = new TempDirectory();
+        var directory = Directory.CreateDirectory(Path.Combine(temp.Path, "shaderpacks")).FullName;
+        File.WriteAllBytes(Path.Combine(directory, "Complementary.zip"), [1, 2, 3]);
+        var options = Path.Combine(temp.Path, "optionsshaders.txt");
+        File.WriteAllText(options, "shaderPack=Old.zip\nother=keep\n");
+
+        MinecraftContentPacks.SelectShader(temp.Path, "Complementary.zip");
+
+        File.ReadAllText(options).Should().Be(
+            "shaderPack=Complementary.zip\nother=keep\n");
+        MinecraftContentPacks.List(temp.Path, ContentPackKind.Shader)
+            .Single(pack => pack.Name == "Complementary.zip").Enabled.Should().BeTrue();
+
+        MinecraftContentPacks.DisableShader(temp.Path);
+
+        File.ReadAllText(options).Should().Be("shaderPack=\nother=keep\n");
+        MinecraftContentPacks.List(temp.Path, ContentPackKind.Shader)
+            .Single(pack => pack.Name == "Complementary.zip").Enabled.Should().BeFalse();
+    }
+
+    [Fact]
+    public void Prefers_iris_when_both_shader_options_exist()
+    {
+        using var temp = new TempDirectory();
+        var directory = Directory.CreateDirectory(Path.Combine(temp.Path, "shaderpacks")).FullName;
+        File.WriteAllBytes(Path.Combine(directory, "Iris.zip"), [1]);
+        File.WriteAllBytes(Path.Combine(directory, "OptiFine.zip"), [2]);
+        var optifine = Path.Combine(temp.Path, "optionsshaders.txt");
+        File.WriteAllText(optifine, "shaderPack=OptiFine.zip\n");
+        var config = Directory.CreateDirectory(Path.Combine(temp.Path, "config")).FullName;
+        var iris = Path.Combine(config, "iris.properties");
+        File.WriteAllText(iris, "shaderPack=Iris.zip\nenableShaders=true\n");
+
+        var packs = MinecraftContentPacks.List(temp.Path, ContentPackKind.Shader);
+
+        packs.Single(pack => pack.Name == "Iris.zip").Enabled.Should().BeTrue();
+        packs.Single(pack => pack.Name == "OptiFine.zip").Enabled.Should().BeFalse();
+
+        MinecraftContentPacks.SelectShader(temp.Path, "Iris.zip");
+
+        File.ReadAllText(iris).Should().Be(
+            "shaderPack=Iris.zip\nenableShaders=true\n");
+        File.ReadAllText(optifine).Should().Be("shaderPack=OptiFine.zip\n");
+    }
+
+    [Fact]
+    public void Refuses_to_select_a_shader_without_an_options_file()
+    {
+        using var temp = new TempDirectory();
+        var directory = Directory.CreateDirectory(Path.Combine(temp.Path, "shaderpacks")).FullName;
+        File.WriteAllBytes(Path.Combine(directory, "Complementary.zip"), [1, 2, 3]);
+
+        var select = () => MinecraftContentPacks.SelectShader(temp.Path, "Complementary.zip");
+
+        var refusal = select.Should().Throw<MinecraftShaderSelectionException>().Which;
+        refusal.Code.Should().Be(MinecraftContentPacks.ShaderSelectionErrorCode);
+        refusal.Message.Should().Contain("Iris").And.Contain("OptiFine");
+        Directory.Exists(Path.Combine(temp.Path, "config")).Should().BeFalse();
+        File.Exists(Path.Combine(temp.Path, "optionsshaders.txt")).Should().BeFalse();
+
+        var disable = () => MinecraftContentPacks.DisableShader(temp.Path);
+        disable.Should().Throw<MinecraftShaderSelectionException>();
+    }
+
+    [Fact]
+    public void Refuses_to_select_a_missing_shader_pack()
+    {
+        using var temp = new TempDirectory();
+        Directory.CreateDirectory(Path.Combine(temp.Path, "shaderpacks"));
+        var options = Path.Combine(temp.Path, "optionsshaders.txt");
+        const string original = "shaderPack=Old.zip\n";
+        File.WriteAllText(options, original);
+
+        var select = () => MinecraftContentPacks.SelectShader(temp.Path, "Missing.zip");
+
+        select.Should().Throw<FileNotFoundException>();
+        File.ReadAllText(options).Should().Be(original);
     }
 
     [Fact]

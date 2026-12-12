@@ -33,7 +33,7 @@ internal static class NativeProjection
             .ToList();
         var recipe = new Recipe(
             sources,
-            [".so", ".dll", ".dylib"],
+            [".so", ".dll", ".dylib", ".jnilib"],
             Flatten: true,
             UnixExecutable: true);
         var json = JsonSerializer.SerializeToUtf8Bytes(recipe, Json);

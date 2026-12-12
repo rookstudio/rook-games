@@ -223,12 +223,27 @@ internal sealed class JavaOperationsAdapter(
                 is { } unavailable)
             return unavailable;
 
-        var instanceId = await InstanceIdAsync(requested: null, ct);
+        var instanceId = await InstanceIdAsync(input.Instance, ct);
+        var inspection = await java.InspectAsync(instanceId, ct);
+        if (inspection.RequiredMajor is { } required && required != input.Major)
+        {
+            return new ProductCommandResult(false,
+            [
+                new ResultField("Instance", instanceId),
+                new ResultField("Error code", "minecraft.java.major-mismatch"),
+                new ResultField(
+                    "Error",
+                    $"Instance '{instanceId}' requires Java {required}, not {input.Major}."),
+                new ResultField(
+                    "Next", $"rl minecraft java install {required} --instance {instanceId}"),
+            ]);
+        }
+
         var selected = await java.SetManagedAsync(instanceId, ct);
-        if (selected.RequiredMajor is { } required && required != input.Major)
+        if (selected.RequiredMajor is { } selectedRequired && selectedRequired != input.Major)
         {
             return ProductCommandResult.Failure(
-                $"Instance '{instanceId}' requires Java {required}, not {input.Major}.");
+                $"Instance '{instanceId}' requires Java {selectedRequired}, not {input.Major}.");
         }
 
         var pending = await java.PendingManagedAsync(instanceId, ct)
@@ -246,7 +261,7 @@ internal sealed class JavaOperationsAdapter(
                 Target: instanceId,
                 // The inline path reconciles with the caller's --allow-sources; carry the same across
                 // the socket so the daemon's runtime fetch honours the same consent.
-                AllowSources: input.AllowSources,
+                AllowSources: SourceConsent.Wire(input.AllowSources),
                 Revision: pending.State.Revision,
                 Generation: pending.Generation.Generation);
             return await DaemonBackground.SubmitAsync(daemon!, machineReadable, submit, ct, progress)
@@ -255,7 +270,7 @@ internal sealed class JavaOperationsAdapter(
 
         var request = new ReconciliationApplyRequest(
             new ReconciliationTarget(instanceId, MinecraftPlugin.Kind),
-            SourceConsent(input.AllowSources),
+            SourceConsent.Parse(input.AllowSources),
             []);
         // Fetching a JRE is a multi-minute download; route it through the operation workflow so its
         // speed and ETA draw live on stderr, exactly as instance install does. Fall back to the plain
@@ -397,16 +412,6 @@ internal sealed class JavaOperationsAdapter(
                 Error: null));
     }
 
-    private static ReconciliationSourceConsent SourceConsent(string? value)
-    {
-        var prefixes = (value ?? string.Empty).Split(
-            ',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        return prefixes.Any(prefix => string.Equals(
-            prefix, "all", StringComparison.OrdinalIgnoreCase))
-            ? ReconciliationSourceConsent.All
-            : new ReconciliationSourceConsent(false, prefixes);
-    }
-
     private async Task<string> InstanceIdAsync(string? requested, CancellationToken ct) =>
         requested ?? (await instances.SelectedAsync(ct))?.Id
         ?? throw new InvalidOperationException(
@@ -460,6 +465,8 @@ internal sealed class InstanceOperationsAdapter(
                     await ConfigureAsync(value, ct),
                 ("instance.set-version", InstanceSetVersionInput value) =>
                     await SetVersionAsync(value, ct),
+                ("instance.update-loader", InstanceUpdateLoaderInput value) =>
+                    await UpdateLoaderAsync(value, ct),
                 ("instance.group.list", InstanceGroupListInput) =>
                     await GroupListAsync(ct),
                 ("instance.group.assign", InstanceGroupAssignInput value) =>
@@ -606,7 +613,7 @@ internal sealed class InstanceOperationsAdapter(
         }
         account ??= await LaunchAccountAsync(input.Account, instance.SelectedAccountId, ct);
         AccountSession? session = null;
-        if (!account.IsOffline && input.AllowLaunch)
+        if (!account.IsOffline && input.AllowLaunch && !input.Offline)
         {
             try
             {
@@ -628,11 +635,13 @@ internal sealed class InstanceOperationsAdapter(
                 ? instance.Java.Target
                 : null,
             AllowLaunch: input.AllowLaunch,
+            Offline: input.Offline,
             ServerAddress: serverAddress,
-            ServerPort: serverPort);
+            ServerPort: serverPort,
+            Detach: input.Detach);
         var operationId = StableOperationId("launch", instance.Id);
         OperationResult<ApplicationLaunchResult> operationResult;
-        if (account.IsOffline || !input.AllowLaunch)
+        if (account.IsOffline || !input.AllowLaunch || input.Offline)
         {
             operationResult = await launchOperations!.LaunchAsync(operationId, request, ct);
         }
@@ -663,12 +672,25 @@ internal sealed class InstanceOperationsAdapter(
             new ResultField("Status", operationResult.Status.ToString()),
             new ResultField("Instance", result.Subject.Id),
             new ResultField("Account", account.Id),
+            new ResultField(
+                "Mode",
+                input.Offline
+                    ? "offline identity"
+                    : account.IsOffline ? "offline account" : "online session"),
             new ResultField("Approval", result.Approved ? "approved" : "not approved"),
             new ResultField("Process", result.Started
                 ? result.Successful ? "completed successfully" : "failed"
                 : "not started"),
             new ResultField("Consent", result.Consent),
         ]);
+        if (result.Detached)
+            fields.Add(new ResultField("Detached", result.SessionId ?? "yes"));
+        if (result.Preview is { Description: var preview })
+        {
+            fields.Add(new ResultField("Executable", preview.Executable));
+            fields.Add(new ResultField("Working directory", preview.WorkingArea));
+            fields.Add(new ResultField("Arguments", PreviewArguments(preview.Arguments)));
+        }
         if (update is { Attempted: true })
         {
             fields.Add(new ResultField(
@@ -768,10 +790,42 @@ internal sealed class InstanceOperationsAdapter(
                 out var failure))
             return ProductCommandResult.Failure(failure!);
 
+        if (input.Fullscreen && input.Windowed)
+            return ProductCommandResult.Failure(
+                "--fullscreen and --windowed are mutually exclusive.");
+        if (!TryCreatedJava(input.Java, out var java, out var javaFailure))
+            return ProductCommandResult.Failure(javaFailure!);
+
+        MinecraftLaunchSettings? launch = null;
+        if (input.MinMemoryMiB is not null || input.MaxMemoryMiB is not null
+            || input.Width is not null || input.Height is not null
+            || input.Fullscreen || input.Windowed || input.JvmArgs is not null)
+        {
+            var defaults = store is null
+                ? MinecraftDefaults.BuiltIn
+                : await new MinecraftDefaultsRegistry(store).LoadAsync(ct).ConfigureAwait(false);
+            var baseline = defaults.ToLaunchSettings();
+            launch = baseline with
+            {
+                MinimumMemoryMiB = input.MinMemoryMiB ?? baseline.MinimumMemoryMiB,
+                MaximumMemoryMiB = input.MaxMemoryMiB ?? baseline.MaximumMemoryMiB,
+                Width = input.Width ?? baseline.Width,
+                Height = input.Height ?? baseline.Height,
+                Fullscreen = input.Fullscreen
+                    || (!input.Windowed && baseline.Fullscreen),
+                ExtraJvmArguments = input.JvmArgs is null
+                    ? baseline.ExtraJvmArguments
+                    : input.JvmArgs.Split(
+                        (char[]?)null,
+                        StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
+            };
+        }
+
         var selectedAccount = await OptionalAccountAsync(input.Account, ct);
         var instance = await instances.CreateAsync(new CreateMinecraftInstance(
             MinecraftInstanceRules.Canonicalize(input.Name, nameof(input.Name)),
             input.Name, input.Version, loader, selectedAccount?.Id,
+            Java: java, Launch: launch,
             Group: input.Group, Notes: input.Notes), ct);
 
         // The first instance a person creates becomes the selected one, so the commands that follow
@@ -877,7 +931,8 @@ internal sealed class InstanceOperationsAdapter(
         }
 
         var launch = await LaunchAsync(
-            new InstanceLaunchInput(instance.Id, account.Id, AllowLaunch: true), ct)
+            new InstanceLaunchInput(
+                instance.Id, account.Id, AllowLaunch: true, Offline: input.Offline), ct)
             .ConfigureAwait(false);
         fields.Add(new ResultField("Launch", launch.Succeeded ? "started" : "failed"));
         var launchData = launch.Payload as LauncherLaunchResult;
@@ -1325,6 +1380,18 @@ internal sealed class InstanceOperationsAdapter(
     private static string PlayCommandFor(MinecraftInstance instance, string flags) =>
         $"rl minecraft play {instance.Id} {flags}";
 
+    /// <summary>The launch argument vector as one bounded display string. The tokens are opaque
+    /// area/secret references until the supervisor resolves them, so this is a preview of the
+    /// argument shape, not a copy-pasteable shell command.</summary>
+    private static string PreviewArguments(IReadOnlyList<string> arguments)
+    {
+        const int max = 4096;
+        var text = string.Join(' ', arguments);
+        if (text.Length <= max)
+            return text;
+        return text[..max] + $" … ({arguments.Count} arguments)";
+    }
+
     private async Task<ProductCommandResult> ListAsync(
         InstanceListInput input,
         CancellationToken ct)
@@ -1361,7 +1428,7 @@ internal sealed class InstanceOperationsAdapter(
             .Select(instance => InstanceRow(instance, instance.Id == selected?.Id))
             .ToList();
         var view = ProductPresentation.Table(
-            "Instances", [" ", "Name", "Group", "Minecraft", "Loader", "Id"], rows);
+            "Instances", [" ", "Name", "Group", "Minecraft", "Loader", "State", "Id"], rows);
         return new RichProductResult(true, fields, view, data);
     }
 
@@ -1548,10 +1615,21 @@ internal sealed class InstanceOperationsAdapter(
                 $"{LoaderName(instance.Loader.Uid)} {instance.Loader.Version}",
                 LoaderEmphasis(instance.Loader.Uid)),
         PresentedField.Of("Java", JavaSummary(instance.Java)),
+        PresentedField.Of(
+            "Installed",
+            instance.Install.ActiveSeal is null
+                ? instance.Install.PendingSeal is null ? "no" : "pending"
+                : instance.Install.PendingSeal is null ? "yes" : "yes; update pending",
+            instance.Install.ActiveSeal is null ? Emphasis.Muted : Emphasis.Positive),
+        PresentedField.Of("Account", instance.SelectedAccountId ?? "global default"),
+        PresentedField.Of("Pack", PackSummary(instance)),
+        PresentedField.Of("Components", ComponentsSummary(instance)),
+        PresentedField.Of("Storage", instance.StorageRoot, Emphasis.Muted),
         PresentedField.Of("Memory",
             $"{instance.Launch.MinimumMemoryMiB}-{instance.Launch.MaximumMemoryMiB} MiB"),
         PresentedField.Of("Window", WindowSummary(instance.Launch)),
         PresentedField.Of("Server", ServerSummary(instance.Launch)),
+        PresentedField.Of("Quick Play world", QuickPlaySummary(instance.Launch)),
         PresentedField.Of("JVM args", JvmArgsSummary(instance.Launch)),
         PresentedField.Of("Environment", EnvironmentSummary(instance.Launch)),
         PresentedField.Of("Pre-launch", instance.Launch.PreLaunchCommand ?? "none"),
@@ -1579,6 +1657,11 @@ internal sealed class InstanceOperationsAdapter(
             : ProductPresentation.Cell(
                 $"{LoaderName(instance.Loader.Uid)} {instance.Loader.Version}",
                 LoaderEmphasis(instance.Loader.Uid)),
+        ProductPresentation.Cell(
+            instance.Install.ActiveSeal is null
+                ? instance.Install.PendingSeal is null ? "not installed" : "pending"
+                : "installed",
+            instance.Install.ActiveSeal is null ? Emphasis.Warning : Emphasis.Positive),
         ProductPresentation.Cell(instance.Id, Emphasis.Muted),
     ];
 
@@ -1676,6 +1759,171 @@ internal sealed class InstanceOperationsAdapter(
         return Result(updated, selected);
     }
 
+    /// <summary>The Java policy a create flag names, or null when the per-game default should be
+    /// inherited. The flag accepts the same three shapes as <c>java select</c>.</summary>
+    private static bool TryCreatedJava(
+        string? value, out MinecraftJavaPolicy? policy, out string? failure)
+    {
+        policy = null;
+        failure = null;
+        if (value is null)
+            return true;
+        var token = value.Trim();
+        if (string.Equals(token, "automatic", StringComparison.OrdinalIgnoreCase))
+        {
+            policy = new MinecraftJavaPolicy(MinecraftJavaMode.Automatic);
+            return true;
+        }
+        if (string.Equals(token, "managed", StringComparison.OrdinalIgnoreCase))
+        {
+            policy = new MinecraftJavaPolicy(MinecraftJavaMode.Managed);
+            return true;
+        }
+        if (Path.IsPathFullyQualified(token))
+        {
+            policy = new MinecraftJavaPolicy(MinecraftJavaMode.Explicit, Target: token);
+            return true;
+        }
+        failure = "--java must be automatic, managed, or an absolute Java executable.";
+        return false;
+    }
+
+    /// <summary>Moves a modded instance to the newest loader release compatible with its pinned
+    /// Minecraft version, or to an exact version a person names. Only the loader pin changes: the
+    /// game version and user data stay put, and the cleared seal is the honest statement that the
+    /// install must converge again before the next launch.</summary>
+    private async Task<ProductCommandResult> UpdateLoaderAsync(
+        InstanceUpdateLoaderInput input,
+        CancellationToken ct)
+    {
+        var instance = await instances.GetAsync(input.Instance, ct)
+            ?? throw new MinecraftInstanceNotFoundException(input.Instance);
+        if (instance.Loader is not { } loader)
+        {
+            return new ProductCommandResult(false,
+            [
+                new ResultField("Instance", instance.Id),
+                new ResultField("Error code", "minecraft.loader.none"),
+                new ResultField("Error",
+                    "This instance is vanilla. Add a loader with 'instance set-version --loader'."),
+                new ResultField(
+                    "Next",
+                    $"rl minecraft instance set-version {instance.Id} --game-version "
+                    + $"{instance.GameVersion} --loader fabric --loader-version VERSION"),
+            ]);
+        }
+
+        var family = LoaderToken(loader.Uid);
+        if (family is null)
+        {
+            return new ProductCommandResult(false,
+            [
+                new ResultField("Instance", instance.Id),
+                new ResultField("Error code", "minecraft.loader.unsupported"),
+                new ResultField(
+                    "Error",
+                    $"Loader '{loader.Uid}' is not a family this launcher updates."),
+            ]);
+        }
+
+        var version = input.LoaderVersion?.Trim();
+        if (string.IsNullOrEmpty(version))
+        {
+            var catalog = versionCatalog?.Invoke();
+            if (catalog is null)
+            {
+                return new ProductCommandResult(false,
+                [
+                    new ResultField("Instance", instance.Id),
+                    new ResultField("Error code", "minecraft.loader.catalog-unavailable"),
+                    new ResultField("Error",
+                        "The version catalog is not available in this build, so the newest "
+                        + "compatible loader cannot be resolved."),
+                    new ResultField("Next",
+                        $"rl minecraft instance update-loader {instance.Id} --loader-version VERSION"),
+                ]);
+            }
+
+            try
+            {
+                var releases = await catalog.ListLoaderVersionsAsync(
+                    family, instance.GameVersion, ct);
+                version = releases
+                    .Where(release => release.Loader.Supported)
+                    .Select(release => release.Loader.Version)
+                    .FirstOrDefault();
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                return new ProductCommandResult(false,
+                [
+                    new ResultField("Instance", instance.Id),
+                    new ResultField("Error code", "minecraft.loader.catalog-unavailable"),
+                    new ResultField("Error",
+                        $"The version catalog could not be read: {exception.Message}"),
+                    new ResultField(
+                        "Next", "rl minecraft version refresh --allow-sources all"),
+                ]);
+            }
+
+            if (string.IsNullOrEmpty(version))
+            {
+                return new ProductCommandResult(false,
+                [
+                    new ResultField("Instance", instance.Id),
+                    new ResultField("Error code", "minecraft.loader.no-release"),
+                    new ResultField("Error",
+                        $"No supported {family} release declares compatibility with Minecraft "
+                        + $"{instance.GameVersion}."),
+                    new ResultField(
+                        "Next",
+                        $"rl minecraft instance update-loader {instance.Id} "
+                        + "--loader-version VERSION"),
+                ]);
+            }
+        }
+
+        if (string.Equals(loader.Version, version, StringComparison.Ordinal))
+        {
+            return new ProductCommandResult(true,
+            [
+                new ResultField("Instance", instance.Id),
+                new ResultField("Loader", $"{LoaderName(loader.Uid)} {loader.Version}"),
+                new ResultField("Status", "already up to date"),
+            ]);
+        }
+
+        var updated = await instances.SetVersionAsync(
+            instance.Id,
+            instance.GameVersion,
+            new MinecraftLoader(loader.Uid, version),
+            ct);
+        var selected = updated.Id == (await instances.SelectedAsync(ct))?.Id;
+        return new ProductCommandResult(true,
+        [
+            new ResultField("Instance", updated.Id),
+            new ResultField("Loader", $"{LoaderName(loader.Uid)} {version}"),
+            new ResultField("Previous", loader.Version),
+            new ResultField("Updated", version),
+            new ResultField(
+                "Install",
+                $"rl minecraft instance install {updated.Id} --allow-sources all"),
+            new ResultField("Status", "seal reset; install before launch"),
+        ], Instance(updated, selected));
+    }
+
+    /// <summary>The lowercase family token the version catalog uses, or null for a loader this
+    /// surface does not name.</summary>
+    private static string? LoaderToken(string uid) => uid switch
+    {
+        WellKnownUids.Fabric => "fabric",
+        WellKnownUids.Quilt => "quilt",
+        WellKnownUids.Forge => "forge",
+        WellKnownUids.NeoForge => "neoforge",
+        WellKnownUids.LiteLoader => "liteloader",
+        _ => null,
+    };
+
     private async Task<ProductCommandResult> ConfigureAsync(
         InstanceConfigureInput input,
         CancellationToken ct)
@@ -1691,6 +1939,18 @@ internal sealed class InstanceOperationsAdapter(
             ?? throw new MinecraftInstanceNotFoundException(input.Instance);
         var current = instance.Launch;
         var (serverAddress, serverPort) = ResolveServer(input, current);
+        var quickPlayWorld = MapHook(input.QuickPlayWorld, current.QuickPlayWorld);
+        // The two join modes are one choice. Naming one explicitly clears the other rather than
+        // leaving a settled record the registry would refuse.
+        if (input.QuickPlayWorld is not null && quickPlayWorld is not null)
+        {
+            serverAddress = null;
+            serverPort = null;
+        }
+        else if (input.Server is not null && !string.IsNullOrWhiteSpace(serverAddress))
+        {
+            quickPlayWorld = null;
+        }
 
         var extraJvmArguments = input.JvmArgs is null
             ? current.ExtraJvmArguments
@@ -1711,6 +1971,7 @@ internal sealed class InstanceOperationsAdapter(
             Height = input.Height ?? current.Height,
             ServerAddress = serverAddress,
             ServerPort = serverPort,
+            QuickPlayWorld = quickPlayWorld,
             // Neither flag leaves the current mode; the two are mutually exclusive above.
             Fullscreen = input.Fullscreen || (!input.Windowed && current.Fullscreen),
             ExtraJvmArguments = extraJvmArguments,
@@ -1836,9 +2097,11 @@ internal sealed class InstanceOperationsAdapter(
         var subject = await instances.GetAsync(instance, ct)
             ?? throw new MinecraftInstanceNotFoundException(instance);
         instance = subject.Id;
+        if (store is not null)
+            await MinecraftInstallSeal.BeginAsync(store, instance, ct).ConfigureAwait(false);
         var request = new ReconciliationApplyRequest(
             new ReconciliationTarget(instance, MinecraftPlugin.Kind),
-            SourceConsent(allowedSources),
+            SourceConsent.Parse(allowedSources),
             []);
         var operationId = StableOperationId(repair ? "repair" : "install", instance);
         var operationResult = repair
@@ -1936,7 +2199,7 @@ internal sealed class InstanceOperationsAdapter(
             DaemonProtocol.Submit,
             Kind: repair ? "repair" : "install",
             Target: subject.Id,
-            AllowSources: allowedSources);
+            AllowSources: SourceConsent.Wire(allowedSources));
         return await DaemonBackground.SubmitAsync(daemon!, machineReadable, request, ct, progress)
             .ConfigureAwait(false);
     }
@@ -1960,16 +2223,6 @@ internal sealed class InstanceOperationsAdapter(
         return new ProductCommandResult(false, fields);
     }
 
-    private static ReconciliationSourceConsent SourceConsent(string? value)
-    {
-        var prefixes = (value ?? string.Empty).Split(
-            ',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        return prefixes.Any(prefix => string.Equals(
-            prefix, "all", StringComparison.OrdinalIgnoreCase))
-            ? ReconciliationSourceConsent.All
-            : new ReconciliationSourceConsent(false, prefixes);
-    }
-
     private static ProductCommandResult Result(
         MinecraftInstance instance,
         bool selected = false)
@@ -1988,10 +2241,18 @@ internal sealed class InstanceOperationsAdapter(
                 ? "vanilla"
                 : $"{LoaderName(instance.Loader.Uid)} {instance.Loader.Version}"),
             new("Java", JavaSummary(instance.Java)),
+            new("Installed", instance.Install.ActiveSeal is null
+                ? instance.Install.PendingSeal is null ? "no" : "pending"
+                : instance.Install.PendingSeal is null ? "yes" : "yes; update pending"),
+            new("Account", instance.SelectedAccountId ?? "global default"),
+            new("Pack", PackSummary(instance)),
+            new("Components", ComponentsSummary(instance)),
+            new("Storage", instance.StorageRoot),
             new("Memory",
                 $"{instance.Launch.MinimumMemoryMiB}-{instance.Launch.MaximumMemoryMiB} MiB"),
             new("Window", WindowSummary(instance.Launch)),
             new("Server", ServerSummary(instance.Launch)),
+            new("Quick Play world", QuickPlaySummary(instance.Launch)),
             new("JVM args", JvmArgsSummary(instance.Launch)),
             new("Environment", EnvironmentSummary(instance.Launch)),
             new("Pre-launch", instance.Launch.PreLaunchCommand ?? "none"),

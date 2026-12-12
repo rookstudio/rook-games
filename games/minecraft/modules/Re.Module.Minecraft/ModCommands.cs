@@ -5,6 +5,7 @@ namespace Re.Module.Minecraft;
 
 /// <summary>Searches compatible mods.</summary>
 [Command("re.product/minecraft.mod.search", Summary = "Search compatible mods",
+    PayloadType = "LauncherModSearchResult",
     Examples = new[] { "rl minecraft mod search sodium --instance MyPack" })]
 public sealed class ModSearchCommand(IModOperations service)
     : ProductCommand<IModOperations, ModSearchInput>(service, "mod.search");
@@ -35,6 +36,10 @@ public sealed record ModAddInput(
         "Pin a specific provider version-file id or version number; defaults to the newest "
         + "compatible one. The pin survives enable/disable until an explicit update.")]
     string? Version = null,
+    [property: Option("--allow-sources", help:
+        "Allow network downloads from these comma-separated host prefixes, or 'all'. Downloads are "
+        + "refused without consent.", Effect = ParamEffect.Network)]
+    string? AllowSources = null,
     [property: Flag("--background", help:
         "Run the apply in the daemon so it survives this command exiting; requires a running daemon "
         + "(rl daemon start). Without --json the command attaches a live view.")]
@@ -42,6 +47,7 @@ public sealed record ModAddInput(
 
 /// <summary>Lists mods in an instance.</summary>
 [Command("re.product/minecraft.mod.list", Summary = "List instance mods",
+    PayloadType = "LauncherModList",
     Examples = new[] { "rl minecraft mod list MyPack" })]
 public sealed class ModListCommand(IModOperations service)
     : ProductCommand<IModOperations, ModListInput>(service, "mod.list");
@@ -66,6 +72,10 @@ public sealed record ModEnableProductInput(
     [property: Argument("mod", help: "The mod to enable (id or slug; Tab-completes)."),
         Completer(typeof(InstalledModCompleter), Dependencies = new[] { "instance" })]
     string Mod,
+    [property: Option("--allow-sources", help:
+        "Allow network downloads from these comma-separated host prefixes, or 'all'. Downloads are "
+        + "refused without consent.", Effect = ParamEffect.Network)]
+    string? AllowSources = null,
     [property: Flag("--background", help:
         "Run the apply in the daemon so it survives this command exiting; requires a running daemon "
         + "(rl daemon start). Without --json the command attaches a live view.")]
@@ -85,6 +95,10 @@ public sealed record ModDisableInput(
     [property: Argument("mod", help: "The mod to disable (id or slug; Tab-completes)."),
         Completer(typeof(InstalledModCompleter), Dependencies = new[] { "instance" })]
     string Mod,
+    [property: Option("--allow-sources", help:
+        "Allow network downloads from these comma-separated host prefixes, or 'all'. Downloads are "
+        + "refused without consent.", Effect = ParamEffect.Network)]
+    string? AllowSources = null,
     [property: Flag("--background", help:
         "Run the apply in the daemon so it survives this command exiting; requires a running daemon "
         + "(rl daemon start). Without --json the command attaches a live view.")]
@@ -104,6 +118,10 @@ public sealed record ModRemoveInput(
     [property: Argument("mod", help: "The mod to remove (id or slug; Tab-completes)."),
         Completer(typeof(InstalledModCompleter), Dependencies = new[] { "instance" })]
     string Mod,
+    [property: Option("--allow-sources", help:
+        "Allow network downloads from these comma-separated host prefixes, or 'all'. Downloads are "
+        + "refused without consent.", Effect = ParamEffect.Network)]
+    string? AllowSources = null,
     [property: Flag("--background", help:
         "Run the apply in the daemon so it survives this command exiting; requires a running daemon "
         + "(rl daemon start). Without --json the command attaches a live view.")]
@@ -124,6 +142,10 @@ public sealed record ModUpdateInput(
         "A single mod to update (id or slug); omit to update every mod on the instance."),
         Completer(typeof(InstalledModCompleter), Dependencies = new[] { "instance" })]
     string? Mod = null,
+    [property: Option("--allow-sources", help:
+        "Allow network downloads from these comma-separated host prefixes, or 'all'. Downloads are "
+        + "refused without consent.", Effect = ParamEffect.Network)]
+    string? AllowSources = null,
     [property: Flag("--background", help:
         "Run the apply in the daemon so it survives this command exiting; requires a running daemon "
         + "(rl daemon start). Without --json the command attaches a live view.")]

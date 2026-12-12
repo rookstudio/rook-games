@@ -38,10 +38,10 @@ internal sealed class MinecraftContentGame(
             if (instance.Pack is { } pack)
             {
                 entries.Add(new ContentEntry(
-                    $"{pack.Format}:{pack.ProjectId}:{pack.VersionId}",
-                    $"{pack.ProjectId} {pack.VersionId}",
+                    $"{pack.Format}:{pack.ProjectId}:{pack.Version}",
+                    $"{pack.ProjectId} {pack.Version}",
                     ContentKinds.Modpack,
-                    pack.VersionId,
+                    pack.Version,
                     pack.Format,
                     Enabled: true,
                     Pinned: true)

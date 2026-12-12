@@ -21,9 +21,40 @@ internal sealed class MinecraftInstanceRegistry
         if (await _store.GetAsync<MinecraftInstance>(Entity(id), ct) is not null)
             throw new MinecraftInstanceAlreadyExistsException(id);
 
-        var instance = Build(request, StorageRoot(id), adoptedLegacyLayout: false);
+        // A create request may omit launch settings or the Java policy; the launcher's durable
+        // per-game defaults fill exactly the missing half. Values the caller did supply always win,
+        // so an explicit per-instance choice is never overwritten by a later defaults change.
+        var launch = request.Launch;
+        var java = request.Java;
+        if (launch is null || java is null)
+        {
+            var defaults = await new MinecraftDefaultsRegistry(_store)
+                .LoadAsync(ct).ConfigureAwait(false);
+            launch ??= defaults.ToLaunchSettings();
+            java ??= defaults.Java;
+        }
+
+        var instance = Build(
+            request with { Launch = launch, Java = java },
+            StorageRoot(id),
+            adoptedLegacyLayout: false);
         await _store.SetAsync(Entity(id), instance, ct);
         return instance;
+    }
+
+    /// <summary>Replaces the user-pinned component list in one descriptor write. The game and
+    /// loader roots are not part of this list; a caller that wants to change them uses the version
+    /// or loader operations instead.</summary>
+    public async Task<MinecraftInstance> SetComponentsAsync(
+        string id,
+        IReadOnlyList<MinecraftComponent> components,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(components);
+        var current = await RequiredAsync(id, ct);
+        var next = current with { Components = components.ToArray() };
+        await _store.SetAsync(Entity(current.Id), next, ct);
+        return next;
     }
 
     public Task<MinecraftInstance?> GetAsync(string id, CancellationToken ct = default) =>
@@ -94,6 +125,24 @@ internal sealed class MinecraftInstanceRegistry
             Loader = pinned,
             Install = new MinecraftInstallState(),
         };
+        await _store.SetAsync(Entity(current.Id), updated, ct);
+        return updated;
+    }
+
+    /// <summary>Records or clears the modpack a successful import came from. Provenance only: the
+    /// storage root, game pin, launch settings, install seal and active pack generation are
+    /// untouched, so re-importing or updating a pack refreshes its identity without disturbing
+    /// user data.</summary>
+    public async Task<MinecraftInstance> SetPackAsync(
+        string id,
+        MinecraftPackProvenance? pack,
+        CancellationToken ct = default)
+    {
+        var current = await RequiredAsync(id, ct);
+        if (Equals(current.Pack, pack))
+            return current;
+
+        var updated = current with { Pack = pack };
         await _store.SetAsync(Entity(current.Id), updated, ct);
         return updated;
     }

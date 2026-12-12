@@ -1,4 +1,3 @@
-using System.Text;
 using System.Text.RegularExpressions;
 using Re.Eco.Minecraft;
 using Re.Eco.Minecraft.Diagnostics;
@@ -21,7 +20,17 @@ internal sealed class MinecraftDiagnosticGame(
     private const int MaximumEvidencePerFinding = 3;
 
     private static readonly Regex SensitiveValue = new(
-        @"(?i)\b(accessToken|clientToken|refreshToken|authorization|bearer)\b\s*[:=]\s*[^\s,;]+",
+        @"(?i)\b(accessToken|clientToken|refreshToken|authorization|auth_uuid|clientId)\b\s*[:=]\s*(?!Bearer\b)[^\s,;]+",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    /// <summary>JVM launch arguments separate a sensitive key from its value with whitespace
+    /// (<c>--accessToken 0abc</c>), which the assignment form above never matches.</summary>
+    private static readonly Regex SensitiveArgument = new(
+        @"(?i)(?<!\w)(?<key>-{0,2}(?:accessToken|clientToken|refreshToken|auth_uuid|clientId))\b\s+[""']?[^\s""',;]+",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static readonly Regex SensitiveBearer = new(
+        @"(?i)\bBearer\s+[A-Za-z0-9\-._~+/]+=*",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private static readonly DiagnosticRule[] Rules =
@@ -131,7 +140,8 @@ internal sealed class MinecraftDiagnosticGame(
                 text = await ReadAsync(root, source, request.TailLines, ct).ConfigureAwait(false);
             }
             catch (Exception exception) when (exception is IOException
-                or UnauthorizedAccessException)
+                or UnauthorizedAccessException
+                or PathSafetyException)
             {
                 warnings.Add($"{source.DisplayName ?? source.Id}: {exception.Message}");
                 continue;
@@ -222,9 +232,27 @@ internal sealed class MinecraftDiagnosticGame(
     {
         if (!Directory.Exists(root))
             return null;
-        return Directory.EnumerateFiles(root, "hs_err_pid*.log")
-            .OrderByDescending(File.GetLastWriteTimeUtc)
-            .FirstOrDefault();
+        string? newest = null;
+        var newestWrite = DateTime.MinValue;
+        foreach (var candidate in Directory.EnumerateFiles(root, "hs_err_pid*.log"))
+        {
+            try
+            {
+                var file = MinecraftDiagnostics.ResolveWithin(root, candidate);
+                var written = File.GetLastWriteTimeUtc(file);
+                if (written <= newestWrite)
+                    continue;
+                newest = file;
+                newestWrite = written;
+            }
+            catch (Exception exception) when (exception is IOException
+                or UnauthorizedAccessException
+                or PathSafetyException)
+            {
+                // A fatal-error file that vanished or points outside the instance is ignored.
+            }
+        }
+        return newest;
     }
 
     private static async Task<string> ReadAsync(
@@ -237,7 +265,8 @@ internal sealed class MinecraftDiagnosticGame(
         if (string.Equals(source.Kind, DiagnosticSourceKinds.SessionLog, StringComparison.Ordinal)
             || string.Equals(source.Kind, DiagnosticSourceKinds.GameLog, StringComparison.Ordinal))
         {
-            var tail = await MinecraftDiagnostics.ReadLogAsync(root, name, tailLines, ct)
+            var tail = await MinecraftDiagnostics.ReadLogAsync(
+                    root, name, tailLines, ct: ct)
                 .ConfigureAwait(false);
             return tail.Content;
         }
@@ -248,27 +277,8 @@ internal sealed class MinecraftDiagnosticGame(
             return Tail(excerpt, tailLines);
         }
 
-        return await ReadTextTailAsync(source.Path, tailLines, ct).ConfigureAwait(false);
-    }
-
-    private static async Task<string> ReadTextTailAsync(
-        string path,
-        int lines,
-        CancellationToken ct)
-    {
-        await using var stream = new FileStream(
-            path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-        using var reader = new StreamReader(
-            stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-        var ring = new Queue<string>(lines);
-        while (await reader.ReadLineAsync(ct).ConfigureAwait(false) is { } line)
-        {
-            ring.Enqueue(line.Length > 2_000 ? line[..2_000] : line);
-            if (ring.Count > lines)
-                ring.Dequeue();
-        }
-
-        return string.Join('\n', ring);
+        return await MinecraftDiagnostics.ReadFileTailAsync(root, source.Path, tailLines, ct)
+            .ConfigureAwait(false);
     }
 
     private static string Tail(string text, int lines)
@@ -330,8 +340,13 @@ internal sealed class MinecraftDiagnosticGame(
         _ => "rl minecraft crash list",
     };
 
-    private static string Redact(string value) =>
-        SensitiveValue.Replace(value, match => match.Groups[1].Value + "=***");
+    private static string Redact(string value)
+    {
+        var redacted = SensitiveBearer.Replace(value, "Bearer ***");
+        redacted = SensitiveValue.Replace(redacted, match => match.Groups[1].Value + "=***");
+        return SensitiveArgument.Replace(
+            redacted, match => match.Groups["key"].Value + "=***");
+    }
 
     private sealed record DiagnosticRule(
         string Code,

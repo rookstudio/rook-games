@@ -37,3 +37,15 @@ public enum PackExportFormat
     /// <summary>The CurseForge modpack format.</summary>
     CurseForge,
 }
+
+/// <summary>The catalogue <c>pack search</c> and <c>pack install</c> read, for <c>--provider</c>. The
+/// token is the member name lowercased (<c>modrinth</c>, <c>curseforge</c>), so the binder validates
+/// the value and Tab-completion lists it for free.</summary>
+public enum PackProvider
+{
+    /// <summary>Modrinth's public catalogue — the default.</summary>
+    Modrinth,
+
+    /// <summary>The keyed CurseForge catalogue; requires <c>RELIB_CURSEFORGE_API_KEY</c>.</summary>
+    CurseForge,
+}

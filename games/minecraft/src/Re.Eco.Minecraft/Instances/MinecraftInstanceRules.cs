@@ -156,6 +156,18 @@ internal static partial class MinecraftInstanceRules
             if (string.IsNullOrWhiteSpace(argument))
                 throw new ArgumentException("JVM arguments must be non-empty tokens.", parameter);
 
+        if (settings.QuickPlayWorld is { } world)
+        {
+            if (string.IsNullOrWhiteSpace(world)
+                || world is "." or ".."
+                || world.IndexOfAny(['/', '\\', '\0']) >= 0)
+                throw new ArgumentException(
+                    "A Quick Play world must be a world folder name without a path.", parameter);
+            if (settings.ServerAddress is not null)
+                throw new ArgumentException(
+                    "A Quick Play world and an auto-join server are mutually exclusive.", parameter);
+        }
+
         foreach (var (name, value) in settings.EnvironmentVariables)
         {
             if (string.IsNullOrEmpty(name)

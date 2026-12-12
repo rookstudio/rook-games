@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Re.Abi;
 using Re.Application;
 using Re.Application.Execution;
@@ -30,7 +31,8 @@ internal sealed class PackProductPlugin(
     bool machineReadable = false,
     ModrinthPackBrowser? browser = null,
     string? browserCache = null,
-    MinecraftContentDeployment? deployment = null) : IPlugin
+    MinecraftContentDeployment? deployment = null,
+    CurseForgePackBrowser? curseForgeBrowser = null) : IPlugin
 {
     internal static readonly PluginId Id = new("re.product.pack");
     private IStore? _store;
@@ -55,7 +57,8 @@ internal sealed class PackProductPlugin(
             progress,
             browser,
             browserCache,
-            deployment));
+            deployment,
+            curseForgeBrowser));
         builder.Export<Re.Module.Minecraft.IInstanceListing>(_ =>
             new MinecraftInstanceListing(new MinecraftInstanceRegistry(Store())));
 
@@ -112,7 +115,8 @@ internal sealed class PackOperationsAdapter(
     IProgress<OperationProgress>? progress = null,
     ModrinthPackBrowser? browser = null,
     string? browserCache = null,
-    MinecraftContentDeployment? deployment = null) : IPackOperations
+    MinecraftContentDeployment? deployment = null,
+    CurseForgePackBrowser? curseForgeBrowser = null) : IPackOperations
 {
     public async Task<ProductCommandResult> ExecuteAsync(
         string operation,
@@ -129,9 +133,15 @@ internal sealed class PackOperationsAdapter(
                 ("pack.export", PackExportInput value) => await ExportAsync(value, ct),
                 ("pack.search", PackSearchInput value) => await SearchAsync(value, ct),
                 ("pack.install", PackInstallInput value) => await InstallAsync(value, ct),
+                ("pack.update", PackUpdateInput value) => await UpdateAsync(value, ct),
                 _ => ProductCommandResult.Failure(
                     $"Pack operation '{operation}' is not available in this build."),
             };
+        }
+        catch (PackCompatibilityException exception)
+        {
+            return ProductCommandResult.Refusal(
+                "minecraft.pack.compatibility", exception.Message);
         }
         catch (PackResolutionException exception)
         {
@@ -183,19 +193,38 @@ internal sealed class PackOperationsAdapter(
         PackSearchInput input,
         CancellationToken ct)
     {
-        if (!HasSourceConsent(input.AllowSources))
-            return ProductCommandResult.Failure(
-                "Searching Modrinth reads its catalogue over the network; re-run with "
-                + "--allow-sources all (or the Modrinth API host prefix) to permit it.");
-        if (browser is null)
-            return ProductCommandResult.Failure("Modpack search is not available in this build.");
+        var provider = input.Provider ?? PackProvider.Modrinth;
+        if (!SourceConsent.GrantsAny(input.AllowSources))
+            return ProductCommandResult.Failure(provider == PackProvider.CurseForge
+                ? "Searching CurseForge reads its catalogue over the network; re-run with "
+                    + "--allow-sources all (or the CurseForge API host prefix) to permit it."
+                : "Searching Modrinth reads its catalogue over the network; re-run with "
+                    + "--allow-sources all (or the Modrinth API host prefix) to permit it.");
 
-        var hits = await browser.SearchAsync(
-            input.Query,
-            input.Limit ?? 20,
-            input.Minecraft,
-            LoaderTag(input.Loader),
-            ct).ConfigureAwait(false);
+        IReadOnlyList<ModpackSearchHit> hits;
+        if (provider == PackProvider.CurseForge)
+        {
+            if (curseForgeBrowser is null)
+                return CurseForgeKeyRefusal("search");
+            hits = await curseForgeBrowser.SearchAsync(
+                input.Query,
+                input.Limit ?? 20,
+                input.Minecraft,
+                LoaderTag(input.Loader),
+                ct).ConfigureAwait(false);
+        }
+        else
+        {
+            if (browser is null)
+                return ProductCommandResult.Failure("Modpack search is not available in this build.");
+            hits = await browser.SearchAsync(
+                input.Query,
+                input.Limit ?? 20,
+                input.Minecraft,
+                LoaderTag(input.Loader),
+                ct).ConfigureAwait(false);
+        }
+
         if (hits.Count == 0)
             return ProductCommandResult.Success("Modpacks", "none")
                 with { Payload = new MinecraftPackSearchView([]) };
@@ -205,7 +234,7 @@ internal sealed class PackOperationsAdapter(
             $"{hit.Title} by {hit.Author ?? "unknown"} — {hit.Downloads} downloads"
             + (hit.Summary is null ? string.Empty : $"; {hit.Summary}"))).ToArray();
         var view = ProductPresentation.Table(
-            "Modrinth modpacks",
+            provider == PackProvider.CurseForge ? "CurseForge modpacks" : "Modrinth modpacks",
             ["Project", "Name", "Author", "Downloads"],
             hits.Select(hit => new[]
             {
@@ -218,39 +247,104 @@ internal sealed class PackOperationsAdapter(
             true, fields, view, new MinecraftPackSearchView(hits));
     }
 
-    /// <summary>Resolves a Modrinth modpack, downloads its exact mrpack file, and hands it to the
-    /// same import path a local archive uses. The archive remains in the pack cache, so a retry or a
-    /// second install does not re-download it.</summary>
+    // A CurseForge install discovers and downloads through the keyed API, so a keyless build must
+    // refuse before it records anything or sends a request that can only fail.
+    private static ProductCommandResult CurseForgeKeyRefusal(string operation) =>
+        ProductCommandResult.Refusal(
+            "minecraft.pack.curseforge.key",
+            $"CurseForge modpack {operation} needs a configured CurseForge API key "
+            + "(RELIB_CURSEFORGE_API_KEY). Set one and re-run; no request was sent.");
+
+    /// <summary>Resolves a modpack from the selected catalogue, downloads its exact archive, and
+    /// hands it to the same import path a local archive uses. The archive remains in the pack cache,
+    /// so a retry or a second install does not re-download it. A CurseForge archive is inspected
+    /// through the keyed resolver the import path already wires, so its declared files resolve to
+    /// governed downloads instead of failing on a manifest that names only numeric ids.</summary>
     private async Task<ProductCommandResult> InstallAsync(
         PackInstallInput input,
         CancellationToken ct)
     {
-        if (!HasSourceConsent(input.AllowSources))
-            return ProductCommandResult.Failure(
-                "Installing a Modrinth modpack reads its catalogue and downloads its archive; re-run "
-                + "with --allow-sources all (or the Modrinth host prefixes) to permit it.");
-        if (browser is null || browserCache is null)
+        var provider = input.Provider ?? PackProvider.Modrinth;
+        if (!SourceConsent.GrantsAny(input.AllowSources))
+            return ProductCommandResult.Failure(provider == PackProvider.CurseForge
+                ? "Installing a CurseForge modpack reads its catalogue and downloads its archive; "
+                    + "re-run with --allow-sources all (or the CurseForge host prefixes) to permit it."
+                : "Installing a Modrinth modpack reads its catalogue and downloads its archive; "
+                    + "re-run with --allow-sources all (or the Modrinth host prefixes) to permit it.");
+        if (provider == PackProvider.CurseForge)
+        {
+            if (curseForgeBrowser is null)
+                return CurseForgeKeyRefusal("installation");
+            if (browserCache is null)
+                return ProductCommandResult.Failure(
+                    "Modpack installation is not available in this build.");
+        }
+        else if (browser is null || browserCache is null)
+        {
             return ProductCommandResult.Failure("Modpack installation is not available in this build.");
+        }
         if (reconciliation is null)
             return ProductCommandResult.Failure(
                 "Modpack installation needs the reconciliation workflow, which this build did not "
                 + "wire; use 'pack inspect' and 'pack import' instead.");
 
-        var version = await browser.ResolveAsync(
-            input.Project,
-            input.Version,
-            input.Minecraft,
-            LoaderTag(input.Loader),
-            ct).ConfigureAwait(false);
-        var archive = await browser.DownloadAsync(version, browserCache, ct).ConfigureAwait(false);
-        var imported = await ImportAsync(
+        ModpackVersion version;
+        if (provider == PackProvider.CurseForge)
+        {
+            // CurseForge projects and files are numeric ids; a slug is not resolvable here, so the
+            // refusal names the expected shape rather than sending a request that cannot match.
+            if (!int.TryParse(input.Project.Trim(), out var projectId) || projectId <= 0)
+                throw new PackResolutionException(
+                    $"CurseForge modpack '{input.Project}' is not a numeric project id; use the id "
+                    + "CurseForge shows in the pack's URL.");
+            int? fileId = null;
+            if (!string.IsNullOrWhiteSpace(input.Version))
+            {
+                if (!int.TryParse(input.Version.Trim(), out var parsed) || parsed <= 0)
+                    throw new PackResolutionException(
+                        $"CurseForge --version-id '{input.Version}' is not a numeric file id.");
+                fileId = parsed;
+            }
+            version = await curseForgeBrowser!.ResolveAsync(
+                projectId,
+                fileId,
+                input.Minecraft,
+                LoaderTag(input.Loader),
+                ct).ConfigureAwait(false);
+        }
+        else
+        {
+            version = await browser!.ResolveAsync(
+                input.Project,
+                input.Version,
+                input.Minecraft,
+                LoaderTag(input.Loader),
+                ct).ConfigureAwait(false);
+        }
+
+        var archive = provider == PackProvider.CurseForge
+            ? await curseForgeBrowser!.DownloadAsync(version, browserCache!, ct).ConfigureAwait(false)
+            : await browser!.DownloadAsync(version, browserCache!, ct).ConfigureAwait(false);
+        var provenance = new MinecraftPackProvenance(
+            version.Provider,
+            string.IsNullOrWhiteSpace(version.ProjectId) ? input.Project.Trim() : version.ProjectId,
+            version.VersionId,
+            PublishedDigest(version.Hashes),
+            version.Name);
+        // The import path records the pending revision, stages overrides from this archive and
+        // applies its downloads. Provenance is resolved here first so a new instance is created with
+        // the identity of the pack it was installed from, and the same identity is written after a
+        // successful confirm.
+        var imported = await ImportCoreAsync(
             new PackImportInput(
                 archive,
                 input.Instance,
-                "all",
+                input.AllowSources,
                 input.Replace,
                 input.AllowUserData,
                 input.Background),
+            provenance,
+            publisherOverridesOnly: false,
             ct).ConfigureAwait(false);
 
         var fields = new List<ResultField>
@@ -283,13 +377,176 @@ internal sealed class PackOperationsAdapter(
         _ => null,
     };
 
+    // The same token for an instance's pinned loader, so an update resolves against the loader the
+    // instance actually runs rather than a flag a person has to repeat.
+    private static string? LoaderTag(MinecraftLoader? loader) => loader?.Uid switch
+    {
+        WellKnownUids.Fabric => "fabric",
+        WellKnownUids.Quilt => "quilt",
+        WellKnownUids.Forge => "forge",
+        WellKnownUids.NeoForge => "neoforge",
+        WellKnownUids.LiteLoader => "liteloader",
+        _ => null,
+    };
+
+    /// <summary>Updates an instance from the Modrinth project its provenance recorded: resolve a
+    /// newer compatible version, download its exact archive, and hand it to the same import path
+    /// with only publisher-owned overrides, so a new generation never displaces user data. An
+    /// already-current instance is a no-op success; provenance and the active generation move
+    /// together only after a full apply confirms, so a failed update leaves both as they were.</summary>
+    private async Task<ProductCommandResult> UpdateAsync(
+        PackUpdateInput input,
+        CancellationToken ct)
+    {
+        if (!input.Confirmed)
+            return ProductCommandResult.Failure(
+                $"Updating the modpack of '{input.Instance}' writes the instance; re-run with --yes "
+                + "to proceed.");
+
+        var instance = await instances.GetAsync(input.Instance, ct).ConfigureAwait(false)
+            ?? throw new MinecraftInstanceNotFoundException(input.Instance);
+        if (instance.Pack is not { } recorded)
+            return ProductCommandResult.Refusal(
+                "minecraft.pack.update.provenance",
+                $"Minecraft instance '{instance.Id}' records no modpack origin, so there is nothing "
+                + "to update. Import a pack with 'pack import' or install one with 'pack install' "
+                + "first.");
+        if (!string.Equals(recorded.Format, "modrinth", StringComparison.OrdinalIgnoreCase))
+            return ProductCommandResult.Refusal(
+                "minecraft.pack.update.format",
+                $"Instance '{instance.Id}' was imported from a {recorded.Format} pack, which records "
+                + "no Modrinth project to resolve. Only an instance installed with 'pack install' "
+                + "can be updated from Modrinth.");
+        if (string.IsNullOrWhiteSpace(recorded.ProjectId))
+            return ProductCommandResult.Refusal(
+                "minecraft.pack.update.provenance",
+                $"Instance '{instance.Id}' records a Modrinth pack without a project id, so no "
+                + "version can be resolved. Re-install the pack to refresh its provenance.");
+        if (!SourceConsent.GrantsAny(input.AllowSources))
+            return ProductCommandResult.Failure(
+                "Updating a Modrinth modpack reads its catalogue and downloads its archive; re-run "
+                + "with --allow-sources all (or the Modrinth host prefixes) to permit it.");
+        if (browser is null || browserCache is null)
+            return ProductCommandResult.Failure("Modpack update is not available in this build.");
+        if (reconciliation is null)
+            return ProductCommandResult.Failure(
+                "Modpack update needs the reconciliation workflow, which this build did not wire.");
+
+        var resolved = await browser.ResolveAsync(
+            recorded.ProjectId,
+            input.Version,
+            instance.GameVersion,
+            LoaderTag(instance.Loader),
+            ct).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(input.Version)
+            && string.Equals(resolved.VersionId, recorded.Version, StringComparison.Ordinal))
+        {
+            var current = new[]
+            {
+                new ResultField("Instance", instance.Id),
+                new ResultField("Project", recorded.ProjectId),
+                new ResultField("Version", recorded.Version),
+                new ResultField("Status", "Up to date"),
+            };
+            return new RichProductResult(
+                true, current,
+                ProductPresentation.Panel($"Up to date: {recorded.ProjectId}", current),
+                null);
+        }
+
+        var archive = await browser.DownloadAsync(resolved, browserCache, ct).ConfigureAwait(false);
+        var projectId = string.IsNullOrWhiteSpace(resolved.ProjectId)
+            ? recorded.ProjectId
+            : resolved.ProjectId;
+        var provenance = new MinecraftPackProvenance(
+            "modrinth", projectId, resolved.VersionId, PublishedDigest(resolved.Hashes),
+            resolved.Name);
+        // Publisher-owned overrides only: the download plan refreshes the pack's own tree, while a
+        // user-owned path the new archive names is skipped so saves, config and the rest stay exactly
+        // as the person left them. --yes is the replacement consent an update implies.
+        var imported = await ImportCoreAsync(
+            new PackImportInput(
+                archive,
+                instance.Id,
+                input.AllowSources,
+                Replace: true,
+                AllowUserData: false,
+                Background: false),
+            provenance,
+            publisherOverridesOnly: true,
+            ct).ConfigureAwait(false);
+        if (!imported.Succeeded)
+            return imported;
+
+        var fields = new[]
+        {
+            new ResultField("Instance", instance.Id),
+            new ResultField("Operation", "pack update"),
+            new ResultField("Project", projectId),
+            new ResultField("From", recorded.Version),
+            new ResultField("Version", resolved.VersionId),
+            new ResultField("Digest", provenance.Digest),
+            new ResultField("Generation", imported.Fields
+                .Where(field => field.Label == "Generation")
+                .Select(field => field.Value)
+                .FirstOrDefault() ?? "unknown"),
+        };
+        return new RichProductResult(
+            true, fields,
+            ProductPresentation.Panel(
+                $"Updated {projectId} {recorded.Version} -> {resolved.VersionId}", fields),
+            imported.Payload);
+    }
+
+    /// <summary>The identity of a locally read archive: its format and the pack's own declared
+    /// project slug and version id, plus a digest of the exact file that was inspected. The digest is
+    /// computed here rather than taken from the manifest because the archive itself is what the
+    /// instance was built from.</summary>
+    private static async Task<MinecraftPackProvenance> LocalProvenanceAsync(
+        InspectedPack pack,
+        string archivePath,
+        CancellationToken ct)
+    {
+        await using var stream = new FileStream(
+            archivePath, FileMode.Open, FileAccess.Read, FileShare.Read, 81920,
+            FileOptions.Asynchronous | FileOptions.SequentialScan);
+        var digest = await SHA256.HashDataAsync(stream, ct).ConfigureAwait(false);
+        return new MinecraftPackProvenance(
+            pack.Format, pack.ProjectId, pack.Version,
+            "sha256:" + Convert.ToHexStringLower(digest), pack.Name);
+    }
+
+    // The strongest publisher digest a resolved version carries, in the platform's
+    // algorithm-prefixed form so a recorded provenance digest reads the same as any other promise.
+    private static string PublishedDigest(IReadOnlyDictionary<string, string> hashes)
+    {
+        foreach (var algorithm in new[] { "sha512", "sha256", "sha1" })
+        {
+            if (hashes.TryGetValue(algorithm, out var value) && value.Length != 0)
+                return algorithm + ":" + value.ToLowerInvariant();
+        }
+        return string.Empty;
+    }
+
+    private Task<ProductCommandResult> ImportAsync(
+        PackImportInput input,
+        CancellationToken ct) =>
+        ImportCoreAsync(input, resolvedProvenance: null, publisherOverridesOnly: false, ct);
+
     /// <summary>Inspects the archive, records a pending pack revision, stages its overrides from the
     /// archive, applies its downloads through reconciliation, and confirms the exact revision and
     /// generation active on a full success. Overrides stage first so their bytes are in the content
     /// store before the install plan names them; a generation is promoted active only once both its
-    /// overrides and its downloads landed, so a failure at either step leaves it pending.</summary>
-    private async Task<ProductCommandResult> ImportAsync(
+    /// overrides and its downloads landed, so a failure at either step leaves it pending.
+    /// <paramref name="resolvedProvenance"/> carries the identity of a pack the caller already
+    /// resolved over the network (<c>pack install</c>, <c>pack update</c>); a local import leaves it
+    /// null and the archive itself is hashed. <paramref name="publisherOverridesOnly"/> drops
+    /// user-owned overrides before planning, which is what an update wants: the pack's own tree is
+    /// refreshed while <c>saves/</c>, <c>config/</c> and the rest of a person's data stay theirs.</summary>
+    private async Task<ProductCommandResult> ImportCoreAsync(
         PackImportInput input,
+        MinecraftPackProvenance? resolvedProvenance,
+        bool publisherOverridesOnly,
         CancellationToken ct)
     {
         var registry = Registry();
@@ -304,8 +561,22 @@ internal sealed class PackOperationsAdapter(
             return unavailable;
 
         var archivePath = Path.GetFullPath(input.File);
-        var pack = await InspectPackAsync(archivePath, input.AllowSources, ct);
-        var instance = await ImportTargetAsync(input.Instance, pack, ct);
+        var inspected = await InspectPackAsync(archivePath, input.AllowSources, ct);
+        // An update keeps the publisher's files but must never displace a person's own: a user-owned
+        // override is dropped before the planner sees it, so its bytes are neither staged nor planned
+        // and the subtree it names stays exactly as the person left it.
+        var pack = publisherOverridesOnly
+            ? inspected with
+            {
+                Overrides = inspected.Overrides
+                    .Where(item => PackDesiredStatePlanner.Custody(item.Target)
+                        == PackOverrideCustody.PublisherOwned)
+                    .ToArray(),
+            }
+            : inspected;
+        var provenance = resolvedProvenance
+            ?? await LocalProvenanceAsync(pack, archivePath, ct).ConfigureAwait(false);
+        var instance = await ImportTargetAsync(input.Instance, pack, provenance, ct);
 
         // Adopt the modpack's own bundled icon for the instance's terminal preview, overwriting any
         // prior one. Best-effort and only when an icon store is wired (never under --json); a pack
@@ -313,7 +584,18 @@ internal sealed class PackOperationsAdapter(
         icons?.ExtractFromArchive(instance, archivePath);
 
         var options = new PackImportOptions(input.AllowUserData, input.Replace);
-        var pending = await registry.ImportAsync(instance, pack, options, ct).ConfigureAwait(false);
+        var pending = await registry.ImportAsync(
+                instance,
+                pack,
+                options,
+                new PackProvenance(
+                    provenance.Format,
+                    provenance.ProjectId,
+                    provenance.Version,
+                    provenance.Digest,
+                    provenance.Name),
+                ct)
+            .ConfigureAwait(false);
 
         // Overrides are staged from the local archive the person named, not fetched: their bytes live
         // only in that file. Staging happens before the install pass so the content store holds each
@@ -344,7 +626,7 @@ internal sealed class PackOperationsAdapter(
 
         var request = new ReconciliationApplyRequest(
             new ReconciliationTarget(instance, MinecraftPlugin.Kind),
-            ReconciliationSourceConsent.All,
+            SourceConsent.Parse(input.AllowSources),
             []);
         // The overrides now live in the content store and the pending revision is durable, so a
         // background submit hands the download-heavy reconcile and the confirm to the daemon: it
@@ -355,9 +637,9 @@ internal sealed class PackOperationsAdapter(
                 DaemonProtocol.Submit,
                 Kind: "pack",
                 Target: instance,
-                // The inline path reconciles an import with full source consent; carry the same across
-                // the socket so the daemon's declared-download fetches are not refused.
-                AllowSources: "all",
+                // Carry the same consent across the socket so the daemon's declared-download fetches
+                // are neither widened nor refused relative to the inline path.
+                AllowSources: SourceConsent.Wire(input.AllowSources),
                 Revision: pending.State.Revision,
                 Generation: pending.Recipe.Generation);
             return await DaemonBackground.SubmitAsync(daemon!, machineReadable, submit, ct, progress)
@@ -428,6 +710,10 @@ internal sealed class PackOperationsAdapter(
         }
         var active = await registry.ConfirmAppliedAsync(
             instance, pending.State.Revision, pending.Recipe.Generation, ct).ConfigureAwait(false);
+        // The generation is active only now, so this is the first point at which recording where the
+        // pack came from is true of the instance. A failed apply returned above and leaves the old
+        // provenance untouched alongside the old active generation.
+        await instances.SetPackAsync(instance, provenance, ct).ConfigureAwait(false);
         var fields = new[]
         {
             new ResultField("Instance", instance),
@@ -616,7 +902,7 @@ internal sealed class PackOperationsAdapter(
         string archivePath, string? allowSources, CancellationToken ct)
     {
         if (PackArchive.DetectFormat(archivePath) == PackArchive.Format.CurseForge
-            && !HasSourceConsent(allowSources))
+            && !SourceConsent.GrantsAny(allowSources))
             throw new PackResolutionException(
                 "Inspecting a CurseForge pack reads its files' metadata from the CurseForge API over "
                 + "the network; re-run with --allow-sources all (or the metadata host prefixes) to "
@@ -624,32 +910,33 @@ internal sealed class PackOperationsAdapter(
         return await PackArchive.InspectAsync(archivePath, curseForge, ct).ConfigureAwait(false);
     }
 
-    // "all", or at least one named prefix. Empty or whitespace is no consent. Mirrors the parse
-    // every other consenting product command uses so the flag reads the same everywhere.
-    private static bool HasSourceConsent(string? allowSources) =>
-        (allowSources ?? string.Empty)
-        .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-        .Length > 0;
-
     private MinecraftPackRegistry Registry() => packs
         ?? throw new InvalidOperationException(
             "Pack management is not available in this build.");
 
     /// <summary>Resolves the instance an import lands in. An explicit <c>--instance</c> that already
-    /// exists, or the selected instance when none is named, is imported into as-is. An explicit
-    /// <c>--instance</c> that does not exist yet is created from the pack's declared game and loader,
-    /// so importing a downloaded pack yields a playable instance without a separate <c>instance
-    /// create</c>; the created instance becomes the selected one when nothing else is. Omitting
-    /// <c>--instance</c> with nothing selected stays refused, since there is no name to give a new
-    /// instance.</summary>
+    /// exists, or the selected instance when none is named, is imported into as-is after proving its
+    /// pinned game and loader match the pack. An explicit <c>--instance</c> that does not exist yet is
+    /// created from the pack's declared game and loader, carrying the pack's provenance from the
+    /// first write, so importing a downloaded pack yields a playable instance without a separate
+    /// <c>instance create</c>; the created instance becomes the selected one when nothing else is.
+    /// Omitting <c>--instance</c> with nothing selected stays refused, since there is no name to give
+    /// a new instance.</summary>
     private async Task<string> ImportTargetAsync(
-        string? requested, InspectedPack pack, CancellationToken ct)
+        string? requested,
+        InspectedPack pack,
+        MinecraftPackProvenance provenance,
+        CancellationToken ct)
     {
         var existing = requested is null
             ? await instances.SelectedAsync(ct).ConfigureAwait(false)
             : await instances.GetAsync(requested, ct).ConfigureAwait(false);
         if (existing is not null)
+        {
+            EnsureCompatible(pack, existing);
+            await ApplyExtraComponentsAsync(existing.Id, pack, ct).ConfigureAwait(false);
             return existing.Id;
+        }
         if (requested is null)
             throw new InvalidOperationException(
                 "No Minecraft instance is selected. Use --instance INSTANCE or run instance use INSTANCE.");
@@ -658,17 +945,116 @@ internal sealed class PackOperationsAdapter(
             ?? throw new InvalidOperationException(
                 $"Pack '{pack.Name}' declares no Minecraft version, so instance '{requested}' "
                 + "cannot be created from it.");
-        var loaderRoot = pack.ComponentRoots.FirstOrDefault(root => root.Uid != WellKnownUids.Minecraft);
+        var loaderRoot = pack.ComponentRoots.FirstOrDefault(root => IsLoaderUid(root.Uid));
         var created = await instances.CreateAsync(new CreateMinecraftInstance(
             MinecraftInstanceRules.Canonicalize(requested, "instance"),
             requested,
             minecraft.Version,
-            loaderRoot is null ? null : new MinecraftLoader(loaderRoot.Uid, loaderRoot.Version)), ct)
+            loaderRoot is null ? null : new MinecraftLoader(loaderRoot.Uid, loaderRoot.Version),
+            Pack: provenance), ct)
             .ConfigureAwait(false);
         if (await instances.SelectedAsync(ct).ConfigureAwait(false) is null)
             await instances.SelectAsync(created.Id, ct).ConfigureAwait(false);
+        await ApplyExtraComponentsAsync(created.Id, pack, ct).ConfigureAwait(false);
         return created.Id;
     }
+
+    /// <summary>Records the pack's non-loader component pins on the target instance. A Prism
+    /// export may pin LWJGL or a patch uid; the game and loader roots have their own instance
+    /// fields and are not repeated here. An existing local component with the same uid is replaced
+    /// by the pack's metadata pin, because the pack is the newer statement of desired state.</summary>
+    private async Task ApplyExtraComponentsAsync(
+        string instanceId,
+        InspectedPack pack,
+        CancellationToken ct)
+    {
+        var extra = pack.ComponentRoots
+            .Where(root => !string.Equals(root.Uid, WellKnownUids.Minecraft, StringComparison.Ordinal))
+            .Where(root => !IsLoaderUid(root.Uid))
+            .ToArray();
+        if (extra.Length == 0)
+            return;
+
+        var current = await instances.GetAsync(instanceId, ct).ConfigureAwait(false)
+            ?? throw new MinecraftInstanceNotFoundException(instanceId);
+        var byUid = current.Components
+            .ToDictionary(component => component.Uid, StringComparer.Ordinal);
+        foreach (var root in extra)
+        {
+            byUid[root.Uid] = new MinecraftComponent
+            {
+                Uid = root.Uid,
+                Version = root.Version,
+                Enabled = true,
+            };
+        }
+        await instances.SetComponentsAsync(
+            instanceId,
+            byUid.Values
+                .OrderBy(component => component.Order)
+                .ThenBy(component => component.Uid, StringComparer.Ordinal)
+                .ToArray(),
+            ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Refuses an import whose pack targets a different Minecraft release or loader than the
+    /// instance it would land in. The check runs before any pending revision or override is recorded,
+    /// so a mismatched pack leaves the instance's active generation, provenance and files untouched.
+    /// A vanilla pack only fits a vanilla instance and vice versa, because the loader is part of the
+    /// identity the instance pins.</summary>
+    private static void EnsureCompatible(InspectedPack pack, MinecraftInstance instance)
+    {
+        var minecraft = pack.ComponentRoots
+            .FirstOrDefault(root => root.Uid == WellKnownUids.Minecraft);
+        if (minecraft is null)
+            throw new PackCompatibilityException(
+                $"Pack '{pack.Name}' {pack.Version} declares no Minecraft version, so it cannot be "
+                + $"imported into instance '{instance.Id}', which pins Minecraft {instance.GameVersion}.");
+
+        if (!string.Equals(minecraft.Version, instance.GameVersion, StringComparison.Ordinal))
+            throw new PackCompatibilityException(
+                $"Pack '{pack.Name}' {pack.Version} targets Minecraft {minecraft.Version}, but "
+                + $"instance '{instance.Id}' pins Minecraft {instance.GameVersion}. Re-import with a "
+                + "pack built for the instance's version, or create a new instance from this pack by "
+                + "omitting --instance.");
+
+        // A Prism export also pins non-loader components (LWJGL, a patch uid). Those are recorded
+        // on the instance after the compatibility gate; only a real loader root participates in
+        // the loader decision, so a pin is never mistaken for a second loader.
+        var packLoaders = pack.ComponentRoots
+            .Where(root => IsLoaderUid(root.Uid))
+            .ToArray();
+        var matches = packLoaders.Length switch
+        {
+            0 => instance.Loader is null,
+            1 when instance.Loader is { } pinned => string.Equals(
+                packLoaders[0].Uid, pinned.Uid, StringComparison.Ordinal)
+                && string.Equals(packLoaders[0].Version, pinned.Version, StringComparison.Ordinal),
+            _ => false,
+        };
+        if (!matches)
+            throw new PackCompatibilityException(
+                $"Pack '{pack.Name}' {pack.Version} targets {DescribeLoader(packLoaders)} but "
+                + $"instance '{instance.Id}' is {DescribeLoader(instance.Loader)}. Re-import with a "
+                + "pack built for the instance's loader and version, or create a new instance from "
+                + "this pack by omitting --instance.");
+    }
+
+    private static bool IsLoaderUid(string uid) => uid is
+        WellKnownUids.Fabric or WellKnownUids.Quilt or WellKnownUids.Forge
+        or WellKnownUids.NeoForge or WellKnownUids.LiteLoader;
+
+    private static string DescribeLoader(MinecraftLoader? loader) => loader is null
+        ? "vanilla"
+        : $"{loader.Uid} {loader.Version}";
+
+    private static string DescribeLoader(IReadOnlyList<PackComponentRoot> loaders) =>
+        loaders.Count switch
+        {
+            0 => "vanilla",
+            1 => $"{loaders[0].Uid} {loaders[0].Version}",
+            _ => string.Join(" + ", loaders.Select(root => $"{root.Uid} {root.Version}")),
+        };
 }
 
 /// <summary>The typed Modrinth search result. It stays module-internal because its rows are the

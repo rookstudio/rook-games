@@ -21,7 +21,7 @@ public sealed class MinecraftSettingsTests
         fields.Select(field => field.Name).Should().Equal(
         [
             "group", "notes", "gameVersion", "loader", "minMemoryMiB", "maxMemoryMiB", "width", "height",
-            "fullscreen", "server", "port", "jvmArgs", "environment", "preLaunch", "postExit",
+            "fullscreen", "server", "port", "quickPlayWorld", "jvmArgs", "environment", "preLaunch", "postExit",
             "javaMode", "javaTarget", "modRevision",
         ]);
         fields.Single(field => field.Name == "gameVersion").Default.Should().Be("1.20.1");
@@ -29,8 +29,9 @@ public sealed class MinecraftSettingsTests
         fields.Single(field => field.Name == "maxMemoryMiB").Default.Should().Be("4096");
         fields.Single(field => field.Name == "maxMemoryMiB").ReadOnly.Should().BeFalse();
         fields.Single(field => field.Name == "javaMode").Choices.Should()
-            .Equal("automatic", "managed", "discovered", "explicit");
+            .Equal("automatic", "managed", "explicit");
         fields.Single(field => field.Name == "server").Default.Should().BeNull();
+        fields.Single(field => field.Name == "quickPlayWorld").Default.Should().BeNull();
     }
 
     [Fact]

@@ -21,18 +21,7 @@ internal sealed class MinecraftInstanceResolver(MinecraftInstanceRegistry regist
         if (instance is null)
             throw new MinecraftInstanceNotFoundException(subject.Id);
 
-        return new ResolvedMinecraftInstance(instance, Roots(instance));
-    }
-
-    private static IReadOnlyList<MetaComponentRef> Roots(MinecraftInstance instance)
-    {
-        var roots = new List<MetaComponentRef>
-        {
-            new() { Uid = WellKnownUids.Minecraft, Version = instance.GameVersion },
-        };
-        if (instance.Loader is { } loader)
-            roots.Add(new MetaComponentRef { Uid = loader.Uid, Version = loader.Version });
-        return roots;
+        return new ResolvedMinecraftInstance(instance, MinecraftComponents.Roots(instance));
     }
 }
 

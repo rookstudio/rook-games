@@ -67,6 +67,22 @@ public sealed class NativeProjectionTests
         plan.Step.Step.Effects.Where(effect => !effect.Write).Should().ContainSingle();
     }
 
+    [Fact]
+    public void ExtractsMacOsLegacyJnilibNatives()
+    {
+        var plan = NativeProjection.Build(Subject, [Native("libraries/example/native.jar", 'd')]);
+
+        var promise = plan.Step.Expected.Single().Value;
+        var encoded = promise["archive-projection-v1:".Length..]
+            .Replace('-', '+').Replace('_', '/');
+        encoded = encoded.PadRight((encoded.Length + 3) / 4 * 4, '=');
+        using var document = System.Text.Json.JsonDocument.Parse(
+            Convert.FromBase64String(encoded));
+        document.RootElement.GetProperty("suffixes").EnumerateArray()
+            .Select(item => item.GetString())
+            .Should().Contain(".jnilib");
+    }
+
     private static NativeLibrarySource Native(string relativePath, char digest) => new()
     {
         RelativePath = relativePath,

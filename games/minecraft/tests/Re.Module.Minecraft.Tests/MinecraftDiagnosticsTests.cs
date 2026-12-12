@@ -24,7 +24,9 @@ public sealed class MinecraftDiagnosticsTests
             "[12:00:01] [main/ERROR]: Missing or unsupported mandatory dependencies: "
                 + "mod 'example' requires 'other'",
             "[12:00:02] [main/ERROR]: java.lang.OutOfMemoryError: Java heap space "
-                + "accessToken=super-secret",
+                + "accessToken=super-secret --accessToken jvm-secret "
+                + "auth_uuid uuid-secret clientId client-secret "
+                + "Authorization: Bearer header-secret",
         ]);
         var crashes = Path.Combine(storage, "crash-reports");
         Directory.CreateDirectory(crashes);
@@ -56,7 +58,13 @@ public sealed class MinecraftDiagnosticsTests
             finding.Code == "minecraft.memory.out-of-memory");
         memory.Evidence.Should().ContainSingle();
         memory.Evidence[0].Excerpt.Should().NotContain("super-secret")
-            .And.Contain("accessToken=***");
+            .And.NotContain("jvm-secret")
+            .And.NotContain("uuid-secret")
+            .And.NotContain("client-secret")
+            .And.NotContain("header-secret")
+            .And.Contain("accessToken=***")
+            .And.Contain("--accessToken=***")
+            .And.Contain("Bearer ***");
         memory.Next.Should().Contain(instanceId);
 
         var crashOnly = await diagnostics.DiagnoseAsync(

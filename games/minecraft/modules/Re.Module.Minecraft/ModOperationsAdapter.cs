@@ -22,7 +22,8 @@ internal sealed class ModProductPlugin(
     ReconciliationWorkflow? reconciliation = null,
     IProgress<OperationProgress>? progress = null,
     DaemonGateway? daemon = null,
-    bool machineReadable = false) : IPlugin
+    bool machineReadable = false,
+    MinecraftContentDeployment? deployment = null) : IPlugin
 {
     internal static readonly PluginId Id = new("re.product.mod");
     private IStore? _store;
@@ -56,7 +57,8 @@ internal sealed class ModProductPlugin(
                 new OperationOrchestrator(_jobs, progress: progress), reconciliation),
         daemon,
         machineReadable,
-        progress);
+        progress,
+        deployment);
 
     public Task ActivateAsync(IActivationContext context, CancellationToken ct)
     {
@@ -84,7 +86,8 @@ internal sealed class ModOperationsAdapter(
     ReconciliationOperationWorkflow? operations = null,
     DaemonGateway? daemon = null,
     bool machineReadable = false,
-    IProgress<OperationProgress>? progress = null) : IModOperations
+    IProgress<OperationProgress>? progress = null,
+    MinecraftContentDeployment? deployment = null) : IModOperations
 {
     public async Task<ProductCommandResult> ExecuteAsync(
         string operation,
@@ -223,6 +226,7 @@ internal sealed class ModOperationsAdapter(
             (registry, token) => registry.AddAsync(
                 input.Instance, provider, projectId, input.Version, token),
             input.Background,
+            input.AllowSources,
             ct);
     }
 
@@ -233,7 +237,9 @@ internal sealed class ModOperationsAdapter(
             "remove", input.Instance,
             (registry, token) => registry.RemoveAsync(input.Instance, provider, projectId, token),
             input.Background,
-            ct);
+            input.AllowSources,
+            ct,
+            localError: NotRequested(input.Instance, provider, projectId, ct));
     }
 
     private Task<ProductCommandResult> EnableAsync(
@@ -244,7 +250,9 @@ internal sealed class ModOperationsAdapter(
             "enable", input.Instance,
             (registry, token) => registry.EnableAsync(input.Instance, provider, projectId, token),
             input.Background,
-            ct);
+            input.AllowSources,
+            ct,
+            localError: NotRequested(input.Instance, provider, projectId, ct));
     }
 
     private Task<ProductCommandResult> DisableAsync(ModDisableInput input, CancellationToken ct)
@@ -254,7 +262,9 @@ internal sealed class ModOperationsAdapter(
             "disable", input.Instance,
             (registry, token) => registry.DisableAsync(input.Instance, provider, projectId, token),
             input.Background,
-            ct);
+            input.AllowSources,
+            ct,
+            localError: NotRequested(input.Instance, provider, projectId, ct));
     }
 
     private Task<ProductCommandResult> UpdateAsync(ModUpdateInput input, CancellationToken ct)
@@ -264,13 +274,17 @@ internal sealed class ModOperationsAdapter(
                 "update", input.Instance,
                 (registry, token) => registry.UpdateAllAsync(input.Instance, token),
                 input.Background,
-                ct);
+                input.AllowSources,
+                ct,
+                localError: NoRequestedMods(input.Instance, ct));
         var (provider, projectId) = Selector(input.Mod);
         return ApplyAsync(
             "update", input.Instance,
             (registry, token) => registry.UpdateAsync(input.Instance, provider, projectId, token),
             input.Background,
-            ct);
+            input.AllowSources,
+            ct,
+            localError: NotRequested(input.Instance, provider, projectId, ct));
     }
 
     /// <summary>Records a pending mod revision, applies it through reconciliation, and confirms the
@@ -281,13 +295,33 @@ internal sealed class ModOperationsAdapter(
         string instance,
         Func<MinecraftModRegistry, CancellationToken, Task<PendingModRevision>> change,
         bool background,
+        string? allowSources,
         CancellationToken ct,
+        Func<Task<string?>>? localError = null,
         bool materialize = true)
     {
         var registry = Registry();
         if (reconciliation is null)
             return ProductCommandResult.Failure(
                 $"Mod {operation} is not available in this build.");
+
+        // A mod write resolves provider metadata and fetches files over the network. Refuse before
+        // resolving anything, so an uninstalled instance neither fetches nor records a pending
+        // revision without the caller's source consent. An input that names state this instance
+        // does not have still gets its specific local refusal rather than a consent wall.
+        if (!SourceConsent.GrantsAny(allowSources))
+        {
+            if (localError is not null
+                && await localError().ConfigureAwait(false) is { } local)
+                return ProductCommandResult.Failure(local);
+            return new ProductCommandResult(false,
+            [
+                new ResultField("Error code", "minecraft.sources"),
+                new ResultField("Error",
+                    "Mod changes resolve provider metadata and download files over the network; "
+                    + "re-run with --allow-sources all (or the provider host prefixes) to permit it."),
+            ]);
+        }
 
         // For a background submit, refuse before recording anything if no daemon can serve it, so a
         // missing daemon never leaves a pending revision lingering unapplied on the instance.
@@ -325,9 +359,9 @@ internal sealed class ModOperationsAdapter(
                 DaemonProtocol.Submit,
                 Kind: "mod",
                 Target: subject.Id,
-                // The inline path reconciles a mod change with full source consent; carry the same
-                // across the socket so the daemon's fetches are not refused.
-                AllowSources: "all",
+                // The inline path reconciles using the caller's --allow-sources; carry the same
+                // across the socket so the daemon's fetches honour the same consent.
+                AllowSources: SourceConsent.Wire(allowSources),
                 Revision: pending.Lock.Revision,
                 Generation: pending.Recipe.Generation);
             return await DaemonBackground.SubmitAsync(daemon!, machineReadable, submit, ct, progress)
@@ -336,7 +370,7 @@ internal sealed class ModOperationsAdapter(
 
         var request = new ReconciliationApplyRequest(
             new ReconciliationTarget(instance, MinecraftPlugin.Kind),
-            ReconciliationSourceConsent.All,
+            SourceConsent.Parse(allowSources),
             []);
         // A mod change materializes the whole instance generation — a first add on an uninstalled
         // instance is a full game install. Route it through the operation workflow so its download
@@ -374,6 +408,43 @@ internal sealed class ModOperationsAdapter(
                     : string.Join("; ", applied.Failed.Select(failure =>
                         $"{failure.Step.Value}: {failure.Code}"))),
             ]);
+        }
+
+        // The Forge-family `mods/` directory is engine-owned: once reconciliation has fetched the
+        // exact generation, the deployment places it and removes jars the previous generation owned.
+        // A deployment failure is not a confirmed revision, so the pending revision stays pending.
+        if (deployment is not null)
+        {
+            try
+            {
+                var deployed = await deployment.ApplyAsync(
+                    new ContentDeploymentRequest(
+                        instance, Confirmed: true, Method: ContentDeploymentMethods.Copy),
+                    progress: null,
+                    ct).ConfigureAwait(false);
+                if (!deployed.Applied)
+                {
+                    return new ProductCommandResult(false,
+                    [
+                        new ResultField("Error code", "minecraft.deployment"),
+                        new ResultField("Error", "The mods directory deployment did not apply."),
+                        new ResultField("Instance", instance),
+                        new ResultField("Operation", $"mod {operation}"),
+                        new ResultField("Generation", pending.Recipe.Generation),
+                    ]);
+                }
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                return new ProductCommandResult(false,
+                [
+                    new ResultField("Error code", "minecraft.deployment"),
+                    new ResultField("Error", exception.Message),
+                    new ResultField("Instance", instance),
+                    new ResultField("Operation", $"mod {operation}"),
+                    new ResultField("Generation", pending.Recipe.Generation),
+                ]);
+            }
         }
 
         var active = await registry.ConfirmAppliedAsync(
@@ -422,6 +493,9 @@ internal sealed class ModOperationsAdapter(
                     "A content apply needs at least one package selection.");
             },
             background: false,
+            // The platform content workflow already obtained its own source consent before it
+            // reached this capability; there is no CLI flag to re-read here.
+            allowSources: "all",
             ct);
 
     /// <summary>Enables or disables the named requested roots through the same desired-revision and
@@ -463,9 +537,37 @@ internal sealed class ModOperationsAdapter(
                     "A mod edit needs at least one entry id.");
             },
             background: false,
+            // The platform content workflow already obtained its own source consent before it
+            // reached this capability; there is no CLI flag to re-read here.
+            allowSources: "all",
             ct,
             materialize: subject.Install.ActiveSeal is not null).ConfigureAwait(false);
     }
+
+    /// <summary>The specific refusal an enable/disable/remove/update names when the instance does
+    /// not request that root. It is checked before the consent wall so a missing mod reads as
+    /// missing even when the caller passed no sources.</summary>
+    private Func<Task<string?>> NotRequested(
+        string instance,
+        string provider,
+        string projectId,
+        CancellationToken ct) =>
+        async () =>
+        {
+            var state = await Registry().GetAsync(instance, ct).ConfigureAwait(false);
+            return state.Requested.Any(root => root.Provider == provider
+                && root.ProjectId == projectId)
+                ? null
+                : $"Mod '{provider}:{projectId}' is not requested.";
+        };
+
+    /// <summary>The update-all refusal when the instance requests nothing, checked before the
+    /// consent wall for the same reason.</summary>
+    private Func<Task<string?>> NoRequestedMods(string instance, CancellationToken ct) =>
+        async () => (await Registry().GetAsync(instance, ct).ConfigureAwait(false))
+            .Requested.Count == 0
+            ? "No mods are requested; nothing to update."
+            : null;
 
     private MinecraftModRegistry Registry() => mods
         ?? throw new InvalidOperationException(

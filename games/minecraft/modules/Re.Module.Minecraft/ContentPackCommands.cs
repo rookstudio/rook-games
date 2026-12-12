@@ -9,11 +9,13 @@ namespace Re.Module.Minecraft;
 internal interface IContentPackOperations : IProductOperations;
 
 [Command("re.product/minecraft.resourcepack.list", Summary = "List resource packs",
+    PayloadType = "MinecraftContentPackListView",
     Examples = new[] { "rl minecraft resourcepack list", "rl minecraft resourcepack list --instance MyPack" })]
 internal sealed class ResourcePackListCommand(IContentPackOperations service)
     : ProductCommand<IContentPackOperations, ContentPackListInput>(service, "resourcepack.list");
 
 [Command("re.product/minecraft.shaderpack.list", Summary = "List shader packs",
+    PayloadType = "MinecraftContentPackListView",
     Examples = new[] { "rl minecraft shaderpack list" })]
 internal sealed class ShaderPackListCommand(IContentPackOperations service)
     : ProductCommand<IContentPackOperations, ContentPackListInput>(service, "shaderpack.list");
@@ -25,11 +27,13 @@ public sealed record ContentPackListInput(
     string? Instance = null);
 
 [Command("re.product/minecraft.resourcepack.add", Summary = "Add a resource pack",
+    PayloadType = "MinecraftContentPackView",
     Examples = new[] { "rl minecraft resourcepack add MyPack.zip", "rl minecraft resourcepack add MyPack.zip --name Better.zip --replace" })]
 internal sealed class ResourcePackAddCommand(IContentPackOperations service)
     : ProductCommand<IContentPackOperations, ContentPackAddInput>(service, "resourcepack.add");
 
 [Command("re.product/minecraft.shaderpack.add", Summary = "Add a shader pack",
+    PayloadType = "MinecraftContentPackView",
     Examples = new[] { "rl minecraft shaderpack add Complementary.zip" })]
 internal sealed class ShaderPackAddCommand(IContentPackOperations service)
     : ProductCommand<IContentPackOperations, ContentPackAddInput>(service, "shaderpack.add");
@@ -85,5 +89,43 @@ public sealed record ContentPackToggleInput(
     [property: Argument("name", help: "The pack file name as the listing shows it.")]
     string Name,
     [property: Option("--instance", help: "Instance that owns the pack; defaults to the selected one."),
+        Completer(typeof(InstanceCompleter))]
+    string? Instance = null);
+
+[Command("re.product/minecraft.resourcepack.order", Summary = "Set resource-pack priority",
+    Description = "Move an enabled resource pack to a position in the options.txt resourcePacks "
+        + "array. Index 0 is the highest priority; other entries keep their relative order.",
+    Examples = new[] { "rl minecraft resourcepack order MyPack.zip --index 0" })]
+internal sealed class ResourcePackOrderCommand(IContentPackOperations service)
+    : ProductCommand<IContentPackOperations, ResourcePackOrderInput>(service, "resourcepack.order");
+
+/// <summary>Input for moving an enabled resource pack within the options array.</summary>
+public sealed record ResourcePackOrderInput(
+    [property: Argument("name", help: "The pack file name as the listing shows it.")]
+    string Name,
+    [property: Option("--index", help: "Zero-based array position; 0 is the highest priority.",
+        Effect = ParamEffect.Write)]
+    int? Index = null,
+    [property: Option("--instance", help: "Instance that owns the pack; defaults to the selected one."),
+        Completer(typeof(InstanceCompleter))]
+    string? Instance = null);
+
+[Command("re.product/minecraft.shaderpack.select", Summary = "Select a shader pack",
+    Description = "Write the pack name into Iris or OptiFine's shader options file. The instance "
+        + "must have launched once with that shader mod.",
+    Examples = new[] { "rl minecraft shaderpack select Complementary.zip" })]
+internal sealed class ShaderPackSelectCommand(IContentPackOperations service)
+    : ProductCommand<IContentPackOperations, ContentPackToggleInput>(service, "shaderpack.select");
+
+[Command("re.product/minecraft.shaderpack.disable", Summary = "Disable shaders",
+    Description = "Turn shaders off in Iris or OptiFine's options file while keeping the selected "
+        + "pack where the format stores it.",
+    Examples = new[] { "rl minecraft shaderpack disable" })]
+internal sealed class ShaderPackDisableCommand(IContentPackOperations service)
+    : ProductCommand<IContentPackOperations, ContentPackDisableInput>(service, "shaderpack.disable");
+
+/// <summary>Input for turning shaders off without removing a pack.</summary>
+public sealed record ContentPackDisableInput(
+    [property: Option("--instance", help: "Instance whose shaders to disable; defaults to the selected one."),
         Completer(typeof(InstanceCompleter))]
     string? Instance = null);

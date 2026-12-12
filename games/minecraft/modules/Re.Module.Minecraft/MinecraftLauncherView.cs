@@ -18,11 +18,13 @@ internal static class MinecraftLauncherView
     internal const string MemoryFact = "memory";
     internal const string WindowFact = "window";
     internal const string ServerFact = "server";
+    internal const string QuickPlayWorldFact = "quickPlayWorld";
     internal const string JvmArgsFact = "jvmArgs";
     internal const string EnvironmentFact = "environment";
     internal const string HooksFact = "hooks";
     internal const string GroupFact = "group";
     internal const string NotesFact = "notes";
+    internal const string ComponentsFact = "components";
 
     /// <summary>A pinned loader as a display name and stable uid, or null for vanilla.</summary>
     public static LauncherLoaderView? Loader(MinecraftLoader? loader) =>
@@ -55,11 +57,13 @@ internal static class MinecraftLauncherView
                     $"{instance.Launch.MinimumMemoryMiB}-{instance.Launch.MaximumMemoryMiB} MiB",
                 [WindowFact] = WindowSummary(instance.Launch),
                 [ServerFact] = ServerSummary(instance.Launch),
+                [QuickPlayWorldFact] = QuickPlaySummary(instance.Launch),
                 [JvmArgsFact] = JvmArgsSummary(instance.Launch),
                 [EnvironmentFact] = EnvironmentSummary(instance.Launch),
                 [HooksFact] = HooksSummary(instance.Launch),
                 [GroupFact] = instance.Group ?? "ungrouped",
                 [NotesFact] = instance.Notes ?? "none",
+                [ComponentsFact] = ComponentsSummary(instance),
             },
             Image = image,
         };
@@ -80,6 +84,13 @@ internal static class MinecraftLauncherView
     /// <summary>The loader as one display fact: vanilla or the named family and its version.</summary>
     public static string LoaderSummary(MinecraftLoader? loader) =>
         loader is null ? "vanilla" : $"{LoaderName(loader.Uid)} {loader.Version}";
+
+    /// <summary>The imported pack as one display fact, or "none". The recorded name is preferred so
+    /// a rename of the source project does not rewrite what the instance says it came from.</summary>
+    public static string PackSummary(MinecraftInstance instance) =>
+        instance.Pack is { } pack
+            ? $"{pack.Name ?? pack.ProjectId} {pack.Version} ({pack.Format})"
+            : "none";
 
     public static string JavaSummary(MinecraftJavaPolicy java) => java.Mode switch
     {
@@ -103,6 +114,9 @@ internal static class MinecraftLauncherView
                 ? $"{launch.ServerAddress}:{port}"
                 : launch.ServerAddress;
 
+    public static string QuickPlaySummary(MinecraftLaunchSettings launch) =>
+        launch.QuickPlayWorld ?? "none";
+
     public static string JvmArgsSummary(MinecraftLaunchSettings launch) =>
         launch.ExtraJvmArguments.Count == 0
             ? "none"
@@ -112,6 +126,19 @@ internal static class MinecraftLauncherView
         launch.EnvironmentVariables.Count == 0
             ? "none"
             : string.Join(", ", launch.EnvironmentVariables.Select(pair => $"{pair.Key}={pair.Value}"));
+
+    /// <summary>The user-pinned component count as one display fact, naming disabled pins so a
+    /// component that is intentionally off is not mistaken for one that failed to load.</summary>
+    public static string ComponentsSummary(MinecraftInstance instance)
+    {
+        var pinned = instance.Components.Count;
+        if (pinned == 0)
+            return "none";
+        var disabled = instance.Components.Count(component => !component.Enabled);
+        return disabled == 0
+            ? $"{pinned} pinned"
+            : $"{pinned} pinned ({disabled} disabled)";
+    }
 
     /// <summary>The configured pre-launch and post-exit commands as one display fact.</summary>
     public static string HooksSummary(MinecraftLaunchSettings launch) =>

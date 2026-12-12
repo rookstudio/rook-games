@@ -102,9 +102,24 @@ internal sealed class MinecraftBackupGame
             .Select(Path.GetFullPath)
             .Distinct(PathComparison)
             .ToArray();
-        foreach (var item in context.Sets.SelectMany(set => set.Items)
-                     .Where(item => item.Class == BackupContentClass.RemoteContent
-                         && !item.Bundled && item.Remote is not null))
+        var remote = context.Sets.SelectMany(set => set.Items)
+            .Where(item => item.Class == BackupContentClass.RemoteContent
+                && !item.Bundled && item.Remote is not null)
+            .ToArray();
+        // The recovery path calls a restore with AllowNetwork false. Fetching here would ignore the
+        // caller's consent and reach the network from a path that promised not to; the local half of
+        // the restore is still truthful, and a later repair may fetch.
+        if (!context.AllowNetwork)
+        {
+            foreach (var item in remote)
+            {
+                warnings.Add(
+                    $"{item.SourcePath}: not fetched because network access is disabled for this "
+                    + "restore; run 'instance repair --allow-sources' to fetch it.");
+            }
+            return new BackupRestoreResult(0, 0, warnings, failures);
+        }
+        foreach (var item in remote)
         {
             ct.ThrowIfCancellationRequested();
             try

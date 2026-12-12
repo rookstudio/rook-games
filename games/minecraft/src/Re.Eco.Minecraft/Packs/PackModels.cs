@@ -111,3 +111,12 @@ internal sealed class PackActivationException : InvalidOperationException
 {
     public PackActivationException(string message) : base(message) { }
 }
+
+/// <summary>A refusal raised when an import targets an existing instance whose pinned game or
+/// loader differs from what the pack declares. It is raised before any pending revision or
+/// override is written, so a mismatched pack leaves the instance and its active generation
+/// untouched.</summary>
+internal sealed class PackCompatibilityException : InvalidOperationException
+{
+    public PackCompatibilityException(string message) : base(message) { }
+}

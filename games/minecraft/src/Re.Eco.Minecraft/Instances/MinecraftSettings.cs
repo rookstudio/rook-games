@@ -43,6 +43,8 @@ internal sealed class MinecraftSettings : IPresentable
             Setting("server", "string", "Server to auto-join", launch.ServerAddress),
             Setting("port", "int", "Auto-join server port",
                 (launch.ServerPort ?? 25565).ToString()),
+            Setting("quickPlayWorld", "string", "World to open through Quick Play",
+                launch.QuickPlayWorld),
             Setting("jvmArgs", "string", "Extra JVM argument tokens",
                 launch.ExtraJvmArguments.Count == 0
                     ? null
@@ -58,7 +60,7 @@ internal sealed class MinecraftSettings : IPresentable
                 launch.PostExitCommand),
             Setting("javaMode", "enum", "Java selection mode",
                 instance.Java.Mode.ToString().ToLowerInvariant(),
-                ["automatic", "managed", "discovered", "explicit"]),
+                ["automatic", "managed", "explicit"]),
             Setting("javaTarget", "string", "Explicit Java executable", instance.Java.Target),
             ReadOnly("modRevision", "int", "Applied mod revision",
                 instance.DesiredModRevision.ToString()),

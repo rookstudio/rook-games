@@ -31,6 +31,12 @@ internal sealed record ImportedWorld(string Name, string Path, string SourceArch
 /// <summary>A copy of one directory tree, with symlinks deliberately skipped rather than followed.</summary>
 internal sealed record DirectoryCopyResult(long Files, long Bytes, int SkippedLinks);
 
+/// <summary>A portable archive operation refused with a stable machine token a surface can map.</summary>
+internal sealed class WorldArchiveException(string code, string message) : IOException(message)
+{
+    public string Code { get; } = code;
+}
+
 /// <summary>The stateless filesystem side of Minecraft worlds: list, inspect, export, import, copy
 /// and delete a world under a caller-provided saves root. It never resolves an instance or a
 /// workspace itself, so the same code is driven by a product command and by a test with a temp
@@ -113,8 +119,17 @@ internal static class MinecraftWorlds
         ArgumentNullException.ThrowIfNull(world);
         ArgumentException.ThrowIfNullOrWhiteSpace(destination);
         var target = Path.GetFullPath(destination);
+        // The archive is built beside its destination. If the destination lives inside the world,
+        // the enumerator below would find the growing temporary zip and copy it into itself until
+        // the disk fills, so the destination is refused before even that temporary is created.
+        if (PathSafety.IsWithin(world.Path, target))
+            throw new WorldArchiveException(
+                "world.export.inside",
+                $"'{target}' is inside world '{world.Name}'; export to a path outside the world directory.");
         if (File.Exists(target))
-            throw new IOException($"'{target}' already exists; choose a new export path.");
+            throw new WorldArchiveException(
+                "world.export.exists",
+                $"'{target}' already exists; choose a new export path.");
         var parent = Path.GetDirectoryName(target);
         if (!string.IsNullOrEmpty(parent))
             Directory.CreateDirectory(parent);
@@ -139,6 +154,9 @@ internal static class MinecraftWorlds
                 foreach (var file in Directory.EnumerateFiles(world.Path, "*", options))
                 {
                     ct.ThrowIfCancellationRequested();
+                    if (string.Equals(file, temp, StringComparison.Ordinal)
+                        || string.Equals(file, target, StringComparison.Ordinal))
+                        continue;
                     var relative = Path.GetRelativePath(world.Path, file).Replace('\\', '/');
                     if (!PathSafety.TryRelative(relative, out var safe))
                     {

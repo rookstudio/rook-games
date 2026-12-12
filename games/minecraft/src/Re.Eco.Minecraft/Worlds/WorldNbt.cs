@@ -242,9 +242,15 @@ internal static class WorldNbt
             var count = ReadInt32();
             if (count < 0 || count > MaxNodes)
                 throw new InvalidDataException("An NBT list declares an invalid length.");
-            var items = new List<object?>(count);
+            // The declared length is attacker-controlled and is not proof the bytes exist. A small
+            // initial capacity grows lazily, and every element is charged to the node budget before
+            // it can add to the list, so nested huge declared lengths cost bytes, not 4 MB each.
+            var items = new List<object?>(Math.Min(count, 16));
             for (var index = 0; index < count; index++)
+            {
+                ChargeNode();
                 items.Add(ReadPayload(elementType, depth + 1));
+            }
             return items;
         }
 

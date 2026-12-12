@@ -6,7 +6,6 @@ using Re.Eco.Minecraft.Packs;
 using Re.Kernel.Contracts;
 using Re.Vocab.Core;
 using ReLib.Engine.Abstractions.Install;
-using ReLib.Meta.Abstractions;
 using ReLib.Meta.Abstractions.Profiles;
 
 namespace Re.Eco.Minecraft;
@@ -60,7 +59,7 @@ internal sealed class MinecraftPlan : IReconcilable
         var resolved = await _instances.ResolveAsync(subject, ct: ct);
         var version = resolved.Instance.GameVersion;
         var root = resolved.Instance.StorageRoot;
-        var profile = await _engine.ResolveAsync(resolved.Roots, ct);
+        var profile = await _engine.ResolveAsync(resolved.Roots, resolved.Instance.Components, ct);
         var fetches = new Fetches();
 
         // Every downloadable game file — the client jar, the launch/module/installer libraries, the
@@ -140,24 +139,13 @@ internal sealed class MinecraftPlan : IReconcilable
         var lockState = state.Pending ?? state.Active;
         if (lockState is null)
             return [];
-        var fetches = ModGenerationSteps.Build(lockState.Recipe, instance.StorageRoot);
-        // A loader that scans <gameDir>/mods itself (Forge and NeoForge on ModLauncher, legacy Forge
-        // on LaunchWrapper — all under the net.minecraftforge uid — and LiteLoader) has no addMods
-        // property, so the generation is projected into mods/ as one immutable tree the apply
-        // replaces atomically. A knot loader (Fabric, Quilt) is pointed at the external generation
-        // directory at launch instead, so its mods/ is left untouched here.
-        return ScansModsDirectory(instance.Loader?.Uid)
-            && ModTreeProjection.Build(instance.StorageRoot, lockState.Recipe) is { } projection
-            ? [.. fetches, projection]
-            : fetches;
+        // The generation is fetched into its immutable content-addressed directory. A loader that
+        // scans <gameDir>/mods itself (Forge/NeoForge/LiteLoader) gets those files delivered into
+        // mods/ by the deployment engine after this reconciliation, which owns the directory and
+        // removes stale jars. A knot loader (Fabric, Quilt) is pointed at the generation directory
+        // at launch instead, so its mods/ is left untouched here.
+        return ModGenerationSteps.Build(lockState.Recipe, instance.StorageRoot);
     }
-
-    /// <summary>True for a loader that discovers its mods by scanning the instance's own
-    /// <c>mods/</c> directory rather than through an addMods system property: Forge and NeoForge
-    /// (both eras share the net.minecraftforge / net.neoforged uids) and LiteLoader. Such a loader
-    /// gets the active generation projected into <c>mods/</c>; the knot loaders do not.</summary>
-    private static bool ScansModsDirectory(string? uid) =>
-        uid is WellKnownUids.Forge or WellKnownUids.NeoForge or WellKnownUids.LiteLoader;
 
     /// <summary>The pack generation this instance converges to, as governed fetches, read purely
     /// from durable desired state an import already resolved. The desired recipe is Pending until an

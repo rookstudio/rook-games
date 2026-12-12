@@ -1,3 +1,4 @@
+using Re.Eco.Minecraft.Instances;
 using ReLib;
 using ReLib.Engine.Abstractions.Install;
 using ReLib.Engine.Abstractions.Java;
@@ -18,9 +19,13 @@ internal sealed class MinecraftEngine(
 {
     public async Task<LaunchProfile> ResolveAsync(
         IReadOnlyList<MetaComponentRef> roots,
+        IReadOnlyList<MinecraftComponent>? components,
         CancellationToken ct)
     {
-        using var client = Create();
+        var source = components is null || components.Count == 0
+            ? metadata
+            : MinecraftComponents.Overrides(metadata, components);
+        using var client = Create(source: source);
         return await client.ResolveAsync(
             roots,
             ReLibClient.CreateDefaultEvaluationContext(),
@@ -93,11 +98,16 @@ internal sealed class MinecraftEngine(
 
     public ReLibClient Create(
         IProcessLauncher? processLauncher = null,
-        IJavaRuntimeLocator? locatorOverride = null) =>
+        IJavaRuntimeLocator? locatorOverride = null,
+        IMetaSource? source = null) =>
         ReLibClientFactory.Create(new ReLibClientOptions
         {
             HttpClient = http,
-            Meta = new MetaConfig { Source = metadata, CacheDirectory = metadataCache },
+            Meta = new MetaConfig
+            {
+                Source = source ?? metadata,
+                CacheDirectory = metadataCache,
+            },
             // A managed launch supplies a locator that passes its confined runtime target through
             // ReLib's strict inspection unchanged; every other mode keeps the configured locator
             // (null in production, so ReLib discovers an installed runtime).

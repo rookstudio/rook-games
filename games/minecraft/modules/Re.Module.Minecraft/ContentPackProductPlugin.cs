@@ -66,9 +66,19 @@ internal sealed class ContentPackOperationsAdapter(
                     await ToggleAsync(value, enabled: true, ct),
                 ("resourcepack.disable", ContentPackToggleInput value) =>
                     await ToggleAsync(value, enabled: false, ct),
+                ("resourcepack.order", ResourcePackOrderInput value) =>
+                    await OrderAsync(value, ct),
+                ("shaderpack.select", ContentPackToggleInput value) =>
+                    await SelectShaderAsync(value, ct),
+                ("shaderpack.disable", ContentPackDisableInput value) =>
+                    await DisableShaderAsync(value, ct),
                 _ => ProductCommandResult.Failure(
                     $"Content-pack operation '{operation}' is not available in this build."),
             };
+        }
+        catch (MinecraftShaderSelectionException exception)
+        {
+            return ProductCommandResult.Refusal(exception.Code, exception.Message);
         }
         catch (MinecraftInstanceNotFoundException exception)
         {
@@ -171,6 +181,56 @@ internal sealed class ContentPackOperationsAdapter(
         return new RichProductResult(
             true, fields, ProductPresentation.Panel(
                 enabled ? "Resource pack enabled" : "Resource pack disabled", fields));
+    }
+
+    private async Task<ProductCommandResult> OrderAsync(
+        ResourcePackOrderInput input,
+        CancellationToken ct)
+    {
+        if (input.Index is not { } index)
+            return ProductCommandResult.Failure(
+                "A priority index is required; pass --index N, where 0 is the highest priority.");
+        var (instance, root) = await ResolveAsync(input.Instance, ct);
+        MinecraftContentPacks.SetResourceIndex(root, input.Name, index);
+        var fields = new[]
+        {
+            new ResultField("Instance", instance.Id),
+            new ResultField("Pack", input.Name),
+            new ResultField("Index", index.ToString()),
+        };
+        return new RichProductResult(
+            true, fields, ProductPresentation.Panel("Resource pack reordered", fields));
+    }
+
+    private async Task<ProductCommandResult> SelectShaderAsync(
+        ContentPackToggleInput input,
+        CancellationToken ct)
+    {
+        var (instance, root) = await ResolveAsync(input.Instance, ct);
+        MinecraftContentPacks.SelectShader(root, input.Name);
+        var fields = new[]
+        {
+            new ResultField("Instance", instance.Id),
+            new ResultField("Pack", input.Name),
+            new ResultField("Selected", "yes"),
+        };
+        return new RichProductResult(
+            true, fields, ProductPresentation.Panel("Shader pack selected", fields));
+    }
+
+    private async Task<ProductCommandResult> DisableShaderAsync(
+        ContentPackDisableInput input,
+        CancellationToken ct)
+    {
+        var (instance, root) = await ResolveAsync(input.Instance, ct);
+        MinecraftContentPacks.DisableShader(root);
+        var fields = new[]
+        {
+            new ResultField("Instance", instance.Id),
+            new ResultField("Shaders", "disabled"),
+        };
+        return new RichProductResult(
+            true, fields, ProductPresentation.Panel("Shaders disabled", fields));
     }
 
     private async Task<(MinecraftInstance Instance, string Root)> ResolveAsync(

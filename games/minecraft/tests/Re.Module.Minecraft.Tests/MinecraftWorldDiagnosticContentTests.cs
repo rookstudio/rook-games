@@ -65,6 +65,66 @@ public sealed class MinecraftWorldDiagnosticContentTests
     }
 
     [Fact]
+    public async Task WorldExportRefusesADestinationInsideTheWorld()
+    {
+        await using var fixture = await MinecraftModuleFixture.StartAsync();
+        await fixture.CreateInstanceAsync("Demo");
+        var storage = fixture.StorageRoot("demo");
+        var world = Path.Combine(storage, "saves", "Alpha");
+        Directory.CreateDirectory(Path.Combine(world, "region"));
+        File.WriteAllText(Path.Combine(world, "level.dat"), "not really nbt");
+        File.WriteAllText(Path.Combine(world, "region", "r.0.0.mca"), "region bytes");
+
+        var run = await fixture.Host.RunAsync(
+            "minecraft", "world", "export", "Alpha", Path.Combine(world, "inside.zip"));
+
+        run.Succeeded.Should().BeFalse();
+        (run.StandardOutput + run.StandardError).Should().Contain("inside world");
+        File.Exists(Path.Combine(world, "inside.zip")).Should().BeFalse();
+        Directory.EnumerateFiles(world, "*", SearchOption.AllDirectories)
+            .Should().HaveCount(2);
+    }
+
+    [Fact]
+    public async Task WorldBackupsArePrunedAndRestoredFromTheInstance()
+    {
+        await using var fixture = await MinecraftModuleFixture.StartAsync();
+        await fixture.CreateInstanceAsync("Demo");
+        var storage = fixture.StorageRoot("demo");
+        var world = Path.Combine(storage, "saves", "Alpha");
+        Directory.CreateDirectory(Path.Combine(world, "region"));
+        File.WriteAllText(Path.Combine(world, "level.dat"), "not really nbt");
+        File.WriteAllText(Path.Combine(world, "region", "r.0.0.mca"), "region bytes");
+        var backupDirectory = Path.Combine(
+            fixture.Paths.Data, "minecraft", "backups", "demo");
+
+        for (var index = 0; index < 3; index++)
+            await fixture.Ok("minecraft", "world", "backup", "Alpha", "--keep", "2");
+        Directory.EnumerateFiles(backupDirectory, "Alpha-*.zip").Should().HaveCount(2);
+
+        var foreign = Path.Combine(backupDirectory, "notes.zip");
+        Directory.CreateDirectory(backupDirectory);
+        File.WriteAllText(foreign, "not a backup this command wrote");
+        await fixture.Ok("minecraft", "world", "backup", "Alpha", "--keep", "2");
+        Directory.EnumerateFiles(backupDirectory, "Alpha-*.zip").Should().HaveCount(2);
+        File.Exists(foreign).Should().BeTrue("retention only deletes its own timestamped names");
+
+        var backup = Directory.EnumerateFiles(backupDirectory, "Alpha-*.zip")
+            .OrderBy(File.GetLastWriteTimeUtc)
+            .Last();
+        await fixture.Ok(
+            "minecraft", "world", "restore", Path.GetFileName(backup), "--name", "Restored");
+
+        Directory.Exists(Path.Combine(storage, "saves", "Restored")).Should().BeTrue();
+        File.Exists(Path.Combine(storage, "saves", "Restored", "level.dat")).Should().BeTrue();
+
+        var outside = await fixture.Host.RunAsync(
+            "minecraft", "world", "restore", Path.Combine(fixture.Paths.Data, "outside.zip"));
+        outside.Succeeded.Should().BeFalse();
+        (outside.StandardOutput + outside.StandardError).Should().Contain("outside");
+    }
+
+    [Fact]
     public async Task WorldImportRefusesAnArchiveWithoutLevelDat()
     {
         await using var fixture = await MinecraftModuleFixture.StartAsync();
@@ -83,6 +143,34 @@ public sealed class MinecraftWorldDiagnosticContentTests
 
         run.Succeeded.Should().BeFalse();
         (run.StandardOutput + run.StandardError).Should().Contain("level.dat");
+    }
+
+    [Fact]
+    public async Task LogFiltersSelectFromTheBoundedTail()
+    {
+        await using var fixture = await MinecraftModuleFixture.StartAsync();
+        await fixture.CreateInstanceAsync("Demo");
+        var logs = Path.Combine(fixture.StorageRoot("demo"), "logs");
+        Directory.CreateDirectory(logs);
+        File.WriteAllLines(
+            Path.Combine(logs, "latest.log"),
+            [
+                "[10:00:00] [main/INFO]: starting",
+                "[10:00:01] [main/WARN]: a warning",
+                "[10:00:02] [Render thread/INFO]: sodium loaded",
+                "[10:00:03] [main/ERROR]: boom",
+            ]);
+
+        var filtered = await fixture.Ok(
+            "--json", "minecraft", "logs", "show", "--grep", "BOOM", "--level", "error");
+        var payload = MinecraftModuleFixture.Payload(filtered.StandardOutput);
+        payload.GetProperty("lines").GetInt32().Should().Be(1);
+        payload.GetProperty("content").GetString().Should().Contain("boom");
+
+        var invalid = await fixture.Host.RunAsync(
+            "minecraft", "logs", "show", "--level", "LOUD");
+        invalid.Succeeded.Should().BeFalse();
+        (invalid.StandardOutput + invalid.StandardError).Should().Contain("--level");
     }
 
     [Fact]
@@ -182,6 +270,37 @@ public sealed class MinecraftWorldDiagnosticContentTests
     }
 
     [Fact]
+    public async Task ResourcePackOrderRewritesOnlyTheOptionsArray()
+    {
+        await using var fixture = await MinecraftModuleFixture.StartAsync();
+        await fixture.CreateInstanceAsync("Demo");
+        var storage = fixture.StorageRoot("demo");
+        Directory.CreateDirectory(storage);
+        Directory.CreateDirectory(fixture.Paths.Data);
+        var first = Path.Combine(fixture.Paths.Data, "First.zip");
+        var second = Path.Combine(fixture.Paths.Data, "Second.zip");
+        WriteResourcePack(first);
+        WriteResourcePack(second);
+        var options = Path.Combine(storage, "options.txt");
+        File.WriteAllText(options, "fov:70\nresourcePacks:[]\n");
+        await fixture.Ok("minecraft", "resourcepack", "add", first, "--name", "First.zip");
+        await fixture.Ok("minecraft", "resourcepack", "add", second, "--name", "Second.zip");
+        await fixture.Ok("minecraft", "resourcepack", "enable", "First.zip");
+        await fixture.Ok("minecraft", "resourcepack", "enable", "Second.zip");
+
+        await fixture.Ok("minecraft", "resourcepack", "order", "Second.zip", "--index", "0");
+
+        File.ReadAllText(options).Should().Be(
+            "fov:70\nresourcePacks:[\"file/Second.zip\",\"file/First.zip\"]\n");
+
+        var refused = await fixture.Host.RunAsync(
+            "minecraft", "resourcepack", "order", "Second.zip", "--index", "2");
+        refused.Succeeded.Should().BeFalse();
+        File.ReadAllText(options).Should().Be(
+            "fov:70\nresourcePacks:[\"file/Second.zip\",\"file/First.zip\"]\n");
+    }
+
+    [Fact]
     public async Task ARefusedOptionsLineIsNeverRewritten()
     {
         await using var fixture = await MinecraftModuleFixture.StartAsync();
@@ -203,7 +322,7 @@ public sealed class MinecraftWorldDiagnosticContentTests
     }
 
     [Fact]
-    public async Task ShaderPacksListAddAndRemoveWithoutSelecting()
+    public async Task ShaderPackSelectionUsesIrisAndRefusesWithoutAnOptionsFile()
     {
         await using var fixture = await MinecraftModuleFixture.StartAsync();
         await fixture.CreateInstanceAsync("Demo");
@@ -223,6 +342,35 @@ public sealed class MinecraftWorldDiagnosticContentTests
             .GetProperty("packs").GetArrayLength().Should().Be(1);
         File.Exists(Path.Combine(storage, "shaderpacks", "Complementary.zip")).Should().BeTrue();
         File.Exists(Path.Combine(storage, "optionsshaders.txt")).Should().BeFalse();
+
+        var refused = await fixture.Host.RunAsync(
+            "--json", "minecraft", "shaderpack", "select", "Complementary.zip");
+        refused.Succeeded.Should().BeFalse();
+        MinecraftModuleFixture.Payload(refused.StandardOutput)
+            .GetProperty("error").GetProperty("code").GetString()
+            .Should().Be("minecraft.shader.selection");
+        File.Exists(Path.Combine(storage, "config", "iris.properties")).Should().BeFalse();
+        File.Exists(Path.Combine(storage, "optionsshaders.txt")).Should().BeFalse();
+
+        Directory.CreateDirectory(Path.Combine(storage, "config"));
+        var iris = Path.Combine(storage, "config", "iris.properties");
+        File.WriteAllText(iris, "shaderPack=\nenableShaders=false\n");
+
+        await fixture.Ok("minecraft", "shaderpack", "select", "Complementary.zip");
+        File.ReadAllText(iris).Should()
+            .Contain("shaderPack=Complementary.zip")
+            .And.Contain("enableShaders=true");
+        var selected = await fixture.Ok("--json", "minecraft", "shaderpack", "list");
+        MinecraftModuleFixture.Payload(selected.StandardOutput)
+            .GetProperty("packs")[0].GetProperty("enabled").GetBoolean().Should().BeTrue();
+
+        await fixture.Ok("minecraft", "shaderpack", "disable");
+        File.ReadAllText(iris).Should()
+            .Contain("shaderPack=Complementary.zip")
+            .And.Contain("enableShaders=false");
+        var disabled = await fixture.Ok("--json", "minecraft", "shaderpack", "list");
+        MinecraftModuleFixture.Payload(disabled.StandardOutput)
+            .GetProperty("packs")[0].GetProperty("enabled").GetBoolean().Should().BeFalse();
 
         await fixture.Ok("minecraft", "shaderpack", "remove", "Complementary.zip", "--yes");
         File.Exists(Path.Combine(storage, "shaderpacks", "Complementary.zip")).Should().BeFalse();

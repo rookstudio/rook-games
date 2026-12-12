@@ -87,6 +87,44 @@ public sealed class WorldNbtTests
         intData.Difficulty.Should().Be(2);
     }
 
+    [Fact]
+    public void Declared_list_lengths_do_not_preallocate_attacker_capacity()
+    {
+        using var temp = new TempDirectory();
+        var path = temp.Combine("nested-lists.dat");
+        File.WriteAllBytes(path, NestedListBomb());
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        WorldNbt.TryRead(path, out var data, out var error).Should().BeFalse();
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        data.Should().BeNull();
+        error.Should().NotBeNullOrWhiteSpace();
+        // The old reader allocated a 500 000-element list at every nesting level (~4 MB each).
+        // The bounded reader allocates a lazy list and stops on the node/byte budget instead.
+        allocated.Should().BeLessThan(8L * 1024 * 1024);
+    }
+
+    private static byte[] NestedListBomb()
+    {
+        using var stream = new MemoryStream();
+        stream.WriteByte(10); // TAG_Compound root
+        WriteString(stream, string.Empty);
+        stream.WriteByte(10); // TAG_Compound Data
+        WriteString(stream, "Data");
+        stream.WriteByte(9); // TAG_List "Nest"
+        WriteString(stream, "Nest");
+        const int length = 500_000;
+        var count = new byte[4];
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(count, length);
+        for (var depth = 0; depth < 70; depth++)
+        {
+            stream.WriteByte(9); // every element is another list
+            stream.Write(count);
+        }
+        return stream.ToArray();
+    }
+
     private static void WriteString(MemoryStream stream, string value)
     {
         var bytes = System.Text.Encoding.UTF8.GetBytes(value);
@@ -162,6 +200,27 @@ public sealed class MinecraftWorldsTests
 
         imported.Name.Should().Be("Flat World");
         MinecraftWorlds.Find(saves, imported.Name)!.DisplayName.Should().Be("Flat World");
+    }
+
+    [Fact]
+    public async Task Refuses_an_export_destination_inside_the_world()
+    {
+        using var temp = new TempDirectory();
+        var saves = temp.Combine("saves");
+        Directory.CreateDirectory(saves);
+        var worldPath = LevelDatFixture.WriteWorld(saves, "alpha");
+        var world = MinecraftWorlds.Find(saves, "alpha")!;
+        var before = Directory.EnumerateFiles(
+            worldPath, "*", SearchOption.AllDirectories).Count();
+
+        var act = () => MinecraftWorlds.ExportAsync(
+            world, Path.Combine(worldPath, "backup.zip"));
+
+        var exception = await act.Should().ThrowAsync<WorldArchiveException>();
+        exception.Which.Code.Should().Be("world.export.inside");
+        File.Exists(Path.Combine(worldPath, "backup.zip")).Should().BeFalse();
+        Directory.EnumerateFiles(worldPath, "*", SearchOption.AllDirectories)
+            .Count().Should().Be(before);
     }
 
     [Fact]

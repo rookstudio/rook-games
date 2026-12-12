@@ -138,7 +138,7 @@ internal sealed class MinecraftJavaRuntimeFacade(
         string? target,
         CancellationToken ct)
     {
-        var profile = await engine.ResolveAsync(resolved.Roots, ct).ConfigureAwait(false);
+        var profile = await engine.ResolveAsync(resolved.Roots, resolved.Instance.Components, ct).ConfigureAwait(false);
         using var client = engine.Create();
         var selected = await client.SelectJavaAsync(profile, target, ct).ConfigureAwait(false);
         int? requiredMajor = profile.JavaRequirement?.MajorVersions.Count == 1

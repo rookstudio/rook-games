@@ -10,6 +10,7 @@ using Re.Application.Reconciliation;
 using Re.Eco.Minecraft;
 using Re.Eco.Minecraft.Instances;
 using Re.Eco.Minecraft.Java;
+using Re.Eco.Minecraft.Packs;
 using Re.Kernel;
 using Re.Module.Sdk;
 using Re.Platform.Local;
@@ -60,7 +61,8 @@ public sealed class MinecraftModule : ILauncherModule
             http,
             metadata: null,
             metadataCache: metadataCache,
-            curseForgeApiKey: options.Setting("RELIB_CURSEFORGE_API_KEY"));
+            curseForgeApiKey: options.Setting("RELIB_CURSEFORGE_API_KEY"),
+            worldRoot: workspace.World);
         var icons = options.MachineReadable
             ? null
             : new InstanceIconStore(Path.Combine(paths.Cache, "instances", "icons"));
@@ -69,8 +71,13 @@ public sealed class MinecraftModule : ILauncherModule
         builder.AddPlugin(VersionProductPlugin.Id, new VersionProductPlugin(minecraft));
         builder.AddPlugin(StatusProductPlugin.Id, new StatusProductPlugin(accounts, paths.Data));
         var saves = new MinecraftSaveGame(minecraft, workspace);
+        var deployment = new MinecraftContentDeployment(
+            () => minecraft.ActiveStore,
+            workspace,
+            Path.Combine(paths.Data, "minecraft", "deployment"));
         var mods = new ModProductPlugin(
-            minecraft, reconciliation, options.Progress, daemon, options.MachineReadable);
+            minecraft, reconciliation, options.Progress, daemon, options.MachineReadable,
+            deployment);
         var content = new MinecraftContentGame(minecraft, mods);
         var diagnostics = new MinecraftDiagnosticGame(minecraft, workspace);
         var captures = new MinecraftCaptureSource(minecraft, workspace);
@@ -81,10 +88,6 @@ public sealed class MinecraftModule : ILauncherModule
             saves,
             options.Setting(MinecraftBackupGame.PrismInstancesSetting),
             http: http);
-        var deployment = new MinecraftContentDeployment(
-            () => minecraft.ActiveStore,
-            workspace,
-            Path.Combine(paths.Data, "minecraft", "deployment"));
         async Task DeleteStorage(MinecraftInstance instance, CancellationToken ct)
         {
             await deployment.ForgetAsync(instance, ct).ConfigureAwait(false);
@@ -140,7 +143,8 @@ public sealed class MinecraftModule : ILauncherModule
                 options.MachineReadable,
                 new Re.Eco.Minecraft.Packs.ModrinthPackBrowser(http),
                 Path.Combine(paths.Cache, "eco.minecraft", "packs"),
-                deployment));
+                deployment,
+                minecraft.CreateCurseForgePackBrowser()));
         builder.AddPlugin(
             SnapshotProductPlugin.Id,
             new SnapshotProductPlugin(minecraft, saves, workspace));
@@ -157,8 +161,21 @@ public sealed class MinecraftModule : ILauncherModule
             CopyProductPlugin.Id,
             new CopyProductPlugin(workspace, icons));
         builder.AddPlugin(
+            InstanceArchivePlugin.Id,
+            new InstanceArchivePlugin(workspace));
+        builder.AddPlugin(
             ContentPackProductPlugin.Id,
             new ContentPackProductPlugin(workspace));
+        builder.AddPlugin(
+            DefaultsProductPlugin.Id,
+            new DefaultsProductPlugin());
+        builder.AddPlugin(
+            ServerProductPlugin.Id,
+            new ServerProductPlugin(workspace));
+        builder.AddPlugin(
+            ComponentProductPlugin.Id,
+            new ComponentProductPlugin(
+                () => minecraft.CreateComponentService(minecraft.ActiveStore)));
 
         builder.AddShareGame(new MinecraftShareGame(
             () => minecraft.ActiveStore, minecraft, workspace, reconciliation, deployment));
@@ -227,6 +244,11 @@ public sealed class MinecraftModule : ILauncherModule
 
         return SubmitResolution.Accept(new SubmitSpec(operationId, title, async (operationProgress, runToken) =>
         {
+            if (install || repair)
+            {
+                await MinecraftInstallSeal.BeginAsync(store, subject.Id, runToken)
+                    .ConfigureAwait(false);
+            }
             var orchestrator = new OperationOrchestrator(jobs, progress: operationProgress);
             var workflow = new ReconciliationOperationWorkflow(orchestrator, reconciliation);
             var result = repair
@@ -235,7 +257,7 @@ public sealed class MinecraftModule : ILauncherModule
 
             if (result.IsSuccess
                 && result.Value is { Succeeded: true }
-                && (install || repair || request.Kind == "pack"))
+                && (install || repair || request.Kind is "pack" or "mod"))
             {
                 try
                 {
@@ -266,9 +288,19 @@ public sealed class MinecraftModule : ILauncherModule
                             .ConfigureAwait(false);
                         break;
                     case "pack":
-                        await minecraft.PackRegistry()
+                        var activated = await minecraft.PackRegistry()
                             .ConfirmAppliedAsync(subject.Id, revision, generation, runToken)
                             .ConfigureAwait(false);
+                        var provenance = activated.Provenance;
+                        await new MinecraftInstanceRegistry(store).SetPackAsync(
+                            subject.Id,
+                            new MinecraftPackProvenance(
+                                provenance.Format,
+                                provenance.ProjectId,
+                                provenance.Version,
+                                provenance.Digest,
+                                provenance.Name),
+                            runToken).ConfigureAwait(false);
                         break;
                     default:
                         await minecraft.JavaRuntimeFacade(store)

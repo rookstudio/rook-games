@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
 using Re.Abi;
 using Re.Vocab.Core;
 using Re.Contracts.Commands;
@@ -108,6 +110,7 @@ internal sealed class WorldOperationsAdapter(
                 ("world.backup", WorldBackupInput value) => await BackupAsync(value, ct),
                 ("world.backups", WorldBackupsInput value) => await BackupsAsync(value, ct),
                 ("world.import", WorldImportInput value) => await ImportAsync(value, ct),
+                ("world.restore", WorldRestoreInput value) => await RestoreAsync(value, ct),
                 ("world.delete", WorldDeleteInput value) => await DeleteAsync(value, ct),
                 _ => ProductCommandResult.Failure(
                     $"World operation '{operation}' is not available in this build."),
@@ -116,6 +119,18 @@ internal sealed class WorldOperationsAdapter(
         catch (MinecraftInstanceNotFoundException exception)
         {
             return ProductCommandResult.Failure(exception.Message);
+        }
+        catch (WorldArchiveException exception)
+        {
+            return ProductCommandResult.Refusal(exception.Code, exception.Message);
+        }
+        catch (PathSafetyException exception)
+        {
+            return ProductCommandResult.Refusal("world.path", exception.Message);
+        }
+        catch (InvalidDataException exception)
+        {
+            return ProductCommandResult.Refusal("world.archive.invalid", exception.Message);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -202,10 +217,16 @@ internal sealed class WorldOperationsAdapter(
                 instance.Id, result.World, result.File, result.Files, result.Bytes, result.SkippedLinks));
     }
 
+    private const int DefaultBackupRetention = 10;
+
     private async Task<ProductCommandResult> BackupAsync(
         WorldBackupInput input,
         CancellationToken ct)
     {
+        var keep = input.Keep ?? DefaultBackupRetention;
+        if (keep < 1)
+            return ProductCommandResult.Refusal(
+                "world.backup.keep", "--keep must be at least 1.");
         var (instance, saves) = await ResolveAsync(input.Instance, ct);
         var world = MinecraftWorlds.Find(saves, input.World)
             ?? throw new DirectoryNotFoundException(
@@ -213,14 +234,25 @@ internal sealed class WorldOperationsAdapter(
         var result = input.Out is { Length: > 0 } given
             ? await MinecraftWorlds.ExportAsync(world, Path.GetFullPath(given), ct)
             : await BackupConfinedAsync(instance, world, ct);
-        var fields = new[]
+        var fields = new List<ResultField>
         {
-            new ResultField("World", result.World),
-            new ResultField("Backup", result.File),
-            new ResultField("Files", result.Files.ToString()),
-            new ResultField("Size", Human(result.Bytes)),
-            new ResultField("Skipped links", result.SkippedLinks.ToString()),
+            new("World", result.World),
+            new("Backup", result.File),
+            new("Files", result.Files.ToString()),
+            new("Size", Human(result.Bytes)),
+            new("Skipped links", result.SkippedLinks.ToString()),
         };
+        // Retention applies only to the launcher-managed directory. An explicit --out path is the
+        // caller's file and is never pruned.
+        if (input.Out is not { Length: > 0 })
+        {
+            var (pruned, warning) = await PruneAsync(instance, world, keep, ct)
+                .ConfigureAwait(false);
+            if (pruned.Count > 0)
+                fields.Add(new ResultField("Pruned", string.Join(", ", pruned)));
+            if (warning is not null)
+                fields.Add(new ResultField("Warning", $"Retention: {warning}"));
+        }
         return new RichProductResult(
             true, fields, ProductPresentation.Panel("World backed up", fields),
             new MinecraftWorldArchiveView(
@@ -275,6 +307,25 @@ internal sealed class WorldOperationsAdapter(
         };
         return new RichProductResult(
             true, fields, ProductPresentation.Panel("World imported", fields),
+            new MinecraftWorldImportView(instance.Id, result.Name, result.SourceArchive, result.Path));
+    }
+
+    private async Task<ProductCommandResult> RestoreAsync(
+        WorldRestoreInput input,
+        CancellationToken ct)
+    {
+        var (instance, saves) = await ResolveAsync(input.Instance, ct);
+        var archive = ResolveBackup(instance, input.Backup);
+        var result = await MinecraftWorlds.ImportAsync(archive, saves, input.Name, ct);
+        var fields = new[]
+        {
+            new ResultField("World", result.Name),
+            new ResultField("Instance", instance.Id),
+            new ResultField("Backup", result.SourceArchive),
+            new ResultField("Path", result.Path),
+        };
+        return new RichProductResult(
+            true, fields, ProductPresentation.Panel("World restored", fields),
             new MinecraftWorldImportView(instance.Id, result.Name, result.SourceArchive, result.Path));
     }
 
@@ -372,6 +423,118 @@ internal sealed class WorldOperationsAdapter(
         for (var index = 1; File.Exists(Path.Combine(directory, name)); index++)
             name = $"{stem}-{index}.zip";
         return $"{BackupFolder}/{instance.Id}/{name}";
+    }
+
+    /// <summary>The only backup names retention may delete: the world's own name, a timestamp this
+    /// command wrote, an optional collision index and the zip suffix. Anything else in the directory
+    /// belongs to the person and is left alone.</summary>
+    private static Regex BackupNamePattern(string world) => new(
+        "^" + Regex.Escape(world) + @"-(\d{8}-\d{6})(?:-(\d+))?\.zip$",
+        RegexOptions.CultureInvariant);
+
+    /// <summary>Deletes the oldest launcher-managed backups beyond <paramref name="keep"/> through
+    /// the same no-follow confined deletion used for writes. The just-committed backup is the newest
+    /// by its timestamp and is never a prune candidate unless <paramref name="keep"/> is zero, which
+    /// the command refuses.</summary>
+    private async Task<(IReadOnlyList<string> Pruned, string? Warning)> PruneAsync(
+        MinecraftInstance instance,
+        MinecraftWorld world,
+        int keep,
+        CancellationToken ct)
+    {
+        var directory = BackupDirectory(instance);
+        if (!Directory.Exists(directory))
+            return ([], null);
+        var pattern = BackupNamePattern(world.Name);
+        var candidates = new List<(string Name, DateTime Stamp, int Index)>();
+        foreach (var file in Directory.EnumerateFiles(directory, "*.zip"))
+        {
+            var name = Path.GetFileName(file);
+            var match = pattern.Match(name);
+            if (!match.Success
+                || !DateTime.TryParseExact(
+                    match.Groups[1].Value,
+                    "yyyyMMdd-HHmmss",
+                    CultureInfo.InvariantCulture,
+                    DateTimeStyles.None,
+                    out var stamp))
+            {
+                continue;
+            }
+            var index = match.Groups[2].Success
+                && int.TryParse(
+                    match.Groups[2].Value,
+                    NumberStyles.None,
+                    CultureInfo.InvariantCulture,
+                    out var parsed)
+                ? parsed
+                : 0;
+            candidates.Add((name, stamp, index));
+        }
+
+        var prune = candidates
+            .OrderByDescending(entry => entry.Stamp)
+            .ThenByDescending(entry => entry.Index)
+            .Skip(keep)
+            .Select(entry => entry.Name)
+            .ToArray();
+        if (prune.Length == 0)
+            return ([], null);
+        try
+        {
+            using var set = new ConfinedFileSet(dataDirectory);
+            foreach (var name in prune)
+                set.Remove($"{BackupFolder}/{instance.Id}/{name}");
+            await set.CommitAsync(ct).ConfigureAwait(false);
+            return (prune, null);
+        }
+        catch (Exception exception) when (exception is IOException
+            or UnauthorizedAccessException
+            or PathSafetyException)
+        {
+            // The backup itself committed; a refused cleanup is a warning, not a failed backup.
+            return ([], exception.Message);
+        }
+    }
+
+    /// <summary>Resolves a restore argument to a file inside the instance's own backup directory.
+    /// An absolute path is accepted only when it stays below that directory; a bare name is one
+    /// component, exactly like every other caller-supplied name.</summary>
+    private string ResolveBackup(MinecraftInstance instance, string backup)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(backup);
+        var directory = Path.GetFullPath(BackupDirectory(instance));
+        string path;
+        if (Path.IsPathRooted(backup)
+            || backup.Contains(Path.DirectorySeparatorChar)
+            || backup.Contains(Path.AltDirectorySeparatorChar))
+        {
+            path = Path.GetFullPath(backup);
+            if (string.Equals(
+                    Path.TrimEndingDirectorySeparator(path),
+                    Path.TrimEndingDirectorySeparator(directory),
+                    StringComparison.Ordinal)
+                || !PathSafety.IsWithin(directory, path))
+            {
+                throw new WorldArchiveException(
+                    "world.restore.outside",
+                    $"'{backup}' is outside the instance's world backup directory '{directory}'.");
+            }
+        }
+        else
+        {
+            PathSafety.FileStem(backup, 255);
+            path = PathSafety.CombineWithin(directory, backup);
+        }
+
+        if (!File.Exists(path))
+        {
+            throw new WorldArchiveException(
+                "world.restore.missing",
+                $"Instance '{instance.Id}' has no world backup '{backup}'. "
+                + "Run 'world backups' to list the backups it owns.");
+        }
+        return path;
     }
 
     private static IReadOnlyList<ResultField> Detail(MinecraftWorld world)

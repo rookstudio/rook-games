@@ -14,6 +14,7 @@ internal interface IWorldOperations : IProductOperations;
 
 /// <summary>Lists the worlds under an instance's saves directory.</summary>
 [Command("re.product/minecraft.world.list", Summary = "List Minecraft worlds",
+    PayloadType = "MinecraftWorldList",
     Examples = new[] { "rl minecraft world list", "rl minecraft world list --instance MyPack" })]
 internal sealed class WorldListCommand(IWorldOperations service)
     : ProductCommand<IWorldOperations, WorldListInput>(service, "world.list");
@@ -27,6 +28,7 @@ public sealed record WorldListInput(
 
 /// <summary>Shows one world's level metadata and size.</summary>
 [Command("re.product/minecraft.world.show", Summary = "Show a Minecraft world",
+    PayloadType = "MinecraftWorldView",
     Examples = new[] { "rl minecraft world show MyWorld" })]
 internal sealed class WorldShowCommand(IWorldOperations service)
     : ProductCommand<IWorldOperations, WorldShowInput>(service, "world.show");
@@ -42,6 +44,7 @@ public sealed record WorldShowInput(
 
 /// <summary>Exports one world as a portable zip.</summary>
 [Command("re.product/minecraft.world.export", Summary = "Export a Minecraft world",
+    PayloadType = "MinecraftWorldArchiveView",
     Description =
         "Write a world as a zip rooted at its directory name. Refuses to overwrite an existing file.",
     Examples = new[] { "rl minecraft world export MyWorld MyWorld.zip" })]
@@ -61,6 +64,7 @@ public sealed record WorldExportInput(
 
 /// <summary>Writes a timestamped backup of one world.</summary>
 [Command("re.product/minecraft.world.backup", Summary = "Back up a Minecraft world",
+    PayloadType = "MinecraftWorldArchiveView",
     Examples = new[] { "rl minecraft world backup MyWorld", "rl minecraft world backup MyWorld --out backups/MyWorld.zip" })]
 internal sealed class WorldBackupCommand(IWorldOperations service)
     : ProductCommand<IWorldOperations, WorldBackupInput>(service, "world.backup");
@@ -73,6 +77,10 @@ public sealed record WorldBackupInput(
     [property: Option("--out", help:
         "Backup file path; defaults to the launcher's data directory with a timestamp.")]
     string? Out = null,
+    [property: Option("--keep", help:
+        "Number of launcher-managed backups to keep per world (default 10). Only files this "
+        + "command names with its timestamp pattern are pruned.")]
+    int? Keep = null,
     [property: Option("--instance", help: "Instance that owns the world; defaults to the selected one."),
         Completer(typeof(InstanceCompleter))]
     string? Instance = null);
@@ -91,6 +99,7 @@ public sealed record WorldBackupsInput(
 
 /// <summary>Imports a world zip into an instance.</summary>
 [Command("re.product/minecraft.world.import", Summary = "Import a Minecraft world",
+    PayloadType = "MinecraftWorldImportView",
     Execution = CommandExecution.LongRunning,
     Description =
         "Import a world archive. The archive may carry the world files at its root or one top-level "
@@ -107,6 +116,34 @@ public sealed record WorldImportInput(
         "Directory name for the imported world; defaults to the level name or the archive name.")]
     string? Name = null,
     [property: Option("--instance", help: "Instance to import into; defaults to the selected one."),
+        Completer(typeof(InstanceCompleter))]
+    string? Instance = null);
+
+/// <summary>Restores a world from one of the launcher's own backups.</summary>
+[Command("re.product/minecraft.world.restore", Summary = "Restore a world backup",
+    PayloadType = "MinecraftWorldImportView",
+    Execution = CommandExecution.LongRunning,
+    Description =
+        "Import a backup written by 'world backup' through the same confined extraction an "
+        + "ordinary world import uses. An existing world with the same name is never overwritten.",
+    Examples = new[]
+    {
+        "rl minecraft world restore MyWorld-20240101-120000.zip",
+        "rl minecraft world restore MyWorld-20240101-120000.zip --name MyWorld",
+    })]
+internal sealed class WorldRestoreCommand(IWorldOperations service)
+    : ProductCommand<IWorldOperations, WorldRestoreInput>(service, "world.restore");
+
+/// <summary>Input for restoring a launcher-managed world backup.</summary>
+public sealed record WorldRestoreInput(
+    [property: Argument("backup", help:
+        "Backup file name as shown by 'world backup(s)'; it is resolved inside the instance's own "
+        + "backup directory.")]
+    string Backup,
+    [property: Option("--name", help:
+        "Directory name for the restored world; defaults to the level name or the backup name.")]
+    string? Name = null,
+    [property: Option("--instance", help: "Instance that owns the backup; defaults to the selected one."),
         Completer(typeof(InstanceCompleter))]
     string? Instance = null);
 

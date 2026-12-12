@@ -381,7 +381,8 @@ internal sealed class MinecraftShareGame(
                     new PackImportOptions(
                         AllowUserOwnedOverrides: request.AllowUserData,
                         ReplaceExisting: request.Replace || request.Force),
-                    ct).ConfigureAwait(false);
+                    provenance: null,
+                    ct: ct).ConfigureAwait(false);
                 applied.Add($"pack:r{pending.State.Revision}:{pending.Recipe.Generation}");
 
                 if (pending.Recipe.Overrides.Count > 0)

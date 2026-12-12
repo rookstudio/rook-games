@@ -34,19 +34,22 @@ internal sealed class MinecraftLaunch : ILaunchable
     private readonly BindableManagedJavaState _managedJava;
     private readonly BindableMinecraftModState _mods;
     private readonly string? _javaTarget;
+    private readonly string? _worldRoot;
 
     public MinecraftLaunch(
         MinecraftEngine engine,
         BindableMinecraftInstanceResolver instances,
         BindableManagedJavaState managedJava,
         BindableMinecraftModState mods,
-        string? javaTarget)
+        string? javaTarget,
+        string? worldRoot = null)
     {
         _engine = engine;
         _instances = instances;
         _managedJava = managedJava;
         _mods = mods;
         _javaTarget = javaTarget;
+        _worldRoot = worldRoot;
     }
 
     public async Task<LaunchDescription> DescribeAsync(
@@ -55,11 +58,12 @@ internal sealed class MinecraftLaunch : ILaunchable
         CancellationToken ct)
     {
         var resolved = await _instances.ResolveAsync(subject, ct: ct);
-        var profile = await _engine.ResolveAsync(resolved.Roots, ct);
         var instance = resolved.Instance;
-        var identity = MinecraftIdentity.From(request.Identity?.Id);
+        var profile = MinecraftComponents.ApplyProfile(
+            await _engine.ResolveAsync(resolved.Roots, instance.Components, ct), instance, _worldRoot);
+        var identity = MinecraftIdentity.From(request.Identity?.Id, request.Offline);
         var managed = await ManagedRuntimeAsync(
-            instance, ct, hasExplicitOverride: request.ExecutableTarget is not null);
+            instance, profile, ct, hasExplicitOverride: request.ExecutableTarget is not null);
 
         // A managed runtime is a confined world target, not a machine path: the override locator
         // passes exactly it through ReLib's strict inspection, so the approved executable is the
@@ -80,7 +84,8 @@ internal sealed class MinecraftLaunch : ILaunchable
             profile,
             Context(
                 instance.GameVersion, profile, identity, javaTarget,
-                instance.Loader?.Uid, mods, launchOptions, instance.Launch.ExtraJvmArguments),
+                instance.Loader?.Uid, mods, launchOptions, instance.Launch.QuickPlayWorld,
+                instance.Launch.ExtraJvmArguments),
             Paths(instance.StorageRoot),
             launchOptions,
             ct);
@@ -186,12 +191,13 @@ internal sealed class MinecraftLaunch : ILaunchable
         IProcessStarter starter,
         CancellationToken ct)
     {
-        var identity = MinecraftIdentity.From(request.Identity?.Id);
+        var identity = MinecraftIdentity.From(request.Identity?.Id, request.Offline);
         var resolved = await _instances.ResolveAsync(subject, ct: ct);
         var instance = resolved.Instance;
-        var profile = await _engine.ResolveAsync(resolved.Roots, ct);
+        var profile = MinecraftComponents.ApplyProfile(
+            await _engine.ResolveAsync(resolved.Roots, instance.Components, ct), instance, _worldRoot);
         var managed = await ManagedRuntimeAsync(
-            instance, ct, hasExplicitOverride: request.ExecutableTarget is not null);
+            instance, profile, ct, hasExplicitOverride: request.ExecutableTarget is not null);
         var mods = await ActiveModsAsync(instance, ct);
 
         // Recompute exactly what DescribeAsync saw. Approval is a promise about these values, not
@@ -235,7 +241,8 @@ internal sealed class MinecraftLaunch : ILaunchable
         var launchOptions = LaunchOptionsFor(instance.GameVersion, instance.Launch, request);
         var context = Context(
             instance.GameVersion, profile, identity, approved.Executable,
-            instance.Loader?.Uid, mods, launchOptions, instance.Launch.ExtraJvmArguments);
+            instance.Loader?.Uid, mods, launchOptions, instance.Launch.QuickPlayWorld,
+            instance.Launch.ExtraJvmArguments);
         var launch = await client.DescribeLaunchAsync(
             profile, context, Paths(instance.StorageRoot), launchOptions, ct);
         var arguments = launch.JvmArguments
@@ -274,6 +281,7 @@ internal sealed class MinecraftLaunch : ILaunchable
     /// command, never triggered from this pure launch path.</para></summary>
     private async Task<ManagedRuntime?> ManagedRuntimeAsync(
         MinecraftInstance instance,
+        LaunchProfile profile,
         CancellationToken ct,
         bool hasExplicitOverride)
     {
@@ -292,6 +300,22 @@ internal sealed class MinecraftLaunch : ILaunchable
                 : throw new InvalidOperationException(
                     $"instance '{instance.Id}' selects managed Java but no runtime generation is "
                     + "installed yet; install it before launching");
+        }
+
+        // A managed generation is a pin, not a guess. A version edit can leave an older major
+        // installed; ReLib would refuse it at the last moment, after approval, so say it here with
+        // the command that repairs the selection. Automatic may fall through to discovery; Managed
+        // must be re-selected deliberately.
+        var required = profile.JavaRequirement?.MajorVersions ?? [];
+        if (required.Count > 0 && !required.Contains(generation.MajorVersion))
+        {
+            if (instance.Java.Mode == MinecraftJavaMode.Automatic)
+                return null;
+            throw new InvalidOperationException(
+                $"instance '{instance.Id}' selects managed Java {generation.MajorVersion}, but "
+                + $"Minecraft {instance.GameVersion} requires Java "
+                + $"{string.Join("/", required)}; run: rl minecraft java select {instance.Id} "
+                + "managed");
         }
 
         return new ManagedRuntime(
@@ -427,6 +451,7 @@ internal sealed class MinecraftLaunch : ILaunchable
         string? loaderUid,
         string? mods,
         LaunchOptions options,
+        string? quickPlayWorld,
         IReadOnlyList<string> userJvmArguments) => new()
     {
         Player = new PlayerPlaceholders
@@ -472,9 +497,7 @@ internal sealed class MinecraftLaunch : ILaunchable
             // The window and auto-join flags the launch settings contribute, through that same
             // translation, so this hand-built context applies exactly what ReLib's context builder
             // would rather than a divergent copy.
-            ExtraGameArguments = options.ToGameArguments() is { Count: > 0 } gameArgs
-                ? gameArgs
-                : null,
+            ExtraGameArguments = GameArguments(options, quickPlayWorld, version),
 
             // A ModLauncher instance (Forge/NeoForge) launches through ForgeWrapper, which runs the
             // loader installer at launch time and needs its jar named. The mapper already injected
@@ -491,6 +514,25 @@ internal sealed class MinecraftLaunch : ILaunchable
             // vault, by value, whether or not an ecosystem remembered to ask.
         },
     };
+
+    /// <summary>The game arguments a launch contributes: the settings' window/join flags plus the
+    /// Quick Play singleplayer target when one is configured. Quick Play landed in 1.20 (23w14a);
+    /// an older client has no flag to read, so a configured world is a refusal rather than a silent
+    /// menu launch.</summary>
+    private static IReadOnlyList<string>? GameArguments(
+        LaunchOptions options, string? quickPlayWorld, string version)
+    {
+        var args = options.ToGameArguments().ToList();
+        if (quickPlayWorld is null)
+            return args.Count > 0 ? args : null;
+        if (!MinecraftQuickPlay.Supports(version))
+            throw new InvalidOperationException(
+                $"instance selects Quick Play world '{quickPlayWorld}', but Minecraft {version} "
+                + "does not read the Quick Play flag; clear the world or move to 1.20+");
+        args.Add("--quickPlaySingleplayer");
+        args.Add(quickPlayWorld);
+        return args;
+    }
 
     /// <summary>The installer jar an mrpack-free ModLauncher launch hands ForgeWrapper, as an area
     /// placeholder path, or null when the profile declares no installer (every non-ModLauncher
@@ -659,8 +701,11 @@ internal sealed class MinecraftLaunch : ILaunchable
         string AccessToken,
         string UserType)
     {
-        public static MinecraftIdentity From(string? value)
+        public static MinecraftIdentity From(string? value, bool offline = false)
         {
+            if (offline)
+                return Offline(OfflineName(value));
+
             if (value?.Split('|') is ["msa", var username, var profileId])
             {
                 ValidateName(username);
@@ -692,6 +737,21 @@ internal sealed class MinecraftLaunch : ILaunchable
             }
 
             return Offline(value);
+        }
+
+        private static string? OfflineName(string? value)
+        {
+            if (value?.Split('|') is [_, var name, _]
+                && (value.StartsWith("msa|", StringComparison.Ordinal)
+                    || value.StartsWith("elyby|", StringComparison.Ordinal)
+                    || value.StartsWith("offline|", StringComparison.Ordinal)))
+            {
+                return name;
+            }
+
+            // A bare selection is the player name itself. A malformed composite is passed through
+            // so ValidateName reports the honest problem instead of silently accepting a prefix.
+            return value;
         }
 
         private static MinecraftIdentity Offline(string? name)

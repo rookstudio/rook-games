@@ -16,6 +16,7 @@ internal interface IDiagnosticOperations : IProductOperations;
 
 /// <summary>Lists an instance's log files.</summary>
 [Command("re.product/minecraft.logs.list", Summary = "List Minecraft log files",
+    PayloadType = "MinecraftLogListView",
     Examples = new[] { "rl minecraft logs list", "rl minecraft logs list --instance MyPack" })]
 internal sealed class LogsListCommand(IDiagnosticOperations service)
     : ProductCommand<IDiagnosticOperations, LogsListInput>(service, "logs.list");
@@ -28,6 +29,7 @@ public sealed record LogsListInput(
 
 /// <summary>Shows the end of one log file.</summary>
 [Command("re.product/minecraft.logs.show", Summary = "Show the end of a Minecraft log",
+    PayloadType = "MinecraftLogTailView",
     Examples = new[] { "rl minecraft logs show", "rl minecraft logs show --file 2024-01-01-1.log.gz --tail 100" })]
 internal sealed class LogsShowCommand(IDiagnosticOperations service)
     : ProductCommand<IDiagnosticOperations, LogsShowInput>(service, "logs.show");
@@ -41,10 +43,17 @@ public sealed record LogsShowInput(
     [property: Option("--file", help: "Log file name inside the instance's logs directory.")]
     string? File = null,
     [property: Option("--tail", help: "Number of trailing lines to show (default 200, max 5000).")]
-    int? Tail = null);
+    int? Tail = null,
+    [property: Option("--grep", help:
+        "Only show tail lines containing this text (case-insensitive).")]
+    string? Grep = null,
+    [property: Option("--level", help:
+        "Only show tail lines logged at this level: TRACE, DEBUG, INFO, WARN, ERROR or FATAL.")]
+    string? Level = null);
 
 /// <summary>Lists crash reports.</summary>
 [Command("re.product/minecraft.crash.list", Summary = "List Minecraft crash reports",
+    PayloadType = "MinecraftCrashListView",
     Examples = new[] { "rl minecraft crash list" })]
 internal sealed class CrashListCommand(IDiagnosticOperations service)
     : ProductCommand<IDiagnosticOperations, CrashListInput>(service, "crash.list");
@@ -57,6 +66,7 @@ public sealed record CrashListInput(
 
 /// <summary>Shows one crash report's header and a bounded excerpt.</summary>
 [Command("re.product/minecraft.crash.show", Summary = "Show a Minecraft crash report",
+    PayloadType = "MinecraftCrashView",
     Examples = new[] { "rl minecraft crash show crash-2024-01-01_12.00.00-client.txt" })]
 internal sealed class CrashShowCommand(IDiagnosticOperations service)
     : ProductCommand<IDiagnosticOperations, CrashShowInput>(service, "crash.show");
@@ -212,14 +222,27 @@ internal sealed class DiagnosticOperationsAdapter(
         CancellationToken ct)
     {
         var (instance, root) = await ResolveAsync(input.Instance, ct);
+        if (input.Level is { } level
+            && level.Trim().ToUpperInvariant() is not ("TRACE" or "DEBUG" or "INFO" or "WARN"
+                or "ERROR" or "FATAL"))
+        {
+            return new ProductCommandResult(false,
+            [
+                new ResultField("Error code", "minecraft.logs.level"),
+                new ResultField("Error",
+                    "--level must be TRACE, DEBUG, INFO, WARN, ERROR or FATAL."),
+            ]);
+        }
         var tail = await MinecraftDiagnostics.ReadLogAsync(
-            root, input.File, input.Tail ?? 200, ct);
+            root, input.File, input.Tail ?? 200, input.Grep, input.Level, ct);
         var fields = new[]
         {
             new ResultField("Instance", instance.Id),
             new ResultField("File", tail.Name),
             new ResultField("Lines", tail.Lines.ToString()),
             new ResultField("Truncated", tail.Truncated ? "yes" : "no"),
+            new ResultField("Grep", input.Grep ?? "none"),
+            new ResultField("Level", input.Level ?? "all"),
             new ResultField("Log", tail.Content),
         };
         return new RichProductResult(

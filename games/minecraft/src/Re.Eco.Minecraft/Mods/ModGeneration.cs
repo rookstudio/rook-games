@@ -1,10 +1,18 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using ReLib.Meta.Abstractions;
 
 namespace Re.Eco.Minecraft.Mods;
 
 internal static class ModGeneration
 {
+    /// <summary>True for a loader that discovers its mods by scanning the instance's own
+    /// <c>mods/</c> directory rather than through an addMods system property: Forge and NeoForge
+    /// (both eras share the net.minecraftforge / net.neoforged uids) and LiteLoader. Such a loader's
+    /// <c>mods/</c> is owned by the deployment engine; a knot loader's is user space.</summary>
+    public static bool ScansModsDirectory(string? uid) =>
+        uid is WellKnownUids.Forge or WellKnownUids.NeoForge or WellKnownUids.LiteLoader;
+
     private static readonly JsonSerializerOptions Json = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,

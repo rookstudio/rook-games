@@ -28,6 +28,10 @@ internal sealed record MinecraftInstance
     public MinecraftLaunchSettings Launch { get; init; } = new();
     public long DesiredModRevision { get; init; }
     public MinecraftPackProvenance? Pack { get; init; }
+    /// <summary>User-pinned components, including local jar components. The game and loader are
+    /// base roots and are not repeated here; ordering and dependency overrides are applied by
+    /// <see cref="MinecraftComponents"/>.</summary>
+    public IReadOnlyList<MinecraftComponent> Components { get; init; } = [];
     public MinecraftInstallState Install { get; init; } = new();
     public bool AdoptedLegacyLayout { get; init; }
 }
@@ -87,6 +91,11 @@ internal sealed record MinecraftLaunchSettings(
     /// onto the launcher's own environment at the supervised process boundary.</summary>
     public IReadOnlyDictionary<string, string> EnvironmentVariables { get; init; } = NoEnvironment;
 
+    /// <summary>The world folder to open with Minecraft's Quick Play singleplayer flag. It is a
+    /// per-instance preference, not a path: the game resolves it under its own saves directory.
+    /// Null opens the title screen. Mutually exclusive with <see cref="ServerAddress"/>.</summary>
+    public string? QuickPlayWorld { get; init; }
+
     /// <summary>A shell command run before the game starts; a non-zero exit aborts the launch before
     /// the game process is created. Null means none. Runs as a declared, journalled kernel step, not
     /// a passthrough to a blind shell — see the launch workflow.</summary>
@@ -97,12 +106,16 @@ internal sealed record MinecraftLaunchSettings(
     public string? PostExitCommand { get; init; }
 }
 
-/// <summary>Origin of a pack which contributed the current desired state.</summary>
+/// <summary>Origin of a pack which contributed the current desired state: the format and provider
+/// project it came from, the exact version id that was applied, a digest of the bytes it was read
+/// from, and the published name when one is known so a surface shows a recognizable identity
+/// rather than only a slug.</summary>
 internal sealed record MinecraftPackProvenance(
     string Format,
     string ProjectId,
-    string VersionId,
-    string Digest);
+    string Version,
+    string Digest,
+    string? Name = null);
 
 /// <summary>Immutable install generation currently active and the generation being prepared.</summary>
 internal sealed record MinecraftInstallState(

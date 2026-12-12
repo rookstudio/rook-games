@@ -492,11 +492,11 @@ public sealed class PlanningTests
     }
 
     [Fact]
-    public async Task ANeoForgeModGenerationIsProjectedIntoTheModsDirectory()
+    public async Task ANeoForgeModGenerationIsFetchedIntoItsImmutableDirectory()
     {
-        // Forge and NeoForge scan <gameDir>/mods themselves, so the generation is projected there as
-        // one immutable artifact-tree the apply replaces atomically — not delivered by an addMods
-        // property the way a knot loader's is.
+        // Forge and NeoForge scan <gameDir>/mods themselves, but that directory is owned by the
+        // deployment engine after reconciliation: the plan only fetches the exact generation into
+        // its content-addressed tree, and the engine delivers it into mods/.
         var version = new Fake();
         await using var eco = await Ecosystem.StartAsync(
             [version.Component(), Fake.NeoForgeComponent()], version);
@@ -507,22 +507,17 @@ public sealed class PlanningTests
 
         var steps = await eco.PlanInstanceAsync(instance.Id);
 
-        var mods = Area(instance.Id, "mods");
-        var projection = steps.Single(step => step.Step.Id.Value == mods);
-        projection.Step.Body.SchemaId.Should().Be("re.artifact-tree/project@1");
-        projection.Step.Effects.Should().ContainSingle(effect => effect.Write)
-            .Which.Target.Should().Be(mods);
-        projection.Step.Effects.Where(effect => !effect.Write).Select(effect => effect.Target)
-            .Should().Contain(Area(instance.Id, pending.Recipe.Items.Single().Target));
-        projection.Expected.Single().Value.Should().StartWith("artifact-tree-projection-v1:");
+        var target = Area(instance.Id, pending.Recipe.Items.Single().Target);
+        var mod = steps.Single(step => step.Step.Id.Value == target);
+        mod.Step.Body.SchemaId.Should().Be("eco.minecraft/mod-fetch@1");
+        steps.Select(step => step.Step.Id.Value).Should().NotContain(Area(instance.Id, "mods"));
     }
 
     [Fact]
-    public async Task ALiteLoaderModGenerationIsProjectedIntoTheModsDirectory()
+    public async Task ALiteLoaderModGenerationIsFetchedIntoItsImmutableDirectory()
     {
-        // LiteLoader is a LaunchWrapper-tier loader that also scans <gameDir>/mods and has no
-        // addMods property, so its generation is delivered by the same mods/ projection the
-        // ModLauncher loaders get — proving the delivery keys on "scans mods/", not on a tier.
+        // LiteLoader is a LaunchWrapper-tier loader that also scans <gameDir>/mods; like the
+        // ModLauncher loaders it gets the plain generation fetch, not an artifact-tree projection.
         var version = new Fake();
         await using var eco = await Ecosystem.StartAsync(
             [version.Component(), Fake.LiteLoaderComponent()], version);
@@ -533,12 +528,10 @@ public sealed class PlanningTests
 
         var steps = await eco.PlanInstanceAsync(instance.Id);
 
-        var mods = Area(instance.Id, "mods");
-        var projection = steps.Single(step => step.Step.Id.Value == mods);
-        projection.Step.Body.SchemaId.Should().Be("re.artifact-tree/project@1");
-        projection.Step.Effects.Where(effect => !effect.Write).Select(effect => effect.Target)
-            .Should().Contain(Area(instance.Id, pending.Recipe.Items.Single().Target));
-        projection.Expected.Single().Value.Should().StartWith("artifact-tree-projection-v1:");
+        var target = Area(instance.Id, pending.Recipe.Items.Single().Target);
+        steps.Single(step => step.Step.Id.Value == target).Step.Body.SchemaId
+            .Should().Be("eco.minecraft/mod-fetch@1");
+        steps.Select(step => step.Step.Id.Value).Should().NotContain(Area(instance.Id, "mods"));
     }
 
     [Fact]

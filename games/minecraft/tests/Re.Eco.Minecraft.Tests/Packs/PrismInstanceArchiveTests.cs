@@ -8,7 +8,7 @@ namespace Re.Eco.Minecraft.Tests.Packs;
 /// <summary>What inspecting a Prism/MultiMC instance export proves before a byte is placed: the
 /// component list becomes the game and loader roots the rest of the ecosystem already speaks; every
 /// file under the instance's game directory becomes a staged override addressed by its own digest,
-/// because Prism ships no download manifest; auto-managed dependency components are dropped; and a
+/// because Prism ships no download manifest; real extra pins are kept and derived mappings dropped; and a
 /// traversal, symlink, or duplicate entry is refused or recorded as a conflict. The archives are
 /// built by hand from real bytes so a wrong field name or an unsafe entry fails here.</summary>
 public sealed class PrismInstanceArchiveTests
@@ -50,7 +50,7 @@ public sealed class PrismInstanceArchiveTests
     }
 
     [Fact]
-    public async Task DropsAutoManagedDependencyComponents()
+    public async Task KeepsRealPinsAndDropsDerivedMappingComponents()
     {
         var prism = Build(
             Pack(
@@ -66,8 +66,9 @@ public sealed class PrismInstanceArchiveTests
         pack.ComponentRoots.Should().BeEquivalentTo(new[]
         {
             new PackComponentRoot("net.minecraft", "1.20.1"),
+            new PackComponentRoot("org.lwjgl3", "3.3.1"),
             new PackComponentRoot("net.fabricmc.fabric-loader", "0.15.11"),
-        }, "LWJGL and the intermediary mapping are derived by the engine, not pinned");
+        }, "LWJGL is a real pin; the intermediary mapping is derived by the loader");
     }
 
     [Fact]
