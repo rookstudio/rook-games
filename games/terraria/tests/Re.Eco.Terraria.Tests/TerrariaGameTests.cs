@@ -89,7 +89,7 @@ public sealed class TerrariaGameTests : IDisposable
         result.Steam.Should().NotBeNull();
         result.Steam!.ExitCode.Should().Be(0);
         runner.Requests.Should().ContainSingle()
-            .Which.Arguments.Should().ContainInOrder("-applaunch", "1281930");
+            .Which.Arguments.Should().Contain("steam://run/1281930");
     }
 
     [Fact]
@@ -190,8 +190,9 @@ public sealed class TerrariaGameTests : IDisposable
         var status = await game.StatusAsync(default);
 
         status.SteamSession.Known.Should().BeTrue();
-        status.SteamSession.AccountName.Should().Be("newer");
-        status.SteamSession.Detail.Should().Contain("Last Steam login");
+        status.SteamSession.AccountName.Should().BeNull("the product path does not read identity");
+        status.SteamSession.PersonaName.Should().BeNull("the product path does not read identity");
+        status.SteamSession.Detail.Should().Contain("identity is not read");
         status.SteamOwnership.Known.Should().BeFalse();
         status.SteamOwnership.Owned.Should().BeFalse();
     }

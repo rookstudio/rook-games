@@ -13,6 +13,7 @@ public sealed class RimWorldWorkspace
     private readonly string? _environmentGameDir;
     private readonly string? _environmentConfigDir;
     private readonly SteamEnvironment? _steam;
+    private readonly SteamClient? _steamClient;
     private readonly Func<bool> _isRunning;
     private readonly RimWorldPlatform? _platform;
     private readonly string? _home;
@@ -37,6 +38,7 @@ public sealed class RimWorldWorkspace
         _environmentGameDir = environmentGameDir;
         _environmentConfigDir = environmentConfigDir;
         _steam = steam;
+        _steamClient = steamClient;
         _isRunning = isGameRunning
             ?? (processes is null
                 ? RimWorldProcess.IsRunning
@@ -510,9 +512,12 @@ public sealed class RimWorldWorkspace
                 Error: "RimWorld is already running. Close it before launching another session.");
         }
 
-        var result = await new SteamClient(environment)
+        var client = _steamClient ?? new SteamClient(environment);
+        var result = await client
             .LaunchAsync(RimWorldDiscovery.SteamAppId, arguments, ct).ConfigureAwait(false);
-        var accepted = result.Started && result.ExitCode is 0;
+        // A launch is a handoff: Steam's front process returns before the game runs and normally
+        // has no exit code. ExitCode is not the acceptance signal.
+        var accepted = result.AwaitingSteam;
         return new RimWorldPlayResult(
             "play",
             Preview: false,

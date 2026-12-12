@@ -1,4 +1,5 @@
 using FluentAssertions;
+using Re.Steam;
 
 namespace Re.Eco.RimWorld.Tests;
 
@@ -235,6 +236,42 @@ public sealed class RimWorldWorkspaceTests : IDisposable
         RimWorldVersion.Parse(null).Should().BeNull();
     }
 
+    [Fact]
+    public async Task SteamLaunchTreatsAHandoffAsStartedAndUsesTheInjectedClient()
+    {
+        _tree.CreateGame("steam/steamapps/common/RimWorld");
+        _tree.Write("steam/steamapps/appmanifest_294100.acf", """
+            "AppState"
+            {
+                "appid" "294100"
+                "name" "RimWorld"
+                "StateFlags" "4"
+                "installdir" "RimWorld"
+                "buildid" "123"
+            }
+            """);
+        var steam = SteamEnvironment.Discover(
+            [RimWorldDiscovery.SteamAppId],
+            new SteamDiscoveryOptions(Root: _tree.Combine("steam"), Home: _tree.Root))!;
+        var runner = new RecordingSteamRunner();
+        var workspace = new RimWorldWorkspace(
+            _tree.Combine("data"),
+            steam: steam,
+            isGameRunning: () => false,
+            platform: RimWorldPlatform.Linux,
+            home: _tree.Combine("home"),
+            xdgConfigHome: _tree.Combine("config"),
+            steamClient: new SteamClient(steam, runner));
+
+        var result = await workspace.LaunchViaSteamAsync(true, [], default);
+
+        result.Preview.Should().BeFalse();
+        result.Launched.Should().BeTrue();
+        result.Error.Should().BeNull();
+        runner.Requests.Should().ContainSingle();
+        runner.Requests[0].Arguments.Should().Contain("steam://run/294100");
+    }
+
     private RimWorldWorkspace Workspace(string? game, string? config)
     {
         var workspace = new RimWorldWorkspace(
@@ -246,5 +283,16 @@ public sealed class RimWorldWorkspaceTests : IDisposable
             home: _tree.Combine("home"));
         workspace.Bind(new TestJournal());
         return workspace;
+    }
+
+    private sealed class RecordingSteamRunner : ISteamCommandRunner
+    {
+        public List<SteamCommandSpec> Requests { get; } = [];
+
+        public Task<SteamCommandResult> RunAsync(SteamCommandSpec spec, CancellationToken ct)
+        {
+            Requests.Add(spec);
+            return Task.FromResult(new SteamCommandResult(true, null, string.Empty, string.Empty));
+        }
     }
 }
