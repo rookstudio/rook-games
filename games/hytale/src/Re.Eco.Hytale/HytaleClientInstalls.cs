@@ -90,6 +90,27 @@ internal static class HytaleClientLocation
         return BuildLabel(install.GameDirectory);
     }
 
+    /// <summary>The numeric build the launcher marker proves this tree holds. It is the only
+    /// value a differential patch may start from; an instance label is not proof.</summary>
+    public static int? InstalledBuild(HytaleClientInstall install)
+    {
+        ArgumentNullException.ThrowIfNull(install);
+        return Marker(install)?.Build is > 0 and var build ? build : null;
+    }
+
+    /// <summary>The numeric build a surface may display: the marker first, then a numeric instance
+    /// label from another launcher. It is not patch authority.</summary>
+    public static int? DisplayBuild(HytaleClientInstall install)
+    {
+        ArgumentNullException.ThrowIfNull(install);
+        return InstalledBuild(install)
+            ?? HytaleInstaller.NumericBuild(install.Instance?.Build);
+    }
+
+    /// <summary>The build an interrupted update was moving to, if any.</summary>
+    public static int? PendingBuild(HytaleClientInstall install) =>
+        Marker(install)?.PendingBuild is > 0 and var build ? build : null;
+
     /// <summary>The marker beside this tree when it names the same patchline.</summary>
     public static HytaleClientMarker? Marker(HytaleClientInstall install)
     {

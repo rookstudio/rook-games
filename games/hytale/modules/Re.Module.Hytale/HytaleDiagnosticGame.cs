@@ -166,31 +166,55 @@ internal sealed class HytaleDiagnosticGame(HytaleGame game) : IDiagnostics
     private static IReadOnlyList<DiagnosticSource> DescribeSources(HytaleInstance instance)
     {
         var userData = Path.GetFullPath(instance.UserDataDirectory);
-        var logs = Path.Combine(userData, "Logs");
-        var candidates = Files(logs, "*.log")
-            .Concat(Files(logs, "*.txt"))
-            .Concat(Files(Path.Combine(userData, "CrashReports"), "*.log"))
+        var gameLogs = Files(Path.Combine(userData, "Logs"), "*.log")
+            .Concat(Files(Path.Combine(userData, "Logs"), "*.txt"))
+            .Select(path => (Path: path, Kind: DiagnosticSourceKinds.SessionLog))
+            .OrderByDescending(item => LastWrite(item.Path))
+            .Take(MaximumScannedSources)
+            .ToArray();
+        var crashReports = Files(Path.Combine(userData, "CrashReports"), "*.log")
             .Concat(Files(Path.Combine(userData, "CrashReports"), "*.txt"))
             .Concat(Files(Path.Combine(userData, "Crashes"), "*.log"))
             .Concat(Files(Path.Combine(userData, "Crashes"), "*.txt"))
-            .OrderByDescending(path => LastWrite(path))
+            .Select(path => (Path: path, Kind: DiagnosticSourceKinds.CrashReport))
+            .OrderByDescending(item => LastWrite(item.Path))
             .Take(MaximumScannedSources)
             .ToArray();
-        if (candidates.Length == 0)
-            return [];
+        // JVM fatal logs land in the working directory, not UserData. They are the only evidence
+        // when the client dies before its own log is flushed.
+        var system = FilesTop(Path.GetFullPath(instance.GameDirectory), "hs_err_pid*.log")
+            .Concat(FilesTop(Path.GetFullPath(instance.GameDirectory), "replay_pid*.log"))
+            .OrderByDescending(LastWrite)
+            .Take(8)
+            .Select(path => (Path: path, Kind: DiagnosticSourceKinds.System))
+            .ToArray();
 
-        var newest = candidates[0];
-        var sources = new List<DiagnosticSource>
-        {
-            new("latest-log", DiagnosticSourceKinds.SessionLog, newest, "Newest client log"),
-        };
-        var crash = candidates.FirstOrDefault(path => Path.GetFileName(path)
-            .Contains("crash", StringComparison.OrdinalIgnoreCase));
-        if (crash is not null
-            && !string.Equals(crash, newest, StringComparison.Ordinal))
+        var sources = new List<DiagnosticSource>(3);
+        if (gameLogs.Length > 0)
         {
             sources.Add(new DiagnosticSource(
-                "crash-report", DiagnosticSourceKinds.CrashReport, crash, "Newest crash report"));
+                "latest-log",
+                DiagnosticSourceKinds.SessionLog,
+                gameLogs[0].Path,
+                "Newest client log"));
+        }
+
+        if (crashReports.Length > 0)
+        {
+            sources.Add(new DiagnosticSource(
+                "crash-report",
+                DiagnosticSourceKinds.CrashReport,
+                crashReports[0].Path,
+                "Newest crash report"));
+        }
+
+        if (system.Length > 0)
+        {
+            sources.Add(new DiagnosticSource(
+                "jvm-crash",
+                DiagnosticSourceKinds.System,
+                system[0].Path,
+                "Newest JVM fatal or replay log"));
         }
 
         return sources;
@@ -207,6 +231,27 @@ internal sealed class HytaleDiagnosticGame(HytaleGame game) : IDiagnostics
                     IgnoreInaccessible = true,
                     AttributesToSkip = FileAttributes.ReparsePoint,
                     MaxRecursionDepth = 4,
+                }).ToArray()
+                : [];
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return [];
+        }
+    }
+
+    /// <summary>Direct-child JVM crash files; the client tree is too large for a recursive walk
+    /// on every diagnostic read.</summary>
+    private static IEnumerable<string> FilesTop(string directory, string pattern)
+    {
+        try
+        {
+            return Directory.Exists(directory)
+                ? Directory.EnumerateFiles(directory, pattern, new EnumerationOptions
+                {
+                    RecurseSubdirectories = false,
+                    IgnoreInaccessible = true,
+                    AttributesToSkip = FileAttributes.ReparsePoint,
                 }).ToArray()
                 : [];
         }

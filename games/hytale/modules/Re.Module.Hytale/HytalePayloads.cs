@@ -56,14 +56,22 @@ public sealed record HytaleInstanceView(
     int Mods,
     int Worlds,
     long PlayedSeconds,
-    DateTimeOffset? LastPlayed)
+    DateTimeOffset? LastPlayed,
+    string? Notes = null,
+    string? Description = null,
+    string? IconPath = null,
+    IReadOnlyDictionary<string, string>? Environment = null,
+    bool Running = false,
+    string? SessionId = null,
+    DateTimeOffset? SessionStartedAt = null)
 {
     internal static HytaleInstanceView From(
         HytaleInstance instance,
         HytaleStateDocument document,
         int mods = 0,
         int worlds = 0,
-        PlayInstanceStats? stats = null) => new(
+        PlayInstanceStats? stats = null,
+        PlaySession? session = null) => new(
         instance.Id,
         instance.Name,
         instance.Kind,
@@ -80,7 +88,14 @@ public sealed record HytaleInstanceView(
         mods,
         worlds,
         stats?.TotalSeconds ?? instance.PlayedSeconds,
-        stats?.LastPlayedAt ?? instance.LastPlayed);
+        stats?.LastPlayedAt ?? instance.LastPlayed,
+        instance.Notes,
+        instance.Description,
+        instance.IconPath,
+        instance.Environment,
+        session is not null,
+        session?.SessionId,
+        session?.StartedAt);
 }
 
 /// <summary>The instance listing's typed read.</summary>
@@ -169,7 +184,9 @@ public sealed record HytalePlayView(
     int? ExitCode,
     string Launch,
     bool Online = false,
-    string? AccountId = null);
+    string? AccountId = null,
+    string? SessionId = null,
+    bool Detached = false);
 
 /// <summary>The mods of one instance.</summary>
 public sealed record HytaleModList(string InstanceId, IReadOnlyList<HytaleModInfo> Mods);

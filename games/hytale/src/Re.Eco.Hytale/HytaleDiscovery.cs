@@ -77,6 +77,22 @@ public sealed class HytaleDiscovery(HytaleDiscoveryOptions? options = null)
                 candidate.InstallId,
                 existing => found.Any(item => string.Equals(
                     item.Id, existing, StringComparison.Ordinal)));
+            var branch = string.IsNullOrWhiteSpace(candidate.Branch)
+                ? "release"
+                : candidate.Branch;
+            var build = candidate.Build;
+            var versionName = candidate.VersionName;
+            // A launcher-owned marker is stronger evidence than a `latest` directory name: it
+            // records the numeric build and display version the last install or patch produced.
+            var marker = HytaleClientMarker.TryReadFor(gameDirectory);
+            if (marker is not null
+                && string.Equals(marker.Patchline, branch, StringComparison.OrdinalIgnoreCase))
+            {
+                versionName = marker.Version;
+                if (marker.Build is { } number)
+                    build = number.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            }
+
             found.Add(new HytaleInstallCandidate(
                 id,
                 Fact(candidate, HytaleInstallFacts.Kind, FallbackKind(candidate)),
@@ -89,9 +105,9 @@ public sealed class HytaleDiscovery(HytaleDiscoveryOptions? options = null)
                 HytaleLayout.AssetsArchive(gameDirectory),
                 context.UserDataDirectory
                     ?? HytaleDiscoverySupport.Normalize(candidate.UserDataDirectory),
-                string.IsNullOrWhiteSpace(candidate.Branch) ? "release" : candidate.Branch,
-                candidate.Build,
-                candidate.VersionName,
+                branch,
+                build,
+                versionName,
                 context.RuntimeExecutable
                     ?? HytaleDiscoverySupport.Normalize(candidate.RuntimeExecutable),
                 Fact(candidate, HytaleInstallFacts.Detail, candidate.DisplayName)));

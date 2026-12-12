@@ -145,14 +145,35 @@ public sealed record HytaleModsUpdateInput(
         Effect = ParamEffect.Write)]
     bool Yes = false);
 
-/// <summary>Enables one installed mod by renaming its file.</summary>
+/// <summary>Checks managed mods for published updates without downloading.</summary>
+[Command("re.product/hytale.mods.check", Summary = "Check Hytale mod updates",
+    PayloadType = "HytaleModUpdatePlan", Execution = CommandExecution.ReadOnly,
+    Description =
+        "Resolves the newest compatible file for every managed enabled mod and reports the exact "
+        + "file changes. Nothing is downloaded or written; run 'mods update' to apply them.",
+    Examples = new[] { "rl hytale mods check --allow-network" })]
+public sealed class HytaleModsCheckCommand(IHytaleCatalogOperations service)
+    : ProductCommand<IHytaleCatalogOperations, HytaleModsCheckInput>(
+        service, "hytale.mods.check");
+
+/// <summary>Input for a read-only update check.</summary>
+public sealed record HytaleModsCheckInput(
+    [property: Option("--instance", help:
+        "The instance id or name; defaults to the selected instance."),
+        Completer(typeof(HytaleInstanceCompleter))]
+    string? Instance = null,
+    [property: Flag("--allow-network", help: "Allow catalog resolution.",
+        Effect = ParamEffect.Network)]
+    bool AllowNetwork = false);
+
+/// <summary>Enables one or more installed mods by renaming their files.</summary>
 [Command("re.product/hytale.mods.enable", Summary = "Enable a Hytale mod",
     Examples = new[] { "rl hytale mods enable example.jar --yes" })]
 public sealed class HytaleModsEnableCommand(IHytaleCatalogOperations service)
     : ProductCommand<IHytaleCatalogOperations, HytaleModsToggleInput>(
         service, "hytale.mods.enable");
 
-/// <summary>Disables one installed mod by renaming its file.</summary>
+/// <summary>Disables one or more installed mods by renaming their files.</summary>
 [Command("re.product/hytale.mods.disable", Summary = "Disable a Hytale mod",
     Examples = new[] { "rl hytale mods disable example.jar --yes" })]
 public sealed class HytaleModsDisableCommand(IHytaleCatalogOperations service)
@@ -161,9 +182,9 @@ public sealed class HytaleModsDisableCommand(IHytaleCatalogOperations service)
 
 /// <summary>Input for an enable or disable.</summary>
 public sealed record HytaleModsToggleInput(
-    [property: Argument("mod", help:
-        "A mod file name, a source:project id or a project id.")]
-    string Mod,
+    [property: Argument("mods", help:
+        "Comma-separated mod file names, source:project ids, project ids, or 'all'.")]
+    string Mods,
     [property: Option("--instance", help:
         "The instance id or name; defaults to the selected instance."),
         Completer(typeof(HytaleInstanceCompleter))]

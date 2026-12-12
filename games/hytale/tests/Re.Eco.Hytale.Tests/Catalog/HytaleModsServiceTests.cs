@@ -74,6 +74,46 @@ public sealed class HytaleModsServiceTests
     }
 
     [Fact]
+    public async Task BulkToggleAndRemoveResolveSelectorsBeforeChangingAnything()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var (_, game, instance) = TestTree.Instance(root);
+            var mods = HytaleLayout.Mods(instance.UserDataDirectory);
+            Directory.CreateDirectory(mods);
+            await File.WriteAllBytesAsync(
+                Path.Combine(mods, "alpha.jar"),
+                CatalogFixtures.Archive("Test", "Alpha", "1.0", ("Test:Beta", "1.0")));
+            await File.WriteAllBytesAsync(
+                Path.Combine(mods, "beta.jar"),
+                CatalogFixtures.Archive("Test", "Beta", "1.0"));
+            var catalog = new HytaleCatalogClient(new HttpClient(
+                new FakeHandler(_ => CatalogFixtures.Missing())));
+            var service = new HytaleModsService(game, catalog);
+
+            var missing = () => service.SetEnabledManyAsync("play", "missing.jar", false);
+            await missing.Should().ThrowAsync<HytaleException>()
+                .WithMessage("*No mod*");
+            File.Exists(Path.Combine(mods, "alpha.jar")).Should().BeTrue();
+            File.Exists(Path.Combine(mods, "beta.jar")).Should().BeTrue();
+
+            var disabled = await service.SetEnabledManyAsync("play", "all", false);
+            disabled.Should().OnlyContain(mod => !mod.Enabled);
+            File.Exists(Path.Combine(mods, "alpha.jar.disabled")).Should().BeTrue();
+            File.Exists(Path.Combine(mods, "beta.jar.disabled")).Should().BeTrue();
+
+            var remaining = await service.RemoveManyAsync("play", "all");
+            remaining.Should().BeEmpty();
+            Directory.EnumerateFiles(mods).Should().BeEmpty();
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task AChecksumMismatchLeavesNoFileAndNoLock()
     {
         var root = TestTree.NewRoot();
@@ -196,12 +236,12 @@ public sealed class HytaleModsServiceTests
             disabled.Enabled.Should().BeFalse();
             disabled.FileName.Should().Be("alpha.jar");
             File.Exists(Path.Combine(mods, "alpha.jar")).Should().BeFalse();
-            File.Exists(Path.Combine(mods, "alpha.disabled")).Should().BeTrue();
+            File.Exists(Path.Combine(mods, "alpha.jar.disabled")).Should().BeTrue();
 
             var enabled = await service.SetEnabledAsync("play", "alpha.jar", true);
             enabled.Enabled.Should().BeTrue();
             File.Exists(Path.Combine(mods, "alpha.jar")).Should().BeTrue();
-            File.Exists(Path.Combine(mods, "alpha.disabled")).Should().BeFalse();
+            File.Exists(Path.Combine(mods, "alpha.jar.disabled")).Should().BeFalse();
         }
         finally
         {
@@ -229,7 +269,7 @@ public sealed class HytaleModsServiceTests
                 [new HytaleModSelection("modifold", "alpha")],
                 allowDownload: true);
             var mods = HytaleLayout.Mods(instance.UserDataDirectory);
-            await File.WriteAllTextAsync(Path.Combine(mods, "alpha.disabled"), "other");
+            await File.WriteAllTextAsync(Path.Combine(mods, "alpha.jar.disabled"), "other");
 
             var action = () => service.SetEnabledAsync("play", "alpha.jar", false);
 
@@ -412,6 +452,556 @@ public sealed class HytaleModsServiceTests
             (await File.ReadAllBytesAsync(installed)).Should().Equal(first);
             new HytaleContentState(state).Read("play").Entries.Should().ContainSingle()
                 .Which.FileId.Should().Be("a1");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ACorruptLockRefusesAMutationBeforeAnyNetworkCall()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var (state, game, _) = TestTree.Instance(root);
+            var lockPath = new HytaleContentState(state).PathFor("play");
+            Directory.CreateDirectory(Path.GetDirectoryName(lockPath)!);
+            await File.WriteAllTextAsync(lockPath, "{ not json");
+            var handler = new FakeHandler(_ => CatalogFixtures.Missing());
+            using var http = new HttpClient(handler);
+            var service = new HytaleModsService(game, new HytaleCatalogClient(http));
+
+            var install = () => service.InstallAsync(
+                "play", [new HytaleModSelection("modifold", "alpha")], allowDownload: true);
+            var exception = await install.Should().ThrowAsync<HytaleException>();
+
+            exception.Which.Message.Should()
+                .Contain(lockPath)
+                .And.Contain("rl content status")
+                .And.Contain("rl hytale mods list");
+            handler.Calls.Should().Be(0);
+            (await File.ReadAllTextAsync(lockPath)).Should().Be("{ not json");
+
+            var toggle = () => service.SetEnabledAsync("play", "alpha.jar", false);
+            await toggle.Should().ThrowAsync<HytaleException>()
+                .WithMessage("*rl content status*");
+            handler.Calls.Should().Be(0);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ADiscoveredDisabledFileEnablesBackToItsOriginalExtension()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var (_, game, instance) = TestTree.Instance(root);
+            var mods = HytaleLayout.Mods(instance.UserDataDirectory);
+            Directory.CreateDirectory(mods);
+            await File.WriteAllBytesAsync(
+                Path.Combine(mods, "alpha.jar.disabled"),
+                CatalogFixtures.Archive("Test", "Alpha", "1.0"));
+            var handler = new FakeHandler(_ => throw new InvalidOperationException("network"));
+            using var http = new HttpClient(handler);
+            var service = new HytaleModsService(game, new HytaleCatalogClient(http));
+
+            var enabled = await service.SetEnabledAsync("play", "alpha.jar", true);
+
+            enabled.Enabled.Should().BeTrue();
+            enabled.FileName.Should().Be("alpha.jar");
+            File.Exists(Path.Combine(mods, "alpha.jar")).Should().BeTrue();
+            File.Exists(Path.Combine(mods, "alpha.jar.disabled")).Should().BeFalse();
+
+            await service.SetEnabledAsync("play", "alpha.jar.disabled", false);
+            File.Exists(Path.Combine(mods, "alpha.jar.disabled")).Should().BeTrue();
+            handler.Calls.Should().Be(0);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ADisabledDirectoryModIsListedDisabledAndCanBeEnabled()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var (_, game, instance) = TestTree.Instance(root);
+            var mods = HytaleLayout.Mods(instance.UserDataDirectory);
+            var folder = Path.Combine(mods, "Beta.disabled");
+            Directory.CreateDirectory(folder);
+            await File.WriteAllTextAsync(
+                Path.Combine(folder, "manifest.json"),
+                """{"Group":"Test","Name":"Beta","Version":"1.0"}""");
+            using var http = new HttpClient(new FakeHandler(
+                _ => throw new InvalidOperationException("network")));
+            var service = new HytaleModsService(game, new HytaleCatalogClient(http));
+
+            var installed = service.Installed(instance);
+
+            var beta = installed.Should().ContainSingle().Subject;
+            beta.Enabled.Should().BeFalse();
+            beta.FileName.Should().Be("Beta");
+            beta.Managed.Should().BeFalse();
+
+            var enabled = await service.SetEnabledAsync("play", "Beta", true);
+
+            enabled.Enabled.Should().BeTrue();
+            Directory.Exists(Path.Combine(mods, "Beta")).Should().BeTrue();
+            Directory.Exists(Path.Combine(mods, "Beta.disabled")).Should().BeFalse();
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ADisabledDependencyIsReenabledByTheInstallPlan()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var (_, game, instance) = TestTree.Instance(root);
+            var alpha = CatalogFixtures.Archive("Test", "Alpha", "1.0", ("Test:Beta", "1.0"));
+            var beta = CatalogFixtures.Archive("Test", "Beta", "1.0");
+            var handler = new FakeHandler(request =>
+            {
+                var path = request.RequestUri!.AbsolutePath;
+                if (path == "/projects/alpha")
+                {
+                    return CatalogFixtures.Json(CatalogFixtures.Project(
+                        "alpha",
+                        "Alpha",
+                        CatalogFixtures.File(
+                            "a1",
+                            "1.0",
+                            "alpha.jar",
+                            alpha.Length,
+                            sha256: CatalogFixtures.Sha256(alpha),
+                            downloadUrl: "https://cdn.modifold.com/alpha.jar",
+                            dependencies: "[" + CatalogFixtures.Dependency("beta") + "]")));
+                }
+
+                if (path == "/projects/beta")
+                {
+                    return CatalogFixtures.Json(CatalogFixtures.Project(
+                        "beta",
+                        "Beta",
+                        CatalogFixtures.File(
+                            "b1",
+                            "1.0",
+                            "beta.jar",
+                            beta.Length,
+                            sha256: CatalogFixtures.Sha256(beta),
+                            downloadUrl: "https://cdn.modifold.com/beta.jar")));
+                }
+
+                return request.RequestUri.Host == "cdn.modifold.com"
+                    ? CatalogFixtures.File(path == "/alpha.jar" ? alpha : beta)
+                    : CatalogFixtures.Missing();
+            });
+            using var http = new HttpClient(handler);
+            var service = new HytaleModsService(game, new HytaleCatalogClient(http));
+            await service.InstallAsync(
+                "play", [new HytaleModSelection("modifold", "beta")], allowDownload: true);
+            var mods = HytaleLayout.Mods(instance.UserDataDirectory);
+            await service.SetEnabledAsync("play", "beta.jar", false);
+            File.Exists(Path.Combine(mods, "beta.jar.disabled")).Should().BeTrue();
+
+            var result = await service.InstallAsync(
+                "play", [new HytaleModSelection("modifold", "alpha")], allowDownload: true);
+
+            result.Mods.Should().OnlyContain(mod => mod.Enabled);
+            File.Exists(Path.Combine(mods, "beta.jar")).Should().BeTrue();
+            File.Exists(Path.Combine(mods, "beta.jar.disabled")).Should().BeFalse();
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ARequiredDependencyThatIsOnlyDisabledBlocksWithAnEnableCommand()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var (_, game, instance) = TestTree.Instance(root);
+            var alpha = CatalogFixtures.Archive("Test", "Alpha", "1.0", ("Test:Beta", "1.0"));
+            var beta = CatalogFixtures.Archive("Test", "Beta", "1.0");
+            var mods = HytaleLayout.Mods(instance.UserDataDirectory);
+            Directory.CreateDirectory(mods);
+            await File.WriteAllBytesAsync(Path.Combine(mods, "beta.jar.disabled"), beta);
+            var handler = new FakeHandler(request =>
+            {
+                var path = request.RequestUri!.AbsolutePath;
+                if (path == "/projects/alpha")
+                {
+                    return CatalogFixtures.Json(CatalogFixtures.Project(
+                        "alpha",
+                        "Alpha",
+                        CatalogFixtures.File(
+                            "a1",
+                            "1.0",
+                            "alpha.jar",
+                            alpha.Length,
+                            sha256: CatalogFixtures.Sha256(alpha),
+                            downloadUrl: "https://cdn.modifold.com/alpha.jar")));
+                }
+
+                return request.RequestUri.Host == "cdn.modifold.com"
+                    ? CatalogFixtures.File(alpha)
+                    : CatalogFixtures.Missing();
+            });
+            using var http = new HttpClient(handler);
+            var service = new HytaleModsService(game, new HytaleCatalogClient(http));
+
+            var install = () => service.InstallAsync(
+                "play", [new HytaleModSelection("modifold", "alpha")], allowDownload: true);
+            var exception = await install.Should().ThrowAsync<HytaleException>();
+
+            exception.Which.Message.Should()
+                .Contain("disabled")
+                .And.Contain("rl hytale mods enable beta.jar.disabled");
+            File.Exists(Path.Combine(mods, "alpha.jar")).Should().BeFalse();
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task DuplicateManifestIdsAreRefusedWithBothNames()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var (_, game, instance) = TestTree.Instance(root);
+            var alpha = CatalogFixtures.Archive("Test", "Same", "1.0");
+            var beta = CatalogFixtures.Archive("Test", "Same", "1.0");
+            var handler = new FakeHandler(request =>
+            {
+                var path = request.RequestUri!.AbsolutePath;
+                if (path == "/projects/alpha")
+                {
+                    return CatalogFixtures.Json(CatalogFixtures.Project(
+                        "alpha",
+                        "Alpha",
+                        CatalogFixtures.File(
+                            "a1",
+                            "1.0",
+                            "alpha.jar",
+                            alpha.Length,
+                            sha256: CatalogFixtures.Sha256(alpha),
+                            downloadUrl: "https://cdn.modifold.com/alpha.jar")));
+                }
+
+                if (path == "/projects/beta")
+                {
+                    return CatalogFixtures.Json(CatalogFixtures.Project(
+                        "beta",
+                        "Beta",
+                        CatalogFixtures.File(
+                            "b1",
+                            "1.0",
+                            "beta.jar",
+                            beta.Length,
+                            sha256: CatalogFixtures.Sha256(beta),
+                            downloadUrl: "https://cdn.modifold.com/beta.jar")));
+                }
+
+                return request.RequestUri.Host == "cdn.modifold.com"
+                    ? CatalogFixtures.File(path == "/alpha.jar" ? alpha : beta)
+                    : CatalogFixtures.Missing();
+            });
+            using var http = new HttpClient(handler);
+            var service = new HytaleModsService(game, new HytaleCatalogClient(http));
+
+            var install = () => service.InstallAsync(
+                "play",
+                [
+                    new HytaleModSelection("modifold", "alpha"),
+                    new HytaleModSelection("modifold", "beta"),
+                ],
+                allowDownload: true);
+            var exception = await install.Should().ThrowAsync<HytaleException>();
+
+            exception.Which.Message.Should()
+                .Contain("Test:Same")
+                .And.Contain("Alpha")
+                .And.Contain("Beta");
+            Directory.EnumerateFiles(HytaleLayout.Mods(instance.UserDataDirectory))
+                .Should().BeEmpty();
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task AManifestIdAlreadyEnabledInTheInstanceIsRefused()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var (_, game, _) = TestTree.Instance(root);
+            var alpha = CatalogFixtures.Archive("Test", "Alpha", "1.0");
+            var beta = CatalogFixtures.Archive("Test", "Alpha", "1.0");
+            var handler = new FakeHandler(request =>
+            {
+                var path = request.RequestUri!.AbsolutePath;
+                if (path == "/projects/alpha")
+                {
+                    return CatalogFixtures.Json(CatalogFixtures.Project(
+                        "alpha", "Alpha", CatalogFixtures.File(
+                            "a1", "1.0", "alpha.jar", alpha.Length,
+                            sha256: CatalogFixtures.Sha256(alpha),
+                            downloadUrl: "https://cdn.modifold.com/alpha.jar")));
+                }
+
+                if (path == "/projects/beta")
+                {
+                    return CatalogFixtures.Json(CatalogFixtures.Project(
+                        "beta", "Beta", CatalogFixtures.File(
+                            "b1", "1.0", "beta.jar", beta.Length,
+                            sha256: CatalogFixtures.Sha256(beta),
+                            downloadUrl: "https://cdn.modifold.com/beta.jar")));
+                }
+
+                return request.RequestUri.Host == "cdn.modifold.com"
+                    ? CatalogFixtures.File(path == "/alpha.jar" ? alpha : beta)
+                    : CatalogFixtures.Missing();
+            });
+            using var http = new HttpClient(handler);
+            var service = new HytaleModsService(game, new HytaleCatalogClient(http));
+            await service.InstallAsync(
+                "play", [new HytaleModSelection("modifold", "alpha")], allowDownload: true);
+
+            var install = () => service.InstallAsync(
+                "play", [new HytaleModSelection("modifold", "beta")], allowDownload: true);
+            var exception = await install.Should().ThrowAsync<HytaleException>();
+
+            exception.Which.Message.Should()
+                .Contain("Test:Alpha")
+                .And.Contain("modifold:beta");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task APlanUpdateWarnsPerEntryAndStillUpdatesTheRest()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var (_, game, _) = TestTree.Instance(root);
+            var alpha = CatalogFixtures.Archive("Test", "Alpha", "1.0");
+            var beta = CatalogFixtures.Archive("Test", "Beta", "1.0");
+            using (var http = new HttpClient(new FakeHandler(request =>
+                   {
+                       var path = request.RequestUri!.AbsolutePath;
+                       if (path == "/projects/alpha")
+                       {
+                           return CatalogFixtures.Json(CatalogFixtures.Project(
+                               "alpha", "Alpha", CatalogFixtures.File(
+                                   "a1", "1.0", "alpha.jar", alpha.Length,
+                                   sha256: CatalogFixtures.Sha256(alpha),
+                                   downloadUrl: "https://cdn.modifold.com/alpha.jar")));
+                       }
+
+                       if (path == "/projects/beta")
+                       {
+                           return CatalogFixtures.Json(CatalogFixtures.Project(
+                               "beta", "Beta", CatalogFixtures.File(
+                                   "b1", "1.0", "beta.jar", beta.Length,
+                                   sha256: CatalogFixtures.Sha256(beta),
+                                   downloadUrl: "https://cdn.modifold.com/beta.jar")));
+                       }
+
+                       return request.RequestUri.Host == "cdn.modifold.com"
+                           ? CatalogFixtures.File(path == "/alpha.jar" ? alpha : beta)
+                           : CatalogFixtures.Missing();
+                   })))
+            {
+                var service = new HytaleModsService(game, new HytaleCatalogClient(http));
+                await service.InstallAsync(
+                    "play",
+                    [
+                        new HytaleModSelection("modifold", "alpha"),
+                        new HytaleModSelection("modifold", "beta"),
+                    ],
+                    allowDownload: true);
+            }
+
+            var betaTwo = CatalogFixtures.Archive("Test", "Beta", "2.0");
+            var published = new FakeHandler(request =>
+            {
+                var path = request.RequestUri!.AbsolutePath;
+                return path switch
+                {
+                    "/projects/alpha" => CatalogFixtures.Json(
+                        "{}", HttpStatusCode.InternalServerError),
+                    "/projects/beta" => CatalogFixtures.Json(CatalogFixtures.Project(
+                        "beta", "Beta", CatalogFixtures.File(
+                            "b2", "2.0", "beta.jar", betaTwo.Length,
+                            createdAt: "2026-03-01T00:00:00Z",
+                            sha256: CatalogFixtures.Sha256(betaTwo),
+                            downloadUrl: "https://cdn.modifold.com/beta-2.jar"))),
+                    _ => CatalogFixtures.Missing(),
+                };
+            });
+            using var outage = new HttpClient(published);
+            var updating = new HytaleModsService(game, new HytaleCatalogClient(outage));
+
+            var plan = await updating.PlanUpdateAsync("play");
+
+            plan.Changes.Should().ContainSingle().Which.Name.Should().Be("Beta");
+            plan.Warnings.Should().Contain(warning => warning.Contains("Alpha"))
+                .And.Contain(warning => warning.Contains("HTTP 500"));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task UpdateSkipsANewerFileWithoutADownloadUrl()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var (_, game, _) = TestTree.Instance(root);
+            var first = CatalogFixtures.Archive("Test", "Alpha", "1.0");
+            using (var http = new HttpClient(CatalogFixtures.HandlerWithProject(
+                       "alpha", "Alpha",
+                       ("a1", "1.0", "alpha.jar", first, CatalogFixtures.Sha256(first)),
+                       dependencies: "[]")))
+            {
+                var service = new HytaleModsService(game, new HytaleCatalogClient(http));
+                await service.InstallAsync(
+                    "play", [new HytaleModSelection("modifold", "alpha")], allowDownload: true);
+            }
+
+            var second = CatalogFixtures.Archive("Test", "Alpha", "2.0");
+            using var published = new HttpClient(new FakeHandler(request =>
+            {
+                if (request.RequestUri!.AbsolutePath != "/projects/alpha")
+                    return CatalogFixtures.Missing();
+                return CatalogFixtures.Json(CatalogFixtures.Project(
+                    "alpha",
+                    "Alpha",
+                    CatalogFixtures.File(
+                        "a2", "2.0", "alpha.jar", second.Length,
+                        createdAt: "2026-03-01T00:00:00Z",
+                        sha256: CatalogFixtures.Sha256(second),
+                        downloadUrl: "")
+                    + ","
+                    + CatalogFixtures.File(
+                        "a1", "1.0", "alpha.jar", first.Length,
+                        sha256: CatalogFixtures.Sha256(first),
+                        downloadUrl: "https://cdn.modifold.com/alpha-1.jar")));
+            }));
+            var updating = new HytaleModsService(game, new HytaleCatalogClient(published));
+
+            var plan = await updating.PlanUpdateAsync("play");
+
+            plan.Changes.Should().BeEmpty();
+            plan.Selections.Should().BeEmpty();
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ACurseForgeSha1IsVerifiedAndTheLockRecordsSha256()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var (state, game, instance) = TestTree.Instance(root);
+            var bytes = CatalogFixtures.Archive("Test", "Voice", "1.0");
+            var sha1 = Convert.ToHexStringLower(
+                System.Security.Cryptography.SHA1.HashData(bytes));
+            var handler = new FakeHandler(request =>
+            {
+                var path = request.RequestUri!.AbsolutePath;
+                if (path == "/v1/mods/42")
+                {
+                    return CatalogFixtures.Json("""
+                    {
+                      "data": {
+                        "id": 42,
+                        "slug": "voice",
+                        "name": "Voice",
+                        "summary": "Talks",
+                        "downloadCount": 1,
+                        "gameVersions": ["0.7.3"]
+                      }
+                    }
+                    """);
+                }
+
+                if (path == "/v1/mods/42/files")
+                {
+                    return CatalogFixtures.Json($$"""
+                    {
+                      "data": [{
+                        "id": 1234567,
+                        "displayName": "Voice 1.0",
+                        "fileName": "voice.jar",
+                        "fileLength": {{bytes.Length}},
+                        "fileDate": "2026-03-01T00:00:00Z",
+                        "releaseType": 1,
+                        "downloadCount": 3,
+                        "gameVersions": ["0.7.3"],
+                        "downloadUrl": "https://cdn.curseforge.com/voice.jar",
+                        "hashes": [{"algo": 1, "value": "{{sha1}}"},
+                                   {"algo": 2, "value": "DEADBEEF"}],
+                        "dependencies": []
+                      }],
+                      "pagination": {
+                        "index": 0, "pageSize": 50, "resultCount": 1, "totalCount": 1
+                      }
+                    }
+                    """);
+                }
+
+                return path == "/voice.jar"
+                    ? CatalogFixtures.File(bytes)
+                    : CatalogFixtures.Missing();
+            });
+            using var http = new HttpClient(handler);
+            var service = new HytaleModsService(
+                game, new HytaleCatalogClient(http, "secret"));
+
+            await service.InstallAsync(
+                "play", [new HytaleModSelection("curseforge", "42")],
+                allowDownload: true);
+
+            var file = Path.Combine(
+                HytaleLayout.Mods(instance.UserDataDirectory), "voice.jar");
+            (await File.ReadAllBytesAsync(file)).Should().Equal(bytes);
+            new HytaleContentState(state).Read("play").Entries
+                .Should().ContainSingle()
+                .Which.Sha256.Should().Be(CatalogFixtures.Sha256(bytes));
         }
         finally
         {

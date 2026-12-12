@@ -176,7 +176,7 @@ public sealed class HytaleCatalogClientTests
                 "downloadCount": 3,
                 "gameVersions": ["0.7.3"],
                 "downloadUrl": null,
-                "hashes": [{"algo": 3, "value": "ABCDEF"}],
+                "hashes": [{"algo": 1, "value": "ABCDEF"}, {"algo": 2, "value": "DEADBEEF"}],
                 "dependencies": [{"modId": 7, "relationType": 3}]
               }],
               "pagination": {"index": 0, "pageSize": 50, "resultCount": 1, "totalCount": 1}
@@ -190,9 +190,74 @@ public sealed class HytaleCatalogClientTests
 
         project.Files.Should().ContainSingle();
         var file = project.Files[0];
-        file.Sha256.Should().Be("abcdef");
+        file.Sha1.Should().Be("abcdef");
+        file.Sha256.Should().BeNull();
         file.DownloadUrl.Should().Be("https://edge.forgecdn.net/files/1234/567/voice.jar");
         file.Dependencies.Should().ContainSingle().Which.Kind.Should()
             .Be(HytaleDependencyKind.Required);
+    }
+
+    [Fact]
+    public async Task CurseForgeSlugResolvesThroughAnExactSearch()
+    {
+        var handler = new FakeHandler(request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path == "/v1/mods/search")
+            {
+                return CatalogFixtures.Json("""
+                {
+                  "data": [{
+                    "id": 42,
+                    "slug": "voice",
+                    "name": "Voice",
+                    "summary": "Talks",
+                    "downloadCount": 1,
+                    "gameVersions": ["0.7.3"]
+                  }]
+                }
+                """);
+            }
+
+            if (path == "/v1/mods/42")
+            {
+                return CatalogFixtures.Json("""
+                {
+                  "data": {
+                    "id": 42,
+                    "slug": "voice",
+                    "name": "Voice",
+                    "summary": "Talks",
+                    "downloadCount": 1,
+                    "gameVersions": ["0.7.3"]
+                  }
+                }
+                """);
+            }
+
+            path.Should().Be("/v1/mods/42/files");
+            return CatalogFixtures.Json("""
+            {
+              "data": [{
+                "id": 1234567,
+                "displayName": "Voice 1.0",
+                "fileName": "voice.jar",
+                "fileLength": 10,
+                "fileDate": "2026-03-01T00:00:00Z",
+                "releaseType": 1,
+                "gameVersions": ["0.7.3"],
+                "downloadUrl": "https://edge.forgecdn.net/files/1234/567/voice.jar"
+              }]
+            }
+            """);
+        });
+        using var http = new HttpClient(handler);
+        var client = new HytaleCatalogClient(http, "secret");
+
+        var project = await client.GetProjectAsync("curseforge", "voice");
+
+        project.Id.Should().Be("42");
+        project.Slug.Should().Be("voice");
+        project.Files.Should().ContainSingle().Which.FileName.Should().Be("voice.jar");
     }
 }

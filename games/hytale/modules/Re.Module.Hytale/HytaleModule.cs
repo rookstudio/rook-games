@@ -51,7 +51,8 @@ public sealed class HytaleModule : ILauncherModule
             UserDataDirectory: options.Setting("RL_HYTALE_USER_DATA"),
             JavaExecutable: options.Setting("RL_HYTALE_JAVA")));
         var state = new HytaleState(store, Path.Combine(paths.Data, "hytale"));
-        var game = new HytaleGame(state, discovery, javaProbe, processes: processes);
+        var game = new HytaleGame(
+            state, discovery, javaProbe, processes: processes, stats: playStats);
         var installer = new HytaleInstaller(
             http,
             options.Setting("RL_HYTALE_ROOT") ?? HytaleLayout.OfficialRoot());
@@ -60,6 +61,10 @@ public sealed class HytaleModule : ILauncherModule
         var accounts = new HytaleAccounts(
             services.Find<IAccountDirectory>(),
             services.Find<IAccountSessionBroker>());
+        // The official manifest and patch endpoints accept the same account access token the
+        // launcher stores. Reading it here removes a needless device-code prompt when a Hytale
+        // account is already selected, while the installer still falls back to that flow.
+        installer.AccessToken = accounts.SelectedAccessTokenAsync;
         builder.AddAccountProvider(new HytaleAccountProvider(http));
 
         var catalog = new HytaleCatalogClient(
@@ -79,7 +84,7 @@ public sealed class HytaleModule : ILauncherModule
             Path.Combine(paths.Data, "hytale", "runtime"));
         var packages = new HytaleInstancePackage(game, installer);
 
-        var ecosystem = new HytalePlugin(game, accounts: accounts);
+        var ecosystem = new HytalePlugin(game, accounts: accounts, stats: playStats);
 
         builder.AddGame(new HytaleGameStatus(
             game,

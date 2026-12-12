@@ -1,7 +1,7 @@
 using System.Globalization;
-using Re.GameKit;
 using Re.Eco.Hytale;
 using Re.Product;
+using Re.Vocab.Core;
 
 namespace Re.Module.Hytale;
 
@@ -266,12 +266,14 @@ internal sealed class HytaleGameStatus(
             }
         }
         var instances = status.Instances
-            .Select(instance => Instance(
+            .Select((instance, order) => Instance(
                 instance,
                 status,
                 account,
                 play?.Instances.FirstOrDefault(item =>
-                    string.Equals(item.InstanceId, instance.Id, StringComparison.Ordinal))))
+                    string.Equals(item.InstanceId, instance.Id, StringComparison.Ordinal)),
+                status.SessionFor(instance.Id),
+                order))
             .ToArray();
         return new GameStatus(
             EcosystemId,
@@ -368,32 +370,59 @@ internal sealed class HytaleGameStatus(
         HytaleInstance instance,
         HytaleStatus status,
         Re.Accounts.Account? account,
-        PlayInstanceStats? stats) =>
-        new(
+        PlayInstanceStats? stats,
+        PlaySession? session = null,
+        int order = 0)
+    {
+        var installed = File.Exists(HytaleLayout.ClientExecutable(instance.GameDirectory));
+        var marker = HytaleClientMarker.TryReadFor(instance.GameDirectory);
+        var facts = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["branch"] = instance.Branch,
+            ["build"] = marker?.Build?.ToString(CultureInfo.InvariantCulture)
+                ?? instance.Build
+                ?? "latest",
+            ["source"] = instance.Source,
+            ["kind"] = instance.Kind,
+            ["mods"] = _mods.Count(instance).ToString(CultureInfo.InvariantCulture),
+            ["worlds"] = _worlds.Count(instance).ToString(CultureInfo.InvariantCulture),
+            ["java"] = instance.JavaExecutable ?? "not found",
+            ["account"] = account?.Username ?? "offline",
+        };
+        if (marker?.PendingBuild is { } pending)
+        {
+            facts["updatePending"] = pending.ToString(CultureInfo.InvariantCulture);
+        }
+
+        return new LauncherInstanceView(
             instance.Id,
             instance.Name,
             EcosystemId,
-            instance.Build ?? instance.Branch,
+            marker?.Version ?? instance.Build ?? instance.Branch,
             string.Equals(instance.Id, status.SelectedInstanceId, StringComparison.Ordinal),
-            File.Exists(HytaleLayout.ClientExecutable(instance.GameDirectory)),
-            PendingInstall: false,
+            installed,
+            PendingInstall: !installed && Directory.Exists(instance.GameDirectory),
             AccountId: account?.Id ?? status.SelectedProfileId)
         {
-            Facts = new Dictionary<string, string>(StringComparer.Ordinal)
-            {
-                ["branch"] = instance.Branch,
-                ["build"] = instance.Build ?? "latest",
-                ["source"] = instance.Source,
-                ["kind"] = instance.Kind,
-                ["mods"] = _mods.Count(instance).ToString(CultureInfo.InvariantCulture),
-                ["worlds"] = _worlds.Count(instance).ToString(CultureInfo.InvariantCulture),
-                ["playtime"] = stats is null
-                    ? Played(instance.PlayedSeconds)
-                    : DisplayText.Playtime(stats.TotalSeconds),
-                ["java"] = instance.JavaExecutable ?? "not found",
-                ["account"] = account?.Username ?? "offline",
-            },
+            Facts = facts,
+            Image = instance.IconPath is { } icon && File.Exists(icon)
+                ? new ImageRef(ImageRole.Icon, icon) { FallbackSeed = instance.Id }
+                : null,
+            Activity = new LauncherInstanceActivity(
+                session is not null,
+                session?.SessionId,
+                session?.StartedAt,
+                stats?.TotalSeconds ?? instance.PlayedSeconds,
+                stats?.LastPlayedAt ?? instance.LastPlayed),
+            Metadata = new LauncherInstanceMetadata(
+                instance.Description,
+                order,
+                instance.Environment is null
+                    ? new Dictionary<string, string>(StringComparer.Ordinal)
+                    : new Dictionary<string, string>(
+                        instance.Environment, StringComparer.Ordinal)),
         };
+    }
 
     private static (bool Ready, string Summary, IReadOnlyList<ReadinessStep> Steps) Snapshot(
         HytaleStatus status,
@@ -465,6 +494,4 @@ internal sealed class HytaleGameStatus(
             selected?.Build ?? preferred?.Build,
             updated);
     }
-
-    private static string Played(long seconds) => DisplayText.Playtime(seconds);
 }

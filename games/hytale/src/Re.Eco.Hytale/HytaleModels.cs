@@ -1,3 +1,5 @@
+using Re.Product;
+
 namespace Re.Eco.Hytale;
 
 /// <summary>The roots and overrides Hytale discovery should inspect. Every path is optional so a
@@ -71,7 +73,11 @@ public sealed record HytaleInstance(
     string? VersionName,
     string Source,
     long PlayedSeconds = 0,
-    DateTimeOffset? LastPlayed = null);
+    DateTimeOffset? LastPlayed = null,
+    string? Notes = null,
+    string? Description = null,
+    string? IconPath = null,
+    Dictionary<string, string>? Environment = null);
 
 /// <summary>One offline identity: the name and stable UUID passed to the client's offline mode.</summary>
 public sealed record HytaleProfile(
@@ -99,7 +105,8 @@ public sealed record HytaleStatus(
     string? SelectedProfileId,
     bool Running,
     string Next,
-    string? ResolvedJavaExecutable = null)
+    string? ResolvedJavaExecutable = null,
+    IReadOnlyList<PlaySession>? RunningSessions = null)
 {
     /// <summary>The selected instance, or the only registered one when the selection is unset.</summary>
     public HytaleInstance? SelectedInstance =>
@@ -130,6 +137,18 @@ public sealed record HytaleStatus(
     /// <summary>Whether that Java executable exists.</summary>
     public bool JavaFound =>
         !string.IsNullOrWhiteSpace(JavaExecutable) && File.Exists(JavaExecutable);
+
+    /// <summary>The live platform session for one instance, when the launcher tracks one.</summary>
+    public PlaySession? SessionFor(string? instanceId) =>
+        string.IsNullOrWhiteSpace(instanceId)
+            ? null
+            : RunningSessions?.FirstOrDefault(session => string.Equals(
+                session.InstanceId, instanceId, StringComparison.Ordinal));
+
+    /// <summary>Whether one instance is running. A status built without a session list falls back
+    /// to the coarse process flag, which is all an older caller can prove.</summary>
+    public bool IsInstanceRunning(string? instanceId) =>
+        SessionFor(instanceId) is not null || (RunningSessions is null && Running);
 }
 
 /// <summary>One installed mod file or folder in an instance's `UserData/Mods`.</summary>
@@ -142,7 +161,18 @@ public sealed record HytaleModInfo(
     long? SizeBytes,
     DateTimeOffset? ModifiedAt,
     bool Readable,
-    IReadOnlyList<string> Dependencies);
+    IReadOnlyList<string> Dependencies)
+{
+    /// <summary>Whether the mod is enabled for the selected instance. Defaults to true so a mod
+    /// record read from an older store stays enabled.</summary>
+    public bool Enabled { get; init; } = true;
+
+    /// <summary>The manifest author, when the mod declares one.</summary>
+    public string? Author { get; init; }
+
+    /// <summary>The manifest release channel, when the mod declares one.</summary>
+    public string? ReleaseType { get; init; }
+}
 
 /// <summary>One local world folder under `UserData/Saves`, with the preview image and the total
 /// size a launcher list can show without opening the save.</summary>
@@ -181,6 +211,10 @@ public sealed class HytaleInstanceNotFoundException(string reference)
     : HytaleException(
         $"No Hytale instance '{reference}'. Run: rl hytale instance list");
 
+/// <summary>A new or renamed instance would collide with an existing display name.</summary>
+public sealed class HytaleInstanceNameConflictException(string name)
+    : HytaleException($"A Hytale instance named '{name}' exists.");
+
 /// <summary>Several instances share the requested display name.</summary>
 public sealed class HytaleInstanceAmbiguousException(
     string name,
@@ -192,6 +226,10 @@ public sealed class HytaleInstanceAmbiguousException(
 public sealed class HytaleProfileNotFoundException(string reference)
     : HytaleException(
         $"No Hytale profile '{reference}'. Run: rl hytale profile list");
+
+/// <summary>A new or renamed profile would collide with an existing display name.</summary>
+public sealed class HytaleProfileNameConflictException(string name)
+    : HytaleException($"A Hytale profile named '{name}' exists.");
 
 /// <summary>Several offline profiles share the requested display name.</summary>
 public sealed class HytaleProfileAmbiguousException(

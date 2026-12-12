@@ -76,7 +76,7 @@ internal sealed class HytaleRuntimeOperations : IHytaleRuntimeOperations
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            return ProductCommandResult.Failure(exception.Message);
+            return ProductCommandResult.Failed(HytaleProductError.Map(exception));
         }
     }
 

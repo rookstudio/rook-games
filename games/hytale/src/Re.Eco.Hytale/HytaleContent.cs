@@ -9,6 +9,7 @@ namespace Re.Eco.Hytale;
 public sealed class HytaleMods(HytaleGame game)
 {
     private const long MaxManifestBytes = 1024 * 1024;
+    private const string DisabledSuffix = ".disabled";
     private static readonly string[] Extensions = [".jar", ".zip"];
 
     /// <summary>Lists files and folder mods in the instance's mods directory.</summary>
@@ -30,8 +31,11 @@ public sealed class HytaleMods(HytaleGame game)
         var result = new List<HytaleModInfo>();
         foreach (var file in Directory.EnumerateFiles(mods).Order(StringComparer.Ordinal))
         {
-            var extension = Path.GetExtension(file);
-            if (Extensions.Contains(extension, StringComparer.OrdinalIgnoreCase))
+            var name = Path.GetFileName(file);
+            var logical = name.EndsWith(DisabledSuffix, StringComparison.OrdinalIgnoreCase)
+                ? name[..^DisabledSuffix.Length]
+                : name;
+            if (Extensions.Contains(Path.GetExtension(logical), StringComparer.OrdinalIgnoreCase))
                 result.Add(Read(file, "file"));
         }
         foreach (var directory in Directory.EnumerateDirectories(mods).Order(StringComparer.Ordinal))
@@ -139,6 +143,9 @@ public sealed class HytaleMods(HytaleGame game)
 
     private static HytaleModInfo Read(string path, string kind)
     {
+        var name = Path.GetFileName(Path.TrimEndingDirectorySeparator(path));
+        var enabled = !name.EndsWith(DisabledSuffix, StringComparison.OrdinalIgnoreCase);
+        var logical = enabled ? name : name[..^DisabledSuffix.Length];
         var info = new FileInfo(path);
         var directory = kind == "directory" ? new DirectoryInfo(path) : null;
         var modified = info.Exists
@@ -148,9 +155,9 @@ public sealed class HytaleMods(HytaleGame game)
                 : (DateTimeOffset?)null;
         long? size = info.Exists ? info.Length : null;
         var manifest = TryReadManifest(path);
-        var fallback = kind == "directory" ? new DirectoryInfo(path).Name : Path.GetFileName(path);
+        var fallback = logical;
         return new HytaleModInfo(
-            Path.GetFileName(Path.TrimEndingDirectorySeparator(path)),
+            name,
             manifest?.Name ?? fallback,
             manifest?.Id ?? fallback,
             manifest?.Version ?? string.Empty,
@@ -158,7 +165,12 @@ public sealed class HytaleMods(HytaleGame game)
             size,
             modified,
             manifest is not null,
-            manifest?.Dependencies ?? []);
+            manifest?.Dependencies ?? [])
+        {
+            Enabled = enabled,
+            Author = manifest?.Author,
+            ReleaseType = manifest?.ReleaseType,
+        };
     }
 
     private static Manifest? TryReadManifest(string path)
@@ -222,6 +234,8 @@ public sealed class HytaleMods(HytaleGame game)
             : string.IsNullOrWhiteSpace(name)
                 ? group
                 : $"{group}:{name}";
+        var author = String(root, "Author") ?? Authors(root);
+        var releaseType = String(root, "ReleaseType") ?? String(root, "Release");
         var dependencies = new List<string>();
         foreach (var propertyName in new[] { "Dependencies", "OptionalDependencies" })
         {
@@ -240,7 +254,38 @@ public sealed class HytaleMods(HytaleGame game)
             string.IsNullOrWhiteSpace(name) ? null : name,
             id.Length == 0 ? null : id,
             string.IsNullOrWhiteSpace(version) ? null : version,
+            string.IsNullOrWhiteSpace(author) ? null : author,
+            string.IsNullOrWhiteSpace(releaseType) ? null : releaseType,
             dependencies.Distinct(StringComparer.Ordinal).ToArray());
+    }
+
+    private static string? Authors(JsonElement root)
+    {
+        foreach (var property in root.EnumerateObject())
+        {
+            if (!string.Equals(property.Name, "Authors", StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (property.Value.ValueKind != JsonValueKind.Array)
+                return null;
+            var names = new List<string>();
+            foreach (var item in property.Value.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.String)
+                {
+                    var value = item.GetString()?.Trim();
+                    if (!string.IsNullOrWhiteSpace(value))
+                        names.Add(value);
+                }
+                else if (item.ValueKind == JsonValueKind.Object)
+                {
+                    var value = String(item, "Name");
+                    if (!string.IsNullOrWhiteSpace(value))
+                        names.Add(value);
+                }
+            }
+            return names.Count == 0 ? null : string.Join(", ", names);
+        }
+        return null;
     }
 
     private static string? String(JsonElement element, string name)
@@ -261,6 +306,8 @@ public sealed class HytaleMods(HytaleGame game)
         string? Name,
         string? Id,
         string? Version,
+        string? Author,
+        string? ReleaseType,
         IReadOnlyList<string> Dependencies);
 }
 
@@ -310,6 +357,111 @@ public sealed class HytaleWorlds(HytaleGame game)
         return ListMetadata(instance)
             .Select(world => world with { SizeBytes = Size(world.Path) })
             .ToArray();
+    }
+
+    /// <summary>Reads one world by exact folder name, including its measured size and preview.
+    /// The name is a direct child of <c>UserData/Saves</c>; a separator or link is refused.</summary>
+    public async Task<HytaleWorldInfo> ShowAsync(
+        string? instanceReference,
+        string name,
+        CancellationToken ct = default)
+    {
+        var instance = await game.ResolveInstanceAsync(instanceReference, ct).ConfigureAwait(false);
+        var path = ResolvePath(instance, name);
+        var info = new DirectoryInfo(path);
+        return new HytaleWorldInfo(
+            info.Name,
+            info.FullName,
+            new DateTimeOffset(info.LastWriteTimeUtc),
+            Preview(path),
+            Size(path));
+    }
+
+    /// <summary>Deletes one world after explicit confirmation. It refuses while the client is
+    /// running because Hytale may still be writing the save. It never follows a link out of
+    /// <c>UserData/Saves</c>.</summary>
+    public async Task<HytaleWorldInfo> DeleteAsync(
+        string? instanceReference,
+        string name,
+        bool confirmed,
+        CancellationToken ct = default)
+    {
+        if (!confirmed)
+        {
+            throw new HytaleException(
+                "Deleting a Hytale world removes its save folder permanently; re-run with --yes.");
+        }
+
+        var instance = await game.ResolveInstanceAsync(instanceReference, ct).ConfigureAwait(false);
+        if (await game.IsInstanceRunningAsync(instance.Id, ct).ConfigureAwait(false))
+        {
+            throw new HytaleException(
+                $"Hytale instance '{instance.Name}' is running; close the client before deleting "
+                + "a world.");
+        }
+
+        var path = ResolvePath(instance, name);
+        var attributes = File.GetAttributes(path);
+        if ((attributes & FileAttributes.ReparsePoint) != 0)
+        {
+            throw new HytaleException(
+                $"The Hytale world '{name}' is a link, not a save folder; refusing to delete it.");
+        }
+
+        var info = new DirectoryInfo(path);
+        var world = new HytaleWorldInfo(
+            info.Name,
+            info.FullName,
+            new DateTimeOffset(info.LastWriteTimeUtc),
+            Preview(path),
+            Size(path));
+        try
+        {
+            Directory.Delete(path, recursive: true);
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException)
+        {
+            throw new HytaleException(
+                $"The Hytale world '{name}' could not be deleted: {exception.Message}", exception);
+        }
+
+        return world;
+    }
+
+    private static string ResolvePath(HytaleInstance instance, string name)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        var trimmed = name.Trim();
+        if (trimmed is "." or ".."
+            || trimmed.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
+            || trimmed.Contains(Path.DirectorySeparatorChar)
+            || trimmed.Contains(Path.AltDirectorySeparatorChar))
+        {
+            throw new HytaleException($"'{name}' is not a Hytale world folder name.");
+        }
+
+        var saves = Path.GetFullPath(HytaleLayout.Saves(instance.UserDataDirectory));
+        var path = Path.GetFullPath(Path.Combine(saves, trimmed));
+        var parent = Path.GetDirectoryName(path);
+        if (parent is null
+            || !string.Equals(
+                Path.TrimEndingDirectorySeparator(parent),
+                Path.TrimEndingDirectorySeparator(saves),
+                OperatingSystem.IsWindows()
+                    ? StringComparison.OrdinalIgnoreCase
+                    : StringComparison.Ordinal))
+        {
+            throw new HytaleException($"'{name}' does not name a Hytale world under '{saves}'.");
+        }
+
+        if (!Directory.Exists(path))
+        {
+            throw new HytaleException(
+                $"Hytale world '{name}' does not exist under '{saves}'. Run: rl hytale worlds list");
+        }
+
+        return path;
     }
 
     private static string[] Directories(HytaleInstance instance)

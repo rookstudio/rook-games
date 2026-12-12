@@ -102,6 +102,8 @@ public sealed class HytaleSettings(HytaleGame game) : IPresentable
             ReadOnly("branch", "string", "Patchline", instance.Branch),
             ReadOnly("build", "string", "Build", instance.Build),
             ReadOnly("versionName", "string", "Version", instance.VersionName),
+            ReadOnly("description", "string", "Description", instance.Description),
+            ReadOnly("icon", "string", "Icon", instance.IconPath),
             ReadOnly("java", "string", "Java 25 executable", instance.JavaExecutable),
             ReadOnly("offlineProfile", "string", "Selected offline profile",
                 profile is null ? null : $"{profile.Name} ({profile.Uuid})"),

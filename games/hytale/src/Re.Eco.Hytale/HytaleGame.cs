@@ -10,6 +10,7 @@ namespace Re.Eco.Hytale;
 public sealed class HytaleGame
 {
     private readonly Func<bool> _isRunning;
+    private readonly IPlayStats? _stats;
 
     /// <summary>Creates the product over one durable state, one discovery source and the
     /// platform's Java runtime probe.</summary>
@@ -18,13 +19,15 @@ public sealed class HytaleGame
         HytaleDiscovery discovery,
         IJavaRuntimeProbe javaProbe,
         Func<bool>? isRunning = null,
-        IProcessQuery? processes = null)
+        IProcessQuery? processes = null,
+        IPlayStats? stats = null)
     {
         State = state ?? throw new ArgumentNullException(nameof(state));
         Discovery = discovery ?? throw new ArgumentNullException(nameof(discovery));
         ArgumentNullException.ThrowIfNull(javaProbe);
         Java = new HytaleJava(javaProbe);
         Deployment = new HytaleContentDeployment(this);
+        _stats = stats;
         _isRunning = isRunning
             ?? (processes is null
                 ? HytaleProcess.IsRunning
@@ -33,6 +36,58 @@ public sealed class HytaleGame
 
     /// <summary>The durable state.</summary>
     public HytaleState State { get; }
+
+    /// <summary>Whether a Hytale client process is running on this machine.</summary>
+    public bool IsRunning => _isRunning();
+
+    /// <summary>The platform's live Hytale sessions, filtered to registered instances. A broken
+    /// play-time ledger is display evidence only and never hides a launch or a list.</summary>
+    public async Task<IReadOnlyList<PlaySession>> RunningSessionsAsync(
+        HytaleStateDocument document,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        if (_stats is null)
+            return [];
+        try
+        {
+            var known = document.Instances
+                .Select(instance => instance.Id)
+                .ToHashSet(StringComparer.Ordinal);
+            return (await _stats.RunningAsync(ct).ConfigureAwait(false))
+                .Where(session => string.Equals(
+                        session.GameId, "eco:hytale", StringComparison.Ordinal)
+                    && session.InstanceId is not null
+                    && known.Contains(session.InstanceId))
+                .ToArray();
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            return [];
+        }
+    }
+
+    /// <summary>Whether one registered instance has a live platform session. Without a session
+    /// ledger the coarse process probe remains the conservative answer.</summary>
+    public async Task<bool> IsInstanceRunningAsync(
+        string instanceId,
+        CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(instanceId);
+        if (_stats is null)
+            return IsRunning;
+        try
+        {
+            var running = await _stats.RunningAsync(ct).ConfigureAwait(false);
+            return running.Any(session => string.Equals(
+                    session.GameId, "eco:hytale", StringComparison.Ordinal)
+                && string.Equals(session.InstanceId, instanceId, StringComparison.Ordinal));
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            return IsRunning;
+        }
+    }
 
     /// <summary>The read-only discovery source.</summary>
     public HytaleDiscovery Discovery { get; }
@@ -57,15 +112,17 @@ public sealed class HytaleGame
         var java = instance?.JavaExecutable
             ?? FindCandidate(report, instance?.GameDirectory)?.JavaExecutable
             ?? HytaleJava.FindOnPath();
+        var running = await RunningSessionsAsync(document, ct).ConfigureAwait(false);
         var status = new HytaleStatus(
             report,
             document.Instances,
             document.Profiles,
             document.SelectedInstanceId,
             document.SelectedProfileId,
-            _isRunning(),
+            running.Count > 0 || _isRunning(),
             string.Empty,
-            java);
+            java,
+            running);
         return status with { Next = HytaleNext.Command(status) };
     }
 
@@ -77,9 +134,184 @@ public sealed class HytaleGame
         CancellationToken ct = default)
     {
         var instance = await ResolveInstanceAsync(idOrName, ct).ConfigureAwait(false);
+        if (await IsInstanceRunningAsync(instance.Id, ct).ConfigureAwait(false))
+        {
+            throw new HytaleException(
+                $"Hytale is running; close the client before removing instance "
+                + $"'{instance.Name}'.");
+        }
+
         await Deployment.ForgetAsync(instance.Id, ct).ConfigureAwait(false);
+        DeleteOwnedIcon(instance.Id);
         return await State.RemoveInstanceAsync(idOrName, deleteUserData, ct).ConfigureAwait(false);
     }
+
+    /// <summary>Renames one instance after resolving it by id, unique name, or the current
+    /// selection.</summary>
+    public async Task<HytaleInstance> RenameInstanceAsync(
+        string? idOrName,
+        string name,
+        CancellationToken ct = default)
+    {
+        var instance = await ResolveInstanceAsync(idOrName, ct).ConfigureAwait(false);
+        return await State.RenameInstanceAsync(instance.Id, name, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Sets or clears one instance's notes after resolving it by id, unique name, or the
+    /// current selection.</summary>
+    public async Task<HytaleInstance> SetInstanceNotesAsync(
+        string? idOrName,
+        string? notes,
+        CancellationToken ct = default)
+    {
+        var instance = await ResolveInstanceAsync(idOrName, ct).ConfigureAwait(false);
+        return await State.SetInstanceNotesAsync(instance.Id, notes, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Sets one launch environment variable on an instance.</summary>
+    public async Task<HytaleInstance> SetInstanceEnvironmentAsync(
+        string? idOrName,
+        string name,
+        string value,
+        CancellationToken ct = default)
+    {
+        var instance = await ResolveInstanceAsync(idOrName, ct).ConfigureAwait(false);
+        return await State.SetInstanceEnvironmentAsync(instance.Id, name, value, ct)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>Removes one launch environment variable, or every variable when name is null.</summary>
+    public async Task<HytaleInstance> ClearInstanceEnvironmentAsync(
+        string? idOrName,
+        string? name,
+        CancellationToken ct = default)
+    {
+        var instance = await ResolveInstanceAsync(idOrName, ct).ConfigureAwait(false);
+        return await State.ClearInstanceEnvironmentAsync(instance.Id, name, ct)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>Sets or clears one instance's description.</summary>
+    public async Task<HytaleInstance> SetInstanceDescriptionAsync(
+        string? idOrName,
+        string? description,
+        CancellationToken ct = default)
+    {
+        var instance = await ResolveInstanceAsync(idOrName, ct).ConfigureAwait(false);
+        return await State.SetInstanceDescriptionAsync(instance.Id, description, ct)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>Copies a PNG/JPEG/WebP image into the launcher-owned instance directory and points
+    /// the instance at it. The source is never moved or modified.</summary>
+    public async Task<HytaleInstance> SetInstanceIconAsync(
+        string? idOrName,
+        string sourcePath,
+        CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sourcePath);
+        var instance = await ResolveInstanceAsync(idOrName, ct).ConfigureAwait(false);
+        var source = Path.GetFullPath(sourcePath.Trim());
+        if (!File.Exists(source))
+            throw new HytaleException($"Icon file '{source}' does not exist.");
+        var extension = Path.GetExtension(source).ToLowerInvariant();
+        if (extension is not (".png" or ".jpg" or ".jpeg" or ".webp"))
+        {
+            throw new HytaleException(
+                "An instance icon must be a .png, .jpg, .jpeg or .webp image.");
+        }
+        if (new FileInfo(source).Length > 8L * 1024 * 1024)
+        {
+            throw new HytaleException(
+                "An instance icon must be 8 MiB or smaller.");
+        }
+
+        var directory = OwnedInstanceDirectory(instance.Id);
+        Directory.CreateDirectory(directory);
+        var target = Path.Combine(directory, "icon" + extension);
+        var temporary = target + ".tmp-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            File.Copy(source, temporary, overwrite: false);
+            File.Move(temporary, target, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temporary))
+                File.Delete(temporary);
+        }
+
+        foreach (var candidate in Directory.EnumerateFiles(directory, "icon.*"))
+        {
+            if (!string.Equals(
+                candidate,
+                target,
+                OperatingSystem.IsWindows()
+                    ? StringComparison.OrdinalIgnoreCase
+                    : StringComparison.Ordinal))
+                File.Delete(candidate);
+        }
+
+        return await State.SetInstanceIconPathAsync(instance.Id, target, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Clears one instance's icon and removes the launcher-owned image.</summary>
+    public async Task<HytaleInstance> ClearInstanceIconAsync(
+        string? idOrName,
+        CancellationToken ct = default)
+    {
+        var instance = await ResolveInstanceAsync(idOrName, ct).ConfigureAwait(false);
+        var updated = await State.SetInstanceIconPathAsync(instance.Id, null, ct)
+            .ConfigureAwait(false);
+        DeleteOwnedIcon(instance.Id);
+        return updated;
+    }
+
+    /// <summary>Moves one instance to a zero-based display position.</summary>
+    public async Task<HytaleInstance> ReorderInstanceAsync(
+        string? idOrName,
+        int position,
+        CancellationToken ct = default)
+    {
+        var instance = await ResolveInstanceAsync(idOrName, ct).ConfigureAwait(false);
+        var ordered = await State.ReorderInstanceAsync(instance.Id, position, ct)
+            .ConfigureAwait(false);
+        return ordered.First(item => string.Equals(item.Id, instance.Id, StringComparison.Ordinal));
+    }
+
+    private void DeleteOwnedIcon(string instanceId)
+    {
+        var directory = OwnedInstanceDirectory(instanceId);
+        if (!Directory.Exists(directory))
+            return;
+        foreach (var candidate in Directory.EnumerateFiles(directory, "icon.*"))
+            File.Delete(candidate);
+    }
+
+    private string OwnedInstanceDirectory(string instanceId)
+    {
+        var root = Path.TrimEndingDirectorySeparator(
+            Path.GetFullPath(Path.Combine(State.Root, "instances")));
+        var directory = Path.GetFullPath(Path.Combine(root, instanceId));
+        if (!directory.StartsWith(
+            root + Path.DirectorySeparatorChar,
+            OperatingSystem.IsWindows()
+                ? StringComparison.OrdinalIgnoreCase
+                : StringComparison.Ordinal))
+        {
+            throw new HytaleException(
+                $"Instance id '{instanceId}' escapes the launcher-owned instance root.");
+        }
+        return directory;
+    }
+
+    /// <summary>Records the client build one instance now points at after a successful update.</summary>
+    public Task<HytaleInstance> UpdateClientVersionAsync(
+        string instanceId,
+        int? build,
+        string? versionName,
+        CancellationToken ct = default) =>
+        State.UpdateInstanceClientAsync(instanceId, build, versionName, ct);
 
     /// <summary>Resolves an instance by id, unique name, or the current selection.</summary>
     public async Task<HytaleInstance> ResolveInstanceAsync(
@@ -510,6 +742,11 @@ public static class HytaleNext
             return new LauncherNextCommand("hytale setup", ["--name", "NAME"]);
         if (status.SelectedInstance is null)
             return new LauncherNextCommand("hytale instance use", ["NAME"]);
+        if (HytaleClientMarker.TryReadFor(status.SelectedInstance.GameDirectory)?.PendingBuild is { })
+            return new LauncherNextCommand(
+                "game update apply",
+                ["--game", "eco:hytale", "--instance", status.SelectedInstance.Id, "--yes",
+                    "--allow-download"]);
         if (status.Profiles.Count == 0)
             return new LauncherNextCommand("hytale profile create", ["NAME"]);
         if (status.SelectedProfile is null)
@@ -529,6 +766,11 @@ public static class HytaleNext
             return Setup;
         if (status.SelectedInstance is null)
             return "rl hytale instance use NAME";
+        if (HytaleClientMarker.TryReadFor(status.SelectedInstance.GameDirectory)?.PendingBuild is { })
+        {
+            return "rl game update apply --game eco:hytale --instance "
+                + status.SelectedInstance.Id + " --yes --allow-download";
+        }
         if (status.Profiles.Count == 0)
             return "rl hytale profile create NAME";
         if (status.SelectedProfile is null)

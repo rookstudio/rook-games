@@ -51,7 +51,7 @@ rl hytale mirror remove NAME --yes
 rl hytale setup --name NAME [--source ID|--game-dir PATH] [--user-data PATH]
                             [--isolated] [--java PATH] [--force]
 rl hytale play [INSTANCE] [--profile NAME] [--online] [--account NAME]
-                           [--args "..."] [--java PATH] [--allow-launch]
+                           [--args "..."] [--java PATH] [--allow-launch] [--detach]
 
 rl hytale instance discover
 rl hytale instance list
@@ -60,6 +60,16 @@ rl hytale instance add NAME [--source ID|--game-dir PATH] [--user-data PATH]
 rl hytale instance show INSTANCE
 rl hytale instance use INSTANCE
 rl hytale instance remove INSTANCE --yes [--delete-user-data]
+rl hytale instance rename INSTANCE NEW_NAME
+rl hytale instance note set TEXT [--instance NAME]
+rl hytale instance note clear [--instance NAME]
+rl hytale instance description set TEXT [--instance NAME]
+rl hytale instance description clear [--instance NAME]
+rl hytale instance icon set IMAGE [--instance NAME]
+rl hytale instance icon clear [--instance NAME]
+rl hytale instance move INSTANCE --position N
+rl hytale instance env set NAME VALUE [--instance NAME]
+rl hytale instance env clear [NAME] [--instance NAME]
 rl hytale instance java [INSTANCE] [--java PATH|--auto]
 rl hytale instance export INSTANCE --to PATH [--mode build|game|modpack]
                                       [--format zip|json] --allow-write
@@ -73,9 +83,9 @@ rl hytale profile create NAME [--uuid UUID]
 rl hytale profile use PROFILE
 rl hytale profile delete PROFILE --yes
 
-rl hytale mods list [INSTANCE]
+rl hytale mods list [INSTANCE] [--query TEXT] [--state all|enabled|disabled]
 rl hytale mods add INSTANCE PATH --allow-write
-rl hytale mods remove INSTANCE FILE --yes
+rl hytale mods remove INSTANCE MODS --yes
 rl hytale mods search [QUERY] [--source modifold|curseforge] [--page N] [--limit N]
 rl hytale mods info PROJECT [--source NAME]
 rl hytale mods files PROJECT [--source NAME]
@@ -83,10 +93,15 @@ rl hytale mods plan --select SOURCE:PROJECT[@FILE],... [--instance NAME]
 rl hytale mods install --select SOURCE:PROJECT[@FILE],... [--instance NAME]
                        --allow-download --yes
 rl hytale mods update [--instance NAME] --allow-download --yes
-rl hytale mods enable MOD --yes [--instance NAME]
-rl hytale mods disable MOD --yes [--instance NAME]
+rl hytale mods check [--instance NAME] --allow-network
+rl hytale mods enable MODS --yes [--instance NAME]
+rl hytale mods disable MODS --yes [--instance NAME]
 
 rl hytale worlds list [INSTANCE]
+rl hytale worlds show WORLD [--instance NAME]
+rl hytale worlds delete WORLD --yes [--instance NAME]
+rl hytale logs list [INSTANCE]
+rl hytale logs tail [INSTANCE] [--source ID] [--lines N] [--filter TEXT] [--skip N]
 rl hytale import-hyprism
 rl hytale doctor
 
@@ -112,12 +127,22 @@ code, waits for approval, verifies the package SHA-256, and extracts atomically 
 need the official launcher. `--archive` imports an official ZIP already on disk and never touches
 the network. Without `--allow-download` the command refuses before any request.
 
-`mirror add` stores a HyPrism-compatible `.mirror.json` from a local file or HTTPS URL. The
-descriptor must use a `pattern` source with a `FullBuildUrl`; the supported discovery methods are
-`static-list`, `json-api`, `manifest`, `head-probe` and `html-autoindex`. `install --mirror NAME`
-resolves the newest full build (or `--build N`) and installs it. A `.zip` full build uses the normal
-extraction path; a `.pwr` full build is applied by Butler into a staging tree first. Rook never
-bundles a mirror, and it does not follow a patch chain: use a mirror that publishes a full build.
+`mirror add` stores a HyPrism-compatible `.mirror.json` from a local file or HTTPS URL. Both
+`pattern` (with `FullBuildUrl`) and `json-index` sources are accepted. Pattern discovery supports
+`static-list`, `json-api`, `manifest`, `head-probe` and `html-autoindex`; a `json-index` source
+uses `ApiUrl`, `RootPath`, `Structure: flat|grouped` and `PlatformMapping`. `install --mirror NAME`
+resolves the newest full build (or `--build N`) and installs it. Rook still requires a provider
+SHA-256: for a `json-index` source add the Rook extension `JsonIndex.Sha256` as a literal digest or
+a URL template. A root `Headers` object is a Rook extension: its string values are sent on the
+build download, so a private mirror can require a token without putting it in the URL. A `.zip`
+full build uses the normal extraction path; a `.pwr` full build is applied by Butler into a staging
+tree first. Rook never bundles a mirror, and it does not follow a patch
+chain: use a mirror that publishes a full build.
+
+`play --detach` returns once the OS accepted the client process and prints the durable session id;
+`rl session logs <id>` follows the supervised output and `rl session stop <id>` stops it. Without
+`--detach`, `play` waits for the client to exit. A pending differential update is reported by
+`rl hytale status` and `rl hytale doctor` and is the first suggested next command.
 
 ## Official accounts
 
@@ -154,8 +179,9 @@ manifest and is valid for `build` and `game`. Build and modpack ZIPs also carry
 `hytale/content.json`: `import` merges an entry only when its named mod file was imported, so a
 package cannot make the lock claim a mod that is not present. `import` extracts into a
 launcher-owned staging folder, rejects traversal and links, and never overwrites an existing
-instance or mod file. A `.pwr` import
-runs the normal full-build installer and registers the result. `import-hyprism` registers installed
+instance or mod file. A `.pwr` import runs the normal full-build installer into the official
+layout and prints the next `instance add` command; it does not create an instance record itself.
+`import-hyprism` registers installed
 HyPrism instances and imports its non-official profiles; HyPrism's own files are read only, and
 profiles with `IsOfficial: true` are skipped because their tokens are not available.
 
@@ -251,18 +277,42 @@ repair must not move the install to another build. Every finding it restores is 
 
 #### Differential updates
 
-The module does **not** implement Hytale's differential update transport. The official patch
-endpoint is `https://account-data.hytale.com/patches/{os}/{arch}/{branch}/{fromBuild}`; it returns
-signed `.pwr` files (the [wharf patch format](https://itch.io/docs/wharf/file-formats/patches.html))
-applied with [`butler apply`](https://itch.io/docs/butler/offline.html) over the installed build.
-That needs the installed client's numeric official build id, which the launcher marker and the
-official manifest this module reads do not publish — the marker records the display version such as
-`2026.12.04-test`. `fromBuild = 0` is a patch from the empty container, i.e. another full build.
-HyPrism's implementation is the reference:
-[`PatchManager.ApplyDifferentialUpdateAsync`](https://github.com/hyprismteam/HyPrism/blob/9e498871/Sources/Hyprism.Core/Game/Download/PatchManager.cs)
-and [`HytaleVersionSource`](https://github.com/hyprismteam/HyPrism/blob/9e498871/Sources/Hyprism.Core/Game/Sources/HytaleVersionSource.cs).
-Rook therefore installs a full archive and every update result states this in `Warnings`
-(`HytaleClientUpdate.DifferentialNotImplemented`).
+`rl game update apply --game eco:hytale` prefers Hytale's official differential route. The
+official patch endpoint is
+`https://account-data.hytale.com/patches/{os}/{arch}/{branch}/{fromBuild}`; it returns `.pwr`
+files (the [wharf patch format](https://itch.io/docs/wharf/file-formats/patches.html)) applied with
+[`butler apply`](https://itch.io/docs/butler/offline.html) over the installed client. The module
+uses the access token of the selected Hytale account, so a signed-in user is not prompted for a
+device code just to check or patch.
+
+The launcher marker records the numeric official build id (`build`) next to the display version.
+On a fresh official install the build is attached only when the patch endpoint publishes the same
+display version as the manifest; otherwise the install succeeds with no build and a later update
+falls back to the full archive. A numeric archive or mirror version is recorded as a declared build
+but is never treated as proof of an official build.
+
+An update is journaled in the marker:
+
+1. The chain is downloaded and size-capped before the first write.
+2. The marker records `pendingBuild`/`pendingVersion` while the old `build` and file baseline stay
+   authoritative.
+3. Each patch is applied in order; after each step the marker records the completed build and a
+   fresh file baseline.
+4. After the last step the pending fields are cleared and the final build/baseline are recorded.
+
+If the tree does not match the marker baseline (a partial patch, a manual edit or another
+launcher replacing the tree), the patch chain is not continued: the update falls back to the full
+archive. `rl game verify` reports `ChecksKind: update-pending` for an interrupted marker instead of
+hundreds of misleading file findings, and `rl game repair` refuses to restore an old build over a
+partially patched tree.
+
+The patch endpoint publishes no provider SHA-256 and the module has no pinned signature key. Patch
+files are downloaded over HTTPS, recorded by the host's observed-integrity cache, applied by
+Butler, and proven by the post-step file baseline. The `pwrHead` and `sig` URLs are parsed and
+rejected unless HTTPS but are not cryptographically verified; no result claims otherwise. An
+interrupted patch-file download restarts that file; a completed build is never re-downloaded.
+When the official route is unavailable, an explicit or automatic update installs the full archive
+and says so in `Warnings`.
 
 ## Data layout
 
@@ -284,24 +334,48 @@ content lock contains catalog ids, file names, enabled state and SHA-256 values,
 the deployment lockfile is the file-ownership record. A `state.json`
 from an older build is imported once on first use and then kept as `state.json.bak`.
 
+Live sessions and play time come from the platform play ledger rather than a private PID file. The
+status and instance payloads expose `running`, `sessionId`, `sessionStartedAt`, `playedSeconds` and
+`lastPlayed`. Different instances may run together; a second launch of the same instance is refused
+while its session is running.
+
 The game directory is borrowed. Removing an instance removes its record only; `--delete-user-data`
-deletes launcher-owned user data and refuses borrowed data such as the official launcher's folder.
+deletes launcher-owned user data and a game tree copied inside the launcher's instance root, and
+refuses borrowed data such as the official launcher's folder. Removal is refused while the client
+runs for that instance; another instance may keep running. `instance rename` changes only the
+display name. `instance note set|clear` and `instance description set|clear` store up to 512
+characters without touching game files. `instance icon set` copies a PNG/JPEG/WebP up to 8 MiB into
+the launcher-owned instance directory and `instance icon clear` removes it. `instance move
+--position N` changes the durable display order. `instance env set|clear` stores launch environment
+variables such as a GPU selector; these are applied to the client process, never to a preview or
+log. Notes and descriptions survive package export/import; the icon and environment are local to
+this launcher.
 
 ## Mods, worlds, saves and diagnostics
 
 Hytale reads global client mods from `UserData/Mods` (`.jar`, `.zip` and folder mods with
-`manifest.json`). The module reads the manifest's `Group`, `Name`, `Version` and dependency keys.
-`mods add` copies one local archive after `--allow-write`; `mods remove` deletes one exact file after
-`--yes`.
+`manifest.json`). The module reads the manifest's `Group`, `Name`, `Version`, `Author`,
+`ReleaseType` and dependency keys. `mods list` filters by title, id, file or author and by enabled
+state; `mods add` copies one local archive after `--allow-write`. `mods remove MODS --yes` accepts
+comma-separated selectors or `all`, resolves every selector before changing anything, and refuses a
+mod another installed mod requires. `mods enable|disable` accept the same selectors or `all`.
+Disabled files (`<name>.jar.disabled`) stay listed with `Enabled=no` and re-enable to their original
+extension. `mods check --allow-network` reports the exact managed files a later `mods update` would
+replace without downloading or writing.
 
-`worlds list` reads `UserData/Saves/<world>` and reports its last-write time, `preview.png` when the
-game wrote one, and the total size. It does not rename, delete or rewrite a save.
+`worlds list` reads `UserData/Saves/<world>` newest first and reports its last-write time,
+`preview.png` when the game wrote one, and the total size. `worlds show` reads one world;
+`worlds delete --yes` permanently removes one save folder and refuses while that instance runs. The
+module does not rename a world or rewrite its settings.
 
 The module exposes `UserData/Saves` as a save set, so the platform's `rl saves
 list|create|restore|delete` surface can capture and restore worlds without a game-specific archive
-format. Diagnostics read the newest client log and crash report under `UserData`, redact session
-material, and report actionable causes: Java mismatch, missing assets, a missing mod dependency, a
-rejected online session, heap exhaustion, a graphics driver fault and an unreadable world.
+format. `rl hytale logs list` names the newest game log, crash report and JVM fatal log;
+`rl hytale logs tail` reads a bounded tail, can filter by literal text and page backwards with
+`--skip`, and redacts session tokens. Diagnostics read those same
+sources, redact session material, and report actionable causes: Java mismatch, missing assets, a
+missing mod dependency, a rejected online session, heap exhaustion, a graphics driver fault and an
+unreadable world.
 
 The ecosystem contributes a byte-exact snapshot scope covering `UserData/Saves` and
 `UserData/Mods`; logs, caches and the game tree are excluded. `rl hytale doctor` reports local
@@ -388,20 +462,23 @@ Check the output and the instance tree, not only the exit code:
 - No public mirror is bundled. HyPrism also ships none: its official source needs an account and
   third-party mirrors are user-added. `mirror add` is the user-controlled equivalent; Rook does
   not vouch for a descriptor or its operator.
-- Mirror installation supports a full build only. Differential patch chains and `json-index`
-  descriptors are rejected rather than guessed; custom request `Headers` are not applied yet.
-- A build without `Pattern.Sha256` is refused rather than installed unverified.
+- Mirror installation supports a full build only. Differential patch chains are not followed from
+  a mirror. `json-index` sources are supported only when they publish a digest through the Rook
+  `JsonIndex.Sha256` extension.
+- A build without `Pattern.Sha256` or `JsonIndex.Sha256` is refused rather than installed
+  unverified. Mirror `Headers` are sent on the build download; whether they follow a redirect is
+  still the injected `HttpClient` policy, not a Rook guarantee.
 - The CurseForge catalog needs the user's own API key. Modifold needs no key.
 - Catalog dependency resolution follows required edges published by the catalog. Hytale
   `manifest.json` dependencies are checked against the installed set, but a local archive with an
   unknown dependency must be paired with that dependency by hand.
 - Hytale enables mods per world by design; the global `.disabled` rename is a launcher convenience,
   not a game setting.
-- The client is never patched differentially. `rl game update apply --game eco:hytale` replaces
-  the official tree with a full archive; the official `.pwr` endpoint needs the installed numeric
-  build id the marker does not record (see **Differential updates**). An explicit
-  `rl hytale install --force` and the official launcher remain equivalent routes. Nothing updates
-  automatically.
+- Differential updates need a selected Hytale account with game access and a marker that records
+  the numeric official build. An imported tree or a marker without a build falls back to the full
+  archive. Patch signature URLs are not verified because Rook ships no pinned key; see
+  **Differential updates**. `rl hytale install --force` remains the full-reinstall route. Nothing
+  updates automatically.
 - A Hytale client is a native process that launches Java internally. The module supervises the
   native process, not the inner JVM, and reports its exit code.
 

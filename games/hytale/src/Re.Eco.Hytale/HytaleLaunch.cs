@@ -1,6 +1,7 @@
 using Re.Abi;
 using Re.Accounts;
 using Re.Kernel.Contracts;
+using Re.Product;
 using Re.Vocab.Core;
 
 namespace Re.Eco.Hytale;
@@ -34,6 +35,7 @@ public sealed class HytaleLaunch : ILaunchable
 
     private readonly HytaleGame _game;
     private readonly HytaleAccounts? _accounts;
+    private readonly IPlayStats? _stats;
     private readonly Func<bool> _isRunning;
     private readonly object _gate = new();
     private IReadOnlyList<string> _arguments = [];
@@ -43,10 +45,12 @@ public sealed class HytaleLaunch : ILaunchable
     public HytaleLaunch(
         HytaleGame game,
         Func<bool>? isRunning = null,
-        HytaleAccounts? accounts = null)
+        HytaleAccounts? accounts = null,
+        IPlayStats? stats = null)
     {
         _game = game ?? throw new ArgumentNullException(nameof(game));
         _accounts = accounts;
+        _stats = stats;
         _isRunning = isRunning ?? HytaleProcess.IsRunning;
     }
 
@@ -108,7 +112,9 @@ public sealed class HytaleLaunch : ILaunchable
                 resolved.Build,
                 resolved.Branch))
         {
-            Environment = DescribeEnvironment(resolved.WorkingArea),
+            Environment = DescribeEnvironment(
+                resolved.WorkingArea,
+                resolved.Environment),
         };
     }
 
@@ -122,6 +128,9 @@ public sealed class HytaleLaunch : ILaunchable
     {
         ArgumentNullException.ThrowIfNull(approved);
         ArgumentNullException.ThrowIfNull(starter);
+        // The workflow has already created this operation's Starting session. RunningForAsync
+        // deliberately ignores Starting, so this re-resolution still catches a different client
+        // that attached to the instance between the preview and the approved start.
         var resolved = await ResolveAsync(subject, request, ct).ConfigureAwait(false);
         if (!string.Equals(approved.Executable, resolved.Executable, StringComparison.Ordinal)
             || !approved.Arguments.SequenceEqual(resolved.Arguments, StringComparer.Ordinal))
@@ -175,9 +184,16 @@ public sealed class HytaleLaunch : ILaunchable
     /// <summary>The non-secret environment the client needs, computed from the resolved game
     /// directory when the launch is described. <see cref="StartAsync"/> never rebuilds it: the
     /// approved description is the one source of truth.</summary>
-    private static Dictionary<string, string> DescribeEnvironment(string workingArea)
+    private static Dictionary<string, string> DescribeEnvironment(
+        string workingArea,
+        IReadOnlyDictionary<string, string>? assigned)
     {
         var environment = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (assigned is not null)
+        {
+            foreach (var (name, value) in assigned)
+                environment[name] = value;
+        }
         if (!OperatingSystem.IsLinux())
             return environment;
         var clientDirectory = Path.Combine(workingArea, "Client");
@@ -188,6 +204,21 @@ public sealed class HytaleLaunch : ILaunchable
         return environment;
     }
 
+    private async Task<bool> IsRunningAsync(string instanceId, CancellationToken ct)
+    {
+        if (_stats is null)
+            return _isRunning();
+        try
+        {
+            return await _stats.RunningForAsync("eco:hytale", instanceId, ct)
+                .ConfigureAwait(false) is not null;
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            return _isRunning();
+        }
+    }
+
     private async Task<HytaleLocalLaunch> ResolveAsync(
         EntityRef subject,
         LaunchRequest request,
@@ -195,13 +226,14 @@ public sealed class HytaleLaunch : ILaunchable
     {
         if (!string.Equals(subject.Kind, HytalePlugin.Kind, StringComparison.Ordinal))
             throw new ArgumentException($"'{subject.Kind}' is not a Hytale instance.", nameof(subject));
-        if (_isRunning())
+        var instance = await _game.InstanceByIdAsync(subject.Id, ct).ConfigureAwait(false);
+        if (await IsRunningAsync(instance.Id, ct).ConfigureAwait(false))
         {
             throw new HytaleException(
-                "Hytale is already running. Close it before starting another session.");
+                $"Hytale instance '{instance.Name}' is already running. Close it before starting "
+                + "another session in the same instance.");
         }
 
-        var instance = await _game.InstanceByIdAsync(subject.Id, ct).ConfigureAwait(false);
         var executable = HytaleLayout.ClientExecutable(instance.GameDirectory);
         if (!File.Exists(executable))
         {
@@ -297,7 +329,8 @@ public sealed class HytaleLaunch : ILaunchable
             instance.Build,
             profileId,
             online,
-            accountId);
+            accountId,
+            instance.Environment);
     }
 
     private async Task<Account> ResolveAccountAsync(
@@ -341,4 +374,5 @@ public sealed record HytaleLocalLaunch(
     string? Build = null,
     string? ProfileId = null,
     bool Online = false,
-    string? AccountId = null);
+    string? AccountId = null,
+    IReadOnlyDictionary<string, string>? Environment = null);

@@ -59,8 +59,13 @@ public sealed class HytaleLauncherHeaders
             if (_version is { } current && now < _expiresAt)
                 return current;
 
-            _version = await FetchVersionAsync(ct).ConfigureAwait(false);
-            _expiresAt = _time.GetUtcNow().Add(CacheLifetime);
+            var fetched = await FetchVersionAsync(ct).ConfigureAwait(false);
+            _version = fetched;
+            // A transient failure must not pin "unknown" for six hours; retry soon.
+            _expiresAt = _time.GetUtcNow().Add(
+                string.Equals(fetched, UnknownVersion, StringComparison.Ordinal)
+                    ? TimeSpan.FromMinutes(1)
+                    : CacheLifetime);
             return _version;
         }
         finally

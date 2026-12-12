@@ -245,8 +245,16 @@ public sealed class HytaleModResolverTests
         var beta = await resolver.ResolveAsync(
             "0.7.3",
             [new HytaleModSelection("modifold", "beta")]);
-        beta.CanApply.Should().BeFalse();
-        beta.Conflicts.Should().Contain(conflict => conflict.Kind == "incompatible");
+        beta.CanApply.Should().BeTrue(
+            "an incompatible target that is neither installed nor selected is only a warning");
+        beta.Warnings.Should().Contain(warning => warning.Contains("incompatibility"));
+
+        var together = await resolver.ResolveAsync(
+            "0.7.3",
+            [new HytaleModSelection("modifold", "beta"),
+                new HytaleModSelection("modifold", "alpha")]);
+        together.CanApply.Should().BeFalse();
+        together.Conflicts.Should().Contain(conflict => conflict.Kind == "incompatible");
     }
 
     [Fact]
@@ -265,5 +273,38 @@ public sealed class HytaleModResolverTests
             [new HytaleModSelection("modifold", "alpha")]);
 
         plan.CanApply.Should().BeTrue();
+    }
+
+    [Fact]
+    public void SelectSkipsFilesWithoutADownloadUrl()
+    {
+        static HytaleCatalogFile Candidate(string id, string version, DateTimeOffset created, string? url) =>
+            new(id, version, url, id + ".jar", 10, created, "release", ["0.7.3"], 0, []);
+
+        var project = new HytaleCatalogProject(
+            HytaleCatalogSources.Modifold,
+            "alpha",
+            "alpha",
+            "Alpha",
+            "summary",
+            null,
+            0,
+            null,
+            [],
+            ["0.7.3"],
+            null,
+            null,
+            [],
+            [
+                Candidate("new", "2.0", new DateTimeOffset(2026, 3, 1, 0, 0, 0, TimeSpan.Zero), null),
+                Candidate("old", "1.0", new DateTimeOffset(2026, 2, 1, 0, 0, 0, TimeSpan.Zero),
+                    "https://cdn.modifold.com/alpha.jar"),
+            ]);
+
+        var selected = HytaleModResolver.Select(project, "0.7.3", null);
+        selected.Should().NotBeNull();
+        selected!.Id.Should().Be("old");
+
+        HytaleModResolver.Select(project, "0.7.3", "new").Should().BeNull();
     }
 }

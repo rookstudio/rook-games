@@ -21,6 +21,8 @@ internal sealed class HytaleDoctorProbe(HytaleGame game, HytaleAccounts? account
     internal const string JavaUnverified = "hytale.java-unverified";
     internal const string UserDataMissing = "hytale.user-data-missing";
     internal const string ModsUnreadable = "hytale.mods-unreadable";
+    internal const string UpdatePending = "hytale.update-pending";
+    internal const string InstallInterrupted = "hytale.install-interrupted";
 
     /// <inheritdoc />
     public string Id => "hytale";
@@ -74,10 +76,18 @@ internal sealed class HytaleDoctorProbe(HytaleGame game, HytaleAccounts? account
         {
             if (!Directory.Exists(instance.GameDirectory))
             {
+                var recoverable = RecoverableBackup(instance.GameDirectory);
                 findings.Add(new DoctorFinding(
-                    GameDirectoryMissing,
+                    recoverable ? InstallInterrupted : GameDirectoryMissing,
                     DoctorSeverity.Error,
-                    "repair-hytale-instance"));
+                    recoverable ? "install-hytale-launcher" : "repair-hytale-instance"));
+            }
+            else if (HytaleClientMarker.TryReadFor(instance.GameDirectory)?.PendingBuild is { })
+            {
+                findings.Add(new DoctorFinding(
+                    UpdatePending,
+                    DoctorSeverity.Warning,
+                    "rl-game-update-apply"));
             }
             if (!File.Exists(HytaleLayout.ClientExecutable(instance.GameDirectory)))
             {
@@ -159,6 +169,24 @@ internal sealed class HytaleDoctorProbe(HytaleGame game, HytaleAccounts? account
         }
 
         return findings;
+    }
+
+    private static bool RecoverableBackup(string gameDirectory)
+    {
+        try
+        {
+            var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(gameDirectory));
+            var parent = Path.GetDirectoryName(full);
+            return parent is not null
+                && Directory.GetDirectories(
+                    parent,
+                    Path.GetFileName(full) + ".old-*").Length > 0;
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return false;
+        }
     }
 
     private static bool AssetsPresent(string gameDirectory) =>

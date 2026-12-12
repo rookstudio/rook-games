@@ -2,6 +2,7 @@ using Re.Abi;
 using Re.Application.Launching;
 using Re.Contracts.Commands;
 using Re.Eco.Hytale;
+using Re.Module.Sdk;
 using Re.Product;
 
 namespace Re.Module.Hytale;
@@ -29,7 +30,18 @@ internal sealed class HytaleProductPlugin(
             accounts));
         builder.Export<IHytaleInstanceListing>(_ => new HytaleInstanceListing(game));
         builder.Export<IHytaleProfileListing>(_ => new HytaleProfileListing(game));
+        builder.Export<IHytaleWorldOperations>(_ => new HytaleWorldOperations(game));
+        builder.Export<IHytaleInstanceAdminOperations>(
+            _ => new HytaleInstanceAdminOperations(game));
+        builder.Export<IHytaleLogOperations>(_ => new HytaleLogOperations(game));
         builder.AddHytaleCommands();
+        builder.AddHytaleWorldCommands();
+        builder.AddCommandsFromAssembly(
+            typeof(HytaleInstanceAdminOperations).Assembly,
+            typeof(IHytaleInstanceAdminOperations));
+        builder.AddCommandsFromAssembly(
+            typeof(HytaleLogOperations).Assembly,
+            typeof(IHytaleLogOperations));
     }
 
     public Task ActivateAsync(IActivationContext context, CancellationToken ct) =>

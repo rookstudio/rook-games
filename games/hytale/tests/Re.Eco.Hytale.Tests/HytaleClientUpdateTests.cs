@@ -655,6 +655,11 @@ public sealed class HytaleClientUpdateTests
             var path = request.RequestUri!.AbsolutePath;
             if (path == "/game.zip")
                 DownloadRequested = true;
+            if (path.StartsWith("/patches/", StringComparison.Ordinal))
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+            }
+
             var body = path switch
             {
                 "/game-assets/version/release.json" =>

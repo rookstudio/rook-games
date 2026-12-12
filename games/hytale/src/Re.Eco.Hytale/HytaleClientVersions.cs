@@ -27,18 +27,38 @@ public sealed class HytaleClientVersions(
         var install = await HytaleClientLocation.FindAsync(game, installer, instanceId, ct)
             .ConfigureAwait(false);
         var installed = install is null ? null : HytaleClientLocation.InstalledVersion(install);
+        var installedBuild = install is null ? null : HytaleClientLocation.DisplayBuild(install);
         var patchline = install?.Patchline ?? "release";
         var rows = new Dictionary<string, Row>(StringComparer.Ordinal);
 
         if (installed is not null)
-            Add(rows, installed, InstalledSource, patchline, null, installed: true);
+        {
+            Add(
+                rows,
+                installed,
+                InstalledSource,
+                patchline,
+                null,
+                installed: true,
+                note: installedBuild is { } number ? $"numeric build {number}" : null);
+        }
+
         if (install is not null)
         {
             try
             {
                 var official = await installer.ResolveLatestAsync(patchline, ct)
                     .ConfigureAwait(false);
-                Add(rows, official.Version, OfficialSource, patchline, null);
+                Add(
+                    rows,
+                    official.Version,
+                    OfficialSource,
+                    patchline,
+                    null,
+                    label: official.Build is { } build ? $"build {build}" : null,
+                    note: official.Build is { } officialBuild
+                        ? $"numeric build {officialBuild}"
+                        : null);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -49,6 +69,33 @@ public sealed class HytaleClientVersions(
             {
                 // The official source is one possible row; a mirror or the marker may still
                 // describe this install. CheckAsync carries the signed-in-source refusal.
+            }
+
+            try
+            {
+                var history = await installer.ResolvePatchHistoryAsync(patchline, ct)
+                    .ConfigureAwait(false);
+                foreach (var step in history.TakeLast(256))
+                {
+                    Add(
+                        rows,
+                        step.VersionName ?? step.To.ToString(CultureInfo.InvariantCulture),
+                        OfficialSource,
+                        patchline,
+                        null,
+                        label: $"build {step.To}",
+                        note: $"numeric build {step.To}");
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception) when (
+                exception is HytaleException or HttpRequestException or IOException)
+            {
+                // The manifest row or an installed marker still describes this game. The patch
+                // history is additional evidence, never a hard requirement for the list.
             }
         }
 
@@ -96,31 +143,42 @@ public sealed class HytaleClientVersions(
         string source,
         string patchline,
         string? mirror,
-        bool installed = false)
+        bool installed = false,
+        string? label = null,
+        string? note = null)
     {
         if (string.IsNullOrWhiteSpace(version))
             return;
         var key = version.Trim();
-        var note = mirror is null ? null : $"from mirror '{mirror}'";
+        var mirrorNote = mirror is null ? null : $"from mirror '{mirror}'";
         if (!rows.TryGetValue(key, out var existing))
         {
+            var notes = new List<string>(2);
+            if (mirrorNote is not null)
+                notes.Add(mirrorNote);
+            if (note is not null)
+                notes.Add(note);
             rows[key] = new Row(
                 key,
                 source,
                 patchline,
-                note is null ? [] : [note],
-                installed);
+                notes,
+                installed,
+                label);
             return;
         }
 
-        var notes = new List<string>(existing.Notes);
-        if (note is not null && !notes.Contains(note))
-            notes.Add(note);
+        var merged = new List<string>(existing.Notes);
+        if (mirrorNote is not null && !merged.Contains(mirrorNote))
+            merged.Add(mirrorNote);
+        if (note is not null && !merged.Contains(note))
+            merged.Add(note);
         rows[key] = existing with
         {
             Source = Preferred(existing.Source, source),
-            Notes = notes,
+            Notes = merged,
             IsInstalled = existing.IsInstalled || installed,
+            Label = existing.Label ?? label,
         };
     }
 
@@ -145,12 +203,13 @@ public sealed class HytaleClientVersions(
         string Source,
         string Channel,
         List<string> Notes,
-        bool IsInstalled)
+        bool IsInstalled,
+        string? Label = null)
     {
         public GameVersionInfo Info => new(
             Version,
             Channel,
-            Label: null,
+            Label,
             Installed: IsInstalled,
             SizeBytes: null,
             Source: Source)

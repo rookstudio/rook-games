@@ -24,6 +24,17 @@ public sealed record HytaleClientMarker(
     DateTimeOffset InstalledAt,
     IReadOnlyList<HytaleClientBaselineFile> Files)
 {
+    /// <summary>The numeric official build id this tree was produced from, when the source
+    /// published one. It is the only value the official patch endpoint accepts as a start.</summary>
+    public int? Build { get; init; }
+
+    /// <summary>The build a started update is moving to. A non-null value means the last update
+    /// did not finish; <see cref="Build"/> is the last step that completed.</summary>
+    public int? PendingBuild { get; init; }
+
+    /// <summary>The display label of <see cref="PendingBuild"/>, when known.</summary>
+    public string? PendingVersion { get; init; }
+
     /// <summary>The marker's file name under `install/&lt;patchline&gt;/package/game`.</summary>
     public const string FileName = "rook-client.json";
 
@@ -73,12 +84,23 @@ public sealed record HytaleClientMarker(
     }
 
     /// <summary>Builds one marker over a freshly promoted client tree.</summary>
+    public static Task<HytaleClientMarker> CreateAsync(
+        string gameDirectory,
+        string version,
+        string patchline,
+        string? sha256,
+        string source,
+        CancellationToken ct = default) =>
+        CreateAsync(gameDirectory, version, patchline, sha256, source, build: null, ct);
+
+    /// <summary>Builds one marker with the numeric build the source published.</summary>
     public static async Task<HytaleClientMarker> CreateAsync(
         string gameDirectory,
         string version,
         string patchline,
         string? sha256,
         string source,
+        int? build,
         CancellationToken ct = default) =>
         new(
             version,
@@ -86,7 +108,43 @@ public sealed record HytaleClientMarker(
             sha256,
             source,
             DateTimeOffset.UtcNow,
-            await BaselineAsync(gameDirectory, ct).ConfigureAwait(false));
+            await BaselineAsync(gameDirectory, ct).ConfigureAwait(false))
+        {
+            Build = build,
+        };
+
+    /// <summary>Compares a recorded marker baseline with the tree on disk. It reads only; a
+    /// missing or mismatched file means the tree is not the build the marker describes.</summary>
+    public static Task<BaselineComparison> CompareAsync(
+        string gameDirectory,
+        IReadOnlyList<HytaleClientBaselineFile> files,
+        CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(gameDirectory);
+        ArgumentNullException.ThrowIfNull(files);
+        return FileBaseline.CompareAsync(
+            gameDirectory,
+            [.. files.Select(file => new BaselineFile(
+                file.Path, file.Bytes, file.Sha256, file.Hashed))],
+            ct);
+    }
+
+    /// <summary>Marks an update that started but has not finished. The current build stays
+    /// readable; a later apply resumes from it instead of guessing.</summary>
+    public HytaleClientMarker WithPending(int targetBuild, string? targetVersion) =>
+        this with
+        {
+            PendingBuild = targetBuild,
+            PendingVersion = targetVersion,
+        };
+
+    /// <summary>Clears an interrupted marker after a successful update or an explicit reset.</summary>
+    public HytaleClientMarker ClearPending() =>
+        this with
+        {
+            PendingBuild = null,
+            PendingVersion = null,
+        };
 
     /// <summary>Writes one marker atomically through the kit's replace-on-rename path.</summary>
     public static Task WriteAsync(
@@ -159,13 +217,30 @@ public sealed record HytaleClientMarker(
                     hashed));
             }
 
+            var build = Number(root, "build");
+            var pendingBuild = Number(root, "pendingBuild");
+            var pendingProperty = Property(root, "pendingBuild");
+            if (pendingProperty is { ValueKind: not JsonValueKind.Null }
+                && pendingBuild is not (> 0 and <= int.MaxValue))
+            {
+                // A corrupt pending state must not look like a clean tree.
+                return null;
+            }
+
             return new HytaleClientMarker(
                 version,
                 patchline,
                 Text(root, "sha256"),
                 source,
                 installedAt,
-                files);
+                files)
+            {
+                Build = build is > 0 and <= int.MaxValue ? (int)build.Value : null,
+                PendingBuild = pendingBuild is > 0 and <= int.MaxValue
+                    ? (int)pendingBuild.Value
+                    : null,
+                PendingVersion = Text(root, "pendingVersion"),
+            };
         }
         catch (Exception exception) when (exception is IOException
             or UnauthorizedAccessException
@@ -194,11 +269,20 @@ public sealed record HytaleClientMarker(
         {
             return null;
         }
-        if (value.TryGetInt64(out var number))
-            return number;
-        return value.TryGetDouble(out var real)
-            ? (long)real
-            : null;
+        return value.TryGetInt64(out var number) ? number : null;
+    }
+
+    private static JsonElement? Property(JsonElement element, string name)
+    {
+        if (element.ValueKind != JsonValueKind.Object)
+            return null;
+        foreach (var property in element.EnumerateObject())
+        {
+            if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
+                return property.Value;
+        }
+
+        return null;
     }
 
     private static bool Bool(JsonElement element, string name) =>

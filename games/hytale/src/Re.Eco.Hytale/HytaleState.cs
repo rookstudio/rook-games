@@ -80,7 +80,7 @@ public sealed class HytaleState
                 if (document.Instances.Any(item => string.Equals(
                     item.Name, instance.Name, StringComparison.OrdinalIgnoreCase)))
                 {
-                    throw new HytaleException($"A Hytale instance named '{instance.Name}' exists.");
+                    throw new HytaleInstanceNameConflictException(instance.Name);
                 }
                 if (document.Instances.Any(item => string.Equals(
                     item.GameDirectory, instance.GameDirectory, StringComparison.Ordinal)))
@@ -120,7 +120,8 @@ public sealed class HytaleState
         return found;
     }
 
-    /// <summary>Removes one instance record; owned user data can be deleted explicitly.</summary>
+    /// <summary>Removes one instance record; owned user data and a copied game tree can be deleted
+    /// explicitly.</summary>
     public async Task<bool> RemoveInstanceAsync(
         string idOrName,
         bool deleteUserData,
@@ -129,7 +130,10 @@ public sealed class HytaleState
         var read = await ReadCoreAsync(ct).ConfigureAwait(false);
         var found = ResolveInstance(read, idOrName);
         if (deleteUserData)
+        {
             DeleteOwnedUserData(found);
+            DeleteOwnedGameTree(found);
+        }
 
         await MutateAsync(
             document =>
@@ -150,6 +154,221 @@ public sealed class HytaleState
             read,
             ct).ConfigureAwait(false);
         return true;
+    }
+
+    /// <summary>Renames one instance without changing its id, user data or play time.</summary>
+    public async Task<HytaleInstance> RenameInstanceAsync(
+        string id,
+        string name,
+        CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        var clean = CleanInstanceName(name);
+        var read = await ReadCoreAsync(ct).ConfigureAwait(false);
+        if (!read.Instances.Any(item => string.Equals(item.Id, id, StringComparison.Ordinal)))
+            throw new HytaleInstanceNotFoundException(id);
+
+        HytaleInstance? updated = null;
+        await MutateAsync(
+            document =>
+            {
+                var current = document.Instances.FirstOrDefault(item => string.Equals(
+                    item.Id, id, StringComparison.Ordinal))
+                    ?? throw new HytaleInstanceNotFoundException(id);
+                if (document.Instances.Any(item =>
+                    !string.Equals(item.Id, current.Id, StringComparison.Ordinal)
+                    && string.Equals(item.Name, clean, StringComparison.OrdinalIgnoreCase)))
+                {
+                    throw new HytaleInstanceNameConflictException(clean);
+                }
+
+                var next = current with { Name = clean };
+                updated = next;
+                return document with
+                {
+                    Instances = document.Instances
+                        .Select(item => string.Equals(
+                            item.Id, next.Id, StringComparison.Ordinal)
+                            ? next
+                            : item)
+                        .ToArray(),
+                };
+            },
+            read,
+            ct).ConfigureAwait(false);
+        return updated!;
+    }
+
+    /// <summary>Sets or clears one instance's free-form notes. Null or blank clears them.</summary>
+    public async Task<HytaleInstance> SetInstanceNotesAsync(
+        string id,
+        string? notes,
+        CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        var clean = CleanNotes(notes);
+        var read = await ReadCoreAsync(ct).ConfigureAwait(false);
+        if (!read.Instances.Any(item => string.Equals(item.Id, id, StringComparison.Ordinal)))
+            throw new HytaleInstanceNotFoundException(id);
+
+        HytaleInstance? updated = null;
+        await MutateAsync(
+            document =>
+            {
+                var current = document.Instances.First(item => string.Equals(
+                    item.Id, id, StringComparison.Ordinal));
+                var next = current with { Notes = clean };
+                updated = next;
+                return document with
+                {
+                    Instances = document.Instances
+                        .Select(item => string.Equals(
+                            item.Id, next.Id, StringComparison.Ordinal)
+                            ? next
+                            : item)
+                        .ToArray(),
+                };
+            },
+            read,
+            ct).ConfigureAwait(false);
+        return updated!;
+    }
+
+    /// <summary>Sets or clears one instance's description. Null or blank clears it.</summary>
+    public Task<HytaleInstance> SetInstanceDescriptionAsync(
+        string id,
+        string? description,
+        CancellationToken ct = default) =>
+        UpdateInstanceAsync(
+            id,
+            instance => instance with { Description = CleanNotes(description) },
+            ct);
+
+    /// <summary>Sets one launch environment variable. Names are portable environment identifiers;
+    /// values are single-line and bounded so a preview or log cannot be split by a newline.</summary>
+    public Task<HytaleInstance> SetInstanceEnvironmentAsync(
+        string id,
+        string name,
+        string value,
+        CancellationToken ct = default)
+    {
+        var key = CleanEnvironmentName(name);
+        var clean = CleanEnvironmentValue(value);
+        return UpdateInstanceAsync(
+            id,
+            instance =>
+            {
+                var environment = instance.Environment is null
+                    ? new Dictionary<string, string>(StringComparer.Ordinal)
+                    : new Dictionary<string, string>(instance.Environment, StringComparer.Ordinal);
+                environment[key] = clean;
+                return instance with { Environment = environment };
+            },
+            ct);
+    }
+
+    /// <summary>Removes one environment variable, or every variable when the name is null.</summary>
+    public Task<HytaleInstance> ClearInstanceEnvironmentAsync(
+        string id,
+        string? name,
+        CancellationToken ct = default) =>
+        UpdateInstanceAsync(
+            id,
+            instance =>
+            {
+                if (string.IsNullOrWhiteSpace(name))
+                    return instance with { Environment = null };
+                var key = CleanEnvironmentName(name);
+                if (instance.Environment is null)
+                    return instance;
+                var environment = new Dictionary<string, string>(
+                    instance.Environment, StringComparer.Ordinal);
+                environment.Remove(key);
+                return instance with
+                {
+                    Environment = environment.Count == 0 ? null : environment,
+                };
+            },
+            ct);
+
+    /// <summary>Stores the absolute path of the instance's launcher-owned icon. Null clears it;
+    /// file copying and format validation belong to <see cref="HytaleGame"/>.</summary>
+    public Task<HytaleInstance> SetInstanceIconPathAsync(
+        string id,
+        string? iconPath,
+        CancellationToken ct = default) =>
+        UpdateInstanceAsync(
+            id,
+            instance => instance with
+            {
+                IconPath = string.IsNullOrWhiteSpace(iconPath)
+                    ? null
+                    : Path.GetFullPath(iconPath.Trim()),
+            },
+            ct);
+
+    /// <summary>Moves one instance to a zero-based position in the durable list. The list order is
+    /// the display order a surface reads; no numeric rank is stored twice.</summary>
+    public async Task<IReadOnlyList<HytaleInstance>> ReorderInstanceAsync(
+        string id,
+        int position,
+        CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        var read = await ReadCoreAsync(ct).ConfigureAwait(false);
+        if (!read.Instances.Any(item => string.Equals(item.Id, id, StringComparison.Ordinal)))
+            throw new HytaleInstanceNotFoundException(id);
+
+        HytaleInstance[] ordered = [];
+        await MutateAsync(
+            document =>
+            {
+                var list = document.Instances.ToList();
+                var current = list.FirstOrDefault(item => string.Equals(
+                    item.Id, id, StringComparison.Ordinal))
+                    ?? throw new HytaleInstanceNotFoundException(id);
+                list.Remove(current);
+                var target = Math.Clamp(position, 0, list.Count);
+                list.Insert(target, current);
+                ordered = [.. list];
+                return document with { Instances = ordered };
+            },
+            read,
+            ct).ConfigureAwait(false);
+        return ordered;
+    }
+
+    private async Task<HytaleInstance> UpdateInstanceAsync(
+        string id,
+        Func<HytaleInstance, HytaleInstance> change,
+        CancellationToken ct)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        ArgumentNullException.ThrowIfNull(change);
+        var read = await ReadCoreAsync(ct).ConfigureAwait(false);
+        if (!read.Instances.Any(item => string.Equals(item.Id, id, StringComparison.Ordinal)))
+            throw new HytaleInstanceNotFoundException(id);
+
+        HytaleInstance? updated = null;
+        await MutateAsync(
+            document =>
+            {
+                var current = document.Instances.First(item => string.Equals(
+                    item.Id, id, StringComparison.Ordinal));
+                var next = change(current);
+                updated = next;
+                return document with
+                {
+                    Instances = document.Instances
+                        .Select(item => string.Equals(item.Id, id, StringComparison.Ordinal)
+                            ? next
+                            : item)
+                        .ToArray(),
+                };
+            },
+            read,
+            ct).ConfigureAwait(false);
+        return updated!;
     }
 
     /// <summary>Records a per-launch Java override, or clears it with null/empty.</summary>
@@ -185,6 +404,50 @@ public sealed class HytaleState
         return updated!;
     }
 
+    /// <summary>Records the client build and display version one instance now points at. A null
+    /// value keeps the existing field, because a source that publishes no build must not erase a
+    /// known one.</summary>
+    public async Task<HytaleInstance> UpdateInstanceClientAsync(
+        string id,
+        int? build,
+        string? versionName,
+        CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        var read = await ReadCoreAsync(ct).ConfigureAwait(false);
+        var found = read.Instances.FirstOrDefault(item => string.Equals(
+            item.Id, id, StringComparison.Ordinal))
+            ?? throw new HytaleInstanceNotFoundException(id);
+        HytaleInstance? updated = null;
+        await MutateAsync(
+            document =>
+            {
+                var current = document.Instances.First(item => string.Equals(
+                    item.Id, id, StringComparison.Ordinal));
+                var next = current with
+                {
+                    Build = build is { } number
+                        ? number.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                        : current.Build,
+                    VersionName = string.IsNullOrWhiteSpace(versionName)
+                        ? current.VersionName
+                        : versionName.Trim(),
+                };
+                updated = next;
+                return document with
+                {
+                    Instances = document.Instances
+                        .Select(item => string.Equals(item.Id, id, StringComparison.Ordinal)
+                            ? next
+                            : item)
+                        .ToArray(),
+                };
+            },
+            read,
+            ct).ConfigureAwait(false);
+        return updated!;
+    }
+
     /// <summary>Adds one offline profile and optionally selects it.</summary>
     public async Task<HytaleProfile> AddProfileAsync(
         string name,
@@ -204,7 +467,7 @@ public sealed class HytaleState
                 if (document.Profiles.Any(item => string.Equals(
                     item.Name, clean, StringComparison.OrdinalIgnoreCase)))
                 {
-                    throw new HytaleException($"A Hytale profile named '{clean}' exists.");
+                    throw new HytaleProfileNameConflictException(clean);
                 }
                 if (document.Profiles.Any(item => string.Equals(
                     item.Uuid, identity, StringComparison.OrdinalIgnoreCase)))
@@ -566,6 +829,51 @@ public sealed class HytaleState
             && left.Profiles.SequenceEqual(right.Profiles);
     }
 
+    private static string CleanInstanceName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            throw new HytaleException("A Hytale instance needs a name.");
+        var trimmed = name.Trim();
+        if (trimmed.Length > 64 || trimmed.Any(char.IsControl))
+            throw new HytaleException("A Hytale instance name must be 1-64 printable characters.");
+        return trimmed;
+    }
+
+    private static StringComparison PathComparison =>
+        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+    private static string CleanEnvironmentName(string? name)
+    {
+        var clean = name?.Trim() ?? string.Empty;
+        if (clean.Length == 0 || clean.Length > 128
+            || !(char.IsAsciiLetter(clean[0]) || clean[0] == '_')
+            || clean.Any(character =>
+                !(char.IsAsciiLetterOrDigit(character) || character == '_')))
+        {
+            throw new HytaleException(
+                "An environment variable name must be 1-128 ASCII letters, digits or '_' and "
+                + "must not start with a digit.");
+        }
+        return clean;
+    }
+
+    private static string CleanEnvironmentValue(string? value)
+    {
+        var clean = value ?? string.Empty;
+        if (clean.Length > 4096 || clean.Any(character => character is '\r' or '\n' or '\0'))
+            throw new HytaleException(
+                "An environment value must be a single line of at most 4096 characters.");
+        return clean;
+    }
+
+    private static string? CleanNotes(string? notes)
+    {
+        var trimmed = notes?.Trim();
+        if (string.IsNullOrEmpty(trimmed))
+            return null;
+        return trimmed.Length > 512 ? trimmed[..512] : trimmed;
+    }
+
     private void DeleteOwnedUserData(HytaleInstance instance)
     {
         if (!instance.OwnsUserData)
@@ -579,7 +887,7 @@ public sealed class HytaleState
             Path.GetFullPath(instance.UserDataDirectory));
         var ownedRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(InstancesRoot))
             + Path.DirectorySeparatorChar;
-        if (!userData.StartsWith(ownedRoot, StringComparison.Ordinal))
+        if (!userData.StartsWith(ownedRoot, PathComparison))
         {
             throw new HytaleException(
                 $"Refusing to delete '{userData}': it is outside the launcher-owned instance root.");
@@ -587,5 +895,20 @@ public sealed class HytaleState
 
         if (Directory.Exists(userData))
             Directory.Delete(userData, recursive: true);
+    }
+
+    /// <summary>Deletes a copied game tree that lives inside the launcher-owned instance root.
+    /// A tree borrowed from an official or another launcher is left untouched.</summary>
+    private void DeleteOwnedGameTree(HytaleInstance instance)
+    {
+        var game = Path.TrimEndingDirectorySeparator(
+            Path.GetFullPath(instance.GameDirectory));
+        var ownedRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(InstancesRoot));
+        var ownedPrefix = ownedRoot + Path.DirectorySeparatorChar;
+        if (!game.StartsWith(ownedPrefix, PathComparison))
+            return;
+
+        if (Directory.Exists(game))
+            Directory.Delete(game, recursive: true);
     }
 }

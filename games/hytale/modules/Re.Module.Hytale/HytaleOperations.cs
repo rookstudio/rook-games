@@ -68,11 +68,9 @@ internal sealed class HytaleOperations(
                 ("hytale.profile.delete", HytaleProfileDeleteInput value) =>
                     await DeleteProfileAsync(value, ct),
                 ("hytale.mods.list", HytaleModsListInput value) =>
-                    await ModsAsync(value.Instance, ct),
+                    await ModsAsync(value, ct),
                 ("hytale.mods.add", HytaleModsAddInput value) =>
                     await AddModAsync(value, ct),
-                ("hytale.mods.remove", HytaleModsRemoveInput value) =>
-                    await RemoveModAsync(value, ct),
                 ("hytale.worlds.list", HytaleWorldsListInput value) =>
                     await WorldsAsync(value.Instance, ct),
                 ("hytale.import-hyprism", HytaleImportHyprismInput) =>
@@ -84,7 +82,7 @@ internal sealed class HytaleOperations(
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            return ProductCommandResult.Failure(exception.Message);
+            return ProductCommandResult.Failed(HytaleProductError.Map(exception));
         }
     }
 
@@ -92,8 +90,8 @@ internal sealed class HytaleOperations(
     {
         var status = await game.StatusAsync(ct).ConfigureAwait(false);
         var document = await game.State.ReadAsync(ct).ConfigureAwait(false);
-        var instances = await InstanceViewsAsync(status.Instances, document, ct)
-            .ConfigureAwait(false);
+        var instances = await InstanceViewsAsync(
+            status.Instances, document, status.RunningSessions, ct).ConfigureAwait(false);
         var profiles = status.Profiles
             .Select(profile => HytaleProfileView.From(profile, document))
             .ToArray();
@@ -263,6 +261,16 @@ internal sealed class HytaleOperations(
                 + "import a package you already have.");
         }
 
+        if (archive is not null
+            && !input.AllowDownload
+            && archive.EndsWith(".pwr", StringComparison.OrdinalIgnoreCase))
+        {
+            return ProductCommandResult.Refusal(
+                "hytale.butler-consent",
+                "Applying a .pwr package may download the Butler tool. Pass --allow-download, or "
+                + "use a ZIP package that needs no external tool.");
+        }
+
         if (archive is null && !context.CanPrompt)
         {
             return ProductCommandResult.Refusal(
@@ -318,7 +326,7 @@ internal sealed class HytaleOperations(
         }
         catch (HytaleInstallException exception)
         {
-            return ProductCommandResult.Failure(exception.Message);
+            return ProductCommandResult.Failed(HytaleProductError.Map(exception));
         }
     }
 
@@ -369,7 +377,7 @@ internal sealed class HytaleOperations(
         }
         catch (HytaleInstallException exception)
         {
-            return ProductCommandResult.Failure(exception.Message);
+            return ProductCommandResult.Failed(HytaleProductError.Map(exception));
         }
     }
 
@@ -410,7 +418,7 @@ internal sealed class HytaleOperations(
         }
         catch (HytaleInstallException exception)
         {
-            return ProductCommandResult.Failure(exception.Message);
+            return ProductCommandResult.Failed(HytaleProductError.Map(exception));
         }
     }
 
@@ -452,7 +460,7 @@ internal sealed class HytaleOperations(
         }
         catch (HytaleException exception)
         {
-            return ProductCommandResult.Failure(exception.Message);
+            return ProductCommandResult.Failed(HytaleProductError.Map(exception));
         }
     }
 
@@ -563,7 +571,8 @@ internal sealed class HytaleOperations(
                     new LaunchTarget(instance.Id, HytalePlugin.Kind),
                     Identity: identity,
                     AllowLaunch: input.AllowLaunch,
-                    Offline: !online),
+                    Offline: !online,
+                    Detach: input.Detach),
                 materials,
                 ct).ConfigureAwait(false);
 
@@ -582,6 +591,11 @@ internal sealed class HytaleOperations(
             fields.Add(new ResultField("Command", command));
             if (result.Started)
                 fields.Add(new ResultField("Started", "yes"));
+            if (result.SessionId is { } sessionId)
+            {
+                fields.Add(new ResultField("Session id", sessionId));
+                fields.Add(new ResultField("Detached", result.Detached ? "yes" : "no"));
+            }
             if (result.ExitCode is { } exit)
                 fields.Add(new ResultField("Exit code", exit.ToString(CultureInfo.InvariantCulture)));
             if (result.Refusal is { } refusal)
@@ -604,7 +618,11 @@ internal sealed class HytaleOperations(
             fields.Add(new ResultField(
                 "Next",
                 result.Refusal?.Next
-                    ?? (result.Approved ? "rl hytale status" : "rl hytale play --allow-launch")));
+                    ?? (result.SessionId is { } launchedSession
+                        ? $"rl session logs {launchedSession}"
+                        : result.Approved
+                            ? "rl hytale status"
+                            : "rl hytale play --allow-launch")));
 
             var succeed = result.Succeeded;
             var title = online ? "Hytale online launch" : "Hytale offline launch";
@@ -623,7 +641,9 @@ internal sealed class HytaleOperations(
                     result.ExitCode,
                     command,
                     online,
-                    account?.Id));
+                    account?.Id,
+                    result.SessionId,
+                    result.Detached));
             return result.Refusal is { } launchRefusal
                 ? commandResult with
                 {
@@ -708,7 +728,8 @@ internal sealed class HytaleOperations(
     private async Task<ProductCommandResult> InstancesAsync(CancellationToken ct)
     {
         var document = await game.State.ReadAsync(ct).ConfigureAwait(false);
-        var views = await InstanceViewsAsync(document.Instances, document, ct)
+        var running = await game.RunningSessionsAsync(document, ct).ConfigureAwait(false);
+        var views = await InstanceViewsAsync(document.Instances, document, running, ct)
             .ConfigureAwait(false);
         if (views.Length == 0)
         {
@@ -726,7 +747,7 @@ internal sealed class HytaleOperations(
             .ToArray();
         var table = ProductPresentation.Table(
             "Hytale instances",
-            [" ", "Name", "Id", "Patchline", "Build", "Client", "Mods", "Played"],
+            [" ", "Name", "Id", "Patchline", "Build", "Client", "Running", "Mods", "Played"],
             views.Select(view => new[]
             {
                 ProductPresentation.Cell(
@@ -741,6 +762,9 @@ internal sealed class HytaleOperations(
                 ProductPresentation.Cell(
                     view.Installed ? "installed" : "missing",
                     view.Installed ? Emphasis.Positive : Emphasis.Negative),
+                ProductPresentation.Cell(
+                    view.Running ? "running" : "—",
+                    view.Running ? Emphasis.Positive : Emphasis.Muted),
                 ProductPresentation.Cell(
                     view.Mods.ToString(CultureInfo.InvariantCulture), Emphasis.Muted),
                 ProductPresentation.Cell(Played(view.PlayedSeconds), Emphasis.Muted),
@@ -765,7 +789,7 @@ internal sealed class HytaleOperations(
             input.Isolated,
             ct).ConfigureAwait(false);
         var document = await game.State.ReadAsync(ct).ConfigureAwait(false);
-        var view = await ViewAsync(instance, document, ct).ConfigureAwait(false);
+        var view = await ViewAsync(instance, document, null, ct).ConfigureAwait(false);
         return InstanceResult(view, "Hytale instance added");
     }
 
@@ -775,7 +799,7 @@ internal sealed class HytaleOperations(
     {
         var instance = await game.ResolveInstanceAsync(reference, ct).ConfigureAwait(false);
         var document = await game.State.ReadAsync(ct).ConfigureAwait(false);
-        var view = await ViewAsync(instance, document, ct).ConfigureAwait(false);
+        var view = await ViewAsync(instance, document, null, ct).ConfigureAwait(false);
         return InstanceResult(view, view.Name);
     }
 
@@ -785,7 +809,7 @@ internal sealed class HytaleOperations(
     {
         var instance = await game.State.SelectInstanceAsync(reference, ct).ConfigureAwait(false);
         var document = await game.State.ReadAsync(ct).ConfigureAwait(false);
-        var view = await ViewAsync(instance, document, ct).ConfigureAwait(false);
+        var view = await ViewAsync(instance, document, null, ct).ConfigureAwait(false);
         return InstanceResult(view, "Hytale instance selected");
     }
 
@@ -943,11 +967,30 @@ internal sealed class HytaleOperations(
     }
 
     private async Task<ProductCommandResult> ModsAsync(
-        string? instanceReference,
+        HytaleModsListInput input,
         CancellationToken ct)
     {
-        var instance = await game.ResolveInstanceAsync(instanceReference, ct).ConfigureAwait(false);
+        var instance = await game.ResolveInstanceAsync(input.Instance, ct).ConfigureAwait(false);
         var mods = await _mods.ListAsync(instance.Id, ct).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(input.Query))
+        {
+            var query = input.Query.Trim();
+            mods = mods.Where(mod =>
+                mod.Title.Contains(query, StringComparison.OrdinalIgnoreCase)
+                || mod.Id.Contains(query, StringComparison.OrdinalIgnoreCase)
+                || mod.File.Contains(query, StringComparison.OrdinalIgnoreCase)
+                || (mod.Author?.Contains(query, StringComparison.OrdinalIgnoreCase) ?? false))
+                .ToArray();
+        }
+
+        var state = input.State?.Trim().ToLowerInvariant() ?? "all";
+        mods = state switch
+        {
+            "all" => mods,
+            "enabled" => mods.Where(mod => mod.Enabled).ToArray(),
+            "disabled" => mods.Where(mod => !mod.Enabled).ToArray(),
+            _ => throw new HytaleException("Use --state all, enabled or disabled."),
+        };
         return ModsResult(instance, mods);
     }
 
@@ -973,48 +1016,37 @@ internal sealed class HytaleOperations(
             new HytaleModList(instance.Id, mods));
     }
 
-    private async Task<ProductCommandResult> RemoveModAsync(
-        HytaleModsRemoveInput input,
-        CancellationToken ct)
-    {
-        var instance = await game.ResolveInstanceAsync(input.Instance, ct).ConfigureAwait(false);
-        await _mods.RemoveAsync(instance.Id, input.File, input.Yes, ct).ConfigureAwait(false);
-        var mods = await _mods.ListAsync(instance.Id, ct).ConfigureAwait(false);
-        var fields = new List<ResultField>
-        {
-            new("Instance", $"{instance.Name} ({instance.Id})"),
-            new("Removed", input.File),
-            new("Next", "rl hytale mods list"),
-        };
-        return new RichProductResult(
-            true,
-            fields,
-            ProductPresentation.Panel("Hytale mod removed", fields),
-            new HytaleModList(instance.Id, mods));
-    }
-
     private async Task<ProductCommandResult> WorldsAsync(
         string? instanceReference,
         CancellationToken ct)
     {
         var instance = await game.ResolveInstanceAsync(instanceReference, ct).ConfigureAwait(false);
-        var worlds = await _worlds.ListAsync(instance.Id, ct).ConfigureAwait(false);
+        var worlds = (await _worlds.ListAsync(instance.Id, ct).ConfigureAwait(false))
+            .OrderByDescending(world => world.LastWrite)
+            .ThenBy(world => world.Name, StringComparer.Ordinal)
+            .ToArray();
         var fields = worlds
             .Select(world => new ResultField(
                 world.Name,
-                world.LastWrite?.ToString("u", CultureInfo.InvariantCulture) ?? "—"))
+                $"{world.LastWrite?.ToString("u", CultureInfo.InvariantCulture) ?? "—"}; "
+                + $"{Size(world.SizeBytes)}"
+                + (world.PreviewPath is null ? string.Empty : "; preview")))
             .ToList();
         if (fields.Count == 0)
             fields.Add(new ResultField("Worlds", "none"));
         var table = ProductPresentation.Table(
             "Hytale worlds",
-            ["Name", "Last write"],
+            ["Name", "Last write", "Size", "Preview"],
             worlds.Select(world => new[]
             {
                 ProductPresentation.Cell(world.Name),
                 ProductPresentation.Cell(
                     world.LastWrite?.ToString("u", CultureInfo.InvariantCulture) ?? "—",
                     Emphasis.Muted),
+                ProductPresentation.Cell(Size(world.SizeBytes), Emphasis.Muted),
+                ProductPresentation.Cell(
+                    world.PreviewPath is null ? "—" : "available",
+                    world.PreviewPath is null ? Emphasis.Muted : Emphasis.Positive),
             }));
         return new RichProductResult(
             true,
@@ -1057,8 +1089,8 @@ internal sealed class HytaleOperations(
             : Directory.Exists(HytaleLayout.AssetsDirectory(selected.GameDirectory))
                 || File.Exists(HytaleLayout.AssetsArchive(selected.GameDirectory));
         var java = await game.Java.InspectAsync(status.JavaExecutable, ct).ConfigureAwait(false);
-        var instances = await InstanceViewsAsync(document.Instances, document, ct)
-            .ConfigureAwait(false);
+        var instances = await InstanceViewsAsync(
+            document.Instances, document, status.RunningSessions, ct).ConfigureAwait(false);
         var profiles = document.Profiles
             .Select(profile => HytaleProfileView.From(profile, document))
             .ToArray();
@@ -1130,17 +1162,25 @@ internal sealed class HytaleOperations(
             .Select(mod => new ResultField(
                 mod.Title,
                 $"{mod.Id}; {mod.Version}; {mod.File}"
+                + (mod.Author is null ? string.Empty : $"; by {mod.Author}")
+                + (mod.ReleaseType is null ? string.Empty : $"; {mod.ReleaseType}")
+                + (mod.Enabled ? string.Empty : "; disabled")
                 + (mod.Readable ? string.Empty : "; no manifest")))
             .ToArray();
         var table = ProductPresentation.Table(
             "Hytale mods",
-            ["File", "Title", "Id", "Version", "Manifest"],
+            ["File", "Title", "Id", "Version", "Author", "Release", "Enabled", "Manifest"],
             mods.Select(mod => new[]
             {
                 ProductPresentation.Cell(mod.File),
                 ProductPresentation.Cell(mod.Title),
                 ProductPresentation.Cell(mod.Id, Emphasis.Muted),
                 ProductPresentation.Cell(mod.Version, Emphasis.Muted),
+                ProductPresentation.Cell(mod.Author ?? "—", Emphasis.Muted),
+                ProductPresentation.Cell(mod.ReleaseType ?? "—", Emphasis.Muted),
+                ProductPresentation.Cell(
+                    mod.Enabled ? "yes" : "no",
+                    mod.Enabled ? Emphasis.Positive : Emphasis.Warning),
                 ProductPresentation.Cell(
                     mod.Readable ? "readable" : "missing",
                     mod.Readable ? Emphasis.Positive : Emphasis.Warning),
@@ -1155,13 +1195,14 @@ internal sealed class HytaleOperations(
     private async Task<HytaleInstanceView[]> InstanceViewsAsync(
         IReadOnlyList<HytaleInstance> instances,
         HytaleStateDocument document,
+        IReadOnlyList<PlaySession>? running,
         CancellationToken ct)
     {
         var views = new List<HytaleInstanceView>(instances.Count);
         foreach (var instance in instances)
         {
             ct.ThrowIfCancellationRequested();
-            views.Add(await ViewAsync(instance, document, ct).ConfigureAwait(false));
+            views.Add(await ViewAsync(instance, document, running, ct).ConfigureAwait(false));
         }
         return [.. views];
     }
@@ -1169,11 +1210,12 @@ internal sealed class HytaleOperations(
     private async Task<HytaleInstanceView> ViewAsync(
         HytaleInstance instance,
         HytaleStateDocument document,
+        IReadOnlyList<PlaySession>? running,
         CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         var mods = _mods.List(instance);
-        var worlds = _worlds.List(instance);
+        var worlds = _worlds.Count(instance);
         Re.Product.GameStats? play = null;
         if (stats is not null)
         {
@@ -1189,8 +1231,10 @@ internal sealed class HytaleOperations(
         }
         var instanceStats = play?.Instances.FirstOrDefault(item =>
             string.Equals(item.InstanceId, instance.Id, StringComparison.Ordinal));
+        var session = running?.FirstOrDefault(item => string.Equals(
+            item.InstanceId, instance.Id, StringComparison.Ordinal));
         return HytaleInstanceView.From(
-            instance, document, mods.Count, worlds.Count, instanceStats);
+            instance, document, mods.Count, worlds, instanceStats, session);
     }
 
     private static HytaleDiscoveryView DiscoveryView(HytaleDiscoveryReport report) =>
@@ -1219,6 +1263,14 @@ internal sealed class HytaleOperations(
         new("Worlds", view.Worlds.ToString(CultureInfo.InvariantCulture)),
         new("Played", Played(view.PlayedSeconds)),
         new("Last played", view.LastPlayed?.ToString("u", CultureInfo.InvariantCulture) ?? "never"),
+        new("Description", view.Description ?? "—"),
+        new("Icon", view.IconPath is null ? "—" : DisplayText.Home(view.IconPath)),
+        new("Running", view.Running
+            ? $"yes; session {view.SessionId}"
+            : "no"),
+        new("Environment", view.Environment is null || view.Environment.Count == 0
+            ? "—"
+            : string.Join(", ", view.Environment.Select(pair => $"{pair.Key}={pair.Value}"))),
     ];
 
     private static string Command(LaunchDescription description) =>
@@ -1235,4 +1287,45 @@ internal sealed class HytaleOperations(
 
     private static string Played(long seconds) => DisplayText.Playtime(seconds);
 
+    private static string Size(long? bytes) => bytes switch
+    {
+        null or < 0 => "—",
+        < 1024 => $"{bytes} B",
+        < 1024L * 1024 => $"{bytes.Value / 1024.0:0.#} KiB",
+        < 1024L * 1024 * 1024 => $"{bytes.Value / (1024.0 * 1024):0.#} MiB",
+        _ => $"{bytes.Value / (1024.0 * 1024 * 1024):0.#} GiB",
+    };
+}
+
+/// <summary>Maps the module's exceptions to the stable <see cref="ProductError"/> a surface reads.
+/// The message stays the human diagnostic; the code is what a GUI or script branches on.</summary>
+internal static class HytaleProductError
+{
+    public static ProductError Map(Exception exception) => exception switch
+    {
+        ContentException content => new(content.Code, content.Message),
+        ContentUpdateException update => new(update.Code, update.Message),
+        GameUpdateException game => new(game.Code, game.Message),
+        GameTargetException target => new(target.Code, target.Message),
+        HytaleInstanceNotFoundException missing => new(
+            "hytale.instance.not-found", missing.Message, "rl hytale instance list"),
+        HytaleInstanceNameConflictException conflict => new(
+            "hytale.instance.name-conflict", conflict.Message, "rl hytale instance list"),
+        HytaleInstanceAmbiguousException ambiguous => new(
+            "hytale.instance.ambiguous", ambiguous.Message, "rl hytale instance list"),
+        HytaleProfileNotFoundException missing => new(
+            "hytale.profile.not-found", missing.Message, "rl hytale profile list"),
+        HytaleProfileNameConflictException conflict => new(
+            "hytale.profile.name-conflict", conflict.Message, "rl hytale profile list"),
+        HytaleProfileAmbiguousException ambiguous => new(
+            "hytale.profile.ambiguous", ambiguous.Message, "rl hytale profile list"),
+        HytalePatchException patch => new(
+            "hytale.patch.failed", patch.Message, "rl hytale update --allow-download"),
+        HytaleInstallException install => new(
+            "hytale.install.failed", install.Message, "rl hytale install --allow-download"),
+        HytaleCatalogException catalog => new("hytale.catalog.failed", catalog.Message),
+        HytaleException hytale => new("hytale.failed", hytale.Message),
+        IOException or UnauthorizedAccessException => new("hytale.io.failed", exception.Message),
+        _ => new("hytale.failed", exception.Message),
+    };
 }

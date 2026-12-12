@@ -296,7 +296,10 @@ public sealed class HytaleInstancePackage
             Branch(manifest.Branch),
             manifest.Build,
             manifest.VersionName,
-            "package");
+            "package",
+            Notes: manifest.Notes,
+            Description: manifest.Description,
+            Environment: manifest.Environment);
         await _game.State
             .AddInstanceAsync(instance, document.Instances.Count == 0, ct)
             .ConfigureAwait(false);
@@ -410,7 +413,10 @@ public sealed class HytaleInstancePackage
             Branch(manifest.Branch),
             manifest.Build,
             manifest.VersionName,
-            "package");
+            "package",
+            Notes: manifest.Notes,
+            Description: manifest.Description,
+            Environment: manifest.Environment);
         await _game.State
             .AddInstanceAsync(instance, document.Instances.Count == 0, ct)
             .ConfigureAwait(false);
@@ -447,7 +453,7 @@ public sealed class HytaleInstancePackage
             install.GameDirectory,
             UserDataDirectory: null,
             install.Patchline,
-            Build: null,
+            Build: install.Build?.ToString(CultureInfo.InvariantCulture),
             install.Version,
             installed,
             Files: 0,
@@ -671,7 +677,9 @@ public sealed class HytaleInstancePackage
         Build = instance.Build,
         VersionName = instance.VersionName,
         Source = instance.Source,
-        Notes = $"Exported from the launcher instance '{instance.Name}'.",
+        Notes = instance.Notes,
+        Description = instance.Description,
+        Environment = instance.Environment,
         Mods = kind == HytalePackageKind.Game
             ? []
             :
@@ -893,6 +901,10 @@ public sealed class HytaleInstancePackage
         public string? Source { get; init; }
 
         public string? Notes { get; init; }
+
+        public string? Description { get; init; }
+
+        public Dictionary<string, string>? Environment { get; init; }
 
         public IReadOnlyList<HytalePackageMod>? Mods { get; init; }
     }

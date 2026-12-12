@@ -69,6 +69,14 @@ public sealed class HytaleClientVerify(
                 GameUpdateErrorCodes.VerifyFailed,
                 "No launcher marker records this Hytale install's version, so a repair cannot "
                 + $"restore an exact build. Run: {HytaleClientLocation.UpdateCommand}");
+        if (marker.PendingBuild is { } pending)
+        {
+            throw new GameUpdateException(
+                GameUpdateErrorCodes.VerifyFailed,
+                $"Hytale build {marker.Build?.ToString() ?? "unknown"} has an interrupted update "
+                + $"to build {pending}; repair would restore the old build over a partially "
+                + "patched tree. Run: " + HytaleClientLocation.UpdateCommand + " to resume.");
+        }
 
         var before = await InspectAsync(install, ct).ConfigureAwait(false);
         if (before.Complete)
@@ -79,8 +87,12 @@ public sealed class HytaleClientVerify(
             };
         }
 
-        var archive = installer.FindCachedArchive(
-            install.Patchline, marker.Version, marker.Sha256);
+        // A marker written by a differential update has no archive digest. A cache entry named
+        // after the display version cannot prove it is that build, so resolve the exact build
+        // from a source instead of restoring a stale full archive.
+        var archive = marker.Sha256 is { Length: > 0 }
+            ? installer.FindCachedArchive(install.Patchline, marker.Version, marker.Sha256)
+            : null;
         archive ??= await DownloadRecordedAsync(install, marker, progress, ct)
             .ConfigureAwait(false);
         if (marker.Sha256 is { Length: > 0 } expected)
@@ -211,7 +223,8 @@ public sealed class HytaleClientVerify(
                 latest = await installer.ResolveLatestAsync(
                     mirror,
                     install.Patchline,
-                    version: null,
+                    version: marker.Build?.ToString(
+                        System.Globalization.CultureInfo.InvariantCulture),
                     ct).ConfigureAwait(false);
                 break;
             }
@@ -236,7 +249,11 @@ public sealed class HytaleClientVerify(
                 + $"{HytaleClientLocation.UpdateCommand}");
         }
 
-        if (!string.Equals(latest.Version, marker.Version, StringComparison.OrdinalIgnoreCase))
+        var sameVersion = latest.Build is { } offeredBuildNow
+            && marker.Build is { } recordedBuildNow
+                ? offeredBuildNow == recordedBuildNow
+                : string.Equals(latest.Version, marker.Version, StringComparison.OrdinalIgnoreCase);
+        if (!sameVersion)
         {
             throw new GameUpdateException(
                 GameUpdateErrorCodes.VerifyFailed,
@@ -244,6 +261,29 @@ public sealed class HytaleClientVerify(
                 + $"{latest.Source} source now offers {latest.Version}; repair must not move the "
                 + "version. Run: rl game update apply --game eco:hytale --install-version "
                 + $"{latest.Version} --yes --allow-download");
+        }
+
+        if (marker.Build is { } recordedBuild
+            && latest.Build is not { } offeredBuild)
+        {
+            throw new GameUpdateException(
+                GameUpdateErrorCodes.VerifyFailed,
+                $"The Hytale {install.Patchline} client records build {recordedBuild}, but the "
+                + $"{latest.Source} source publishes no numeric build; repair cannot prove the "
+                + "archive is the same build. Run: "
+                + HytaleClientLocation.UpdateCommand);
+        }
+
+        if (marker.Build is { } currentBuild
+            && latest.Build is { } availableBuild
+            && currentBuild != availableBuild)
+        {
+            throw new GameUpdateException(
+                GameUpdateErrorCodes.VerifyFailed,
+                $"The Hytale {install.Patchline} client records build {currentBuild}, but the "
+                + $"{latest.Source} source offers build {availableBuild}; repair must not move the "
+                + "build. Run: rl game update apply --game eco:hytale --install-version "
+                + $"{availableBuild} --yes --allow-download");
         }
 
         if (marker.Sha256 is { Length: > 0 } recorded
@@ -288,6 +328,28 @@ public sealed class HytaleClientVerify(
         CancellationToken ct)
     {
         var marker = HytaleClientLocation.Marker(install);
+        if (marker?.PendingBuild is { } pending)
+        {
+            return new GameVerifyResult(
+                HytaleClientLocation.GameId,
+                install.Instance?.Id,
+                Complete: false,
+                Checked: 0,
+                Missing: 0,
+                Repaired: 0,
+                $"Hytale {install.Patchline} build "
+                    + $"{marker.Build?.ToString() ?? "unknown"} has an interrupted update to "
+                    + $"build {pending}; the file baseline is not meaningful until it resumes.")
+            {
+                ChecksKind = "update-pending",
+                Warnings =
+                [
+                    "Run " + HytaleClientLocation.UpdateCommand + " to resume the update from "
+                        + "the last recorded build.",
+                ],
+            };
+        }
+
         return marker is null
             ? Presence(install)
             : await BaselineAsync(install, marker, ct).ConfigureAwait(false);

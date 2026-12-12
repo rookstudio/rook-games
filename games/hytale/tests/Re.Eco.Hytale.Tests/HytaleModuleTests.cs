@@ -188,9 +188,15 @@ public sealed class HytaleModuleTests
             instance.PendingInstall.Should().BeFalse();
             instance.AccountId.Should().Be("player");
             instance.Facts.Should().ContainKeys(
-                "branch", "build", "source", "kind", "mods", "worlds", "playtime", "java", "account");
+                "branch", "build", "source", "kind", "mods", "worlds", "java", "account");
             instance.Facts["branch"].Should().Be("release");
             instance.Facts["build"].Should().Be("latest");
+            instance.Activity.Should().NotBeNull();
+            instance.Activity!.Running.Should().BeFalse();
+            instance.Activity.PlayedSeconds.Should().Be(0);
+            instance.Metadata.Should().NotBeNull();
+            instance.Metadata!.Order.Should().Be(0);
+            instance.Metadata.Description.Should().BeNull();
 
             var content = gameStatus as IContentGame;
             content.Should().NotBeNull();
@@ -235,9 +241,15 @@ public sealed class HytaleModuleTests
             Directory.CreateDirectory(saves);
             Directory.CreateDirectory(mods);
             Directory.CreateDirectory(logs);
+            var crashReports = Path.Combine(instance.UserDataDirectory, "CrashReports");
+            var skins = Path.Combine(instance.UserDataDirectory, "CachedPlayerSkins");
+            Directory.CreateDirectory(crashReports);
+            Directory.CreateDirectory(skins);
             File.WriteAllText(Path.Combine(saves, "level.dat"), "world");
             File.WriteAllText(Path.Combine(mods, "Mod.jar"), "mod");
             File.WriteAllText(Path.Combine(logs, "client.log"), "log");
+            File.WriteAllText(Path.Combine(crashReports, "crash.log"), "crash");
+            File.WriteAllText(Path.Combine(skins, "skin.png"), "skin");
 
             var backup = new HytaleGameStatus(game)
                 .Should().BeAssignableTo<IBackupGame>().Subject;
@@ -250,6 +262,12 @@ public sealed class HytaleModuleTests
                 && item.Class == BackupContentClass.LocalContent);
             set.Items.Should().Contain(item =>
                 item.SourcePath == Path.Combine(instance.UserDataDirectory, "logs")
+                && item.Class == BackupContentClass.Excluded);
+            set.Items.Should().Contain(item =>
+                item.SourcePath == crashReports
+                && item.Class == BackupContentClass.Excluded);
+            set.Items.Should().Contain(item =>
+                item.SourcePath == skins
                 && item.Class == BackupContentClass.Excluded);
         }
         finally

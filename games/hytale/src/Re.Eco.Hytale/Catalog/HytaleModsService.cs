@@ -112,6 +112,23 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
         return result;
     }
 
+    /// <summary>Reads the lock a mutation may act on. Corrupt or newer content names the lock path
+    /// and the two read-only commands a person uses to inspect it; it is never an empty intent.</summary>
+    private HytaleContentLock ReadIntent(string instanceId)
+    {
+        var (document, status, detail) = _state.ReadWithStatus(instanceId);
+        if (status is not (HytaleContentLockStatus.Corrupt
+            or HytaleContentLockStatus.Unsupported))
+        {
+            return document;
+        }
+
+        throw new HytaleException(
+            $"{detail ?? "The content lock is unreadable."} Nothing was changed. Inspect it "
+            + "with 'rl content status --game eco:hytale --instance " + instanceId
+            + "' and list the mods with 'rl hytale mods list " + instanceId + "'.");
+    }
+
     /// <summary>Resolves selections into exact files without downloading or writing.</summary>
     public async Task<HytaleModPlan> PlanAsync(
         string? instanceReference,
@@ -146,7 +163,7 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
         var instance = await game.ResolveInstanceAsync(instanceReference, ct)
             .ConfigureAwait(false);
         var version = HytaleGameVersion.Detect(instance);
-        var document = _state.Read(instance.Id);
+        var document = ReadIntent(instance.Id);
         var plan = await _resolver.ResolveAsync(
             version, selections, document.Entries, ct).ConfigureAwait(false);
         if (!plan.CanApply)
@@ -173,7 +190,7 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
 
         var instance = await game.ResolveInstanceAsync(instanceReference, ct)
             .ConfigureAwait(false);
-        var document = _state.Read(instance.Id);
+        var document = ReadIntent(instance.Id);
         var update = await PlanUpdateAsync(instance, document, ct).ConfigureAwait(false);
         if (update.Selections.Count == 0)
             return new HytaleModsResult(Installed(instance), [], update.Warnings);
@@ -229,9 +246,16 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
         {
             if (!entry.Enabled
                 || string.IsNullOrWhiteSpace(entry.Source)
-                || string.IsNullOrWhiteSpace(entry.ProjectId)
-                || !File.Exists(Path.Combine(mods, entry.FileName)))
+                || string.IsNullOrWhiteSpace(entry.ProjectId))
             {
+                continue;
+            }
+
+            if (!File.Exists(Path.Combine(mods, entry.FileName)))
+            {
+                warnings.Add(
+                    $"'{entry.Name}' is recorded in the lock but '{entry.FileName}' is missing "
+                    + $"from '{mods}'; it was left alone.");
                 continue;
             }
 
@@ -244,6 +268,13 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
             catch (HytaleCatalogException exception) when (exception.Status == 404)
             {
                 warnings.Add($"'{entry.Name}' is no longer in {entry.Source}.");
+                continue;
+            }
+            catch (HytaleCatalogException exception)
+            {
+                warnings.Add(
+                    $"Could not check '{entry.Name}' in {entry.Source}: {exception.Message} "
+                    + "The other mods still update.");
                 continue;
             }
 
@@ -283,8 +314,8 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
         var instance = await game.ResolveInstanceAsync(instanceReference, ct)
             .ConfigureAwait(false);
         var mods = HytaleLayout.Mods(instance.UserDataDirectory);
+        var document = ReadIntent(instance.Id);
         Directory.CreateDirectory(mods);
-        var document = _state.Read(instance.Id);
         var scan = Scan(instance);
         var entries = document.Entries.ToList();
         var index = FindLocked(entries, fileOrProject);
@@ -295,8 +326,7 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
         }
         else
         {
-            var local = scan.FirstOrDefault(item => string.Equals(
-                    item.ActualName, fileOrProject.Trim(), StringComparison.Ordinal));
+            var local = FindScanned(scan, fileOrProject);
             if (local is null)
             {
                 throw new HytaleException(
@@ -319,7 +349,7 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
                 item.FileName, entry.FileName, StringComparison.Ordinal));
         }
 
-        if (!File.Exists(current))
+        if (!File.Exists(current) && !Directory.Exists(current))
             throw new HytaleException($"The mod file '{currentName}' is missing from '{mods}'.");
         if (File.Exists(target) || Directory.Exists(target))
         {
@@ -352,6 +382,97 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
             item.FileName, entry.FileName, StringComparison.Ordinal));
     }
 
+    /// <summary>Enables or disables several installed mods after resolving every selector first.
+    /// A missing or ambiguous selector changes nothing.</summary>
+    public async Task<IReadOnlyList<HytaleInstalledMod>> SetEnabledManyAsync(
+        string? instanceReference,
+        string mods,
+        bool enabled,
+        CancellationToken ct = default)
+    {
+        var instance = await game.ResolveInstanceAsync(instanceReference, ct)
+            .ConfigureAwait(false);
+        var selected = Select(Installed(instance), mods);
+        foreach (var mod in selected)
+        {
+            ct.ThrowIfCancellationRequested();
+            await SetEnabledAsync(instance.Id, mod.FileName, enabled, ct).ConfigureAwait(false);
+        }
+
+        return Installed(instance);
+    }
+
+    /// <summary>Removes several installed mods after resolving every selector first. Dependents
+    /// are removed before the mods they require, so a selected pair is not blocked by its own
+    /// dependency edge.</summary>
+    public async Task<IReadOnlyList<HytaleInstalledMod>> RemoveManyAsync(
+        string? instanceReference,
+        string mods,
+        CancellationToken ct = default)
+    {
+        var instance = await game.ResolveInstanceAsync(instanceReference, ct)
+            .ConfigureAwait(false);
+        var installed = Installed(instance);
+        var selected = Select(installed, mods);
+        var ordered = selected
+            .OrderByDescending(mod => selected.Count(other => other != mod && DependsOn(other, mod)))
+            .ThenBy(mod => mod.FileName, StringComparer.Ordinal)
+            .ToArray();
+        foreach (var mod in ordered)
+        {
+            ct.ThrowIfCancellationRequested();
+            await RemoveAsync(instance.Id, mod.FileName, ct).ConfigureAwait(false);
+        }
+
+        return Installed(instance);
+    }
+
+    private static IReadOnlyList<HytaleInstalledMod> Select(
+        IReadOnlyList<HytaleInstalledMod> installed,
+        string selectors)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(selectors);
+        var tokens = selectors.Split(
+            ',',
+            StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (tokens.Length == 0)
+            throw new HytaleException("Name at least one mod, or use 'all'.");
+        if (tokens.Any(token => string.Equals(token, "all", StringComparison.OrdinalIgnoreCase)))
+            return installed;
+        var selected = new List<HytaleInstalledMod>();
+        foreach (var token in tokens)
+        {
+            var matches = installed.Where(mod => Matches(mod, token)).Distinct().ToArray();
+            if (matches.Length == 0)
+                throw new HytaleException(
+                    $"No mod '{token}' in the instance. Run: rl hytale mods list");
+            if (matches.Length > 1)
+            {
+                throw new HytaleException(
+                    $"Mod selector '{token}' is ambiguous; use a file name or source:project id.");
+            }
+            if (!selected.Contains(matches[0]))
+                selected.Add(matches[0]);
+        }
+
+        return selected;
+    }
+
+    private static bool Matches(HytaleInstalledMod mod, string token) =>
+        string.Equals(mod.FileName, token, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(mod.ProjectId, token, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(mod.Name, token, StringComparison.OrdinalIgnoreCase)
+        || string.Equals($"{mod.Source}:{mod.ProjectId}", token, StringComparison.OrdinalIgnoreCase);
+
+    private static bool DependsOn(HytaleInstalledMod mod, HytaleInstalledMod target) =>
+        mod.Dependencies.Any(dependency =>
+            string.Equals(dependency, target.ProjectId, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(dependency, target.Name, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(dependency, target.FileName, StringComparison.OrdinalIgnoreCase)
+            || dependency.EndsWith(":" + target.Name, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(dependency, $"{target.Source}:{target.ProjectId}",
+                StringComparison.OrdinalIgnoreCase));
+
     /// <summary>Removes one mod file. A project another installed mod still requires is refused
     /// before anything is deleted.</summary>
     public async Task<bool> RemoveAsync(
@@ -363,16 +484,14 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
         var instance = await game.ResolveInstanceAsync(instanceReference, ct)
             .ConfigureAwait(false);
         var mods = HytaleLayout.Mods(instance.UserDataDirectory);
-        var document = _state.Read(instance.Id);
+        var document = ReadIntent(instance.Id);
         var scan = Scan(instance);
         var entries = document.Entries.ToList();
         var index = FindLocked(entries, fileOrProject);
         HytaleContentEntry? entry = index >= 0 ? entries[index] : null;
         var local = entry is null
-            ? scan.FirstOrDefault(item => string.Equals(
-                item.ActualName, fileOrProject.Trim(), StringComparison.Ordinal))
-            : scan.FirstOrDefault(item => string.Equals(
-                item.ActualName, CurrentName(entry), StringComparison.Ordinal));
+            ? FindScanned(scan, fileOrProject)
+            : FindScanned(scan, CurrentName(entry));
         if (entry is null && local is null)
             throw new HytaleException($"No mod '{fileOrProject}' in '{mods}'.");
 
@@ -477,7 +596,7 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
                 downloaded.Bytes));
         }
 
-        Validate(downloads, instance);
+        Validate(downloads, instance, document);
         return await StageAsync(instance, document, mods, downloads, ct).ConfigureAwait(false);
     }
 
@@ -501,18 +620,36 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
 
         var expected = package.File.SizeBytes > 0 ? package.File.SizeBytes : (long?)null;
         var extension = Path.GetExtension(name);
+        var sha256 = package.File.Sha256;
         try
         {
-            if (!string.IsNullOrWhiteSpace(package.File.Sha256))
+            if (!string.IsNullOrWhiteSpace(sha256))
             {
                 return await _content.FetchAsync(
                     new ContentRequest(
                         uri,
                         cache,
-                        package.File.Sha256,
+                        sha256,
                         ExpectedBytes: expected,
                         CacheExtension: extension),
                     ct: ct).ConfigureAwait(false);
+            }
+
+            if (!string.IsNullOrWhiteSpace(package.File.Sha1))
+            {
+                // CurseForge publishes only SHA-1 for some files. Verify that digest, then record
+                // the SHA-256 of the verified bytes so the lock field stays truthful.
+                var verified = await _content.FetchAsync(
+                    new ContentRequest(
+                        uri,
+                        cache,
+                        package.File.Sha1,
+                        Algorithm: "sha1",
+                        ExpectedBytes: expected,
+                        CacheExtension: extension),
+                    ct: ct).ConfigureAwait(false);
+                var actual = await AtomicFile.Sha256Async(verified.Path, ct).ConfigureAwait(false);
+                return new VerifiedContent(verified.Path, verified.Bytes, "sha256", actual);
             }
 
             // Catalogs that publish no digest still get a content lock entry: the fetcher records
@@ -529,8 +666,9 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
         catch (ContentException exception) when (
             exception.Code is "content.invalid-hash" or "content.checksum-mismatch")
         {
+            var algorithm = string.IsNullOrWhiteSpace(sha256) ? "SHA-1" : "SHA-256";
             throw new HytaleException(
-                $"'{package.Project.Title}' failed its SHA-256 check.", exception);
+                $"'{package.Project.Title}' failed its {algorithm} check.", exception);
         }
         catch (ContentException exception)
         {
@@ -542,10 +680,12 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
 
     private void Validate(
         IReadOnlyList<(HytaleResolvedMod Package, string File, string Sha256, long Size)> downloads,
-        HytaleInstance instance)
+        HytaleInstance instance,
+        HytaleContentLock document)
     {
-        var batch = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var manifests = new Dictionary<string, HytaleArchiveManifest>(StringComparer.Ordinal);
+        var batchAliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var batchIds = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var download in downloads)
         {
             var manifest = HytaleModArchive.TryRead(download.File);
@@ -557,38 +697,82 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
             }
 
             manifests[download.Package.Project.Key] = manifest;
-            if (manifest.Id is not null)
-                batch.Add(manifest.Id);
-            if (manifest.Name is not null)
-                batch.Add(manifest.Name);
-            if (manifest.Group is not null)
-                batch.Add(manifest.Group);
+            if (manifest.Id is { } id && !batchIds.TryAdd(id, BatchName(download.Package)))
+            {
+                throw new HytaleException(
+                    $"'{batchIds[id]}' and '{BatchName(download.Package)}' both declare the "
+                    + $"manifest id '{id}'.");
+            }
+
+            batchAliases.UnionWith(Aliases(manifest));
         }
 
-        var installed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // A scan still sees the file this batch replaces (an update or a re-enable), so its own
+        // manifest id must not read as a duplicate or as a second enabled provider.
+        var batchKeys = downloads
+            .Select(download => download.Package.Project.Key)
+            .ToHashSet(StringComparer.Ordinal);
+        var replacing = document.Entries
+            .Where(entry => batchKeys.Contains(entry.Key))
+            .Select(CurrentName)
+            .ToHashSet(StringComparer.Ordinal);
+
+        var installedEnabled = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var installedDisabled = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var item in Scan(instance))
         {
             if (item.Manifest is not { } manifest)
                 continue;
-            if (manifest.Id is not null)
-                installed.Add(manifest.Id);
-            if (manifest.Name is not null)
-                installed.Add(manifest.Name);
-            if (manifest.Group is not null)
-                installed.Add(manifest.Group);
+            if (!item.Enabled)
+            {
+                foreach (var alias in Aliases(manifest))
+                    installedDisabled.TryAdd(alias, item.ActualName);
+                continue;
+            }
+
+            installedEnabled.UnionWith(Aliases(manifest));
+            if (!replacing.Contains(item.ActualName)
+                && manifest.Id is { } installedId
+                && batchIds.TryGetValue(installedId, out var batchOwner))
+            {
+                throw new HytaleException(
+                    $"'{batchOwner}' and '{manifest.Name ?? item.ActualName}' both declare the "
+                    + $"manifest id '{installedId}'; remove one first.");
+            }
         }
 
         foreach (var (key, manifest) in manifests)
         {
             foreach (var dependency in manifest.Dependencies.Keys)
             {
-                if (batch.Contains(dependency) || installed.Contains(dependency))
+                if (batchAliases.Contains(dependency) || installedEnabled.Contains(dependency))
                     continue;
+                if (installedDisabled.TryGetValue(dependency, out var disabled))
+                {
+                    throw new HytaleException(
+                        $"'{manifest.Name ?? key}' requires '{dependency}', which is installed "
+                        + $"but disabled as '{disabled}'. Enable it with: "
+                        + $"rl hytale mods enable {disabled} --yes");
+                }
+
                 throw new HytaleException(
-                    $"'{manifests[key].Name ?? key}' requires '{dependency}', which is not in "
+                    $"'{manifest.Name ?? key}' requires '{dependency}', which is not in "
                     + "this install and not installed in the instance.");
             }
         }
+    }
+
+    private static string BatchName(HytaleResolvedMod package) =>
+        $"{package.Project.Title} ({package.Project.Key})";
+
+    private static IEnumerable<string> Aliases(HytaleArchiveManifest manifest)
+    {
+        if (manifest.Id is not null)
+            yield return manifest.Id;
+        if (manifest.Name is not null)
+            yield return manifest.Name;
+        if (manifest.Group is not null)
+            yield return manifest.Group;
     }
 
     private async Task<IReadOnlyList<HytaleModChange>> StageAsync(
@@ -600,6 +784,10 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
     {
         var changes = new List<HytaleModChange>();
         var entries = document.Entries.ToList();
+        var destinations = downloads
+            .Select(download => FileName(download.Package.Project, download.Package.File))
+            .ToHashSet(StringComparer.Ordinal);
+        var stale = new List<string>();
         foreach (var download in downloads)
         {
             var package = download.Package;
@@ -610,6 +798,12 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
             var previous = entries.FirstOrDefault(entry =>
                 string.Equals(entry.Source, package.Project.Source, StringComparison.Ordinal)
                 && string.Equals(entry.ProjectId, package.Project.Id, StringComparison.Ordinal));
+            if (previous is not null)
+            {
+                var previousName = CurrentName(previous);
+                if (!string.Equals(previousName, name, StringComparison.Ordinal))
+                    stale.Add(previousName);
+            }
             var owner = entries.FirstOrDefault(entry => string.Equals(
                 entry.FileName, name, StringComparison.Ordinal));
             if ((File.Exists(destination) || Directory.Exists(destination))
@@ -674,6 +868,28 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
         await _deployment.ApplyDocumentAsync(instance, updated, request: null, progress: null, ct: ct)
             .ConfigureAwait(false);
         _state.Write(instance.Id, updated);
+        foreach (var staleName in stale.Distinct(StringComparer.Ordinal))
+        {
+            if (destinations.Contains(staleName))
+                continue;
+            var stalePath = Path.Combine(mods, staleName);
+            if (!PathSafety.IsWithin(mods, stalePath))
+                continue;
+            try
+            {
+                if (File.Exists(stalePath))
+                    File.Delete(stalePath);
+                else if (Directory.Exists(stalePath))
+                    Directory.Delete(stalePath, recursive: true);
+            }
+            catch (Exception exception) when (
+                exception is IOException or UnauthorizedAccessException)
+            {
+                // The install is already durable; a leftover file is reported by the next scan,
+                // not by failing a completed batch.
+            }
+        }
+
         return changes;
     }
 
@@ -740,17 +956,18 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
                 var manifest = HytaleModArchive.TryReadDirectory(path);
                 if (manifest is null)
                     continue;
-                result.Add(new ScannedMod(path, actual, true, true, manifest));
+                var disabled = actual.EndsWith(".disabled", StringComparison.OrdinalIgnoreCase);
+                result.Add(new ScannedMod(path, actual, !disabled, true, manifest));
                 continue;
             }
 
             if (!IsModArchiveName(actual))
                 continue;
-            var disabled = actual.EndsWith(".disabled", StringComparison.OrdinalIgnoreCase);
+            var disabledArchive = actual.EndsWith(".disabled", StringComparison.OrdinalIgnoreCase);
             result.Add(new ScannedMod(
                 path,
                 actual,
-                !disabled,
+                !disabledArchive,
                 false,
                 HytaleModArchive.TryRead(path)));
         }
@@ -769,9 +986,7 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
 
     private static HytaleInstalledMod Local(ScannedMod item)
     {
-        var fileName = item.Enabled
-            ? item.ActualName
-            : item.ActualName[..^".disabled".Length];
+        var fileName = LogicalName(item);
         return new HytaleInstalledMod(
             string.Empty,
             string.Empty,
@@ -788,7 +1003,7 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
 
     private HytaleContentEntry LocalEntry(ScannedMod item)
     {
-        var fileName = item.Enabled ? item.ActualName : item.ActualName[..^".disabled".Length];
+        var fileName = LogicalName(item);
         return new HytaleContentEntry(
             string.Empty,
             string.Empty,
@@ -822,7 +1037,23 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
         entry.Enabled ? entry.FileName : DisabledName(entry.FileName);
 
     private static string DisabledName(string fileName) =>
-        Path.GetFileNameWithoutExtension(fileName) + ".disabled";
+        fileName.EndsWith(".disabled", StringComparison.OrdinalIgnoreCase)
+            ? fileName
+            : fileName + ".disabled";
+
+    private static string LogicalName(ScannedMod item) =>
+        item.Enabled ? item.ActualName : item.ActualName[..^".disabled".Length];
+
+    private static ScannedMod? FindScanned(IReadOnlyList<ScannedMod> scan, string value)
+    {
+        var trimmed = value.Trim();
+        return scan.FirstOrDefault(item => string.Equals(
+                item.ActualName, trimmed, StringComparison.Ordinal))
+            ?? scan.FirstOrDefault(item => !item.Enabled && string.Equals(
+                LogicalName(item), trimmed, StringComparison.Ordinal))
+            ?? scan.FirstOrDefault(item => string.Equals(
+                DisabledName(LogicalName(item)), trimmed, StringComparison.Ordinal));
+    }
 
     private static string FileName(HytaleCatalogProject project, HytaleCatalogFile file)
     {

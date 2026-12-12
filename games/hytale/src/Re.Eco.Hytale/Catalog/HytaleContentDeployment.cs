@@ -175,9 +175,7 @@ public sealed class HytaleContentDeployment(HytaleGame game) : IContentDeploymen
 
     /// <summary>The actual file name one lock entry occupies.</summary>
     internal static string TargetName(HytaleContentEntry entry) =>
-        entry.Enabled
-            ? entry.FileName
-            : Path.GetFileNameWithoutExtension(entry.FileName) + ".disabled";
+        entry.Enabled ? entry.FileName : entry.FileName + ".disabled";
 
     private async Task<IReadOnlyList<ContentDeploymentFile>> DesiredAsync(
         HytaleInstance instance,

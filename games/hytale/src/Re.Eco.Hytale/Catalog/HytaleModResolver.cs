@@ -82,7 +82,10 @@ public sealed class HytaleModResolver(HytaleCatalogClient catalog)
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(selections);
-        var session = new Session(this, instanceVersion, installed ?? []);
+        var requested = selections
+            .Select(selection => $"{selection.Source}:{selection.ProjectId}")
+            .ToHashSet(StringComparer.Ordinal);
+        var session = new Session(this, instanceVersion, installed ?? [], requested);
         foreach (var selection in selections)
             await session.WalkAsync(selection, root: true, ct).ConfigureAwait(false);
         return new HytaleModPlan(
@@ -92,7 +95,7 @@ public sealed class HytaleModResolver(HytaleCatalogClient catalog)
     }
 
     /// <summary>Chooses the requested file, or the newest file whose declared game versions do
-    /// not contradict the instance.</summary>
+    /// not contradict the instance. A file without a download URL is never selected.</summary>
     internal static HytaleCatalogFile? Select(
         HytaleCatalogProject project,
         string? instanceVersion,
@@ -101,10 +104,12 @@ public sealed class HytaleModResolver(HytaleCatalogClient catalog)
         if (!string.IsNullOrWhiteSpace(fileId))
         {
             return project.Files.FirstOrDefault(file => string.Equals(
-                file.Id, fileId.Trim(), StringComparison.Ordinal));
+                    file.Id, fileId.Trim(), StringComparison.Ordinal)
+                && HasDownload(file));
         }
 
         return project.Files
+            .Where(HasDownload)
             .Where(file => HytaleGameVersion.Evaluate(instanceVersion, file.GameVersions)
                 != HytaleCompatibility.Incompatible)
             .OrderByDescending(file => file.CreatedAt ?? DateTimeOffset.MinValue)
@@ -113,15 +118,20 @@ public sealed class HytaleModResolver(HytaleCatalogClient catalog)
             .FirstOrDefault();
     }
 
+    private static bool HasDownload(HytaleCatalogFile file) =>
+        !string.IsNullOrWhiteSpace(file.DownloadUrl);
+
     private sealed class Session(
         HytaleModResolver resolver,
         string? instanceVersion,
-        IReadOnlyList<HytaleContentEntry> installed)
+        IReadOnlyList<HytaleContentEntry> installed,
+        IReadOnlySet<string> requested)
     {
         private readonly Dictionary<string, HytaleResolvedMod> _resolved =
             new(StringComparer.Ordinal);
         private readonly Dictionary<string, HytaleContentEntry> _installed = installed
-            .Where(entry => !string.IsNullOrWhiteSpace(entry.Source)
+            .Where(entry => entry.Enabled
+                && !string.IsNullOrWhiteSpace(entry.Source)
                 && !string.IsNullOrWhiteSpace(entry.ProjectId))
             .GroupBy(entry => $"{entry.Source}:{entry.ProjectId}", StringComparer.Ordinal)
             .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
@@ -196,10 +206,14 @@ public sealed class HytaleModResolver(HytaleCatalogClient catalog)
             {
                 if (!string.IsNullOrWhiteSpace(selection.FileId))
                 {
+                    var pinned = project.Files.FirstOrDefault(candidate => string.Equals(
+                        candidate.Id, selection.FileId.Trim(), StringComparison.Ordinal));
                     Conflict(
                         canonical,
                         "missing",
-                        $"'{canonical}' has no file '{selection.FileId}'.");
+                        pinned is null
+                            ? $"'{canonical}' has no file '{selection.FileId}'."
+                            : $"'{canonical}' file '{selection.FileId}' has no download URL.");
                 }
                 else
                 {
@@ -274,10 +288,23 @@ public sealed class HytaleModResolver(HytaleCatalogClient catalog)
                             Warning($"'{project.Title}' embeds '{title}'.");
                             break;
                         case HytaleDependencyKind.Incompatible:
-                            Conflict(
-                                $"{selection.Source}:{projectId}",
-                                "incompatible",
-                                $"'{project.Title}' is incompatible with '{title}'.");
+                            var incompatibleKey = $"{selection.Source}:{projectId}";
+                            if (_installed.ContainsKey(incompatibleKey)
+                                || requested.Contains(incompatibleKey)
+                                || _resolved.ContainsKey(incompatibleKey)
+                                || _visiting.Contains(incompatibleKey))
+                            {
+                                Conflict(
+                                    incompatibleKey,
+                                    "incompatible",
+                                    $"'{project.Title}' is incompatible with '{title}'.");
+                            }
+                            else
+                            {
+                                Warning(
+                                    $"'{project.Title}' declares incompatibility with '{title}', "
+                                    + "which is not installed or selected; ignored.");
+                            }
                             break;
                         default:
                             await WalkAsync(

@@ -38,6 +38,59 @@ public sealed class HytaleMirrorTests
     }
 
     [Fact]
+    public async Task CarriesMirrorRequestHeadersIntoTheBuild()
+    {
+        const string descriptor = """
+            {
+              "SchemaVersion": 1,
+              "SourceType": "pattern",
+              "Headers": {
+                "X-Mirror-Token": "mirror-token"
+              },
+              "Pattern": {
+                "BaseUrl": "https://mirror.test",
+                "FullBuildUrl": "{base}/builds/{version}.pwr",
+                "VersionDiscovery": {
+                  "Method": "static-list",
+                  "StaticVersions": [ 42 ]
+                }
+              }
+            }
+            """;
+        var resolver = new HytaleMirrorResolver(new HttpClient(new EmptyHandler()), "linux", "amd64");
+
+        var build = await resolver.ResolveAsync(descriptor, "release");
+
+        build.Headers.Should().ContainKey("X-Mirror-Token");
+        build.Headers!["X-Mirror-Token"].Should().Be("mirror-token");
+    }
+
+    [Fact]
+    public void RejectsANonStringMirrorHeader()
+    {
+        const string descriptor = """
+            {
+              "SchemaVersion": 1,
+              "SourceType": "pattern",
+              "Headers": { "X-Mirror-Token": 42 },
+              "Pattern": {
+                "BaseUrl": "https://mirror.test",
+                "FullBuildUrl": "{base}/builds/{version}.pwr",
+                "VersionDiscovery": {
+                  "Method": "static-list",
+                  "StaticVersions": [ 42 ]
+                }
+              }
+            }
+            """;
+
+        var act = () => HytaleMirrorResolver.Validate(descriptor);
+
+        act.Should().Throw<HytaleInstallException>()
+            .WithMessage("*non-empty string*");
+    }
+
+    [Fact]
     public async Task ResolvesTheNewestJsonApiBuild()
     {
         const string descriptor = """
@@ -67,12 +120,94 @@ public sealed class HytaleMirrorTests
     }
 
     [Fact]
-    public async Task RejectsAnUnsupportedJsonIndexDescriptor()
+    public async Task ResolvesAFlatJsonIndexWithAnExplicitDigest()
+    {
+        const string digest =
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        const string descriptor = """
+            {
+              "SchemaVersion": 1,
+              "SourceType": "json-index",
+              "JsonIndex": {
+                "ApiUrl": "https://mirror.test/index.json",
+                "RootPath": "hytale",
+                "Structure": "flat",
+                "Sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+              }
+            }
+            """;
+        var handler = new JsonHandler("""
+            {
+              "hytale": {
+                "release": {
+                  "linux": {
+                    "v5-linux-amd64.pwr": "https://mirror.test/files/v5-linux-amd64.pwr",
+                    "v7-linux-amd64.pwr": "https://mirror.test/files/v7-linux-amd64.pwr"
+                  }
+                }
+              }
+            }
+            """);
+        var resolver = new HytaleMirrorResolver(
+            new HttpClient(handler), "linux", "amd64");
+
+        var build = await resolver.ResolveAsync(descriptor, "release");
+        build.Version.Should().Be("7");
+        build.DownloadUri.ToString().Should().Be(
+            "https://mirror.test/files/v7-linux-amd64.pwr");
+        build.Sha256.Should().Be(digest);
+
+        var versions = await resolver.ListVersionsAsync(descriptor, "release");
+        versions.Should().Equal("7", "5");
+    }
+
+    [Fact]
+    public async Task ResolvesAGroupedJsonIndexBaseGroup()
     {
         const string descriptor = """
             {
+              "SchemaVersion": 1,
               "SourceType": "json-index",
-              "JsonIndex": { "ApiUrl": "https://mirror.test/api" }
+              "JsonIndex": {
+                "ApiUrl": "https://mirror.test/index.json",
+                "Structure": "grouped",
+                "PlatformMapping": { "linux": "linux-x64" }
+              }
+            }
+            """;
+        var handler = new JsonHandler("""
+            {
+              "hytale": {
+                "release": {
+                  "linux-x64": {
+                    "base": {
+                      "v12-linux-amd64.pwr": "https://mirror.test/files/v12.pwr"
+                    },
+                    "patch": {
+                      "v7~12-linux-amd64.pwr": "https://mirror.test/files/v7-12.pwr"
+                    }
+                  }
+                }
+              }
+            }
+            """);
+        var resolver = new HytaleMirrorResolver(
+            new HttpClient(handler), "linux", "amd64");
+
+        var build = await resolver.ResolveAsync(descriptor, "release");
+
+        build.Version.Should().Be("12");
+        build.DownloadUri.ToString().Should().Be("https://mirror.test/files/v12.pwr");
+    }
+
+    [Fact]
+    public async Task RejectsANonHttpsJsonIndex()
+    {
+        const string descriptor = """
+            {
+              "SchemaVersion": 1,
+              "SourceType": "json-index",
+              "JsonIndex": { "ApiUrl": "http://mirror.test/index.json" }
             }
             """;
         var resolver = new HytaleMirrorResolver(
@@ -80,7 +215,7 @@ public sealed class HytaleMirrorTests
 
         var resolve = async () => await resolver.ResolveAsync(descriptor, "release");
         await resolve.Should().ThrowAsync<HytaleInstallException>()
-            .WithMessage("*not supported*pattern*");
+            .WithMessage("*must use HTTPS*");
     }
 
     private sealed class EmptyHandler : HttpMessageHandler

@@ -208,6 +208,52 @@ public sealed class HytaleInstallerTests
     }
 
     [Fact]
+    public async Task InstallsAJsonIndexBuildWithItsExplicitDigest()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var zip = ArchiveBytes(
+                "Client/HytaleClient", "client",
+                "Assets.zip", "assets");
+            var hash = Convert.ToHexString(SHA256.HashData(zip)).ToLowerInvariant();
+            var handler = new JsonIndexHandler(zip);
+            var http = new HttpClient(handler);
+            var installer = new HytaleInstaller(
+                http,
+                Path.Combine(root, "Hytale"),
+                "https://auth.test",
+                "https://data.test",
+                static (_, _) => Task.CompletedTask,
+                http);
+            var descriptor = $$"""
+                {
+                  "SchemaVersion": 1,
+                  "SourceType": "json-index",
+                  "JsonIndex": {
+                    "ApiUrl": "https://mirror.test/index.json",
+                    "FileNamePattern": { "Full": "v{version}-{os}-{arch}.zip" },
+                    "Sha256": "{{hash}}"
+                  }
+                }
+                """;
+            var mirror = new HytaleMirror(
+                "index", "Index", "fixture", descriptor, DateTimeOffset.UtcNow);
+
+            var result = await installer.InstallFromMirrorAsync(
+                mirror, "release", version: null, force: false, progress: null);
+
+            result.Version.Should().Be("9");
+            result.Build.Should().Be(9);
+            File.Exists(result.ClientExecutable).Should().BeTrue();
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task RefusesAMirrorBuildWithoutChecksum()
     {
         var root = TestTree.NewRoot();
@@ -315,6 +361,38 @@ public sealed class HytaleInstallerTests
     private static void WriteArchive(string path, params string[] pairs) =>
         File.WriteAllBytes(path, ArchiveBytes(pairs));
 
+    private sealed class JsonIndexHandler(byte[] archive) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path == "/index.json")
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        $$"""
+                        {
+                          "hytale": {
+                            "release": {
+                              "linux": {
+                                "v9-linux-amd64.zip": "https://mirror.test/files/v9-linux-amd64.zip"
+                              }
+                            }
+                          }
+                        }
+                        """),
+                });
+            }
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(archive),
+            });
+        }
+    }
+
     private sealed class PwrHandler : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(
@@ -356,6 +434,11 @@ public sealed class HytaleInstallerTests
             if (request.Headers.Authorization is { } authorization)
                 AuthorizationHeaders.Add(authorization);
             var path = request.RequestUri!.AbsolutePath;
+            if (path.StartsWith("/patches/", StringComparison.Ordinal))
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+            }
+
             var body = path switch
             {
                 "/oauth2/device/auth" => """
@@ -392,5 +475,83 @@ public sealed class HytaleInstallerTests
                 Content = new StringContent(body),
             });
         }
+    }
+
+    [Fact]
+    public async Task RefusesADifferentialPwrImportBeforeRunningButler()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var archive = Path.Combine(root, "70_to_72.pwr");
+            await File.WriteAllTextAsync(archive, "PWR");
+            var http = new HttpClient(new EmptyHandler());
+            var installer = new HytaleInstaller(
+                http,
+                Path.Combine(root, "Hytale"),
+                "https://auth.test",
+                "https://data.test",
+                static (_, _) => Task.CompletedTask,
+                http);
+
+            var install = async () => await installer.InstallAsync(
+                new HytaleInstallRequest(ArchivePath: archive));
+
+            await install.Should().ThrowAsync<HytaleInstallException>()
+                .WithMessage("*differential patch*");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task RefusesASecondInstallWhileTheRootLockIsHeld()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var officialRoot = Path.Combine(root, "Hytale");
+            Directory.CreateDirectory(officialRoot);
+            var archive = Path.Combine(root, "client.zip");
+            WriteArchive(
+                archive,
+                "Client/HytaleClient", "client",
+                "Assets.zip", "assets");
+            using var held = new FileStream(
+                Path.Combine(officialRoot, ".install.lock"),
+                FileMode.OpenOrCreate,
+                FileAccess.ReadWrite,
+                FileShare.None);
+            var http = new HttpClient(new EmptyHandler());
+            var installer = new HytaleInstaller(
+                http,
+                officialRoot,
+                "https://auth.test",
+                "https://data.test",
+                static (_, _) => Task.CompletedTask,
+                http);
+
+            var install = async () => await installer.InstallAsync(
+                new HytaleInstallRequest(ArchivePath: archive));
+
+            await install.Should().ThrowAsync<HytaleInstallException>()
+                .WithMessage("*Another Hytale install*");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ParsesEveryPublishedFullBuildNameShape()
+    {
+        HytaleInstaller.NumericBuild("0_to_72.pwr").Should().Be(72);
+        HytaleInstaller.NumericBuild("v72-linux-amd64.pwr").Should().Be(72);
+        HytaleInstaller.NumericBuild("72").Should().Be(72);
+        HytaleInstaller.NumericBuild("release-0.9").Should().BeNull();
+        HytaleInstaller.NumericBuild(null).Should().BeNull();
     }
 }

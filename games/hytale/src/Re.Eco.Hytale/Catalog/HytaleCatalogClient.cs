@@ -83,8 +83,10 @@ public sealed class HytaleCatalogClient
         }
 
         var key = RequireCurseForgeKey();
+        var reference = await ResolveCurseForgeIdAsync(projectId.Trim(), key, ct)
+            .ConfigureAwait(false);
         using var projectDocument = await GetJsonAsync(
-            $"{CurseForgeBase}/v1/mods/{Uri.EscapeDataString(projectId.Trim())}",
+            $"{CurseForgeBase}/v1/mods/{Uri.EscapeDataString(reference)}",
             "CurseForge",
             ct,
             key).ConfigureAwait(false);
@@ -107,8 +109,10 @@ public sealed class HytaleCatalogClient
             return project.Files;
         }
 
-        return await GetCurseForgeFilesAsync(
-            projectId.Trim(), RequireCurseForgeKey(), ct).ConfigureAwait(false);
+        var key = RequireCurseForgeKey();
+        var reference = await ResolveCurseForgeIdAsync(projectId.Trim(), key, ct)
+            .ConfigureAwait(false);
+        return await GetCurseForgeFilesAsync(reference, key, ct).ConfigureAwait(false);
     }
 
     private async Task<HytaleCatalogSearch> SearchModifoldAsync(
@@ -164,6 +168,31 @@ public sealed class HytaleCatalogClient
         }
 
         return new HytaleCatalogSearch(projects, current, hasMore);
+    }
+
+    /// <summary>A numeric CurseForge id is used directly; a slug is resolved by an exact-match
+    /// search, because the files and project endpoints accept only numeric ids.</summary>
+    private async Task<string> ResolveCurseForgeIdAsync(
+        string reference,
+        string key,
+        CancellationToken ct)
+    {
+        if (long.TryParse(reference, NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
+            return reference;
+        var search = await SearchCurseForgeAsync(
+            new HytaleCatalogQuery(
+                HytaleCatalogSources.CurseForge,
+                reference,
+                Page: 1,
+                Limit: 50),
+            page: 1,
+            limit: 50,
+            ct).ConfigureAwait(false);
+        var match = search.Projects.FirstOrDefault(project => string.Equals(
+            project.Slug, reference, StringComparison.OrdinalIgnoreCase));
+        return match?.Id
+            ?? throw new HytaleCatalogException(
+                $"No CurseForge project has the slug '{reference}'.", 404);
     }
 
     private async Task<HytaleCatalogSearch> SearchCurseForgeAsync(
@@ -326,7 +355,7 @@ public sealed class HytaleCatalogClient
             Long(element, "downloads") ?? 0,
             dependencies)
         {
-            Sha256 = Sha256(element),
+            Sha256 = Hash(element, "sha256", "sha-256"),
         };
     }
 
@@ -449,20 +478,26 @@ public sealed class HytaleCatalogClient
             Long(element, "downloadCount") ?? 0,
             dependencies)
         {
-            Sha256 = Sha256(element),
+            Sha256 = Hash(element, "sha256", "sha-256"),
+            Sha1 = Hash(element, "1", "sha1", "sha-1"),
         };
     }
 
-    private static string? Sha256(JsonElement element)
+    /// <summary>Reads one digest by its CurseForge <c>HashAlgo</c> number or a provider name.
+    /// <c>1</c> is SHA-1 and <c>2</c> is MD5, which this launcher does not verify.</summary>
+    private static string? Hash(JsonElement element, params string[] algorithms)
     {
         if (!TryProperty(element, "hashes", out var hashes))
             return null;
         if (hashes.ValueKind == JsonValueKind.Object)
         {
-            if (TryProperty(hashes, "sha256", out var value)
-                && value.ValueKind == JsonValueKind.String)
+            foreach (var algorithm in algorithms)
             {
-                return value.GetString()?.Trim().ToLowerInvariant();
+                if (TryProperty(hashes, algorithm, out var named)
+                    && named.ValueKind == JsonValueKind.String)
+                {
+                    return named.GetString()?.Trim().ToLowerInvariant();
+                }
             }
 
             return null;
@@ -472,9 +507,9 @@ public sealed class HytaleCatalogClient
             return null;
         foreach (var hash in hashes.EnumerateArray())
         {
-            var algorithm = Str(hash, "algo") ?? Str(hash, "algorithm") ?? string.Empty;
-            if (!string.Equals(algorithm, "sha256", StringComparison.OrdinalIgnoreCase)
-                && !string.Equals(algorithm, "3", StringComparison.Ordinal))
+            var algorithm = Str(hash, "algo") ?? Str(hash, "algorithm");
+            if (algorithm is null
+                || !algorithms.Contains(algorithm.Trim(), StringComparer.OrdinalIgnoreCase))
             {
                 continue;
             }

@@ -104,6 +104,29 @@ public sealed class HytaleAccounts
             .ConfigureAwait(false);
     }
 
+    /// <summary>Reads the account's vault access token for an official read (manifest or patch
+    /// plan). The caller passes it only to an HTTPS request and never writes it to state or a log.</summary>
+    public async Task<string?> ReadAccessTokenAsync(
+        Account account,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(account);
+        if (_sessions is null || !IsHytale(account))
+            return null;
+        var session = await _sessions.AcquireAsync(account, Capability, ct).ConfigureAwait(false);
+        return await _sessions.ReadAccessTokenAsync(session, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Reads the selected Hytale account's access token, or null when no Hytale account
+    /// is selected. A token failure is left to the caller, which falls back to the device flow.</summary>
+    public async Task<string?> SelectedAccessTokenAsync(CancellationToken ct = default)
+    {
+        var account = await SelectedAsync(ct).ConfigureAwait(false);
+        return account is null
+            ? null
+            : await ReadAccessTokenAsync(account, ct).ConfigureAwait(false);
+    }
+
     private static bool IsHytale(Account account) =>
         string.Equals(account.Provider, ProviderId, StringComparison.Ordinal);
 }

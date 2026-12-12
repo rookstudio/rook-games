@@ -133,7 +133,8 @@ public sealed record HytaleInstallInput(
         "The Hytale patchline to install: release (default) or pre-release.")]
     string Patchline = "release",
     [property: Option("--archive", help:
-        "Import an official Hytale package ZIP instead of downloading.",
+        "Import an official Hytale ZIP or full .pwr package instead of downloading. A .pwr may "
+        + "need the Butler tool and therefore --allow-download.",
         Control = ParamControl.File)]
     string? Archive = null,
     [property: Option("--mirror", help:
@@ -155,9 +156,10 @@ public sealed record HytaleInstallInput(
 [Command("re.product/hytale.mirror.add", Summary = "Add a Hytale mirror",
     PayloadType = "HytaleMirrorView",
     Description =
-        "Stores a HyPrism-compatible .mirror.json from a local file or HTTPS URL. The descriptor "
-        + "must be a pattern source with a FullBuildUrl; the user chooses which mirror to trust. "
-        + "A remote descriptor needs --allow-download.",
+        "Stores a HyPrism-compatible .mirror.json from a local file or HTTPS URL. Pattern and "
+        + "json-index sources are accepted; a json-index source needs the Rook JsonIndex.Sha256 "
+        + "extension because Rook refuses unverified bytes. The user chooses which mirror to "
+        + "trust. A remote descriptor needs --allow-download.",
     Examples = new[]
     {
         "rl hytale mirror add community ~/Downloads/community.mirror.json",
@@ -211,14 +213,17 @@ public sealed record HytaleMirrorRemoveInput(
     Execution = CommandExecution.LongRunning,
     Description =
         "Describes the exact HytaleClient process by default; --allow-launch starts it under the "
-        + "platform supervisor and waits for exit. Offline play uses a local name and UUID; "
-        + "--online or --account starts the stock client with official game-session tokens.",
+        + "platform supervisor. --detach returns after the OS accepted the process and prints the "
+        + "durable session id; without it the command waits for exit. Offline play uses a local "
+        + "name and UUID; --online or --account starts the stock client with official game-session "
+        + "tokens.",
     Examples = new[]
     {
         "rl hytale play",
         "rl hytale play --allow-launch",
         "rl hytale play --online --allow-launch",
         "rl hytale play --account Player --args \"-windowed\" --allow-launch",
+        "rl hytale play --allow-launch --detach",
     })]
 public sealed class HytalePlayCommand(IHytaleOperations service)
     : ProductCommand<IHytaleOperations, HytalePlayInput>(service, "hytale.play");
@@ -250,7 +255,12 @@ public sealed record HytalePlayInput(
     [property: Flag("--allow-launch", help:
         "Actually start Hytale; without it the command only describes the process.",
         Effect = ParamEffect.Process)]
-    bool AllowLaunch = false);
+    bool AllowLaunch = false,
+    [property: Flag("--detach", help:
+        "Return once the OS accepted the game process and keep a durable session; requires "
+        + "--allow-launch.",
+        Effect = ParamEffect.Process, Requires = ["--allow-launch"])]
+    bool Detach = false);
 
 /// <summary>Lists discovered Hytale trees and every root searched.</summary>
 [Command("re.product/hytale.instance.discover", Summary = "Discover Hytale installs",
@@ -481,7 +491,13 @@ public sealed record HytaleModsListInput(
     [property: Argument("instance", required: false, help:
         "The instance id or name; defaults to the selected instance."),
         Completer(typeof(HytaleInstanceCompleter))]
-    string? Instance = null);
+    string? Instance = null,
+    [property: Option("--query", help:
+        "Filter by title, project id, file name or author, case-insensitively.")]
+    string? Query = null,
+    [property: Option("--state", help:
+        "Filter by state: all (default), enabled or disabled.")]
+    string State = "all");
 
 /// <summary>Copies one local mod archive into an instance.</summary>
 [Command("re.product/hytale.mods.add", Summary = "Add a Hytale mod file",
@@ -505,12 +521,12 @@ public sealed record HytaleModsAddInput(
         Effect = ParamEffect.Write)]
     bool AllowWrite = false);
 
-/// <summary>Removes one mod file.</summary>
+/// <summary>Removes one or more mod files after dependency checks.</summary>
 [Command("re.product/hytale.mods.remove", Summary = "Remove a Hytale mod file",
     PayloadType = "HytaleModList",
     Examples = new[] { "rl hytale mods remove Play ExampleMod.jar --yes" })]
-public sealed class HytaleModsRemoveCommand(IHytaleOperations service)
-    : ProductCommand<IHytaleOperations, HytaleModsRemoveInput>(
+public sealed class HytaleModsRemoveCommand(IHytaleCatalogOperations service)
+    : ProductCommand<IHytaleCatalogOperations, HytaleModsRemoveInput>(
         service, "hytale.mods.remove");
 
 /// <summary>Input for removing a mod file.</summary>
@@ -518,9 +534,10 @@ public sealed record HytaleModsRemoveInput(
     [property: Argument("instance", help: "The instance id or name."),
         Completer(typeof(HytaleInstanceCompleter))]
     string Instance,
-    [property: Argument("file", position: 1, help: "The file name inside UserData/Mods.")]
-    string File,
-    [property: Flag("--yes", help: "Confirm deleting the mod file.",
+    [property: Argument("mods", position: 1, help:
+        "Comma-separated file names, project ids, or 'all'.")]
+    string Mods,
+    [property: Flag("--yes", help: "Confirm deleting the mod files.",
         Effect = ParamEffect.Delete)]
     bool Yes = false);
 

@@ -48,8 +48,9 @@ public enum HytaleContentLockStatus
 }
 
 /// <summary>Reads and writes the per-instance content lock at
-/// <c>&lt;HytaleState.Root&gt;/content/&lt;instanceId&gt;.json</c>. Missing or corrupt content is
-/// an empty lock; every write is atomic.</summary>
+/// <c>&lt;HytaleState.Root&gt;/content/&lt;instanceId&gt;.json</c>. Missing content reads as an
+/// empty lock; corrupt or newer content is reported with a status a mutation must honor. Every
+/// write is atomic and refuses to replace a corrupt or newer lock.</summary>
 public sealed class HytaleContentState(HytaleState state)
 {
     /// <summary>The lock schema this launcher writes.</summary>
@@ -97,15 +98,17 @@ public sealed class HytaleContentState(HytaleState state)
         }
     }
 
-    /// <summary>Replaces one instance lock atomically.</summary>
+    /// <summary>Replaces one instance lock atomically. A missing lock is written; a corrupt or
+    /// newer lock is refused because an empty read would erase the intent it records.</summary>
     public void Write(string instanceId, HytaleContentLock document)
     {
         ArgumentNullException.ThrowIfNull(document);
         var status = ReadWithStatus(instanceId);
-        if (status.Status == HytaleContentLockStatus.Unsupported)
+        if (status.Status is HytaleContentLockStatus.Corrupt
+            or HytaleContentLockStatus.Unsupported)
         {
             throw new HytaleException(status.Detail
-                ?? "A newer content lock cannot be overwritten.");
+                ?? "The content lock cannot be overwritten.");
         }
 
         var path = PathFor(instanceId);

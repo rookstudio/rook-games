@@ -1,0 +1,179 @@
+using System.Globalization;
+using Re.Abi;
+using Re.Contracts.Commands;
+using Re.Eco.Hytale;
+using Re.GameKit;
+using Re.Module.Sdk;
+using Re.Product;
+using Re.Vocab.Core;
+
+namespace Re.Module.Hytale;
+
+/// <summary>Raw Hytale log use cases exposed to the <c>rl hytale logs</c> surface.</summary>
+public interface IHytaleLogOperations : IProductOperations;
+
+/// <summary>The log and crash sources one instance owns.</summary>
+public sealed record HytaleLogList(
+    string InstanceId,
+    IReadOnlyList<HytaleLogSource> Sources);
+
+/// <summary>Adapts the raw log reads to the shared product result shape. It never tails without
+/// the ecosystem's byte cap and redaction.</summary>
+internal sealed class HytaleLogOperations(HytaleGame game) : IHytaleLogOperations
+{
+    private readonly HytaleLogs _logs = new(game);
+
+    public async Task<ProductCommandResult> ExecuteAsync(
+        string operation,
+        object input,
+        IExecutionContext context,
+        CancellationToken ct)
+    {
+        try
+        {
+            return (operation, input) switch
+            {
+                ("hytale.logs.list", HytaleLogsListInput value) =>
+                    await ListAsync(value.Instance, ct),
+                ("hytale.logs.tail", HytaleLogsTailInput value) =>
+                    await TailAsync(value, ct),
+                _ => ProductCommandResult.Failure(
+                    $"Hytale log operation '{operation}' is not available in this build."),
+            };
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            return ProductCommandResult.Failed(HytaleProductError.Map(exception));
+        }
+    }
+
+    private async Task<ProductCommandResult> ListAsync(string? instance, CancellationToken ct)
+    {
+        var resolved = await game.ResolveInstanceAsync(instance, ct).ConfigureAwait(false);
+        var sources = _logs.List(resolved, ct);
+        var fields = sources
+            .Select(source => new ResultField(
+                source.Id,
+                $"{source.Kind}; {Stamp(source.LastWrite)}; {Size(source.Bytes)}; "
+                + $"{DisplayText.Home(source.Path)}"))
+            .ToList();
+        if (fields.Count == 0)
+        {
+            fields.Add(new ResultField(
+                "Logs",
+                "none; play once so Hytale writes its log, then retry"));
+        }
+
+        var table = ProductPresentation.Table(
+            "Hytale logs",
+            ["Source", "Kind", "Last write", "Size"],
+            sources.Select(source => new[]
+            {
+                ProductPresentation.Cell(source.Id, Emphasis.Muted),
+                ProductPresentation.Cell(source.Kind),
+                ProductPresentation.Cell(Stamp(source.LastWrite), Emphasis.Muted),
+                ProductPresentation.Cell(Size(source.Bytes), Emphasis.Muted),
+            }));
+        return new RichProductResult(
+            true,
+            fields,
+            table,
+            new HytaleLogList(resolved.Id, sources));
+    }
+
+    private async Task<ProductCommandResult> TailAsync(
+        HytaleLogsTailInput input,
+        CancellationToken ct)
+    {
+        var tail = await _logs.TailAsync(
+            input.Instance, input.Source, input.Lines, input.Filter, input.Skip, ct)
+            .ConfigureAwait(false);
+        var fields = new List<ResultField>
+        {
+            new("Source", tail.SourceId),
+            new("Kind", tail.Kind),
+            new("Path", DisplayText.Home(tail.Path)),
+            new("Summary",
+                $"{tail.Lines.Count.ToString(CultureInfo.InvariantCulture)} of "
+                + $"{tail.TotalLines.ToString(CultureInfo.InvariantCulture)} matching line(s) "
+                + $"from {tail.StartLine.ToString(CultureInfo.InvariantCulture)}; "
+                + (tail.Truncated ? "truncated" : "complete")),
+        };
+        if (!string.IsNullOrWhiteSpace(tail.Warning))
+            fields.Add(new ResultField("Warning", tail.Warning));
+        fields.Add(new ResultField("Log", string.Join('\n', tail.Lines)));
+        return new RichProductResult(
+            true,
+            fields,
+            ProductPresentation.Panel("Hytale log tail", fields),
+            new HytaleLogTail(
+                tail.SourceId,
+                tail.Kind,
+                tail.Path,
+                tail.Lines,
+                tail.Truncated,
+                tail.Warning,
+                tail.TotalLines,
+                tail.StartLine));
+    }
+
+    private static string Stamp(DateTimeOffset value) =>
+        value.ToString("u", CultureInfo.InvariantCulture);
+
+    private static string Size(long bytes) =>
+        bytes < 1024
+            ? $"{bytes.ToString(CultureInfo.InvariantCulture)} B"
+            : bytes < 1024 * 1024
+                ? $"{(bytes / 1024d).ToString("0.0", CultureInfo.InvariantCulture)} KiB"
+                : $"{(bytes / (1024d * 1024d)).ToString("0.0", CultureInfo.InvariantCulture)} MiB";
+}
+
+/// <summary>Lists the raw logs and crash reports an instance owns.</summary>
+[Command("re.product/hytale.logs.list", Summary = "List Hytale logs",
+    PayloadType = "HytaleLogList", Execution = CommandExecution.ReadOnly,
+    Description =
+        "Lists UserData/Logs, UserData/CrashReports, UserData/Crashes and the JVM crash files "
+        + "beside the client. It never follows links, writes or starts the game.",
+    Examples = new[] { "rl hytale logs list" })]
+public sealed class HytaleLogsListCommand(IHytaleLogOperations service)
+    : ProductCommand<IHytaleLogOperations, HytaleLogsListInput>(service, "hytale.logs.list");
+
+/// <summary>Input for the log listing.</summary>
+public sealed record HytaleLogsListInput(
+    [property: Argument("instance", required: false, help:
+        "The instance id or name; defaults to the selected instance."),
+        Completer(typeof(HytaleInstanceCompleter))]
+    string? Instance = null);
+
+/// <summary>Tails one raw log, the newest by default.</summary>
+[Command("re.product/hytale.logs.tail", Summary = "Tail a Hytale log",
+    PayloadType = "HytaleLogTail", Execution = CommandExecution.ReadOnly,
+    Description =
+        "Reads at most the last 256 KiB of one source, returns the requested trailing lines and "
+        + "redacts session tokens. It never follows links, writes or starts the game.",
+    Examples = new[]
+    {
+        "rl hytale logs list",
+        "rl hytale logs tail --lines 200 --source game-2026-12-12.log",
+    })]
+public sealed class HytaleLogsTailCommand(IHytaleLogOperations service)
+    : ProductCommand<IHytaleLogOperations, HytaleLogsTailInput>(service, "hytale.logs.tail");
+
+/// <summary>Input for the bounded tail.</summary>
+public sealed record HytaleLogsTailInput(
+    [property: Argument("instance", required: false, help:
+        "The instance id or name; defaults to the selected instance."),
+        Completer(typeof(HytaleInstanceCompleter))]
+    string? Instance = null,
+    [property: Option("--source", help:
+        "A source id from 'rl hytale logs list'; absent tails the newest source.")]
+    string? Source = null,
+    [property: Option("--lines", help:
+        "Trailing lines to return, 1-2000; defaults to 100.")]
+    int Lines = 100,
+    [property: Option("--filter", help:
+        "Return only lines containing this literal text, case-insensitively.")]
+    string? Filter = null,
+    [property: Option("--skip", help:
+        "Skip this many matching lines from the end before taking --lines; 0-200000.")]
+    int Skip = 0);

@@ -13,6 +13,7 @@ internal sealed class HytaleCatalogOperations(
     HytaleCatalogClient catalog) : IHytaleCatalogOperations
 {
     private readonly HytaleModsService _mods = new(game, catalog);
+    private readonly HytaleMods _local = new(game);
 
     public async Task<ProductCommandResult> ExecuteAsync(
         string operation,
@@ -36,18 +37,46 @@ internal sealed class HytaleCatalogOperations(
                     await InstallAsync(value, ct),
                 ("hytale.mods.update", HytaleModsUpdateInput value) =>
                     await UpdateAsync(value, ct),
+                ("hytale.mods.check", HytaleModsCheckInput value) =>
+                    await CheckAsync(value, ct),
                 ("hytale.mods.enable", HytaleModsToggleInput value) =>
                     await ToggleAsync(value, enabled: true, ct),
                 ("hytale.mods.disable", HytaleModsToggleInput value) =>
                     await ToggleAsync(value, enabled: false, ct),
+                ("hytale.mods.remove", HytaleModsRemoveInput value) =>
+                    await RemoveAsync(value, ct),
                 _ => ProductCommandResult.Failure(
                     $"Hytale catalog operation '{operation}' is not available in this build."),
             };
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            return ProductCommandResult.Failure(exception.Message);
+            return ProductCommandResult.Failed(HytaleProductError.Map(exception));
         }
+    }
+
+    private async Task<ProductCommandResult> RemoveAsync(
+        HytaleModsRemoveInput input,
+        CancellationToken ct)
+    {
+        if (!input.Yes)
+            throw new HytaleException("Removing a mod deletes a file; re-run with --yes.");
+        var instance = await game.ResolveInstanceAsync(input.Instance, ct).ConfigureAwait(false);
+        var remaining = await _mods.RemoveManyAsync(instance.Id, input.Mods, ct)
+            .ConfigureAwait(false);
+        var fields = new List<ResultField>
+        {
+            new("Instance", $"{instance.Name} ({instance.Id})"),
+            new("Removed", input.Mods),
+            new("Remaining", remaining.Count.ToString(CultureInfo.InvariantCulture)),
+            new("Next", "rl hytale mods list"),
+        };
+        var mods = await _local.ListAsync(instance.Id, ct).ConfigureAwait(false);
+        return new RichProductResult(
+            true,
+            fields,
+            ProductPresentation.Panel("Hytale mod removed", fields),
+            new HytaleModList(instance.Id, mods));
     }
 
     private async Task<ProductCommandResult> SearchAsync(
@@ -187,16 +216,40 @@ internal sealed class HytaleCatalogOperations(
             return ProductCommandResult.Failure(
                 $"{(enabled ? "Enabling" : "Disabling")} a mod needs --yes.");
         var instance = await game.ResolveInstanceAsync(input.Instance, ct).ConfigureAwait(false);
-        var mod = await _mods.SetEnabledAsync(instance.Id, input.Mod, enabled, ct)
+        var mods = await _mods.SetEnabledManyAsync(instance.Id, input.Mods, enabled, ct)
             .ConfigureAwait(false);
         var fields = new List<ResultField>
         {
             new("Instance", $"{instance.Name} ({instance.Id})"),
-            new("Mod", $"{mod.Name} ({mod.FileName})"),
+            new("Changed", input.Mods),
             new(enabled ? "Enabled" : "Disabled", "yes"),
+            new("Mods", mods.Count.ToString(CultureInfo.InvariantCulture)),
             new("Next", "rl hytale mods list"),
         };
         return new ProductCommandResult(true, fields);
+    }
+
+    private async Task<ProductCommandResult> CheckAsync(
+        HytaleModsCheckInput input,
+        CancellationToken ct)
+    {
+        if (!input.AllowNetwork)
+            return ProductCommandResult.Refusal(
+                "hytale.network-consent",
+                "Checking catalog updates needs --allow-network. Nothing is downloaded or written.");
+        var instance = await game.ResolveInstanceAsync(input.Instance, ct).ConfigureAwait(false);
+        var plan = await _mods.PlanUpdateAsync(instance.Id, ct).ConfigureAwait(false);
+        var fields = new List<ResultField>
+        {
+            new("Instance", $"{instance.Name} ({instance.Id})"),
+            new("Updates", plan.Changes.Count.ToString(CultureInfo.InvariantCulture)),
+            new("Selections", plan.Selections.Count.ToString(CultureInfo.InvariantCulture)),
+        };
+        fields.AddRange(plan.Changes.Select(change => new ResultField(
+            change.Name,
+            $"{change.FromFileId} -> {change.ToFileId}; {change.FileName}")));
+        fields.AddRange(plan.Warnings.Select(warning => new ResultField("Warning", warning)));
+        return new ProductCommandResult(true, fields) { Payload = plan };
     }
 
     private static ProductCommandResult Result(

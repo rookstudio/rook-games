@@ -19,7 +19,11 @@ internal sealed class HytaleButler(HttpClient http, string root)
             directory,
             OperatingSystem.IsWindows() ? "butler.exe" : "butler");
         if (File.Exists(executable))
-            return executable;
+        {
+            if (await WorksAsync(executable, ct).ConfigureAwait(false))
+                return executable;
+            TryDelete(executable);
+        }
 
         Directory.CreateDirectory(directory);
         var archive = Path.Combine(directory, "butler.zip");
@@ -119,6 +123,29 @@ internal sealed class HytaleButler(HttpClient http, string root)
         finally
         {
             TryDeleteDirectory(staging);
+        }
+    }
+
+    private static async Task<bool> WorksAsync(string executable, CancellationToken ct)
+    {
+        try
+        {
+            var result = await new ToolRunner().RunAsync(
+                new ToolRequest(
+                    executable,
+                    ["version"],
+                    Timeout: TimeSpan.FromSeconds(10),
+                    KillTree: true),
+                ct).ConfigureAwait(false);
+            return !result.TimedOut && result.ExitCode == 0;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            return false;
         }
     }
 

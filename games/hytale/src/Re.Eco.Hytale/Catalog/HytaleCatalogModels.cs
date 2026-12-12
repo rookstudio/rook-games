@@ -75,6 +75,10 @@ public sealed record HytaleCatalogFile(
     /// <summary>The catalog's SHA-256 for this file, lower-case hexadecimal, when it publishes
     /// one. A null digest means the installer can only check the size.</summary>
     public string? Sha256 { get; init; }
+
+    /// <summary>The catalog's SHA-1 for this file, lower-case hexadecimal, when that is the only
+    /// digest it publishes (CurseForge does this for some files).</summary>
+    public string? Sha1 { get; init; }
 }
 
 /// <summary>One catalog project as returned by a search or a project read.</summary>

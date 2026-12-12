@@ -31,6 +31,8 @@
     "hytale:packages",
     "hytale:worlds",
     "hytale:saves",
+    "hytale:logs",
+    "hytale:sessions",
     "hytale:diagnostics",
     "hytale:install",
     "hytale:mirrors",

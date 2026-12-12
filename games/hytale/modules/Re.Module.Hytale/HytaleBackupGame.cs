@@ -13,9 +13,12 @@ internal sealed class HytaleBackupGame(HytaleGame game) : IBackupGame
 
     private static readonly (string Name, string Reason)[] Generated =
     [
-        ("logs", "diagnostic output, never personal state"),
-        ("crash-reports", "diagnostic output, never personal state"),
+        ("Logs", "diagnostic output, never personal state"),
+        ("CrashReports", "diagnostic output, never personal state"),
+        ("Crashes", "diagnostic output, never personal state"),
         ("cache", "generated cache rebuilt by the client"),
+        ("CachedPlayerSkins", "regenerable skin cache"),
+        ("CachedAvatarPreviews", "regenerable avatar cache"),
     ];
 
     /// <inheritdoc />
@@ -58,7 +61,10 @@ internal sealed class HytaleBackupGame(HytaleGame game) : IBackupGame
         string root,
         IReadOnlyList<(string Name, string Reason)> generated)
     {
-        var excluded = generated.ToDictionary(item => item.Name, item => item.Reason, StringComparer.Ordinal);
+        var excluded = generated.ToDictionary(
+            item => item.Name,
+            item => item.Reason,
+            StringComparer.OrdinalIgnoreCase);
         foreach (var entry in Directory.EnumerateFileSystemEntries(root)
                      .OrderBy(path => path, StringComparer.Ordinal))
         {
