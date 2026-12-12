@@ -332,6 +332,15 @@ internal sealed class DiagnosticOperationsAdapter(
                 interval,
                 ct: ct).ConfigureAwait(false))
             {
+                if (batch.Reset)
+                {
+                    LogStream.Write(
+                        Console.Error,
+                        new LogRecord(
+                            $"Log '{batch.Name}' was truncated or rotated; continuing.",
+                            LogLevel.Info),
+                        machineReadable);
+                }
                 foreach (var record in batch.Entries)
                     LogStream.Write(Console.Error, record, machineReadable);
             }

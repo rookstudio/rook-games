@@ -95,6 +95,40 @@ public sealed class MinecraftDiagnosticsTests
     }
 
     [Fact]
+    public async Task Follow_switches_to_a_newer_log_when_no_file_is_named()
+    {
+        using var temp = new TempDirectory();
+        var logs = Directory.CreateDirectory(Path.Combine(temp.Path, "logs")).FullName;
+        var first = Path.Combine(logs, "2026-01-01-1.log");
+        await File.WriteAllTextAsync(first, "[INFO]: old\n");
+        File.SetLastWriteTimeUtc(first, new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await using var stream = MinecraftDiagnostics.FollowLogAsync(
+            temp.Path,
+            name: null,
+            cursor: 0,
+            interval: TimeSpan.FromMilliseconds(20),
+            ct: cts.Token).GetAsyncEnumerator(cts.Token);
+
+        (await stream.MoveNextAsync()).Should().BeTrue();
+        stream.Current.Name.Should().Be("2026-01-01-1.log");
+
+        var second = Path.Combine(logs, "2026-01-02-1.log");
+        await File.WriteAllTextAsync(second, "[WARN]: new\n");
+        File.SetLastWriteTimeUtc(second, new DateTime(2026, 1, 2, 0, 0, 0, DateTimeKind.Utc));
+
+        (await stream.MoveNextAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5)))
+            .Should().BeTrue();
+        stream.Current.Reset.Should().BeTrue();
+        stream.Current.Name.Should().Be("2026-01-02-1.log");
+
+        (await stream.MoveNextAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5)))
+            .Should().BeTrue();
+        stream.Current.Entries.Should().ContainSingle()
+            .Which.Text.Should().Be("[WARN]: new");
+    }
+
+    [Fact]
     public async Task Redacts_credentials_in_a_log_tail()
     {
         using var temp = new TempDirectory();

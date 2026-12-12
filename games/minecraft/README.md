@@ -146,8 +146,9 @@ rl content update list --game eco:minecraft --check
 rl content update apply eco:minecraft --instance INSTANCE --yes
 ```
 
-`logs follow` streams newly appended complete lines and redacts credentials; `--background` hands
-the stream to the daemon, whose operation id can be re-attached with `rl attach <id> --follow`.
+`logs follow` streams newly appended complete lines and redacts credentials. Without `--file` it
+follows the newest source and switches to a newer log when the game rotates files; `--background`
+hands the stream to the daemon, whose operation id can be re-attached with `rl attach <id> --follow`.
 
 With the optional `netplay` provider installed, Minecraft contributes a LAN adapter:
 

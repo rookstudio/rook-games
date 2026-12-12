@@ -16,7 +16,8 @@ internal sealed record MinecraftLogTail(
     IReadOnlyList<LogRecord> Entries,
     IReadOnlyDictionary<LogLevel, int> Levels,
     bool Truncated,
-    long NextOffset)
+    long NextOffset,
+    bool Reset = false)
 {
     /// <summary>The number of returned entries.</summary>
     public int Lines => Entries.Count;
@@ -158,6 +159,7 @@ internal static partial class MinecraftDiagnostics
         [EnumeratorCancellation] CancellationToken ct = default)
     {
         var directory = Path.Combine(instanceRoot, "logs");
+        var explicitName = !string.IsNullOrWhiteSpace(name);
         var file = ResolveLog(directory, name);
         if (!File.Exists(file))
             throw new FileNotFoundException($"Log '{name ?? "latest.log"}' does not exist.", file);
@@ -193,6 +195,33 @@ internal static partial class MinecraftDiagnostics
         while (true)
         {
             ct.ThrowIfCancellationRequested();
+            if (!explicitName)
+            {
+                var newest = ResolveLog(directory, null);
+                if (File.Exists(newest))
+                {
+                    newest = ResolveWithin(instanceRoot, newest);
+                    if (!string.Equals(newest, file, PathComparison))
+                    {
+                        if (newest.EndsWith(".gz", StringComparison.OrdinalIgnoreCase))
+                        {
+                            throw new ArgumentException(
+                                "A gzip log cannot be followed; choose a plain log.");
+                        }
+
+                        file = newest;
+                        offset = 0;
+                        yield return new MinecraftLogTail(
+                            Path.GetFileName(file),
+                            [],
+                            new Dictionary<LogLevel, int>(),
+                            false,
+                            0,
+                            true);
+                    }
+                }
+            }
+
             var tail = await LogTailReader.ReadSinceAsync(
                 file, new LogCursor(offset), options, ct).ConfigureAwait(false);
             offset = tail.NextOffset;
@@ -371,6 +400,9 @@ internal static partial class MinecraftDiagnostics
 
         return Path.GetFullPath(current);
     }
+
+    private static StringComparison PathComparison =>
+        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
     private static string ResolveLog(string directory, string? name)
     {
