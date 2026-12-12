@@ -170,8 +170,8 @@ public sealed record HytaleInstanceEditView(
     IReadOnlyDictionary<string, string>? Environment = null);
 
 /// <summary>Renames one instance without changing its id.</summary>
+[Payload(typeof(HytaleInstanceEditView))]
 [Command("re.product/hytale.instance.rename", Summary = "Rename a Hytale instance",
-    PayloadType = "HytaleInstanceEditView",
     Examples = new[] { "rl hytale instance rename Play BetterName" })]
 public sealed class HytaleInstanceRenameCommand(IHytaleInstanceAdminOperations service)
     : ProductCommand<IHytaleInstanceAdminOperations, HytaleInstanceRenameInput>(
@@ -186,8 +186,8 @@ public sealed record HytaleInstanceRenameInput(
     string Name);
 
 /// <summary>Sets one instance's free-form notes.</summary>
+[Payload(typeof(HytaleInstanceEditView))]
 [Command("re.product/hytale.instance.note.set", Summary = "Set Hytale instance notes",
-    PayloadType = "HytaleInstanceEditView",
     Examples = new[] { "rl hytale instance note set \"keep this world offline\" --instance Play" })]
 public sealed class HytaleInstanceNoteSetCommand(IHytaleInstanceAdminOperations service)
     : ProductCommand<IHytaleInstanceAdminOperations, HytaleInstanceNoteSetInput>(
@@ -203,8 +203,8 @@ public sealed record HytaleInstanceNoteSetInput(
     string Text);
 
 /// <summary>Clears one instance's notes.</summary>
+[Payload(typeof(HytaleInstanceEditView))]
 [Command("re.product/hytale.instance.note.clear", Summary = "Clear Hytale instance notes",
-    PayloadType = "HytaleInstanceEditView",
     Examples = new[] { "rl hytale instance note clear --instance Play" })]
 public sealed class HytaleInstanceNoteClearCommand(IHytaleInstanceAdminOperations service)
     : ProductCommand<IHytaleInstanceAdminOperations, HytaleInstanceNoteClearInput>(
@@ -219,8 +219,8 @@ public sealed record HytaleInstanceNoteClearInput(
 
 
 /// <summary>Sets one instance's description.</summary>
+[Payload(typeof(HytaleInstanceEditView))]
 [Command("re.product/hytale.instance.description.set", Summary = "Set Hytale instance description",
-    PayloadType = "HytaleInstanceEditView",
     Examples = new[] { "rl hytale instance description set \"modded test world\" --instance Play" })]
 public sealed class HytaleInstanceDescriptionSetCommand(IHytaleInstanceAdminOperations service)
     : ProductCommand<IHytaleInstanceAdminOperations, HytaleInstanceDescriptionSetInput>(
@@ -236,8 +236,8 @@ public sealed record HytaleInstanceDescriptionSetInput(
     string Text);
 
 /// <summary>Clears one instance's description.</summary>
+[Payload(typeof(HytaleInstanceEditView))]
 [Command("re.product/hytale.instance.description.clear", Summary = "Clear Hytale instance description",
-    PayloadType = "HytaleInstanceEditView",
     Examples = new[] { "rl hytale instance description clear --instance Play" })]
 public sealed class HytaleInstanceDescriptionClearCommand(IHytaleInstanceAdminOperations service)
     : ProductCommand<IHytaleInstanceAdminOperations, HytaleInstanceDescriptionClearInput>(
@@ -251,8 +251,8 @@ public sealed record HytaleInstanceDescriptionClearInput(
     string? Instance = null);
 
 /// <summary>Copies a local image into the instance's launcher-owned icon slot.</summary>
+[Payload(typeof(HytaleInstanceEditView))]
 [Command("re.product/hytale.instance.icon.set", Summary = "Set a Hytale instance icon",
-    PayloadType = "HytaleInstanceEditView",
     Examples = new[] { "rl hytale instance icon set ~/icon.png --instance Play" })]
 public sealed class HytaleInstanceIconSetCommand(IHytaleInstanceAdminOperations service)
     : ProductCommand<IHytaleInstanceAdminOperations, HytaleInstanceIconSetInput>(
@@ -269,8 +269,8 @@ public sealed record HytaleInstanceIconSetInput(
     string Path);
 
 /// <summary>Clears one instance's icon.</summary>
+[Payload(typeof(HytaleInstanceEditView))]
 [Command("re.product/hytale.instance.icon.clear", Summary = "Clear a Hytale instance icon",
-    PayloadType = "HytaleInstanceEditView",
     Examples = new[] { "rl hytale instance icon clear --instance Play" })]
 public sealed class HytaleInstanceIconClearCommand(IHytaleInstanceAdminOperations service)
     : ProductCommand<IHytaleInstanceAdminOperations, HytaleInstanceIconClearInput>(
@@ -284,8 +284,8 @@ public sealed record HytaleInstanceIconClearInput(
     string? Instance = null);
 
 /// <summary>Moves one instance to a display position.</summary>
+[Payload(typeof(HytaleInstanceEditView))]
 [Command("re.product/hytale.instance.move", Summary = "Reorder a Hytale instance",
-    PayloadType = "HytaleInstanceEditView",
     Description = "Moves one instance to a one-based position in the durable display order.",
     Examples = new[] { "rl hytale instance move Play --position 1" })]
 public sealed class HytaleInstanceMoveCommand(IHytaleInstanceAdminOperations service)
@@ -303,8 +303,8 @@ public sealed record HytaleInstanceMoveInput(
 
 
 /// <summary>Sets one per-instance launch environment variable.</summary>
+[Payload(typeof(HytaleInstanceEditView))]
 [Command("re.product/hytale.instance.env.set", Summary = "Set a Hytale launch environment variable",
-    PayloadType = "HytaleInstanceEditView",
     Examples = new[] { "rl hytale instance env set DRI_PRIME 1 --instance Play" })]
 public sealed class HytaleInstanceEnvironmentSetCommand(IHytaleInstanceAdminOperations service)
     : ProductCommand<IHytaleInstanceAdminOperations, HytaleInstanceEnvironmentSetInput>(
@@ -322,8 +322,8 @@ public sealed record HytaleInstanceEnvironmentSetInput(
     string Value);
 
 /// <summary>Clears one environment variable, or every variable.</summary>
+[Payload(typeof(HytaleInstanceEditView))]
 [Command("re.product/hytale.instance.env.clear", Summary = "Clear Hytale launch environment",
-    PayloadType = "HytaleInstanceEditView",
     Examples = new[]
     {
         "rl hytale instance env clear DRI_PRIME --instance Play",

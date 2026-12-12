@@ -13,8 +13,8 @@ namespace Re.Module.Minecraft;
 internal interface IComponentOperations : IProductOperations;
 
 /// <summary>Lists every component that makes up an instance.</summary>
+[Payload(typeof(MinecraftComponentListView))]
 [Command("re.product/minecraft.component.list", Summary = "List instance components",
-    PayloadType = "MinecraftComponentListView",
     Description =
         "List the base game and loader roots and every user-pinned component in merge order. A "
         + "disabled pin is shown but does not contribute to the resolved graph. Local components "
@@ -35,8 +35,8 @@ public sealed record ComponentListInput(
     string? Instance = null);
 
 /// <summary>Pins one metadata component on an instance.</summary>
+[Payload(typeof(MinecraftComponentChangeView))]
 [Command("re.product/minecraft.component.add", Summary = "Pin a metadata component",
-    PayloadType = "MinecraftComponentChangeView",
     Description =
         "Pin an exact metadata component, such as org.lwjgl3, on an instance. The selected version "
         + "wins over a dependency's exact pin on the same uid, and its component order decides "
@@ -66,8 +66,8 @@ public sealed record ComponentAddInput(
     string? Instance = null);
 
 /// <summary>Copies a jar into the instance and pins it as a local component.</summary>
+[Payload(typeof(MinecraftComponentChangeView))]
 [Command("re.product/minecraft.component.add-local", Summary = "Add a local jar component",
-    PayloadType = "MinecraftComponentChangeView",
     Description =
         "Copy a jar into the instance's patches/ directory and pin it as a local component. The jar "
         + "joins the launch classpath; --tweak-class emits a LaunchWrapper tweaker (legacy OptiFine "
@@ -105,8 +105,8 @@ public sealed record ComponentAddLocalInput(
     string? Instance = null);
 
 /// <summary>Removes a user-pinned component.</summary>
+[Payload(typeof(MinecraftComponentChangeView))]
 [Command("re.product/minecraft.component.remove", Summary = "Remove a pinned component",
-    PayloadType = "MinecraftComponentChangeView",
     Description =
         "Remove a user-pinned component from an instance. Base game and loader roots cannot be "
         + "removed here. A local component's jar is left in patches/ as a user file.",
@@ -127,16 +127,16 @@ public sealed record ComponentRemoveInput(
     string? Instance = null);
 
 /// <summary>Enables or disables a pinned component.</summary>
+[Payload(typeof(MinecraftComponentChangeView))]
 [Command("re.product/minecraft.component.enable", Summary = "Enable a pinned component",
-    PayloadType = "MinecraftComponentChangeView",
     Description = "Enable a pinned component so the next plan and launch include it.",
     Examples = new[] { "rl minecraft component enable org.lwjgl3" })]
 internal sealed class ComponentEnableCommand(IComponentOperations service)
     : ProductCommand<IComponentOperations, ComponentToggleInput>(service, "component.enable");
 
 /// <summary>Disables a pinned component.</summary>
+[Payload(typeof(MinecraftComponentChangeView))]
 [Command("re.product/minecraft.component.disable", Summary = "Disable a pinned component",
-    PayloadType = "MinecraftComponentChangeView",
     Description =
         "Disable a pinned component without deleting its version. The next plan resolves without "
         + "it; enabling it again restores the same pin.",
@@ -153,8 +153,8 @@ public sealed record ComponentToggleInput(
     string? Instance = null);
 
 /// <summary>Changes the merge order of one pinned component.</summary>
+[Payload(typeof(MinecraftComponentChangeView))]
 [Command("re.product/minecraft.component.order", Summary = "Set component merge order",
-    PayloadType = "MinecraftComponentChangeView",
     Description =
         "Set a pinned component's merge order. Lower merges first; a higher order wins a "
         + "group:artifact library collision against the game and loaders.",

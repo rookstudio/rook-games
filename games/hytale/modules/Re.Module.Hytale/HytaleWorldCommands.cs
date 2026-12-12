@@ -139,8 +139,8 @@ public sealed record HytaleWorldDeleteView(
     bool Deleted);
 
 /// <summary>Shows one world's save folder, preview and measured size.</summary>
+[Payload(typeof(HytaleWorldView))]
 [Command("re.product/hytale.worlds.show", Summary = "Show a Hytale world",
-    PayloadType = "HytaleWorldView",
     Execution = CommandExecution.ReadOnly,
     Examples = new[]
     {
@@ -161,8 +161,8 @@ public sealed record HytaleWorldShowInput(
     string? Instance = null);
 
 /// <summary>Permanently deletes one world save folder.</summary>
+[Payload(typeof(HytaleWorldDeleteView))]
 [Command("re.product/hytale.worlds.delete", Summary = "Delete a Hytale world",
-    PayloadType = "HytaleWorldDeleteView",
     Description =
         "Permanently deletes one save folder under UserData/Saves. The client must be closed and "
         + "the command refuses without --yes.",

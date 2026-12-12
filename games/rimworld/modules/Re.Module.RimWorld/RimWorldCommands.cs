@@ -1,5 +1,6 @@
 using Re.Abi;
 using Re.Contracts.Commands;
+using Re.Eco.RimWorld;
 
 namespace Re.Module.RimWorld;
 
@@ -7,8 +8,8 @@ namespace Re.Module.RimWorld;
 public interface IRimWorldOperations : IProductOperations;
 
 /// <summary>Shows the local install, configuration root and mod counts.</summary>
+[Payload(typeof(RimWorldStatus))]
 [Command("re.product/rimworld.status", Summary = "Show RimWorld status",
-    PayloadType = "RimWorldStatus",
     Examples = new[] { "rl rimworld status" })]
 public sealed class RimWorldStatusCommand(IRimWorldOperations service)
     : ProductCommand<IRimWorldOperations, RimWorldStatusInput>(service, "rimworld.status");
@@ -17,8 +18,8 @@ public sealed class RimWorldStatusCommand(IRimWorldOperations service)
 public sealed record RimWorldStatusInput();
 
 /// <summary>Persists or clears explicit game and configuration directories.</summary>
+[Payload(typeof(RimWorldSetupView))]
 [Command("re.product/rimworld.setup", Summary = "Point the launcher at a RimWorld install",
-    PayloadType = "RimWorldSetupView",
     Description =
         "Saves an explicit game directory and, optionally, a configuration directory. This is the "
         + "non-Steam path: a GOG or manually unpacked install works without a store. Deployment "
@@ -42,8 +43,8 @@ public sealed record RimWorldSetupInput(
         Effect = ParamEffect.Write)] bool Clear = false);
 
 /// <summary>Previews or starts the native game process.</summary>
+[Payload(typeof(RimWorldPlayView))]
 [Command("re.product/rimworld.play", Summary = "Play RimWorld",
-    PayloadType = "RimWorldPlayView",
     Execution = CommandExecution.ExternalHandoff,
     Description =
         "Starts RimWorld directly from its install directory. With --allow-launch the process is "
@@ -72,8 +73,8 @@ public sealed record RimWorldPlayInput(
     string? Args = null);
 
 /// <summary>Lists active mods, or every installed mod with --all.</summary>
+[Payload(typeof(RimWorldModsView))]
 [Command("re.product/rimworld.mods.list", Summary = "List RimWorld mods",
-    PayloadType = "RimWorldModsView",
     Examples = new[] { "rl rimworld mods list", "rl rimworld mods list --all" })]
 public sealed class RimWorldModsListCommand(IRimWorldOperations service)
     : ProductCommand<IRimWorldOperations, RimWorldModsListInput>(service, "rimworld.mods.list");
@@ -83,8 +84,8 @@ public sealed record RimWorldModsListInput(
     [property: Flag("--all", help: "Include inactive mods.")] bool All = false);
 
 /// <summary>Searches installed mods by name, author or package id.</summary>
+[Payload(typeof(RimWorldModsView))]
 [Command("re.product/rimworld.mods.search", Summary = "Search installed RimWorld mods",
-    PayloadType = "RimWorldModsView",
     Examples = new[] { "rl rimworld mods search harmony", "rl rimworld mods search core --limit 5" })]
 public sealed class RimWorldModsSearchCommand(IRimWorldOperations service)
     : ProductCommand<IRimWorldOperations, RimWorldModsSearchInput>(service, "rimworld.mods.search");
@@ -96,8 +97,8 @@ public sealed record RimWorldModsSearchInput(
     [property: Option("--limit", help: "Maximum results, 1-500.")] int? Limit = null);
 
 /// <summary>Enables comma-separated package ids and writes ModsConfig.xml immediately.</summary>
+[Payload(typeof(RimWorldModsView))]
 [Command("re.product/rimworld.mods.enable", Summary = "Enable RimWorld mods",
-    PayloadType = "RimWorldModsView",
     Description =
         "Adds the named package ids to activeMods and rewrites only that list. The change is "
         + "reversible with mods disable; RimWorld must be closed.",
@@ -106,8 +107,8 @@ public sealed class RimWorldModsEnableCommand(IRimWorldOperations service)
     : ProductCommand<IRimWorldOperations, RimWorldModsToggleInput>(service, "rimworld.mods.enable");
 
 /// <summary>Disables comma-separated package ids.</summary>
+[Payload(typeof(RimWorldModsView))]
 [Command("re.product/rimworld.mods.disable", Summary = "Disable RimWorld mods",
-    PayloadType = "RimWorldModsView",
     Examples = new[] { "rl rimworld mods disable author.mod" })]
 public sealed class RimWorldModsDisableCommand(IRimWorldOperations service)
     : ProductCommand<IRimWorldOperations, RimWorldModsToggleInput>(service, "rimworld.mods.disable");
@@ -117,8 +118,8 @@ public sealed record RimWorldModsToggleInput(
     [property: Argument("mods", help: "Comma-separated package ids.")] string Mods);
 
 /// <summary>Computes RimWorld's load order, previewing by default.</summary>
+[Payload(typeof(RimWorldSortView))]
 [Command("re.product/rimworld.mods.sort", Summary = "Preview or apply a RimWorld load order",
-    PayloadType = "RimWorldSortView",
     Description =
         "Sorts active mods with official content pinned first, then Harmony and Prepatcher, then "
         + "modDependencies and loadAfter/loadBefore edges. Never writes by default. --apply writes; "
@@ -141,8 +142,8 @@ public sealed record RimWorldSortInput(
         Effect = ParamEffect.Write)] bool Force = false);
 
 /// <summary>Validates active mods, versions, duplicates and ordering.</summary>
+[Payload(typeof(RimWorldValidationView))]
 [Command("re.product/rimworld.mods.validate", Summary = "Validate active RimWorld mods",
-    PayloadType = "RimWorldValidationView",
     Execution = CommandExecution.ReadOnly,
     Examples = new[] { "rl rimworld mods validate" })]
 public sealed class RimWorldValidateCommand(IRimWorldOperations service)
@@ -152,8 +153,8 @@ public sealed class RimWorldValidateCommand(IRimWorldOperations service)
 public sealed record RimWorldValidateInput();
 
 /// <summary>Imports one mod directory or zip into the game's Mods folder.</summary>
+[Payload(typeof(RimWorldImportView))]
 [Command("re.product/rimworld.mods.import", Summary = "Import a RimWorld mod",
-    PayloadType = "RimWorldImportView",
     Description =
         "Copies a mod folder or extracts a .zip into the game's Mods directory. A wrapper directory "
         + "is allowed; an existing target is never overwritten; absolute, traversal and link zip "
@@ -175,8 +176,8 @@ public sealed record RimWorldImportInput(
         Effect = ParamEffect.Write)] bool Yes = false);
 
 /// <summary>Reports missing, inactive and satisfied dependencies for installed mods.</summary>
+[Payload(typeof(RimWorldDependencyView))]
 [Command("re.product/rimworld.mods.deps", Summary = "Inspect RimWorld mod dependencies",
-    PayloadType = "RimWorldDependencyView",
     Execution = CommandExecution.ReadOnly,
     Description =
         "Reports every dependency the installed mods declare, split into missing, inactive and "
@@ -190,8 +191,8 @@ public sealed record RimWorldModsDepsInput(
     [property: Flag("--all", help: "Include dependencies of inactive mods.")] bool All = false);
 
 /// <summary>Lists community and user sorting rules.</summary>
+[Payload(typeof(RimWorldRulesView))]
 [Command("re.product/rimworld.rules.list", Summary = "List RimWorld sorting rules",
-    PayloadType = "RimWorldRulesView",
     Execution = CommandExecution.ReadOnly,
     Description =
         "Lists the RimPy/RimSort-compatible community and user rules loaded from the launcher's "
@@ -205,8 +206,8 @@ public sealed record RimWorldRulesListInput(
     [property: Flag("--all", help: "Include rules for mods that are not installed.")] bool All = false);
 
 /// <summary>Validates and imports a RimPy/RimSort rules file.</summary>
+[Payload(typeof(RimWorldRulesImportView))]
 [Command("re.product/rimworld.rules.import", Summary = "Import RimWorld sorting rules",
-    PayloadType = "RimWorldRulesImportView",
     Description =
         "Validates a communityRules.json or userRules.json file and copies it into the launcher's "
         + "RimWorld data root. --user writes userRules.json; the default writes communityRules.json.",
@@ -230,8 +231,8 @@ public sealed record RimWorldRulesImportInput(
         Effect = ParamEffect.Write)] bool Yes = false);
 
 /// <summary>Lists saved load-order profiles.</summary>
+[Payload(typeof(RimWorldProfilesView))]
 [Command("re.product/rimworld.profiles.list", Summary = "List RimWorld profiles",
-    PayloadType = "RimWorldProfilesView",
     Execution = CommandExecution.ReadOnly,
     Examples = new[] { "rl rimworld profiles list" })]
 public sealed class RimWorldProfilesListCommand(IRimWorldOperations service)
@@ -241,8 +242,8 @@ public sealed class RimWorldProfilesListCommand(IRimWorldOperations service)
 public sealed record RimWorldProfilesListInput();
 
 /// <summary>Captures the current active mod list as a named profile.</summary>
+[Payload(typeof(RimWorldProfileView))]
 [Command("re.product/rimworld.profiles.save", Summary = "Save a RimWorld profile",
-    PayloadType = "RimWorldProfileView",
     Examples = new[]
     {
         "rl rimworld profiles save vanilla",
@@ -258,8 +259,8 @@ public sealed record RimWorldProfileSaveInput(
         Effect = ParamEffect.Write)] bool Overwrite = false);
 
 /// <summary>Applies a profile through the guarded ModsConfig writer.</summary>
+[Payload(typeof(RimWorldProfileView))]
 [Command("re.product/rimworld.profiles.apply", Summary = "Apply a RimWorld profile",
-    PayloadType = "RimWorldProfileView",
     Examples = new[] { "rl rimworld profiles apply vanilla --yes" })]
 public sealed class RimWorldProfileApplyCommand(IRimWorldOperations service)
     : ProductCommand<IRimWorldOperations, RimWorldProfileApplyInput>(service, "rimworld.profiles.apply");
@@ -271,8 +272,8 @@ public sealed record RimWorldProfileApplyInput(
         Effect = ParamEffect.Write)] bool Yes = false);
 
 /// <summary>Deletes a stored profile.</summary>
+[Payload(typeof(RimWorldProfileView))]
 [Command("re.product/rimworld.profiles.delete", Summary = "Delete a RimWorld profile",
-    PayloadType = "RimWorldProfileView",
     Examples = new[] { "rl rimworld profiles delete vanilla --yes" })]
 public sealed class RimWorldProfileDeleteCommand(IRimWorldOperations service)
     : ProductCommand<IRimWorldOperations, RimWorldProfileDeleteInput>(service, "rimworld.profiles.delete");
@@ -284,8 +285,8 @@ public sealed record RimWorldProfileDeleteInput(
         Effect = ParamEffect.Delete)] bool Yes = false);
 
 /// <summary>Exports a stored profile to a JSON path.</summary>
+[Payload(typeof(RimWorldProfileView))]
 [Command("re.product/rimworld.profiles.export", Summary = "Export a RimWorld profile",
-    PayloadType = "RimWorldProfileView",
     Examples = new[] { "rl rimworld profiles export vanilla ./vanilla.json --yes" })]
 public sealed class RimWorldProfileExportCommand(IRimWorldOperations service)
     : ProductCommand<IRimWorldOperations, RimWorldProfileExportInput>(service, "rimworld.profiles.export");
@@ -299,8 +300,8 @@ public sealed record RimWorldProfileExportInput(
         Effect = ParamEffect.Write)] bool Yes = false);
 
 /// <summary>Imports a profile JSON file into the launcher's profile directory.</summary>
+[Payload(typeof(RimWorldProfileView))]
 [Command("re.product/rimworld.profiles.import", Summary = "Import a RimWorld profile",
-    PayloadType = "RimWorldProfileView",
     Examples = new[]
     {
         "rl rimworld profiles import ./vanilla.json",
@@ -318,8 +319,8 @@ public sealed record RimWorldProfileImportInput(
 
 /// <summary>Installs Workshop content through the Steam client's undocumented download command.
 /// It is opt-in, explicitly consented and not a subscription.</summary>
+[Payload(typeof(RimWorldModsView))]
 [Command("re.product/rimworld.mods.install", Summary = "Install RimWorld Workshop mods",
-    PayloadType = "RimWorldModsView",
     Execution = CommandExecution.LongRunning,
     Description =
         "Resolves each Workshop id or link, asks the Steam client to download it, waits for a "
@@ -348,8 +349,8 @@ public sealed record RimWorldWorkshopInstallInput(
         Effect = ParamEffect.Process)] bool AllowLaunch = false);
 
 /// <summary>Refreshes every recorded Workshop item Steam reports as a different build.</summary>
+[Payload(typeof(RimWorldModsView))]
 [Command("re.product/rimworld.mods.update", Summary = "Refresh RimWorld Workshop mods",
-    PayloadType = "RimWorldModsView",
     Execution = CommandExecution.LongRunning,
     Description =
         "Compares every recorded Workshop item with Steam's own publication stamp and re-downloads "
@@ -367,8 +368,8 @@ public sealed record RimWorldWorkshopUpdateInput(
         Effect = ParamEffect.Network)] bool Online = false);
 
 /// <summary>Reports recorded Workshop items Steam published a newer build of.</summary>
+[Payload(typeof(RimWorldModsView))]
 [Command("re.product/rimworld.mods.outdated", Summary = "Check RimWorld Workshop mods for updates",
-    PayloadType = "RimWorldModsView",
     Execution = CommandExecution.ReadOnly,
     Examples = new[] { "rl rimworld mods outdated" })]
 public sealed class RimWorldWorkshopOutdatedCommand(IRimWorldOperations service)

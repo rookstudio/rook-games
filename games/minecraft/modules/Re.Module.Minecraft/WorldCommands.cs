@@ -13,8 +13,8 @@ namespace Re.Module.Minecraft;
 internal interface IWorldOperations : IProductOperations;
 
 /// <summary>Lists the worlds under an instance's saves directory.</summary>
+[Payload(typeof(MinecraftWorldList))]
 [Command("re.product/minecraft.world.list", Summary = "List Minecraft worlds",
-    PayloadType = "MinecraftWorldList",
     Examples = new[] { "rl minecraft world list", "rl minecraft world list --instance MyPack" })]
 internal sealed class WorldListCommand(IWorldOperations service)
     : ProductCommand<IWorldOperations, WorldListInput>(service, "world.list");
@@ -27,8 +27,8 @@ public sealed record WorldListInput(
     string? Instance = null);
 
 /// <summary>Shows one world's level metadata and size.</summary>
+[Payload(typeof(MinecraftWorldView))]
 [Command("re.product/minecraft.world.show", Summary = "Show a Minecraft world",
-    PayloadType = "MinecraftWorldView",
     Examples = new[] { "rl minecraft world show MyWorld" })]
 internal sealed class WorldShowCommand(IWorldOperations service)
     : ProductCommand<IWorldOperations, WorldShowInput>(service, "world.show");
@@ -43,8 +43,8 @@ public sealed record WorldShowInput(
     string? Instance = null);
 
 /// <summary>Exports one world as a portable zip.</summary>
+[Payload(typeof(MinecraftWorldArchiveView))]
 [Command("re.product/minecraft.world.export", Summary = "Export a Minecraft world",
-    PayloadType = "MinecraftWorldArchiveView",
     Description =
         "Write a world as a zip rooted at its directory name. Refuses to overwrite an existing file.",
     Examples = new[] { "rl minecraft world export MyWorld MyWorld.zip" })]
@@ -63,8 +63,8 @@ public sealed record WorldExportInput(
     string? Instance = null);
 
 /// <summary>Writes a timestamped backup of one world.</summary>
+[Payload(typeof(MinecraftWorldArchiveView))]
 [Command("re.product/minecraft.world.backup", Summary = "Back up a Minecraft world",
-    PayloadType = "MinecraftWorldArchiveView",
     Examples = new[] { "rl minecraft world backup MyWorld", "rl minecraft world backup MyWorld --out backups/MyWorld.zip" })]
 internal sealed class WorldBackupCommand(IWorldOperations service)
     : ProductCommand<IWorldOperations, WorldBackupInput>(service, "world.backup");
@@ -98,8 +98,8 @@ public sealed record WorldBackupsInput(
     string? Instance = null);
 
 /// <summary>Imports a world zip into an instance.</summary>
+[Payload(typeof(MinecraftWorldImportView))]
 [Command("re.product/minecraft.world.import", Summary = "Import a Minecraft world",
-    PayloadType = "MinecraftWorldImportView",
     Execution = CommandExecution.LongRunning,
     Description =
         "Import a world archive. The archive may carry the world files at its root or one top-level "
@@ -120,8 +120,8 @@ public sealed record WorldImportInput(
     string? Instance = null);
 
 /// <summary>Restores a world from one of the launcher's own backups.</summary>
+[Payload(typeof(MinecraftWorldImportView))]
 [Command("re.product/minecraft.world.restore", Summary = "Restore a world backup",
-    PayloadType = "MinecraftWorldImportView",
     Execution = CommandExecution.LongRunning,
     Description =
         "Import a backup written by 'world backup' through the same confined extraction an "

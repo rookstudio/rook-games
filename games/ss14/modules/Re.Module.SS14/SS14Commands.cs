@@ -79,8 +79,8 @@ public sealed class SS14HubCompleter(ISS14HubListing listing) : ICompletionSourc
 }
 
 /// <summary>Shows the local engine, content, account and server readiness.</summary>
+[Payload(typeof(SS14StatusView))]
 [Command("re.product/ss14.status", Summary = "Show Space Station 14 status",
-    PayloadType = "SS14StatusView",
     Description = "Reads local engines, cached content, favorites and the selected account only; "
         + "it never contacts a hub or a game server.",
     Examples = new[] { "rl ss14 status" })]
@@ -91,8 +91,8 @@ public sealed class SS14StatusCommand(ISS14Operations service)
 public sealed record SS14StatusInput();
 
 /// <summary>Lists, searches, filters and sorts servers from configured hubs.</summary>
+[Payload(typeof(SS14ServerList))]
 [Command("re.product/ss14.servers", Summary = "List Space Station 14 servers",
-    PayloadType = "SS14ServerList",
     Description =
         "Reads every enabled hub, merges favorites and history and applies search, tag, region, "
         + "language, role-play, player-count and sort filters. A hub failure is a warning beside "
@@ -139,8 +139,8 @@ public sealed record SS14ServersInput(
     bool Offline = false);
 
 /// <summary>Shows one server's build, auth and privacy-policy metadata.</summary>
+[Payload(typeof(SS14ServerDetail))]
 [Command("re.product/ss14.server", Summary = "Show one Space Station 14 server",
-    PayloadType = "SS14ServerDetail",
     Examples = new[] { "rl ss14 server ss14://play.example:1212" })]
 public sealed class SS14ServerCommand(ISS14Operations service)
     : ProductCommand<ISS14Operations, SS14ServerInput>(service, "ss14.server");
@@ -153,8 +153,8 @@ public sealed record SS14ServerInput(
     string? Hub = null);
 
 /// <summary>Lists configured hubs.</summary>
+[Payload(typeof(SS14HubList))]
 [Command("re.product/ss14.hub.list", Summary = "List Space Station 14 hubs",
-    PayloadType = "SS14HubList",
     Examples = new[] { "rl ss14 hub list" })]
 public sealed class SS14HubListCommand(ISS14Operations service)
     : ProductCommand<ISS14Operations, SS14HubListInput>(service, "ss14.hub.list");
@@ -163,8 +163,8 @@ public sealed class SS14HubListCommand(ISS14Operations service)
 public sealed record SS14HubListInput();
 
 /// <summary>Adds one user hub.</summary>
+[Payload(typeof(SS14HubRow))]
 [Command("re.product/ss14.hub.add", Summary = "Add a Space Station 14 hub",
-    PayloadType = "SS14HubRow",
     Examples = new[] { "rl ss14 hub add Community https://hub.example/api/" })]
 public sealed class SS14HubAddCommand(ISS14Operations service)
     : ProductCommand<ISS14Operations, SS14HubAddInput>(service, "ss14.hub.add");
@@ -177,8 +177,8 @@ public sealed record SS14HubAddInput(
     string Url);
 
 /// <summary>Removes one user hub.</summary>
+[Payload(typeof(SS14HubRemoval))]
 [Command("re.product/ss14.hub.remove", Summary = "Remove a Space Station 14 hub",
-    PayloadType = "SS14HubRemoval",
     Examples = new[] { "rl ss14 hub remove community --yes" })]
 public sealed class SS14HubRemoveCommand(ISS14Operations service)
     : ProductCommand<ISS14Operations, SS14HubRemoveInput>(service, "ss14.hub.remove");
@@ -191,8 +191,8 @@ public sealed record SS14HubRemoveInput(
     bool Yes = false);
 
 /// <summary>Adds one favorite server.</summary>
+[Payload(typeof(SS14FavoriteRow))]
 [Command("re.product/ss14.favorite.add", Summary = "Favorite a Space Station 14 server",
-    PayloadType = "SS14FavoriteRow",
     Examples = new[] { "rl ss14 favorite add ss14://play.example:1212 --name Frontier" })]
 public sealed class SS14FavoriteAddCommand(ISS14Operations service)
     : ProductCommand<ISS14Operations, SS14FavoriteAddInput>(service, "ss14.favorite.add");
@@ -206,8 +206,8 @@ public sealed record SS14FavoriteAddInput(
     string? Name = null);
 
 /// <summary>Removes one favorite server.</summary>
+[Payload(typeof(SS14FavoriteRemoval))]
 [Command("re.product/ss14.favorite.remove", Summary = "Remove a favorite server",
-    PayloadType = "SS14FavoriteRemoval",
     Examples = new[] { "rl ss14 favorite remove ss14://play.example:1212 --yes" })]
 public sealed class SS14FavoriteRemoveCommand(ISS14Operations service)
     : ProductCommand<ISS14Operations, SS14FavoriteRemoveInput>(service, "ss14.favorite.remove");
@@ -221,8 +221,8 @@ public sealed record SS14FavoriteRemoveInput(
     bool Yes = false);
 
 /// <summary>Lists favorite servers.</summary>
+[Payload(typeof(SS14FavoriteList))]
 [Command("re.product/ss14.favorite.list", Summary = "List favorite servers",
-    PayloadType = "SS14FavoriteList",
     Examples = new[] { "rl ss14 favorite list" })]
 public sealed class SS14FavoriteListCommand(ISS14Operations service)
     : ProductCommand<ISS14Operations, SS14FavoriteListInput>(service, "ss14.favorite.list");
@@ -231,8 +231,8 @@ public sealed class SS14FavoriteListCommand(ISS14Operations service)
 public sealed record SS14FavoriteListInput();
 
 /// <summary>Lists recent connections.</summary>
+[Payload(typeof(SS14HistoryList))]
 [Command("re.product/ss14.history", Summary = "List recent Space Station 14 connections",
-    PayloadType = "SS14HistoryList",
     Examples = new[] { "rl ss14 history", "rl ss14 history --limit 10" })]
 public sealed class SS14HistoryCommand(ISS14Operations service)
     : ProductCommand<ISS14Operations, SS14HistoryInput>(service, "ss14.history");
@@ -243,8 +243,8 @@ public sealed record SS14HistoryInput(
     int? Limit = null);
 
 /// <summary>Clears connection history without touching favorites.</summary>
+[Payload(typeof(SS14HistoryCleared))]
 [Command("re.product/ss14.history.clear", Summary = "Clear Space Station 14 history",
-    PayloadType = "SS14HistoryCleared",
     Examples = new[] { "rl ss14 history clear --yes" })]
 public sealed class SS14HistoryClearCommand(ISS14Operations service)
     : ProductCommand<ISS14Operations, SS14HistoryClearInput>(service, "ss14.history.clear");
@@ -255,8 +255,8 @@ public sealed record SS14HistoryClearInput(
     bool Yes = false);
 
 /// <summary>Lists SS14 accounts without credentials.</summary>
+[Payload(typeof(SS14AccountList))]
 [Command("re.product/ss14.account.list", Summary = "List Space Station 14 accounts",
-    PayloadType = "SS14AccountList",
     Examples = new[] { "rl ss14 account list" })]
 public sealed class SS14AccountListCommand(ISS14Operations service)
     : ProductCommand<ISS14Operations, SS14AccountListInput>(service, "ss14.account.list");
@@ -265,8 +265,8 @@ public sealed class SS14AccountListCommand(ISS14Operations service)
 public sealed record SS14AccountListInput();
 
 /// <summary>Signs in to one SS14 account, prompting for the password.</summary>
+[Payload(typeof(SS14AccountRow))]
 [Command("re.product/ss14.account.add", Summary = "Sign in to a Space Station 14 account",
-    PayloadType = "SS14AccountRow",
     Description =
         "Authenticates against the configured SS14 auth service, stores the token in the shared "
         + "secret vault and selects the account for SS14. The password is prompted and never "
@@ -283,8 +283,8 @@ public sealed record SS14AccountAddInput(
     string? Tfa = null);
 
 /// <summary>Selects one SS14 account for this game.</summary>
+[Payload(typeof(SS14AccountRow))]
 [Command("re.product/ss14.account.use", Summary = "Select a Space Station 14 account",
-    PayloadType = "SS14AccountRow",
     Examples = new[] { "rl ss14 account use Player" })]
 public sealed class SS14AccountUseCommand(ISS14Operations service)
     : ProductCommand<ISS14Operations, SS14AccountUseInput>(service, "ss14.account.use");
@@ -296,8 +296,8 @@ public sealed record SS14AccountUseInput(
     string Account);
 
 /// <summary>Refreshes one SS14 account session.</summary>
+[Payload(typeof(SS14AccountRow))]
 [Command("re.product/ss14.account.refresh", Summary = "Refresh a Space Station 14 account",
-    PayloadType = "SS14AccountRow",
     Examples = new[] { "rl ss14 account refresh Player" })]
 public sealed class SS14AccountRefreshCommand(ISS14Operations service)
     : ProductCommand<ISS14Operations, SS14AccountRefreshInput>(service, "ss14.account.refresh");
@@ -309,8 +309,8 @@ public sealed record SS14AccountRefreshInput(
     string Account);
 
 /// <summary>Signs out and removes one SS14 account.</summary>
+[Payload(typeof(SS14AccountRemoval))]
 [Command("re.product/ss14.account.remove", Summary = "Remove a Space Station 14 account",
-    PayloadType = "SS14AccountRemoval",
     Examples = new[] { "rl ss14 account remove Player --yes" })]
 public sealed class SS14AccountRemoveCommand(ISS14Operations service)
     : ProductCommand<ISS14Operations, SS14AccountRemoveInput>(service, "ss14.account.remove");
@@ -324,8 +324,8 @@ public sealed record SS14AccountRemoveInput(
     bool Yes = false);
 
 /// <summary>Lists installed Robust engine versions.</summary>
+[Payload(typeof(SS14EngineList))]
 [Command("re.product/ss14.engine.list", Summary = "List installed Robust engines",
-    PayloadType = "SS14EngineList",
     Examples = new[] { "rl ss14 engine list" })]
 public sealed class SS14EngineListCommand(ISS14Operations service)
     : ProductCommand<ISS14Operations, SS14EngineListInput>(service, "ss14.engine.list");
@@ -334,8 +334,8 @@ public sealed class SS14EngineListCommand(ISS14Operations service)
 public sealed record SS14EngineListInput();
 
 /// <summary>Installs one Robust engine and any requested engine modules.</summary>
+[Payload(typeof(SS14EngineRow))]
 [Command("re.product/ss14.engine.install", Summary = "Install a Robust engine",
-    PayloadType = "SS14EngineRow",
     Execution = CommandExecution.LongRunning,
     Description = "Downloads a published engine version and verifies its SHA-256 and Ed25519 "
         + "signature. Engine modules are resolved from the module manifest for that engine.",
@@ -359,8 +359,8 @@ public sealed record SS14EngineInstallInput(
     bool AllowDownload = false);
 
 /// <summary>Removes one installed engine.</summary>
+[Payload(typeof(SS14EngineRemoval))]
 [Command("re.product/ss14.engine.remove", Summary = "Remove a Robust engine",
-    PayloadType = "SS14EngineRemoval",
     Examples = new[] { "rl ss14 engine remove 298.0.0 --yes" })]
 public sealed class SS14EngineRemoveCommand(ISS14Operations service)
     : ProductCommand<ISS14Operations, SS14EngineRemoveInput>(service, "ss14.engine.remove");
@@ -377,8 +377,8 @@ public sealed record SS14EngineRemoveInput(
     bool Yes = false);
 
 /// <summary>Lists cached content versions.</summary>
+[Payload(typeof(SS14ContentList))]
 [Command("re.product/ss14.content.list", Summary = "List cached SS14 content",
-    PayloadType = "SS14ContentList",
     Examples = new[] { "rl ss14 content list" })]
 public sealed class SS14ContentListCommand(ISS14Operations service)
     : ProductCommand<ISS14Operations, SS14ContentListInput>(service, "ss14.content.list");
@@ -387,8 +387,8 @@ public sealed class SS14ContentListCommand(ISS14Operations service)
 public sealed record SS14ContentListInput();
 
 /// <summary>Verifies the content database and optionally every blob.</summary>
+[Payload(typeof(SS14ContentVerifyView))]
 [Command("re.product/ss14.content.verify", Summary = "Verify cached SS14 content",
-    PayloadType = "SS14ContentVerifyView",
     Examples = new[] { "rl ss14 content verify", "rl ss14 content verify --deep" })]
 public sealed class SS14ContentVerifyCommand(ISS14Operations service)
     : ProductCommand<ISS14Operations, SS14ContentVerifyInput>(service, "ss14.content.verify");
@@ -399,8 +399,8 @@ public sealed record SS14ContentVerifyInput(
     bool Deep = false);
 
 /// <summary>Culls old content versions and orphaned blobs.</summary>
+[Payload(typeof(SS14ContentCleanView))]
 [Command("re.product/ss14.content.clean", Summary = "Clean cached SS14 content",
-    PayloadType = "SS14ContentCleanView",
     Examples = new[] { "rl ss14 content clean --keep 4 --yes" })]
 public sealed class SS14ContentCleanCommand(ISS14Operations service)
     : ProductCommand<ISS14Operations, SS14ContentCleanInput>(service, "ss14.content.clean");
@@ -413,8 +413,8 @@ public sealed record SS14ContentCleanInput(
     bool Yes = false);
 
 /// <summary>Shows disk usage for engines, content and cache.</summary>
+[Payload(typeof(SS14StorageView))]
 [Command("re.product/ss14.storage", Summary = "Show Space Station 14 disk usage",
-    PayloadType = "SS14StorageView",
     Examples = new[] { "rl ss14 storage" })]
 public sealed class SS14StorageCommand(ISS14Operations service)
     : ProductCommand<ISS14Operations, SS14StorageInput>(service, "ss14.storage");
@@ -423,8 +423,8 @@ public sealed class SS14StorageCommand(ISS14Operations service)
 public sealed record SS14StorageInput();
 
 /// <summary>Connects to a server, installing its engine and content after consent.</summary>
+[Payload(typeof(SS14PlayView))]
 [Command("re.product/ss14.play", Summary = "Play Space Station 14",
-    PayloadType = "SS14PlayView",
     Execution = CommandExecution.LongRunning,
     Description =
         "Resolves the server's engine and content, verifies their signatures, prompts for privacy "
@@ -464,8 +464,8 @@ public sealed record SS14PlayInput(
     bool AllowLaunch = false);
 
 /// <summary>Opens a local content bundle or replay.</summary>
+[Payload(typeof(SS14BundleView))]
 [Command("re.product/ss14.bundle", Summary = "Open a Space Station 14 content bundle",
-    PayloadType = "SS14BundleView",
     Execution = CommandExecution.LongRunning,
     Description =
         "Reads rt_content_bundle.json, resolves the historical engine and either ingests the "
@@ -493,8 +493,8 @@ public sealed record SS14BundleInput(
     string? Account = null);
 
 /// <summary>Handles the engine's redial command queue.</summary>
+[Payload(typeof(SS14RedialView))]
 [Command("re.product/ss14.redial", Summary = "Hand a Space Station 14 redial to the launcher",
-    PayloadType = "SS14RedialView",
     Visibility = CommandVisibility.Hidden,
     Description =
         "Internal handoff invoked by the engine through SS14_LAUNCHER_PATH. It decodes the robust "
@@ -509,8 +509,8 @@ public sealed record SS14RedialInput(
     [property: Passthrough] string[] Arguments);
 
 /// <summary>Runs the built-in engine host. Used only as a launch child.</summary>
+[Payload(typeof(SS14ClientView))]
 [Command("re.product/ss14.client", Summary = "Run the built-in SS14 engine host",
-    PayloadType = "SS14ClientView",
     Visibility = CommandVisibility.Hidden,
     Execution = CommandExecution.LongRunning,
     Stability = Stability.Experimental,
@@ -525,8 +525,8 @@ public sealed class SS14ClientCommand(ISS14Operations service)
 public sealed record SS14ClientInput();
 
 /// <summary>Reads the local SS14 diagnostic snapshot.</summary>
+[Payload(typeof(SS14DoctorView))]
 [Command("re.product/ss14.doctor", Summary = "Diagnose Space Station 14",
-    PayloadType = "SS14DoctorView",
     Examples = new[] { "rl ss14 doctor" })]
 public sealed class SS14DoctorCommand(ISS14Operations service)
     : ProductCommand<ISS14Operations, SS14DoctorInput>(service, "ss14.doctor");
@@ -535,8 +535,8 @@ public sealed class SS14DoctorCommand(ISS14Operations service)
 public sealed record SS14DoctorInput();
 
 /// <summary>Shows or changes extra launch arguments.</summary>
+[Payload(typeof(SS14SettingsView))]
 [Command("re.product/ss14.settings", Summary = "Show or set extra SS14 engine arguments",
-    PayloadType = "SS14SettingsView",
     Examples = new[]
     {
         "rl ss14 settings",
@@ -555,8 +555,8 @@ public sealed record SS14SettingsInput(
     bool Clear = false);
 
 /// <summary>Lists live engine sessions recorded by the content store.</summary>
+[Payload(typeof(SS14SessionList))]
 [Command("re.product/ss14.sessions", Summary = "List running Space Station 14 sessions",
-    PayloadType = "SS14SessionList",
     Examples = new[] { "rl ss14 sessions" })]
 public sealed class SS14SessionsCommand(ISS14Operations service)
     : ProductCommand<ISS14Operations, SS14SessionsInput>(service, "ss14.sessions");
@@ -565,8 +565,8 @@ public sealed class SS14SessionsCommand(ISS14Operations service)
 public sealed record SS14SessionsInput();
 
 /// <summary>Stops one or every recorded SS14 session.</summary>
+[Payload(typeof(SS14StopView))]
 [Command("re.product/ss14.stop", Summary = "Stop a running Space Station 14 session",
-    PayloadType = "SS14StopView",
     Examples = new[] { "rl ss14 stop --pid 1234 --yes", "rl ss14 stop --all --yes" })]
 public sealed class SS14StopCommand(ISS14Operations service)
     : ProductCommand<ISS14Operations, SS14StopInput>(service, "ss14.stop");
@@ -581,8 +581,8 @@ public sealed record SS14StopInput(
     bool Yes = false);
 
 /// <summary>Shows the newest engine client log.</summary>
+[Payload(typeof(SS14LogView))]
 [Command("re.product/ss14.logs", Summary = "Show a Space Station 14 client log",
-    PayloadType = "SS14LogView",
     Examples = new[] { "rl ss14 logs", "rl ss14 logs --tail 50" })]
 public sealed class SS14LogsCommand(ISS14Operations service)
     : ProductCommand<ISS14Operations, SS14LogsInput>(service, "ss14.logs");
@@ -595,8 +595,8 @@ public sealed record SS14LogsInput(
     int Tail = 200);
 
 /// <summary>Repairs engine archives and content blobs that no longer verify.</summary>
+[Payload(typeof(SS14RepairView))]
 [Command("re.product/ss14.repair", Summary = "Repair Space Station 14 state",
-    PayloadType = "SS14RepairView",
     Description =
         "Re-hashes engines and content, removes damaged state so the next play re-downloads it, "
         + "and removes orphaned blobs. A damaged SQLite file itself is reported, never replaced.",

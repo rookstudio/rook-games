@@ -19,8 +19,8 @@ public sealed record SnapshotCreateInput(
     string? Label = null);
 
 /// <summary>Lists an instance's snapshots, newest first.</summary>
+[Payload(typeof(LauncherSnapshotList))]
 [Command("re.product/minecraft.snapshot.list", Summary = "List an instance's snapshots",
-    PayloadType = "LauncherSnapshotList",
     Examples = new[] { "rl minecraft snapshot list MyPack" })]
 public sealed class SnapshotListCommand(ISnapshotOperations service)
     : ProductCommand<ISnapshotOperations, SnapshotListInput>(service, "snapshot.list");
@@ -33,8 +33,8 @@ public sealed record SnapshotListInput(
     string? Instance = null);
 
 /// <summary>Restores an instance's user-owned storage from a snapshot.</summary>
+[Payload(typeof(LauncherSnapshotRestoreView))]
 [Command("re.product/minecraft.snapshot.restore", Summary = "Restore an instance from a snapshot",
-    PayloadType = "LauncherSnapshotRestoreView",
     Description =
         "Restore an instance from a snapshot. This overwrites the instance's current saves and config and refuses to run without --yes.",
     Examples = new[] { "rl minecraft snapshot restore <snapshot-id> MyPack --yes" })]
@@ -56,8 +56,8 @@ public sealed record SnapshotRestoreInput(
     bool Confirmed = false);
 
 /// <summary>Deletes one snapshot's manifest.</summary>
+[Payload(typeof(LauncherSnapshotDeleteView))]
 [Command("re.product/minecraft.snapshot.delete", Summary = "Delete a snapshot",
-    PayloadType = "LauncherSnapshotDeleteView",
     Description =
         "Permanently delete a snapshot. Refuses to run without --yes.",
     Examples = new[] { "rl minecraft snapshot delete <snapshot-id> MyPack --yes" })]

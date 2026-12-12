@@ -56,14 +56,15 @@ public sealed class TerrariaModuleTests
 
         var declared = typeof(TerrariaProductPlugin).Assembly.GetTypes()
             .Where(type => !type.IsAbstract)
-            .Select(type => type.GetCustomAttribute<CommandAttribute>())
-            .Where(attribute => attribute is not null)
-            .Select(attribute => attribute!)
+            .Select(type => (
+                Type: type,
+                Attribute: type.GetCustomAttribute<CommandAttribute>()))
+            .Where(item => item.Attribute is not null)
             .ToArray();
         declared.Should().NotBeEmpty();
-        declared.Select(attribute => attribute.Id).Should().OnlyHaveUniqueItems();
+        declared.Select(item => item.Attribute!.Id).Should().OnlyHaveUniqueItems();
         fixture.Host.Commands.Select(command => command.Route)
-            .Should().BeEquivalentTo(declared.Select(attribute => attribute.Id));
+            .Should().BeEquivalentTo(declared.Select(item => item.Attribute!.Id));
         fixture.Host.Commands.Should().HaveCount(declared.Length);
         fixture.Host.Games.Should().ContainSingle()
             .Which.Id.Should().Be(TerrariaGameStatus.EcosystemId);
@@ -72,11 +73,13 @@ public sealed class TerrariaModuleTests
         fixture.Host.ShareGames.Find(TerrariaShareGame.GameIdentifier).Should().NotBeNull();
         fixture.Host.DaemonKinds.Should().BeEmpty("Terraria runs no supervised work");
 
-        foreach (var attribute in declared.Where(
-                     attribute => attribute.PayloadType is not null))
+        foreach (var (type, attribute) in declared)
         {
-            fixture.Host.Commands.Single(command => command.Route == attribute.Id)
-                .Declaration.PayloadType.Should().Be(attribute.PayloadType, attribute.Id);
+            var payload = type.GetCustomAttribute<PayloadAttribute>();
+            if (payload is null)
+                continue;
+            fixture.Host.Commands.Single(command => command.Route == attribute!.Id)
+                .Declaration.PayloadType.Should().Be(payload.PayloadType.Name, attribute!.Id);
         }
     }
 

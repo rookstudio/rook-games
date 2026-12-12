@@ -4,8 +4,8 @@ using Re.Contracts.Commands;
 namespace Re.Module.Minecraft;
 
 /// <summary>Searches compatible mods.</summary>
+[Payload(typeof(LauncherModSearchResult))]
 [Command("re.product/minecraft.mod.search", Summary = "Search compatible mods",
-    PayloadType = "LauncherModSearchResult",
     Examples = new[] { "rl minecraft mod search sodium --instance MyPack" })]
 public sealed class ModSearchCommand(IModOperations service)
     : ProductCommand<IModOperations, ModSearchInput>(service, "mod.search");
@@ -46,8 +46,8 @@ public sealed record ModAddInput(
     bool Background = false);
 
 /// <summary>Lists mods in an instance.</summary>
+[Payload(typeof(LauncherModList))]
 [Command("re.product/minecraft.mod.list", Summary = "List instance mods",
-    PayloadType = "LauncherModList",
     Examples = new[] { "rl minecraft mod list MyPack" })]
 public sealed class ModListCommand(IModOperations service)
     : ProductCommand<IModOperations, ModListInput>(service, "mod.list");

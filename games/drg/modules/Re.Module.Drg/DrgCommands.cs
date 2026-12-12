@@ -7,8 +7,8 @@ namespace Re.Module.Drg;
 public interface IDrgOperations : IProductOperations;
 
 /// <summary>Shows Steam, install, profile and integration readiness.</summary>
+[Payload(typeof(DrgStatusView))]
 [Command("re.product/drg.status", Summary = "Show Deep Rock Galactic and mod status",
-    PayloadType = "DrgStatusView",
     Examples = new[] { "rl drg status" })]
 public sealed class DrgStatusCommand(IDrgOperations service)
     : ProductCommand<IDrgOperations, DrgStatusInput>(service, "drg.status");
@@ -17,8 +17,8 @@ public sealed class DrgStatusCommand(IDrgOperations service)
 public sealed record DrgStatusInput();
 
 /// <summary>Checks Steam, the install, the profile, the hook and its log without changing anything.</summary>
+[Payload(typeof(DrgDoctorView))]
 [Command("re.product/drg.doctor", Summary = "Diagnose Deep Rock Galactic readiness",
-    PayloadType = "DrgDoctorView",
     Execution = CommandExecution.ReadOnly,
     Examples = new[] { "rl drg doctor" })]
 public sealed class DrgDoctorCommand(IDrgOperations service)
@@ -28,8 +28,8 @@ public sealed class DrgDoctorCommand(IDrgOperations service)
 public sealed record DrgDoctorInput();
 
 /// <summary>Audits the active profile for conflicts, bad paks and unsafe files.</summary>
+[Payload(typeof(DrgAuditView))]
 [Command("re.product/drg.mods.lint", Summary = "Audit DRG mods and conflicts",
-    PayloadType = "DrgAuditView",
     Execution = CommandExecution.ReadOnly,
     Description =
         "Reads every profile pak and reports path conflicts, shader files, split asset pairs, "
@@ -52,8 +52,8 @@ public sealed record DrgModsLintInput(
     bool Base = false);
 
 /// <summary>Verifies every library file against its recorded content hash.</summary>
+[Payload(typeof(DrgVerifyView))]
 [Command("re.product/drg.mods.verify", Summary = "Verify the DRG mod library",
-    PayloadType = "DrgVerifyView",
     Execution = CommandExecution.ReadOnly,
     Examples = new[] { "rl drg mods verify" })]
 public sealed class DrgModsVerifyCommand(IDrgOperations service)
@@ -63,8 +63,8 @@ public sealed class DrgModsVerifyCommand(IDrgOperations service)
 public sealed record DrgModsVerifyInput();
 
 /// <summary>Deletes library paks that no profile references.</summary>
+[Payload(typeof(DrgGcView))]
 [Command("re.product/drg.mods.gc", Summary = "Remove unreferenced DRG library files",
-    PayloadType = "DrgGcView",
     Execution = CommandExecution.LongRunning,
     Description =
         "Deletes content-addressed library paks that no profile references and prunes stale mod.io "
@@ -90,8 +90,8 @@ public sealed record DrgModsGcInput(
     bool Yes = false);
 
 /// <summary>Lists retained integration backups.</summary>
+[Payload(typeof(DrgBackupsView))]
 [Command("re.product/drg.mods.backups", Summary = "List DRG integration backups",
-    PayloadType = "DrgBackupsView",
     Execution = CommandExecution.ReadOnly,
     Examples = new[] { "rl drg mods backups" })]
 public sealed class DrgModsBackupsCommand(IDrgOperations service)
@@ -101,8 +101,8 @@ public sealed class DrgModsBackupsCommand(IDrgOperations service)
 public sealed record DrgModsBackupsInput();
 
 /// <summary>Restores a previous integration pak.</summary>
+[Payload(typeof(DrgRollbackView))]
 [Command("re.product/drg.mods.rollback", Summary = "Restore a DRG integration backup",
-    PayloadType = "DrgRollbackView",
     Execution = CommandExecution.LongRunning,
     Description =
         "Restores the newest retained mods_P.pak, or the one named by --to. The game must be closed.",
@@ -140,8 +140,8 @@ public sealed record DrgInstallInput(
     bool AllowLaunch = false);
 
 /// <summary>Asks Steam to launch DRG, with the external integration disabled when present.</summary>
+[Payload(typeof(DrgPlayView))]
 [Command("re.product/drg.play", Summary = "Play Deep Rock Galactic through Steam",
-    PayloadType = "DrgPlayView",
     Execution = CommandExecution.ExternalHandoff,
     Description =
         "Asks the running Steam client to launch app 548430. When a Rook integration is "
@@ -173,8 +173,8 @@ public sealed record DrgPlayInput(
     bool AllowWrite = false);
 
 /// <summary>Adds local paks/zips, direct URLs or DRG mod.io links to the active profile.</summary>
+[Payload(typeof(DrgModsView))]
 [Command("re.product/drg.mods.add", Summary = "Add DRG mods to the active profile",
-    PayloadType = "DrgModsView",
     Execution = CommandExecution.LongRunning,
     Description =
         "Copies a local .pak or a zip containing one into the content-addressed library, downloads "
@@ -208,8 +208,8 @@ public sealed record DrgModsAddInput(
     bool AllowWrite = false);
 
 /// <summary>Adds and applies the active profile in one command.</summary>
+[Payload(typeof(DrgIntegrationView))]
 [Command("re.product/drg.mods.install", Summary = "Add and install DRG mods",
-    PayloadType = "DrgIntegrationView",
     Execution = CommandExecution.LongRunning,
     Description =
         "Adds the sources to the active profile and immediately builds and installs mods_P.pak. "
@@ -241,8 +241,8 @@ public sealed record DrgModsInstallInput(
     bool AllowWrite = false);
 
 /// <summary>Lists the active profile and the installed integration.</summary>
+[Payload(typeof(DrgModsView))]
 [Command("re.product/drg.mods.list", Summary = "List DRG mods",
-    PayloadType = "DrgModsView",
     Examples = new[] { "rl drg mods list" })]
 public sealed class DrgModsListCommand(IDrgOperations service)
     : ProductCommand<IDrgOperations, DrgModsListInput>(service, "drg.mods.list");
@@ -251,8 +251,8 @@ public sealed class DrgModsListCommand(IDrgOperations service)
 public sealed record DrgModsListInput();
 
 /// <summary>Enables profile entries.</summary>
+[Payload(typeof(DrgModsView))]
 [Command("re.product/drg.mods.enable", Summary = "Enable DRG mods",
-    PayloadType = "DrgModsView",
     Examples = new[] { "rl drg mods enable MyMod", "rl drg mods enable all" })]
 public sealed class DrgModsEnableCommand(IDrgOperations service)
     : ProductCommand<IDrgOperations, DrgModsEnableInput>(service, "drg.mods.enable");
@@ -263,8 +263,8 @@ public sealed record DrgModsEnableInput(
     string Mods);
 
 /// <summary>Disables profile entries.</summary>
+[Payload(typeof(DrgModsView))]
 [Command("re.product/drg.mods.disable", Summary = "Disable DRG mods",
-    PayloadType = "DrgModsView",
     Examples = new[] { "rl drg mods disable MyMod", "rl drg mods disable all" })]
 public sealed class DrgModsDisableCommand(IDrgOperations service)
     : ProductCommand<IDrgOperations, DrgModsDisableInput>(service, "drg.mods.disable");
@@ -275,8 +275,8 @@ public sealed record DrgModsDisableInput(
     string Mods);
 
 /// <summary>Removes profile entries; library files stay for other profiles.</summary>
+[Payload(typeof(DrgModsView))]
 [Command("re.product/drg.mods.remove", Summary = "Remove DRG mods from the profile",
-    PayloadType = "DrgModsView",
     Examples = new[] { "rl drg mods remove MyMod --yes" })]
 public sealed class DrgModsRemoveCommand(IDrgOperations service)
     : ProductCommand<IDrgOperations, DrgModsRemoveInput>(service, "drg.mods.remove");
@@ -290,8 +290,8 @@ public sealed record DrgModsRemoveInput(
     bool Yes = false);
 
 /// <summary>Moves named entries to the front; the first mod wins a path conflict.</summary>
+[Payload(typeof(DrgModsView))]
 [Command("re.product/drg.mods.order", Summary = "Set DRG mod load order",
-    PayloadType = "DrgModsView",
     Examples = new[] { "rl drg mods order Fix Patch BaseMod" })]
 public sealed class DrgModsOrderCommand(IDrgOperations service)
     : ProductCommand<IDrgOperations, DrgModsOrderInput>(service, "drg.mods.order");
@@ -303,8 +303,8 @@ public sealed record DrgModsOrderInput(
     string Mods);
 
 /// <summary>Re-downloads URL-backed entries.</summary>
+[Payload(typeof(DrgModsView))]
 [Command("re.product/drg.mods.update", Summary = "Update DRG mod sources",
-    PayloadType = "DrgModsView",
     Execution = CommandExecution.LongRunning,
     Examples = new[]
     {
@@ -326,8 +326,8 @@ public sealed record DrgModsUpdateInput(
     bool AllowWrite = false);
 
 /// <summary>Checks mod.io-backed entries for newer catalogue files.</summary>
+[Payload(typeof(DrgModsView))]
 [Command("re.product/drg.mods.outdated", Summary = "Check DRG mod.io mods for updates",
-    PayloadType = "DrgModsView",
     Execution = CommandExecution.ReadOnly,
     Description =
         "Resolves every mod.io-backed profile entry against the catalogue and reports whether a "
@@ -348,8 +348,8 @@ public sealed record DrgModsOutdatedInput(
     bool AllowNetwork = false);
 
 /// <summary>Builds and installs the active profile as mods_P.pak.</summary>
+[Payload(typeof(DrgIntegrationView))]
 [Command("re.product/drg.mods.apply", Summary = "Install the active DRG profile",
-    PayloadType = "DrgIntegrationView",
     Execution = CommandExecution.LongRunning,
     Description =
         "Builds one mods_P.pak from the enabled profile entries and the game's current pak, then "
@@ -372,8 +372,8 @@ public sealed record DrgModsApplyInput(
     bool Force = false);
 
 /// <summary>Removes the integration pak.</summary>
+[Payload(typeof(DrgIntegrationView))]
 [Command("re.product/drg.mods.uninstall", Summary = "Remove the DRG integration pak",
-    PayloadType = "DrgIntegrationView",
     Examples = new[]
     {
         "rl drg mods uninstall --yes",
@@ -392,8 +392,8 @@ public sealed record DrgModsUninstallInput(
     bool Force = false);
 
 /// <summary>Lists profiles.</summary>
+[Payload(typeof(DrgProfilesView))]
 [Command("re.product/drg.profiles.list", Summary = "List DRG profiles",
-    PayloadType = "DrgProfilesView",
     Examples = new[] { "rl drg profiles list" })]
 public sealed class DrgProfilesListCommand(IDrgOperations service)
     : ProductCommand<IDrgOperations, DrgProfilesListInput>(service, "drg.profiles.list");
@@ -402,8 +402,8 @@ public sealed class DrgProfilesListCommand(IDrgOperations service)
 public sealed record DrgProfilesListInput();
 
 /// <summary>Creates a profile.</summary>
+[Payload(typeof(DrgProfileView))]
 [Command("re.product/drg.profiles.create", Summary = "Create a DRG profile",
-    PayloadType = "DrgProfileView",
     Examples = new[] { "rl drg profiles create testing" })]
 public sealed class DrgProfilesCreateCommand(IDrgOperations service)
     : ProductCommand<IDrgOperations, DrgProfilesCreateInput>(service, "drg.profiles.create");
@@ -414,8 +414,8 @@ public sealed record DrgProfilesCreateInput(
     string Name);
 
 /// <summary>Copies a profile's mod list and enabled states under a new name.</summary>
+[Payload(typeof(DrgProfileView))]
 [Command("re.product/drg.profiles.clone", Summary = "Clone a DRG profile",
-    PayloadType = "DrgProfileView",
     Examples = new[] { "rl drg profiles clone default testing" })]
 public sealed class DrgProfilesCloneCommand(IDrgOperations service)
     : ProductCommand<IDrgOperations, DrgProfilesCloneInput>(service, "drg.profiles.clone");
@@ -428,8 +428,8 @@ public sealed record DrgProfilesCloneInput(
     string Target);
 
 /// <summary>Switches the active profile.</summary>
+[Payload(typeof(DrgProfileView))]
 [Command("re.product/drg.profiles.use", Summary = "Switch the active DRG profile",
-    PayloadType = "DrgProfileView",
     Description =
         "Changes the profile the next apply uses. The installed mods_P.pak is left alone and is "
         + "reported stale until: rl drg mods apply --allow-write.",
@@ -446,8 +446,8 @@ public sealed record DrgProfilesUseInput(
     bool Yes = false);
 
 /// <summary>Deletes an inactive profile.</summary>
+[Payload(typeof(DrgProfileView))]
 [Command("re.product/drg.profiles.delete", Summary = "Delete a DRG profile",
-    PayloadType = "DrgProfileView",
     Examples = new[] { "rl drg profiles delete testing --yes" })]
 public sealed class DrgProfilesDeleteCommand(IDrgOperations service)
     : ProductCommand<IDrgOperations, DrgProfilesDeleteInput>(service, "drg.profiles.delete");

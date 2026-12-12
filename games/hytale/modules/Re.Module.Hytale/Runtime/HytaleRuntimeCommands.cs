@@ -6,8 +6,8 @@ using Re.Product;
 namespace Re.Module.Hytale;
 
 /// <summary>Installs a launcher-owned Java 25 runtime for Hytale.</summary>
+[Payload(typeof(HytaleRuntimeView))]
 [Command("re.product/hytale.java.install", Summary = "Install Hytale's Java 25 runtime",
-    PayloadType = "HytaleRuntimeView",
     Execution = CommandExecution.LongRunning,
     Description =
         "Downloads Eclipse Temurin 25 for this platform from Adoptium, verifies its SHA-256, "
@@ -35,8 +35,8 @@ public sealed record HytaleJavaInstallInput(
     bool AllowDownload = false);
 
 /// <summary>Exports one instance or its mods as a portable package.</summary>
+[Payload(typeof(HytalePackageExportView))]
 [Command("re.product/hytale.instance.export", Summary = "Export a Hytale instance package",
-    PayloadType = "HytalePackageExportView",
     Execution = CommandExecution.LongRunning,
     Description =
         "Writes a package outside the instance's game and user-data folders. A build holds the "
@@ -72,8 +72,8 @@ public sealed record HytaleInstanceExportInput(
     bool AllowWrite = false);
 
 /// <summary>Imports a package into a launcher-owned instance or an existing instance's mods.</summary>
+[Payload(typeof(HytalePackageImportView))]
 [Command("re.product/hytale.instance.import", Summary = "Import a Hytale instance package",
-    PayloadType = "HytalePackageImportView",
     Execution = CommandExecution.LongRunning,
     Description =
         "Imports a ZIP package, a JSON template or a .pwr client package. A build or game package "

@@ -7,8 +7,8 @@ namespace Re.Module.Minecraft;
 /// <summary>One guided command from an empty launcher to a running game: it resolves or creates an
 /// offline account, resolves or creates the selected instance, installs it when needed and launches
 /// it when consented to.</summary>
+[Payload(typeof(LauncherPlayView))]
 [Command("re.product/minecraft.play", Summary = "Set up and launch Minecraft in one step",
-    PayloadType = "LauncherPlayView",
     Execution = CommandExecution.ExternalHandoff,
     Description =
         "A guided first run. It uses the selected account, or creates a local offline account when "

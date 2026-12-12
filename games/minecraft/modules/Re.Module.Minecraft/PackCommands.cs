@@ -4,8 +4,8 @@ using Re.Contracts.Commands;
 namespace Re.Module.Minecraft;
 
 /// <summary>Inspects a modpack without mutating an instance.</summary>
+[Payload(typeof(LauncherPackView))]
 [Command("re.product/minecraft.pack.inspect", Summary = "Inspect a modpack",
-    PayloadType = "LauncherPackView",
     Examples = new[] { "rl minecraft pack inspect modpack.mrpack" })]
 public sealed class PackInspectCommand(IPackOperations service)
     : ProductCommand<IPackOperations, PackInspectInput>(service, "pack.inspect");
@@ -22,8 +22,8 @@ public sealed record PackInspectInput(
     string? AllowSources = null);
 
 /// <summary>Imports a modpack through staged desired-state activation.</summary>
+[Payload(typeof(LauncherPackImportView))]
 [Command("re.product/minecraft.pack.import", Summary = "Import a modpack",
-    PayloadType = "LauncherPackImportView",
     Execution = CommandExecution.LongRunning,
     Preflight = "re.product/minecraft.pack.inspect",
     Description =
@@ -57,8 +57,8 @@ public sealed record PackImportInput(
     bool Background = false);
 
 /// <summary>Exports an instance as a deterministic modpack.</summary>
+[Payload(typeof(LauncherPackExportView))]
 [Command("re.product/minecraft.pack.export", Summary = "Export an instance as a modpack",
-    PayloadType = "LauncherPackExportView",
     Execution = CommandExecution.LongRunning,
     Description =
         "Export an instance as a modpack archive. Pick the format with --format: mrpack, prism or "
@@ -68,8 +68,8 @@ public sealed class PackExportCommand(IPackOperations service)
     : ProductCommand<IPackOperations, PackExportInput>(service, "pack.export");
 
 /// <summary>Searches a modpack catalogue.</summary>
+[Payload(typeof(MinecraftPackSearchView))]
 [Command("re.product/minecraft.pack.search", Summary = "Search modpacks",
-    PayloadType = "MinecraftPackSearchView",
     Description =
         "Search a modpack catalogue for packs to install. The search reads the catalogue over the "
         + "network, so it is refused without --allow-sources. --provider picks Modrinth (default) or "
@@ -98,8 +98,8 @@ public sealed record PackSearchInput(
     string? AllowSources = null);
 
 /// <summary>Installs a modpack directly from a catalogue.</summary>
+[Payload(typeof(LauncherPackImportView))]
 [Command("re.product/minecraft.pack.install", Summary = "Install a modpack",
-    PayloadType = "LauncherPackImportView",
     Execution = CommandExecution.LongRunning,
     Description =
         "Resolve a modpack from Modrinth (default) or CurseForge, download its exact archive, "
@@ -145,8 +145,8 @@ public sealed record PackInstallInput(
     bool Background = false);
 
 /// <summary>Updates an instance to a newer version of the Modrinth modpack it was installed from.</summary>
+[Payload(typeof(LauncherPackImportView))]
 [Command("re.product/minecraft.pack.update", Summary = "Update a Modrinth modpack instance",
-    PayloadType = "LauncherPackImportView",
     Execution = CommandExecution.LongRunning,
     Description =
         "Resolve a newer compatible version of the Modrinth modpack the instance was installed "

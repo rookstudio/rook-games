@@ -5,8 +5,8 @@ namespace Re.Module.Minecraft;
 
 /// <summary>Reclaims content-store blobs no installed instance, pack, mod set, managed runtime, or
 /// snapshot still names.</summary>
+[Payload(typeof(LauncherStoreCollectionView))]
 [Command("re.product/minecraft.store.collect", Summary = "Reclaim unreachable content-store blobs",
-    PayloadType = "LauncherStoreCollectionView",
     Description =
         "Delete content-store blobs no instance or platform save snapshot references. Runs as a "
         + "dry run that only reports what it would reclaim until --yes confirms it; reachable and "

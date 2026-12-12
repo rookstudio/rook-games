@@ -4,8 +4,8 @@ using Re.Contracts.Commands;
 namespace Re.Module.Minecraft;
 
 /// <summary>Creates a named Minecraft instance.</summary>
+[Payload(typeof(LauncherInstanceView))]
 [Command("re.product/minecraft.instance.create", Summary = "Create a named Minecraft instance",
-    PayloadType = "LauncherInstanceView",
     Examples = new[] { "rl minecraft instance create MyPack --game-version 1.20.1", "rl minecraft instance create Fabric120 --game-version 1.20.1 --loader fabric --loader-version 0.15.11" })]
 public sealed class InstanceCreateCommand(IInstanceOperations service)
     : ProductCommand<IInstanceOperations, InstanceCreateInput>(service, "instance.create");
@@ -56,8 +56,8 @@ public sealed record InstanceCreateInput(
     string? Java = null);
 
 /// <summary>Lists named instances.</summary>
+[Payload(typeof(LauncherInstanceList))]
 [Command("re.product/minecraft.instance.list", Summary = "List Minecraft instances",
-    PayloadType = "LauncherInstanceList",
     Examples = new[] { "rl minecraft instance list" })]
 public sealed class InstanceListCommand(IInstanceOperations service)
     : ProductCommand<IInstanceOperations, InstanceListInput>(service, "instance.list");
@@ -70,8 +70,8 @@ public sealed record InstanceListInput(
     string? Group = null);
 
 /// <summary>Shows a named instance.</summary>
+[Payload(typeof(LauncherInstanceView))]
 [Command("re.product/minecraft.instance.show", Summary = "Show a Minecraft instance",
-    PayloadType = "LauncherInstanceView",
     Examples = new[] { "rl minecraft instance show MyPack" })]
 public sealed class InstanceShowCommand(IInstanceOperations service)
     : ProductCommand<IInstanceOperations, InstanceShowInput>(service, "instance.show");
@@ -83,8 +83,8 @@ public sealed record InstanceShowInput(
     string Instance);
 
 /// <summary>Selects the instance used by default.</summary>
+[Payload(typeof(LauncherInstanceView))]
 [Command("re.product/minecraft.instance.use", Summary = "Select the default Minecraft instance",
-    PayloadType = "LauncherInstanceView",
     Examples = new[] { "rl minecraft instance use MyPack" })]
 public sealed class InstanceUseCommand(IInstanceOperations service)
     : ProductCommand<IInstanceOperations, InstanceUseInput>(service, "instance.use");
@@ -96,8 +96,8 @@ public sealed record InstanceUseInput(
     string Instance);
 
 /// <summary>Renames a named instance.</summary>
+[Payload(typeof(LauncherInstanceView))]
 [Command("re.product/minecraft.instance.rename", Summary = "Rename a Minecraft instance",
-    PayloadType = "LauncherInstanceView",
     Examples = new[] { "rl minecraft instance rename MyPack BetterName" })]
 public sealed class InstanceRenameCommand(IInstanceOperations service)
     : ProductCommand<IInstanceOperations, InstanceRenameInput>(service, "instance.rename");
@@ -127,8 +127,8 @@ public sealed record InstanceDeleteInput(
     bool Confirmed);
 
 /// <summary>Builds an instance operation plan without applying effects.</summary>
+[Payload(typeof(LauncherInstallPlanView))]
 [Command("re.product/minecraft.instance.plan", Summary = "Show the changes needed by an instance",
-    PayloadType = "LauncherInstallPlanView",
     Examples = new[] { "rl minecraft instance plan MyPack" })]
 public sealed class InstancePlanCommand(IInstanceOperations service)
     : ProductCommand<IInstanceOperations, InstancePlanInput>(service, "instance.plan");
@@ -140,8 +140,8 @@ public sealed record InstancePlanInput(
     string Instance);
 
 /// <summary>Installs or updates an instance from its desired state.</summary>
+[Payload(typeof(LauncherInstallResult))]
 [Command("re.product/minecraft.instance.install", Summary = "Install a Minecraft instance",
-    PayloadType = "LauncherInstallResult",
     Execution = CommandExecution.LongRunning,
     Preflight = "re.product/minecraft.instance.plan",
     Description =
@@ -165,8 +165,8 @@ public sealed record InstanceInstallInput(
     bool Background = false);
 
 /// <summary>Launches a named instance through the application launch pipeline.</summary>
+[Payload(typeof(LauncherLaunchResult))]
 [Command("re.product/minecraft.instance.launch", Summary = "Launch a Minecraft instance",
-    PayloadType = "LauncherLaunchResult",
     Execution = CommandExecution.LongRunning,
     Description =
         "Launch an instance. By default this only previews the launch plan; pass --allow-launch to actually start the game.",
@@ -198,8 +198,8 @@ public sealed record InstanceLaunchInput(
     bool Detach = false);
 
 /// <summary>Repairs managed state without overwriting user-owned data.</summary>
+[Payload(typeof(LauncherInstallResult))]
 [Command("re.product/minecraft.instance.repair", Summary = "Repair a Minecraft instance",
-    PayloadType = "LauncherInstallResult",
     Execution = CommandExecution.LongRunning,
     Preflight = "re.product/minecraft.instance.plan",
     Description =
@@ -223,8 +223,8 @@ public sealed record InstanceRepairInput(
     bool Background = false);
 
 /// <summary>Changes the Minecraft version or loader an instance pins.</summary>
+[Payload(typeof(LauncherInstanceView))]
 [Command("re.product/minecraft.instance.set-version", Summary = "Change an instance's Minecraft version",
-    PayloadType = "LauncherInstanceView",
     Description =
         "Change the game version and optionally the loader of an existing instance. User data, "
         + "launch settings and the storage root stay in place; the install seal is cleared, so run "
@@ -257,9 +257,9 @@ public sealed record InstanceSetVersionInput(
 
 /// <summary>Updates a loader to the newest release compatible with the instance's Minecraft
 /// version.</summary>
+[Payload(typeof(LauncherInstanceView))]
 [Command("re.product/minecraft.instance.update-loader",
     Summary = "Update an instance's mod loader",
-    PayloadType = "LauncherInstanceView",
     Description =
         "Move a modded instance to the newest loader release compatible with its pinned Minecraft "
         + "version, or to an exact --loader-version. The game version, user data and launch settings "
@@ -285,8 +285,8 @@ public sealed record InstanceUpdateLoaderInput(
 
 /// <summary>Configures an instance's launch settings — memory, window size, fullscreen and the
 /// server to auto-join — without touching its game version, loader or account.</summary>
+[Payload(typeof(LauncherInstanceView))]
 [Command("re.product/minecraft.instance.configure", Summary = "Configure instance launch settings",
-    PayloadType = "LauncherInstanceView",
     Examples = new[] { "rl minecraft instance configure MyPack --max-memory 4096", "rl minecraft instance configure MyPack --width 1280 --height 720 --fullscreen" })]
 public sealed class InstanceConfigureCommand(IInstanceOperations service)
     : ProductCommand<IInstanceOperations, InstanceConfigureInput>(service, "instance.configure");

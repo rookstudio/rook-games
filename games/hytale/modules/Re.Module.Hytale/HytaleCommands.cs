@@ -56,8 +56,8 @@ public sealed class HytaleProfileCompleter(IHytaleProfileListing listing) : ICom
 }
 
 /// <summary>Shows the local install, instance, profile and runtime readiness.</summary>
+[Payload(typeof(HytaleStatusView))]
 [Command("re.product/hytale.status", Summary = "Show Hytale installation status",
-    PayloadType = "HytaleStatusView",
     Examples = new[] { "rl hytale status" })]
 public sealed class HytaleStatusCommand(IHytaleOperations service)
     : ProductCommand<IHytaleOperations, HytaleStatusInput>(service, "hytale.status");
@@ -66,8 +66,8 @@ public sealed class HytaleStatusCommand(IHytaleOperations service)
 public sealed record HytaleStatusInput();
 
 /// <summary>Registers the preferred install and creates a named offline profile.</summary>
+[Payload(typeof(HytaleSetupView))]
 [Command("re.product/hytale.setup", Summary = "Set up Hytale for offline play",
-    PayloadType = "HytaleSetupView",
     Description =
         "Finds an installed Hytale client, registers one launcher instance over it and creates a "
         + "named offline profile. Use 'rl hytale install' first when no client exists.",
@@ -109,8 +109,8 @@ public sealed record HytaleSetupInput(
     bool Force = false);
 
 /// <summary>Installs the stock client package into the official layout without the launcher.</summary>
+[Payload(typeof(HytaleInstallResultView))]
 [Command("re.product/hytale.install", Summary = "Install the Hytale client",
-    PayloadType = "HytaleInstallResultView",
     Execution = CommandExecution.LongRunning,
     Description =
         "Uses the official Hytale downloader device-code flow to download and verify the stock "
@@ -153,8 +153,8 @@ public sealed record HytaleInstallInput(
     bool Force = false);
 
 /// <summary>Adds one user-managed mirror descriptor.</summary>
+[Payload(typeof(HytaleMirrorView))]
 [Command("re.product/hytale.mirror.add", Summary = "Add a Hytale mirror",
-    PayloadType = "HytaleMirrorView",
     Description =
         "Stores a HyPrism-compatible .mirror.json from a local file or HTTPS URL. Pattern and "
         + "json-index sources are accepted; a json-index source needs the Rook JsonIndex.Sha256 "
@@ -181,8 +181,8 @@ public sealed record HytaleMirrorAddInput(
     bool AllowDownload = false);
 
 /// <summary>Lists user-managed mirrors.</summary>
+[Payload(typeof(HytaleMirrorList))]
 [Command("re.product/hytale.mirror.list", Summary = "List Hytale mirrors",
-    PayloadType = "HytaleMirrorList",
     Examples = new[] { "rl hytale mirror list" })]
 public sealed class HytaleMirrorListCommand(IHytaleOperations service)
     : ProductCommand<IHytaleOperations, HytaleMirrorListInput>(
@@ -192,8 +192,8 @@ public sealed class HytaleMirrorListCommand(IHytaleOperations service)
 public sealed record HytaleMirrorListInput();
 
 /// <summary>Removes one user-managed mirror.</summary>
+[Payload(typeof(HytaleMirrorRemoveView))]
 [Command("re.product/hytale.mirror.remove", Summary = "Remove a Hytale mirror",
-    PayloadType = "HytaleMirrorRemoveView",
     Examples = new[] { "rl hytale mirror remove community --yes" })]
 public sealed class HytaleMirrorRemoveCommand(IHytaleOperations service)
     : ProductCommand<IHytaleOperations, HytaleMirrorRemoveInput>(
@@ -208,8 +208,8 @@ public sealed record HytaleMirrorRemoveInput(
     bool Yes = false);
 
 /// <summary>Previews or starts the stock client in offline mode.</summary>
+[Payload(typeof(HytalePlayView))]
 [Command("re.product/hytale.play", Summary = "Play Hytale",
-    PayloadType = "HytalePlayView",
     Execution = CommandExecution.LongRunning,
     Description =
         "Describes the exact HytaleClient process by default; --allow-launch starts it under the "
@@ -263,8 +263,8 @@ public sealed record HytalePlayInput(
     bool Detach = false);
 
 /// <summary>Lists discovered Hytale trees and every root searched.</summary>
-[Command("re.product/hytale.instance.discover", Summary = "Discover Hytale installs",
-    PayloadType = "HytaleDiscoveryView", Execution = CommandExecution.ReadOnly,
+[Payload(typeof(HytaleDiscoveryView))]
+[Command("re.product/hytale.instance.discover", Summary = "Discover Hytale installs", Execution = CommandExecution.ReadOnly,
     Description =
         "Reads the official launcher, Flatpak, HyPrism and hrs-launcher layouts plus "
         + "RL_HYTALE_ROOT/RL_HYTALE_GAME_DIR. It never writes, downloads or starts anything.",
@@ -277,8 +277,8 @@ public sealed class HytaleInstanceDiscoverCommand(IHytaleOperations service)
 public sealed record HytaleInstanceDiscoverInput();
 
 /// <summary>Lists registered instances.</summary>
+[Payload(typeof(HytaleInstanceList))]
 [Command("re.product/hytale.instance.list", Summary = "List Hytale instances",
-    PayloadType = "HytaleInstanceList",
     Examples = new[] { "rl hytale instance list" })]
 public sealed class HytaleInstanceListCommand(IHytaleOperations service)
     : ProductCommand<IHytaleOperations, HytaleInstanceListInput>(
@@ -288,8 +288,8 @@ public sealed class HytaleInstanceListCommand(IHytaleOperations service)
 public sealed record HytaleInstanceListInput();
 
 /// <summary>Registers one named instance over a discovered or explicit game tree.</summary>
+[Payload(typeof(HytaleInstanceView))]
 [Command("re.product/hytale.instance.add", Summary = "Add a Hytale instance",
-    PayloadType = "HytaleInstanceView",
     Description =
         "Registers a named launcher record over an existing Hytale game tree. It does not copy "
         + "the game; user data is borrowed from the tree or created under the launcher's root.",
@@ -327,8 +327,8 @@ public sealed record HytaleInstanceAddInput(
     string? Java = null);
 
 /// <summary>Shows one instance's local facts.</summary>
+[Payload(typeof(HytaleInstanceView))]
 [Command("re.product/hytale.instance.show", Summary = "Show a Hytale instance",
-    PayloadType = "HytaleInstanceView",
     Examples = new[] { "rl hytale instance show Play" })]
 public sealed class HytaleInstanceShowCommand(IHytaleOperations service)
     : ProductCommand<IHytaleOperations, HytaleInstanceShowInput>(
@@ -341,8 +341,8 @@ public sealed record HytaleInstanceShowInput(
     string Instance);
 
 /// <summary>Selects the instance Play uses.</summary>
+[Payload(typeof(HytaleInstanceView))]
 [Command("re.product/hytale.instance.use", Summary = "Select a Hytale instance",
-    PayloadType = "HytaleInstanceView",
     Examples = new[] { "rl hytale instance use Play" })]
 public sealed class HytaleInstanceUseCommand(IHytaleOperations service)
     : ProductCommand<IHytaleOperations, HytaleInstanceUseInput>(
@@ -355,8 +355,8 @@ public sealed record HytaleInstanceUseInput(
     string Instance);
 
 /// <summary>Removes one launcher instance record.</summary>
+[Payload(typeof(HytaleInstanceRemoveView))]
 [Command("re.product/hytale.instance.remove", Summary = "Remove a Hytale instance",
-    PayloadType = "HytaleInstanceRemoveView",
     Description =
         "Removes the launcher record only. --delete-user-data additionally deletes user data the "
         + "launcher created; borrowed data from an official or other launcher tree is never deleted.",
@@ -386,8 +386,8 @@ public sealed record HytaleInstanceRemoveInput(
 public sealed record HytaleInstanceRemoveView(string InstanceId, bool DeletedUserData);
 
 /// <summary>Inspects or selects the Java 25 executable for one instance.</summary>
+[Payload(typeof(HytaleJavaView))]
 [Command("re.product/hytale.instance.java", Summary = "Inspect or select Hytale Java",
-    PayloadType = "HytaleJavaView",
     Description =
         "Runs 'java -version' and reports whether the runtime is Java 25 or newer. Pass --java "
         + "to record an executable, or omit it to return to discovery.",
@@ -416,8 +416,8 @@ public sealed record HytaleInstanceJavaInput(
     bool Auto = false);
 
 /// <summary>Lists offline profiles.</summary>
+[Payload(typeof(HytaleProfileList))]
 [Command("re.product/hytale.profile.list", Summary = "List Hytale offline profiles",
-    PayloadType = "HytaleProfileList",
     Examples = new[] { "rl hytale profile list" })]
 public sealed class HytaleProfileListCommand(IHytaleOperations service)
     : ProductCommand<IHytaleOperations, HytaleProfileListInput>(
@@ -427,8 +427,8 @@ public sealed class HytaleProfileListCommand(IHytaleOperations service)
 public sealed record HytaleProfileListInput();
 
 /// <summary>Creates an offline profile with a stable UUID.</summary>
+[Payload(typeof(HytaleProfileView))]
 [Command("re.product/hytale.profile.create", Summary = "Create a Hytale offline profile",
-    PayloadType = "HytaleProfileView",
     Examples = new[]
     {
         "rl hytale profile create Player",
@@ -446,8 +446,8 @@ public sealed record HytaleProfileCreateInput(
     string? Uuid = null);
 
 /// <summary>Selects the profile Play uses.</summary>
+[Payload(typeof(HytaleProfileView))]
 [Command("re.product/hytale.profile.use", Summary = "Select a Hytale offline profile",
-    PayloadType = "HytaleProfileView",
     Examples = new[] { "rl hytale profile use Player" })]
 public sealed class HytaleProfileUseCommand(IHytaleOperations service)
     : ProductCommand<IHytaleOperations, HytaleProfileUseInput>(
@@ -460,8 +460,8 @@ public sealed record HytaleProfileUseInput(
     string Profile);
 
 /// <summary>Deletes one offline profile record.</summary>
+[Payload(typeof(HytaleProfileDeleteView))]
 [Command("re.product/hytale.profile.delete", Summary = "Delete a Hytale offline profile",
-    PayloadType = "HytaleProfileDeleteView",
     Examples = new[] { "rl hytale profile delete Player --yes" })]
 public sealed class HytaleProfileDeleteCommand(IHytaleOperations service)
     : ProductCommand<IHytaleOperations, HytaleProfileDeleteInput>(
@@ -480,8 +480,8 @@ public sealed record HytaleProfileDeleteInput(
 public sealed record HytaleProfileDeleteView(string ProfileId);
 
 /// <summary>Lists the local mods a selected instance loads.</summary>
+[Payload(typeof(HytaleModList))]
 [Command("re.product/hytale.mods.list", Summary = "List Hytale mods",
-    PayloadType = "HytaleModList",
     Examples = new[] { "rl hytale mods list", "rl hytale mods list Play" })]
 public sealed class HytaleModsListCommand(IHytaleOperations service)
     : ProductCommand<IHytaleOperations, HytaleModsListInput>(service, "hytale.mods.list");
@@ -500,8 +500,8 @@ public sealed record HytaleModsListInput(
     string State = "all");
 
 /// <summary>Copies one local mod archive into an instance.</summary>
+[Payload(typeof(HytaleModList))]
 [Command("re.product/hytale.mods.add", Summary = "Add a Hytale mod file",
-    PayloadType = "HytaleModList",
     Description =
         "Copies one local .jar or .zip into UserData/Mods. Hytale enables mods per world in-game; "
         + "this command never edits world settings.",
@@ -522,8 +522,8 @@ public sealed record HytaleModsAddInput(
     bool AllowWrite = false);
 
 /// <summary>Removes one or more mod files after dependency checks.</summary>
+[Payload(typeof(HytaleModList))]
 [Command("re.product/hytale.mods.remove", Summary = "Remove a Hytale mod file",
-    PayloadType = "HytaleModList",
     Examples = new[] { "rl hytale mods remove Play ExampleMod.jar --yes" })]
 public sealed class HytaleModsRemoveCommand(IHytaleCatalogOperations service)
     : ProductCommand<IHytaleCatalogOperations, HytaleModsRemoveInput>(
@@ -542,8 +542,8 @@ public sealed record HytaleModsRemoveInput(
     bool Yes = false);
 
 /// <summary>Lists the local worlds an instance owns.</summary>
+[Payload(typeof(HytaleWorldList))]
 [Command("re.product/hytale.worlds.list", Summary = "List Hytale worlds",
-    PayloadType = "HytaleWorldList",
     Examples = new[] { "rl hytale worlds list", "rl hytale worlds list Play" })]
 public sealed class HytaleWorldsListCommand(IHytaleOperations service)
     : ProductCommand<IHytaleOperations, HytaleWorldsListInput>(
@@ -557,8 +557,8 @@ public sealed record HytaleWorldsListInput(
     string? Instance = null);
 
 /// <summary>Imports HyPrism instances and non-official profiles into the launcher.</summary>
+[Payload(typeof(HytaleImportView))]
 [Command("re.product/hytale.import-hyprism", Summary = "Import HyPrism state",
-    PayloadType = "HytaleImportView",
     Description =
         "Registers every installed HyPrism instance and imports its offline (non-official) "
         + "profiles. HyPrism's own files are read only; nothing is copied or modified.",
@@ -571,8 +571,8 @@ public sealed class HytaleImportHyprismCommand(IHytaleOperations service)
 public sealed record HytaleImportHyprismInput();
 
 /// <summary>Shows local Hytale diagnostics without starting or changing anything.</summary>
-[Command("re.product/hytale.doctor", Summary = "Diagnose Hytale readiness",
-    PayloadType = "HytaleDoctorView", Execution = CommandExecution.ReadOnly,
+[Payload(typeof(HytaleDoctorView))]
+[Command("re.product/hytale.doctor", Summary = "Diagnose Hytale readiness", Execution = CommandExecution.ReadOnly,
     Description =
         "Reads discovery, the selected instance and profile, the Hytale client, assets, Java 25 "
         + "and the process table. It never starts the game or writes state.",

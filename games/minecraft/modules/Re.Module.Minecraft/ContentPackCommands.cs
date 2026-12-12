@@ -8,14 +8,14 @@ namespace Re.Module.Minecraft;
 /// one options.txt selection Minecraft understands.</summary>
 internal interface IContentPackOperations : IProductOperations;
 
+[Payload(typeof(MinecraftContentPackListView))]
 [Command("re.product/minecraft.resourcepack.list", Summary = "List resource packs",
-    PayloadType = "MinecraftContentPackListView",
     Examples = new[] { "rl minecraft resourcepack list", "rl minecraft resourcepack list --instance MyPack" })]
 internal sealed class ResourcePackListCommand(IContentPackOperations service)
     : ProductCommand<IContentPackOperations, ContentPackListInput>(service, "resourcepack.list");
 
+[Payload(typeof(MinecraftContentPackListView))]
 [Command("re.product/minecraft.shaderpack.list", Summary = "List shader packs",
-    PayloadType = "MinecraftContentPackListView",
     Examples = new[] { "rl minecraft shaderpack list" })]
 internal sealed class ShaderPackListCommand(IContentPackOperations service)
     : ProductCommand<IContentPackOperations, ContentPackListInput>(service, "shaderpack.list");
@@ -26,14 +26,14 @@ public sealed record ContentPackListInput(
         Completer(typeof(InstanceCompleter))]
     string? Instance = null);
 
+[Payload(typeof(MinecraftContentPackView))]
 [Command("re.product/minecraft.resourcepack.add", Summary = "Add a resource pack",
-    PayloadType = "MinecraftContentPackView",
     Examples = new[] { "rl minecraft resourcepack add MyPack.zip", "rl minecraft resourcepack add MyPack.zip --name Better.zip --replace" })]
 internal sealed class ResourcePackAddCommand(IContentPackOperations service)
     : ProductCommand<IContentPackOperations, ContentPackAddInput>(service, "resourcepack.add");
 
+[Payload(typeof(MinecraftContentPackView))]
 [Command("re.product/minecraft.shaderpack.add", Summary = "Add a shader pack",
-    PayloadType = "MinecraftContentPackView",
     Examples = new[] { "rl minecraft shaderpack add Complementary.zip" })]
 internal sealed class ShaderPackAddCommand(IContentPackOperations service)
     : ProductCommand<IContentPackOperations, ContentPackAddInput>(service, "shaderpack.add");

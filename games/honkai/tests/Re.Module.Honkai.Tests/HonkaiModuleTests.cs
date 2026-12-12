@@ -67,7 +67,7 @@ public sealed class HonkaiModuleTests
 
         var run = await fixture.Ok("--json", "honkai", "status");
 
-        HonkaiModuleFixture.PayloadType(run).Should().Be("HonkaiStatusView");
+        HonkaiModuleFixture.PayloadType(run).Should().Be("HoYoStatusView");
         var payload = HonkaiModuleFixture.Payload(run);
         payload.GetProperty("installation").GetString().Should().Be(fixture.GameRoot);
         payload.GetProperty("version").GetString().Should().Be("9.0.0");

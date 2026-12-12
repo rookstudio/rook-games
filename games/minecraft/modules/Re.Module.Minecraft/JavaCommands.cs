@@ -4,8 +4,8 @@ using Re.Contracts.Commands;
 namespace Re.Module.Minecraft;
 
 /// <summary>Lists the Java runtime each instance resolves to.</summary>
+[Payload(typeof(LauncherJavaRuntimeList))]
 [Command("re.product/minecraft.java.list", Summary = "List the Java each instance uses",
-    PayloadType = "LauncherJavaRuntimeList",
     Description =
         "Show, one row per instance, the Java runtime that instance will launch on \u2014 its "
         + "policy (automatic, managed, or an explicit path) and the resolved executable. Needs no "

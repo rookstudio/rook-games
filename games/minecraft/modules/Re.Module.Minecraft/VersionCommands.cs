@@ -4,8 +4,8 @@ using Re.Contracts.Commands;
 namespace Re.Module.Minecraft;
 
 /// <summary>Lists supported Minecraft and loader versions.</summary>
+[Payload(typeof(LauncherVersionList))]
 [Command("re.product/minecraft.version.list", Summary = "List Minecraft and loader versions",
-    PayloadType = "LauncherVersionList",
     Examples = new[]
     {
         "rl minecraft version list",

@@ -11,8 +11,8 @@ namespace Re.Module.Minecraft;
 internal interface IInstanceArchiveOperations : IProductOperations;
 
 /// <summary>Exports one instance and its user data as a Prism/MultiMC zip.</summary>
+[Payload(typeof(MinecraftInstanceArchiveExportView))]
 [Command("re.product/minecraft.instance.export", Summary = "Export a Minecraft instance",
-    PayloadType = "MinecraftInstanceArchiveExportView",
     Execution = CommandExecution.LongRunning,
     Description =
         "Export an instance as a Prism/MultiMC-compatible zip: mmc-pack.json, instance.cfg and the "
@@ -46,8 +46,8 @@ public sealed record InstanceExportInput(
     bool Replace = false);
 
 /// <summary>Imports a Prism/MultiMC instance zip.</summary>
+[Payload(typeof(MinecraftInstanceArchiveImportView))]
 [Command("re.product/minecraft.instance.import", Summary = "Import a Minecraft instance",
-    PayloadType = "MinecraftInstanceArchiveImportView",
     Execution = CommandExecution.LongRunning,
     Description =
         "Import a Prism/MultiMC instance zip into a new instance, or merge it into an existing one "

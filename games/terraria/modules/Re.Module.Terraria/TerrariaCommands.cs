@@ -8,8 +8,8 @@ namespace Re.Module.Terraria;
 public interface ITerrariaOperations : IProductOperations;
 
 /// <summary>Shows Steam, app and mod readiness.</summary>
+[Payload(typeof(TerrariaStatus))]
 [Command("re.product/terraria.status", Summary = "Show Terraria and tModLoader status",
-    PayloadType = "TerrariaStatus",
     Examples = new[] { "rl terraria status" })]
 public sealed class TerrariaStatusCommand(ITerrariaOperations service)
     : ProductCommand<ITerrariaOperations, TerrariaStatusInput>(service, "terraria.status");
@@ -67,8 +67,8 @@ public sealed record TerrariaPlayInput(
     bool AllowLaunch = false);
 
 /// <summary>Lists Workshop and locally installed tModLoader mods and their enabled state.</summary>
+[Payload(typeof(TerrariaModsView))]
 [Command("re.product/terraria.mods.list", Summary = "List tModLoader mods",
-    PayloadType = "TerrariaModsView",
     Examples = new[] { "rl terraria mods list" })]
 public sealed class TerrariaModsListCommand(ITerrariaOperations service)
     : ProductCommand<ITerrariaOperations, TerrariaModsListInput>(service, "terraria.mods.list");
@@ -77,8 +77,8 @@ public sealed class TerrariaModsListCommand(ITerrariaOperations service)
 public sealed record TerrariaModsListInput();
 
 /// <summary>Searches the public tModLoader Workshop catalog.</summary>
+[Payload(typeof(TerrariaModSearchView))]
 [Command("re.product/terraria.mods.search", Summary = "Search tModLoader Workshop mods",
-    PayloadType = "TerrariaModSearchView",
     Description =
         "Searches the public tModLoader catalog. Results are metadata; installation still goes "
         + "through the Steam client and needs an explicit consent.",
@@ -131,8 +131,8 @@ public sealed record TerrariaModsInstallInput(
     bool Force = false);
 
 /// <summary>Lists local Terraria worlds without parsing the binary format.</summary>
+[Payload(typeof(TerrariaLocalListView))]
 [Command("re.product/terraria.worlds.list", Summary = "List local Terraria worlds",
-    PayloadType = "TerrariaLocalListView",
     Examples = new[] { "rl terraria worlds list" })]
 public sealed class TerrariaWorldsCommand(ITerrariaOperations service)
     : ProductCommand<ITerrariaOperations, TerrariaWorldsInput>(service, "terraria.worlds.list");
@@ -165,8 +165,8 @@ public sealed record TerrariaWorldDeleteInput(
     [property: Flag("--yes", Effect = ParamEffect.Delete)] bool Yes = false);
 
 /// <summary>Lists local Terraria player files.</summary>
+[Payload(typeof(TerrariaLocalListView))]
 [Command("re.product/terraria.players.list", Summary = "List local Terraria players",
-    PayloadType = "TerrariaLocalListView",
     Examples = new[] { "rl terraria players list" })]
 public sealed class TerrariaPlayersCommand(ITerrariaOperations service)
     : ProductCommand<ITerrariaOperations, TerrariaPlayersInput>(service, "terraria.players.list");

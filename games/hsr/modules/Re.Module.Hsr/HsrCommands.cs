@@ -6,16 +6,16 @@ using Re.Product;
 namespace Re.Module.Hsr;
 
 /// <summary>Shows the local install, version facts and the exact next command without networking.</summary>
+[Payload(typeof(HoYoStatusView))]
 [Command("re.product/hsr.status", Summary = "Show Honkai: Star Rail install status",
-    PayloadType = "HsrStatusView",
     Execution = CommandExecution.ReadOnly,
     Examples = new[] { "rl hsr status" })]
 public sealed class HsrStatusCommand(IHoYoOperations service)
     : ProductCommand<IHoYoOperations, HoYoStatusInput>(service, "hsr.status");
 
 /// <summary>Persists the explicit install root and the version override used by update checks.</summary>
+[Payload(typeof(HoYoSetupView))]
 [Command("re.product/hsr.setup", Summary = "Point Rook at a Honkai: Star Rail install",
-    PayloadType = "HsrSetupView",
     Description =
         "Validate and persist an explicit game directory (the folder that contains StarRail.exe), "
         + "or clear it so discovery probes the documented HoYoPlay root again. --latest-version "
@@ -32,8 +32,8 @@ public sealed class HsrSetupCommand(IHoYoOperations service)
     : ProductCommand<IHoYoOperations, HoYoSetupInput>(service, "hsr.setup");
 
 /// <summary>Describes or starts the installed client after the mandatory launch gate.</summary>
+[Payload(typeof(HoYoPlayView))]
 [Command("re.product/hsr.play", Summary = "Play Honkai: Star Rail",
-    PayloadType = "HsrPlayView",
     Execution = CommandExecution.ExternalHandoff,
     Description =
         "Describe the hand-off by default; --allow-launch asks the platform's composed launch gate "
@@ -50,8 +50,8 @@ public sealed class HsrPlayCommand(IHoYoOperations service)
     : ProductCommand<IHoYoOperations, HoYoPlayInput>(service, "hsr.play");
 
 /// <summary>Opens the official HoYoPlay launcher so it can own the update.</summary>
+[Payload(typeof(HoYoOpenView))]
 [Command("re.product/hsr.update.open", Summary = "Open the official Honkai: Star Rail launcher",
-    PayloadType = "HsrOpenView",
     Execution = CommandExecution.ExternalHandoff,
     Description =
         "Starts HYP.exe or Launcher.exe under the documented HoYoPlay roots. Rook never applies "

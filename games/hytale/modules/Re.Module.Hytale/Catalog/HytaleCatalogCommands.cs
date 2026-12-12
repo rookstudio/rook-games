@@ -146,8 +146,8 @@ public sealed record HytaleModsUpdateInput(
     bool Yes = false);
 
 /// <summary>Checks managed mods for published updates without downloading.</summary>
-[Command("re.product/hytale.mods.check", Summary = "Check Hytale mod updates",
-    PayloadType = "HytaleModUpdatePlan", Execution = CommandExecution.ReadOnly,
+[Payload(typeof(HytaleModUpdatePlan))]
+[Command("re.product/hytale.mods.check", Summary = "Check Hytale mod updates", Execution = CommandExecution.ReadOnly,
     Description =
         "Resolves the newest compatible file for every managed enabled mod and reports the exact "
         + "file changes. Nothing is downloaded or written; run 'mods update' to apply them.",

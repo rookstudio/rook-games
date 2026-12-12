@@ -6,16 +6,16 @@ using Re.Product;
 namespace Re.Module.Genshin;
 
 /// <summary>Shows the local install, version facts and the exact next command without networking.</summary>
+[Payload(typeof(HoYoStatusView))]
 [Command("re.product/genshin.status", Summary = "Show Genshin Impact install status",
-    PayloadType = "GenshinStatusView",
     Execution = CommandExecution.ReadOnly,
     Examples = new[] { "rl genshin status" })]
 public sealed class GenshinStatusCommand(IHoYoOperations service)
     : ProductCommand<IHoYoOperations, HoYoStatusInput>(service, "genshin.status");
 
 /// <summary>Persists the explicit install root and the version override used by update checks.</summary>
+[Payload(typeof(HoYoSetupView))]
 [Command("re.product/genshin.setup", Summary = "Point Rook at a Genshin Impact install",
-    PayloadType = "GenshinSetupView",
     Description =
         "Validate and persist an explicit game directory (the folder that contains GenshinImpact.exe), "
         + "or clear it so discovery probes the documented HoYoPlay root again. --latest-version "
@@ -32,8 +32,8 @@ public sealed class GenshinSetupCommand(IHoYoOperations service)
     : ProductCommand<IHoYoOperations, HoYoSetupInput>(service, "genshin.setup");
 
 /// <summary>Describes or starts the installed client after the mandatory launch gate.</summary>
+[Payload(typeof(HoYoPlayView))]
 [Command("re.product/genshin.play", Summary = "Play Genshin Impact",
-    PayloadType = "GenshinPlayView",
     Execution = CommandExecution.ExternalHandoff,
     Description =
         "Describe the hand-off by default; --allow-launch asks the platform's composed launch gate "
@@ -50,8 +50,8 @@ public sealed class GenshinPlayCommand(IHoYoOperations service)
     : ProductCommand<IHoYoOperations, HoYoPlayInput>(service, "genshin.play");
 
 /// <summary>Opens the official HoYoPlay launcher so it can own the update.</summary>
+[Payload(typeof(HoYoOpenView))]
 [Command("re.product/genshin.update.open", Summary = "Open the official Genshin Impact launcher",
-    PayloadType = "GenshinOpenView",
     Execution = CommandExecution.ExternalHandoff,
     Description =
         "Starts HYP.exe or Launcher.exe under the documented HoYoPlay roots. Rook never applies "

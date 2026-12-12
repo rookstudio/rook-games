@@ -10,8 +10,8 @@ namespace Re.Module.Minecraft;
 internal interface IDefaultsOperations : IProductOperations;
 
 /// <summary>Shows the defaults a new instance inherits.</summary>
+[Payload(typeof(MinecraftDefaultsView))]
 [Command("re.product/minecraft.defaults.show", Summary = "Show the default instance settings",
-    PayloadType = "MinecraftDefaultsView",
     Description =
         "Show the launch defaults every new Minecraft instance starts from: memory, window, "
         + "fullscreen, extra JVM arguments and the Java policy. A value set explicitly on "
@@ -24,8 +24,8 @@ internal sealed class DefaultsShowCommand(IDefaultsOperations service)
 public sealed record DefaultsShowInput();
 
 /// <summary>Changes the defaults new instances inherit.</summary>
+[Payload(typeof(MinecraftDefaultsView))]
 [Command("re.product/minecraft.defaults.set", Summary = "Set the default instance settings",
-    PayloadType = "MinecraftDefaultsView",
     Description =
         "Change the launch defaults new instances inherit. Every value is optional and leaves the "
         + "current default untouched when omitted. Defaults cover memory, window size, fullscreen, "

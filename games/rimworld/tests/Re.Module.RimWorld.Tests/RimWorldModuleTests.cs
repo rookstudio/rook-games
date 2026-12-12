@@ -36,11 +36,13 @@ public sealed class RimWorldModuleTests
 
         var declared = DeclaredCommands();
         host.Commands.Select(command => command.Route)
-            .Should().BeEquivalentTo(declared.Select(command => command.Id));
-        foreach (var command in declared)
+            .Should().BeEquivalentTo(declared.Select(item => item.Command.Id));
+        foreach (var (type, command, payload) in declared)
         {
+            if (payload is null)
+                continue;
             host.Commands.Single(registered => registered.Route == command.Id)
-                .Declaration.PayloadType.Should().Be(command.PayloadType, command.Id);
+                .Declaration.PayloadType.Should().Be(payload.PayloadType.Name, command.Id);
         }
     }
 
@@ -243,12 +245,18 @@ public sealed class RimWorldModuleTests
         status.Steps.Should().Contain(step => step.Label == "Game directory found" && step.Done);
     }
 
-    private static IReadOnlyList<CommandAttribute> DeclaredCommands() =>
+    private static IReadOnlyList<(
+        Type Type,
+        CommandAttribute Command,
+        PayloadAttribute? Payload)> DeclaredCommands() =>
         typeof(RimWorldProductPlugin).Assembly.GetTypes()
-            .Select(type => type.GetCustomAttribute<CommandAttribute>())
-            .Where(attribute => attribute is not null)
-            .Select(attribute => attribute!)
-            .OrderBy(attribute => attribute.Id, StringComparer.Ordinal)
+            .Select(type => (
+                Type: type,
+                Command: type.GetCustomAttribute<CommandAttribute>(),
+                Payload: type.GetCustomAttribute<PayloadAttribute>()))
+            .Where(item => item.Command is not null)
+            .Select(item => (Type: item.Type, Command: item.Command!, Payload: item.Payload))
+            .OrderBy(item => item.Command.Id, StringComparer.Ordinal)
             .ToArray();
 
     private static JsonElement Payload(string output)

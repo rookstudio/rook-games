@@ -67,7 +67,7 @@ public sealed class GenshinModuleTests
 
         var run = await fixture.Ok("--json", "genshin", "status");
 
-        GenshinModuleFixture.PayloadType(run).Should().Be("GenshinStatusView");
+        GenshinModuleFixture.PayloadType(run).Should().Be("HoYoStatusView");
         var payload = GenshinModuleFixture.Payload(run);
         payload.GetProperty("installation").GetString().Should().Be(fixture.GameRoot);
         payload.GetProperty("version").GetString().Should().Be("7.1.0");

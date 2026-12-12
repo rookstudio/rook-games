@@ -129,8 +129,8 @@ internal sealed class HytaleLogOperations(HytaleGame game) : IHytaleLogOperation
 }
 
 /// <summary>Lists the raw logs and crash reports an instance owns.</summary>
-[Command("re.product/hytale.logs.list", Summary = "List Hytale logs",
-    PayloadType = "HytaleLogList", Execution = CommandExecution.ReadOnly,
+[Payload(typeof(HytaleLogList))]
+[Command("re.product/hytale.logs.list", Summary = "List Hytale logs", Execution = CommandExecution.ReadOnly,
     Description =
         "Lists UserData/Logs, UserData/CrashReports, UserData/Crashes and the JVM crash files "
         + "beside the client. It never follows links, writes or starts the game.",
@@ -146,8 +146,8 @@ public sealed record HytaleLogsListInput(
     string? Instance = null);
 
 /// <summary>Tails one raw log, the newest by default.</summary>
-[Command("re.product/hytale.logs.tail", Summary = "Tail a Hytale log",
-    PayloadType = "HytaleLogTail", Execution = CommandExecution.ReadOnly,
+[Payload(typeof(HytaleLogTail))]
+[Command("re.product/hytale.logs.tail", Summary = "Tail a Hytale log", Execution = CommandExecution.ReadOnly,
     Description =
         "Reads at most the last 256 KiB of one source, returns the requested trailing lines and "
         + "redacts session tokens. It never follows links, writes or starts the game.",

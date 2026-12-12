@@ -67,7 +67,7 @@ public sealed class HsrModuleTests
 
         var run = await fixture.Ok("--json", "hsr", "status");
 
-        HsrModuleFixture.PayloadType(run).Should().Be("HsrStatusView");
+        HsrModuleFixture.PayloadType(run).Should().Be("HoYoStatusView");
         var payload = HsrModuleFixture.Payload(run);
         payload.GetProperty("installation").GetString().Should().Be(fixture.GameRoot);
         payload.GetProperty("version").GetString().Should().Be("4.6.0");

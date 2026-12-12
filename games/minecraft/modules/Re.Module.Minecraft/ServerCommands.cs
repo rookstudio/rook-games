@@ -8,8 +8,8 @@ namespace Re.Module.Minecraft;
 internal interface IServerOperations : IProductOperations;
 
 /// <summary>Lists the servers of an instance.</summary>
+[Payload(typeof(MinecraftServerListView))]
 [Command("re.product/minecraft.server.list", Summary = "List Minecraft servers",
-    PayloadType = "MinecraftServerListView",
     Description =
         "List the entries in an instance's servers.dat, including hidden servers and whether an "
         + "icon or accepted server textures are recorded.",
@@ -25,8 +25,8 @@ public sealed record ServerListInput(
     string? Instance = null);
 
 /// <summary>Adds one server to an instance's list.</summary>
+[Payload(typeof(MinecraftServerChangeView))]
 [Command("re.product/minecraft.server.add", Summary = "Add a Minecraft server",
-    PayloadType = "MinecraftServerChangeView",
     Description =
         "Add a server to an instance's servers.dat. The address is host, host:port or [v6]:port; "
         + "the port defaults to 25565. Names are unique ignoring case. Use --port only when the "
@@ -60,8 +60,8 @@ public sealed record ServerAddInput(
     string? Instance = null);
 
 /// <summary>Removes one server by name or address.</summary>
+[Payload(typeof(MinecraftServerChangeView))]
 [Command("re.product/minecraft.server.remove", Summary = "Remove a Minecraft server",
-    PayloadType = "MinecraftServerChangeView",
     Description = "Remove a server from an instance's servers.dat. Refuses without --yes.",
     Examples = new[]
     {

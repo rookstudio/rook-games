@@ -11,8 +11,8 @@ using ReLib.Meta.Abstractions;
 namespace Re.Module.Minecraft;
 
 /// <summary>The <c>status</c> overview command: no input, and its result is the whole overview.</summary>
+[Payload(typeof(StatusView))]
 [Command("re.product/minecraft.status", Summary = "Show an at-a-glance overview of your setup",
-    PayloadType = "StatusView",
     Description =
         "Reads only local durable state: the selected account, the selected instance, how many "
         + "instances exist and whether the selected one is installed. It also names the next "

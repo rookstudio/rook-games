@@ -67,7 +67,7 @@ public sealed class ZzzModuleTests
 
         var run = await fixture.Ok("--json", "zzz", "status");
 
-        ZzzModuleFixture.PayloadType(run).Should().Be("ZzzStatusView");
+        ZzzModuleFixture.PayloadType(run).Should().Be("HoYoStatusView");
         var payload = ZzzModuleFixture.Payload(run);
         payload.GetProperty("installation").GetString().Should().Be(fixture.GameRoot);
         payload.GetProperty("version").GetString().Should().Be("3.3.0");

@@ -6,16 +6,16 @@ using Re.Product;
 namespace Re.Module.Honkai;
 
 /// <summary>Shows the local install, version facts and the exact next command without networking.</summary>
+[Payload(typeof(HoYoStatusView))]
 [Command("re.product/honkai.status", Summary = "Show Honkai Impact 3rd install status",
-    PayloadType = "HonkaiStatusView",
     Execution = CommandExecution.ReadOnly,
     Examples = new[] { "rl honkai status" })]
 public sealed class HonkaiStatusCommand(IHoYoOperations service)
     : ProductCommand<IHoYoOperations, HoYoStatusInput>(service, "honkai.status");
 
 /// <summary>Persists the explicit install root and the version override used by update checks.</summary>
+[Payload(typeof(HoYoSetupView))]
 [Command("re.product/honkai.setup", Summary = "Point Rook at a Honkai Impact 3rd install",
-    PayloadType = "HonkaiSetupView",
     Description =
         "Validate and persist an explicit game directory (the folder that contains BH3.exe), or "
         + "clear it so discovery probes the documented defaults again. --latest-version pins the "
@@ -31,8 +31,8 @@ public sealed class HonkaiSetupCommand(IHoYoOperations service)
     : ProductCommand<IHoYoOperations, HoYoSetupInput>(service, "honkai.setup");
 
 /// <summary>Describes or starts the installed client after the mandatory launch gate.</summary>
+[Payload(typeof(HoYoPlayView))]
 [Command("re.product/honkai.play", Summary = "Play Honkai Impact 3rd",
-    PayloadType = "HonkaiPlayView",
     Execution = CommandExecution.ExternalHandoff,
     Description =
         "Describe the hand-off by default; --allow-launch asks the platform's composed launch gate "
@@ -49,8 +49,8 @@ public sealed class HonkaiPlayCommand(IHoYoOperations service)
     : ProductCommand<IHoYoOperations, HoYoPlayInput>(service, "honkai.play");
 
 /// <summary>Opens the official HoYoPlay launcher (or Steam) so it can own the update.</summary>
+[Payload(typeof(HoYoOpenView))]
 [Command("re.product/honkai.update.open", Summary = "Open the official Honkai Impact 3rd launcher",
-    PayloadType = "HonkaiOpenView",
     Execution = CommandExecution.ExternalHandoff,
     Description =
         "Starts HYP.exe or Launcher.exe under the documented HoYoPlay roots, or the Steam client "

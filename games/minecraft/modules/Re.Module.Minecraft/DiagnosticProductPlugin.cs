@@ -15,8 +15,8 @@ namespace Re.Module.Minecraft;
 internal interface IDiagnosticOperations : IProductOperations;
 
 /// <summary>Lists an instance's log files.</summary>
+[Payload(typeof(MinecraftLogListView))]
 [Command("re.product/minecraft.logs.list", Summary = "List Minecraft log files",
-    PayloadType = "MinecraftLogListView",
     Examples = new[] { "rl minecraft logs list", "rl minecraft logs list --instance MyPack" })]
 internal sealed class LogsListCommand(IDiagnosticOperations service)
     : ProductCommand<IDiagnosticOperations, LogsListInput>(service, "logs.list");
@@ -28,8 +28,8 @@ public sealed record LogsListInput(
     string? Instance = null);
 
 /// <summary>Shows the end of one log file.</summary>
+[Payload(typeof(MinecraftLogTailView))]
 [Command("re.product/minecraft.logs.show", Summary = "Show the end of a Minecraft log",
-    PayloadType = "MinecraftLogTailView",
     Examples = new[] { "rl minecraft logs show", "rl minecraft logs show --file 2024-01-01-1.log.gz --tail 100" })]
 internal sealed class LogsShowCommand(IDiagnosticOperations service)
     : ProductCommand<IDiagnosticOperations, LogsShowInput>(service, "logs.show");
@@ -52,8 +52,8 @@ public sealed record LogsShowInput(
     string? Level = null);
 
 /// <summary>Lists crash reports.</summary>
+[Payload(typeof(MinecraftCrashListView))]
 [Command("re.product/minecraft.crash.list", Summary = "List Minecraft crash reports",
-    PayloadType = "MinecraftCrashListView",
     Examples = new[] { "rl minecraft crash list" })]
 internal sealed class CrashListCommand(IDiagnosticOperations service)
     : ProductCommand<IDiagnosticOperations, CrashListInput>(service, "crash.list");
@@ -65,8 +65,8 @@ public sealed record CrashListInput(
     string? Instance = null);
 
 /// <summary>Shows one crash report's header and a bounded excerpt.</summary>
+[Payload(typeof(MinecraftCrashView))]
 [Command("re.product/minecraft.crash.show", Summary = "Show a Minecraft crash report",
-    PayloadType = "MinecraftCrashView",
     Examples = new[] { "rl minecraft crash show crash-2024-01-01_12.00.00-client.txt" })]
 internal sealed class CrashShowCommand(IDiagnosticOperations service)
     : ProductCommand<IDiagnosticOperations, CrashShowInput>(service, "crash.show");
