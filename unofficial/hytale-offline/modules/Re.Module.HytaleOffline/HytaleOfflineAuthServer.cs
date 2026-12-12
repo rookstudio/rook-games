@@ -96,6 +96,8 @@ internal sealed class HytaleOfflineAuthServer : IAsyncDisposable
         _stop.Dispose();
     }
 
+    private const int MaxBodyBytes = 2 * 1024 * 1024;
+
     private async Task AcceptAsync(CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
@@ -116,7 +118,10 @@ internal sealed class HytaleOfflineAuthServer : IAsyncDisposable
 
             var task = HandleAsync(client, ct);
             lock (_gate)
+            {
+                _connections.RemoveAll(connection => connection.IsCompleted);
                 _connections.Add(task);
+            }
         }
     }
 
@@ -149,11 +154,27 @@ internal sealed class HytaleOfflineAuthServer : IAsyncDisposable
         }
     }
 
+    private bool AllowedHost(string? host)
+    {
+        if (string.IsNullOrWhiteSpace(host))
+            return false;
+        var value = host.Trim();
+        return string.Equals(value, $"127.0.0.1:{_tokens.Port}", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(value, $"localhost:{_tokens.Port}", StringComparison.OrdinalIgnoreCase);
+    }
+
     private async Task RouteAsync(
         Stream stream,
         LocalRequest request,
         CancellationToken ct)
     {
+        if (!AllowedHost(request.Headers.GetValueOrDefault("Host")))
+        {
+            await WriteJsonAsync(stream, 400, new { error = "host not allowed" }, ct)
+                .ConfigureAwait(false);
+            return;
+        }
+
         var path = request.Path.Split('?', 2)[0];
         if (request.Method == "GET"
             && (path == "/.well-known/jwks.json" || path == "/jwks.json"))
@@ -445,6 +466,12 @@ internal sealed class HytaleOfflineAuthServer : IAsyncDisposable
             "certFingerprint",
             "fingerprint");
         var scope = GetString(body.RootElement, "scope");
+        var audience = GetString(
+            body.RootElement,
+            "aud",
+            "audience",
+            "serverAudience",
+            "server_id") ?? "hytale-server";
         await WriteJsonAsync(
             stream,
             200,
@@ -453,14 +480,14 @@ internal sealed class HytaleOfflineAuthServer : IAsyncDisposable
                 accessToken = _tokens.CreateAccessToken(
                     uuid,
                     name,
-                    "hytale-server",
+                    audience,
                     scope,
                     fingerprint),
                 tokenType = "Bearer",
                 expiresIn = 36000,
                 expiresAt = DateTimeOffset.UtcNow.AddHours(10),
                 scope = string.IsNullOrWhiteSpace(scope) ? "hytale:server hytale:client" : scope,
-                refreshToken = _tokens.CreateGrant(uuid, name, "hytale-server", scope),
+                refreshToken = _tokens.CreateGrant(uuid, name, audience, scope),
             },
             ct).ConfigureAwait(false);
     }
@@ -641,7 +668,7 @@ internal sealed class HytaleOfflineAuthServer : IAsyncDisposable
                         out var parsed)
                         ? parsed
                         : 0;
-                if (contentLength < 0 || contentLength > 4 * 1024 * 1024)
+                if (contentLength < 0 || contentLength > MaxBodyBytes)
                     throw new IOException("The local request body is too large.");
 
                 body = new byte[contentLength];
@@ -695,7 +722,7 @@ internal sealed class HytaleOfflineAuthServer : IAsyncDisposable
                 _ = await ReadLineAsync(stream, pending, ct).ConfigureAwait(false);
                 return body.ToArray();
             }
-            if (body.Length + size > 4 * 1024 * 1024)
+            if (body.Length + size > MaxBodyBytes)
                 throw new IOException("The local request body is too large.");
 
             var chunk = new byte[size];

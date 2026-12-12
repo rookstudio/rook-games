@@ -13,7 +13,8 @@ namespace Re.Module.HytaleOffline;
 internal sealed class HytaleOfflinePlugin(
     HytaleGame game,
     HytaleOfflineLaunch launch,
-    LaunchWorkflow? workflow) : IPlugin
+    LaunchWorkflow? workflow,
+    HytaleOfflineCertificates? certificates = null) : IPlugin
 {
     internal static readonly PluginId Id = new("re.product.hytale-offline");
 
@@ -28,7 +29,7 @@ internal sealed class HytaleOfflinePlugin(
                 [Aspects.Launchable],
                 DisplayName: "Hytale local test instance"));
         builder.Export<IHytaleOfflineOperations>(
-            _ => new HytaleOfflineOperations(game, launch, workflow));
+            _ => new HytaleOfflineOperations(game, launch, workflow, certificates));
         builder.Export<IStorageBoundaryProvider>(_ => new HytaleOfflineStorage(game));
         builder.Export<ILaunchable>(_ => launch);
         builder.AddHytaleOfflineCommands();

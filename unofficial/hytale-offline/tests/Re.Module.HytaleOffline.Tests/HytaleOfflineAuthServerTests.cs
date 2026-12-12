@@ -99,6 +99,86 @@ public sealed class HytaleOfflineAuthServerTests
         }
     }
 
+    [Fact]
+    public async Task RejectsAForeignHostHeaderAndATamperedGrant()
+    {
+        var root = TestTree.Root();
+        try
+        {
+            var port = FreePort();
+            using var certificates = new HytaleOfflineCertificates(root);
+            var tokens = new HytaleOfflineTokens(port);
+            await using var server = new HytaleOfflineAuthServer(tokens, certificates);
+            await server.StartAsync();
+            using var handler = new HttpClientHandler
+            {
+                ServerCertificateCustomValidationCallback = (_, _, _, _) => true,
+            };
+            using var client = new HttpClient(handler)
+            {
+                BaseAddress = new Uri($"https://127.0.0.1:{port}"),
+            };
+
+            using var foreign = new HttpRequestMessage(HttpMethod.Get, "/health");
+            foreign.Headers.Host = "evil.test";
+            using var foreignResponse = await client.SendAsync(foreign);
+            foreignResponse.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+
+            var session = tokens.CreateSession(Guid.NewGuid().ToString("d"), "Player");
+            var tampered = session.IdentityToken[..^2]
+                + (session.IdentityToken[^2] == 'a' ? "bb" : "aa");
+            using var exchange = await client.PostAsJsonAsync(
+                "/game-session/exchange",
+                new { authorizationGrant = tampered });
+            exchange.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ExchangeUsesTheRequestedServerAudience()
+    {
+        var root = TestTree.Root();
+        try
+        {
+            var port = FreePort();
+            using var certificates = new HytaleOfflineCertificates(root);
+            var tokens = new HytaleOfflineTokens(port);
+            await using var server = new HytaleOfflineAuthServer(tokens, certificates);
+            await server.StartAsync();
+            using var handler = new HttpClientHandler
+            {
+                ServerCertificateCustomValidationCallback = (_, _, _, _) => true,
+            };
+            using var client = new HttpClient(handler)
+            {
+                BaseAddress = new Uri($"https://127.0.0.1:{port}"),
+            };
+            var grant = tokens.CreateGrant(
+                Guid.NewGuid().ToString("d"), "Player", "custom-server");
+
+            using var response = await client.PostAsJsonAsync(
+                "/game-session/exchange",
+                new { authorizationGrant = grant, aud = "custom-server" });
+            response.StatusCode.Should().Be(HttpStatusCode.OK);
+            using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            var access = body.RootElement.GetProperty("accessToken").GetString()!;
+            var payload = access.Split('.')[1]
+                .Replace('-', '+')
+                .Replace('_', '/');
+            payload = payload.PadRight(payload.Length + ((4 - payload.Length % 4) % 4), '=');
+            using var claims = JsonDocument.Parse(Convert.FromBase64String(payload));
+            claims.RootElement.GetProperty("aud").GetString().Should().Be("custom-server");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private static int FreePort()
     {
         var listener = new TcpListener(IPAddress.Loopback, 0);

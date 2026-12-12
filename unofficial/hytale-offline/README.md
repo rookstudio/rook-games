@@ -18,7 +18,8 @@ are allowed to run, and keep the module out of registry releases.
 
 1. Finds the client from the same Hytale instance records as the official module.
 2. Copies `HytaleClient` to `HytaleClient.hytale-offline.original` on the first patch.
-3. Rewrites the client's `hytale.com` and service-host strings to `127.0.0.1:8443`.
+3. Rewrites the client's `hytale.com` and service-host strings to `127.0.0.1:<port>`
+   (default `8443`).
 4. Generates a local CA and a loopback TLS certificate under the module data folder.
 5. Starts a loopback HTTPS server with JWKS, game-session, grant, exchange and telemetry routes.
 6. Starts the stock client with `--auth-mode authenticated`, the local UUID/name and two local
@@ -62,7 +63,13 @@ Optional settings:
 ```text
 RL_HYTALE_OFFLINE_DATA   certificate and patch data root
 RL_HYTALE_OFFLINE_AGENT  compatible server-auth agent JAR
+RL_HYTALE_OFFLINE_PORT   loopback HTTPS port, 1024-65535 (default 8443)
 ```
+
+The client patch marker records the port. Changing the port after patching requires
+`hytale-offline restore` first; the module refuses a mismatched marker instead of launching a
+client that points at another endpoint. Certificate files are written with user-only permissions
+on Unix.
 
 The module writes certificates and its patch flag under:
 
@@ -79,16 +86,20 @@ backup or the patch marker; run `hytale-offline restore` first.
 ## Limitations
 
 - The client build must expose the length-prefixed NativeAOT strings this patcher recognizes.
-- The loopback server listens on `127.0.0.1:8443`; the port must be free.
+- The loopback server listens only on `127.0.0.1`; the port is configurable and must be free.
+  Requests with a foreign `Host` header and bodies over 2 MiB are rejected.
 - Linux is the tested host. The environment trust variables are also emitted on macOS and Windows,
-  but the client may use a different trust store there.
+  but the client may use a different trust store there; this module does not install a native
+  Windows root or macOS keychain trust entry.
+- The loopback server runs in-process with the launch command and stops when that command or the
+  launcher exits. There is no separate node process or lifecycle control plane.
 - Singleplayer is still server auth. A compatible DualAuth agent JAR is required for the local
   server JVM; this module never downloads or bundles one. Pass `--agent PATH` or set
   `RL_HYTALE_OFFLINE_AGENT`. Without it the client can reach the menu, but a world join may fail
   its token validation.
-- The loopback port is fixed at `8443`; the client patch and the token issuer use the same value.
 - The client requires the two tokens as command-line arguments, so they are visible to local process
   inspection for the lifetime of the launch. They are ephemeral and local-test only.
-- The loopback server has no client authentication; any local process that can reach the port can
-  request a test token. Run this module only on a machine you trust.
+- The loopback server validates its own minted bearer signatures but has no client authentication;
+  any local process that can reach the port can request a test token. Run this module only on a
+  machine you trust.
 - No guarantee that a future client build keeps the same authentication handshake.

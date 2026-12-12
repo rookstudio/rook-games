@@ -12,7 +12,8 @@
     "RL_HYTALE_USER_DATA",
     "RL_HYTALE_JAVA",
     "RL_HYTALE_OFFLINE_DATA",
-    "RL_HYTALE_OFFLINE_AGENT"
+    "RL_HYTALE_OFFLINE_AGENT",
+    "RL_HYTALE_OFFLINE_PORT"
   ],
   "capabilities": [
     "hytale-offline:launch",

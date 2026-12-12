@@ -12,7 +12,8 @@ namespace Re.Module.HytaleOffline;
 internal sealed class HytaleOfflineOperations(
     HytaleGame game,
     HytaleOfflineLaunch launch,
-    LaunchWorkflow? workflow) : IHytaleOfflineOperations
+    LaunchWorkflow? workflow,
+    HytaleOfflineCertificates? certificates = null) : IHytaleOfflineOperations
 {
     public async Task<ProductCommandResult> ExecuteAsync(
         string operation,
@@ -49,7 +50,7 @@ internal sealed class HytaleOfflineOperations(
         var instance = await game.ResolveInstanceAsync(input.Instance, ct).ConfigureAwait(false);
         var profile = await game.ResolveProfileAsync(input.Profile, ct).ConfigureAwait(false);
         var client = HytaleLayout.ClientExecutable(instance.GameDirectory);
-        var patch = HytaleClientPatch.Inspect(client);
+        var patch = HytaleClientPatch.Inspect(client, launch.Tokens.Port);
 
         if (input.AllowLaunch && !patch.Patched && !input.AcceptClientPatch)
         {
@@ -193,7 +194,7 @@ internal sealed class HytaleOfflineOperations(
     {
         var instance = await game.ResolveInstanceAsync(input.Instance, ct).ConfigureAwait(false);
         var client = HytaleLayout.ClientExecutable(instance.GameDirectory);
-        var patch = HytaleClientPatch.Inspect(client);
+        var patch = HytaleClientPatch.Inspect(client, launch.Tokens.Port);
         var java = await game.JavaForAsync(instance, ct).ConfigureAwait(false);
         HytaleProfile? current = null;
         try
@@ -224,9 +225,26 @@ internal sealed class HytaleOfflineOperations(
                     current is null ? "none" : $"{current.Name} ({current.Uuid})"),
                 new ResultField("Port", launch.Tokens.Port.ToString(CultureInfo.InvariantCulture)),
                 new ResultField(
+                    "Endpoint",
+                    HytaleClientPatch.TargetDomain(launch.Tokens.Port)),
+                new ResultField("Issuer", launch.Tokens.Issuer),
+                new ResultField(
+                    "Certificate",
+                    certificates is null
+                        ? "not available"
+                        : $"{certificates.ServerThumbprint}; expires "
+                            + certificates.ServerNotAfter.ToString("u", CultureInfo.InvariantCulture)),
+                new ResultField(
+                    "Trust",
+                    OperatingSystem.IsLinux()
+                        ? "Linux CA bundle + Java PKCS#12 trust store"
+                        : "Java PKCS#12 trust store; native OS trust is not installed"),
+                new ResultField(
+                    "Auth data",
+                    certificates is null ? "not available" : DisplayText.Home(certificates.Root)),
+                new ResultField(
                     "Agent",
                     launch.AgentPath is null ? "not configured" : DisplayText.Home(launch.AgentPath)),
-                new ResultField("Issuer", launch.Tokens.Issuer),
                 new ResultField("Next", next),
                 new ResultField(
                     "Caveat",
@@ -249,8 +267,13 @@ internal sealed class HytaleOfflineOperations(
         }
 
         var instance = await game.ResolveInstanceAsync(input.Instance, ct).ConfigureAwait(false);
+        if (await game.IsInstanceRunningAsync(instance.Id, ct).ConfigureAwait(false))
+        {
+            return ProductCommandResult.Failure(
+                $"Close the running Hytale instance '{instance.Name}' before patching its client.");
+        }
         var client = HytaleLayout.ClientExecutable(instance.GameDirectory);
-        var result = HytaleClientPatch.Patch(client);
+        var result = HytaleClientPatch.Patch(client, launch.Tokens.Port);
         return new ProductCommandResult(
             true,
             [
@@ -278,6 +301,11 @@ internal sealed class HytaleOfflineOperations(
         }
 
         var instance = await game.ResolveInstanceAsync(input.Instance, ct).ConfigureAwait(false);
+        if (await game.IsInstanceRunningAsync(instance.Id, ct).ConfigureAwait(false))
+        {
+            return ProductCommandResult.Failure(
+                $"Close the running Hytale instance '{instance.Name}' before restoring its client.");
+        }
         var client = HytaleLayout.ClientExecutable(instance.GameDirectory);
         var restored = HytaleClientPatch.Restore(client);
         return restored

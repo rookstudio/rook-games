@@ -113,12 +113,18 @@ internal sealed class HytaleOfflineLaunch : ILaunchable
             extra = _arguments.ToArray();
             agent = _agentPath;
         }
-        if (agent is not null && !File.Exists(agent))
+        if (agent is not null)
         {
-            throw new HytaleOfflineException(
-                $"The configured Hytale server-auth agent was not found at '{agent}'.");
+            if (!File.Exists(agent))
+                throw new HytaleOfflineException(
+                    $"The configured Hytale server-auth agent was not found at '{agent}'.");
+            if (!LooksLikeJar(agent))
+            {
+                throw new HytaleOfflineException(
+                    $"The configured Hytale server-auth agent '{agent}' is not a JAR (ZIP) file.");
+            }
         }
-        var patch = HytaleClientPatch.Inspect(executable);
+        var patch = HytaleClientPatch.Inspect(executable, _tokens.Port);
         var arguments = new List<string>(18 + extra.Count)
         {
             "--app-dir", instance.GameDirectory,
@@ -179,7 +185,7 @@ internal sealed class HytaleOfflineLaunch : ILaunchable
                 + "again so both local tokens are approved.");
         }
 
-        var state = HytaleClientPatch.Inspect(executable);
+        var state = HytaleClientPatch.Inspect(executable, _tokens.Port);
         if (!state.Patched && !AcceptPatch)
         {
             throw new HytaleOfflineException(
@@ -194,7 +200,7 @@ internal sealed class HytaleOfflineLaunch : ILaunchable
         }
         // Verify or apply the patch; an existing marker with a replaced binary is repaired, and a
         // stale marker refuses instead of launching an unpatched client.
-        HytaleClientPatch.Patch(executable);
+        HytaleClientPatch.Patch(executable, _tokens.Port);
 
         if (_server is not null)
         {
@@ -227,7 +233,10 @@ internal sealed class HytaleOfflineLaunch : ILaunchable
 
     private Dictionary<string, string> EnvironmentFor(string gameDirectory, string? agent)
     {
-        var javaOptions = _certificates.JavaTrustOptions;
+        var existingJava = Environment.GetEnvironmentVariable("JAVA_TOOL_OPTIONS");
+        var javaOptions = string.IsNullOrWhiteSpace(existingJava)
+            ? _certificates.JavaTrustOptions
+            : _certificates.JavaTrustOptions + " " + existingJava;
         var environment = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["SSL_CERT_FILE"] = _certificates.CaPemPath,
@@ -248,6 +257,24 @@ internal sealed class HytaleOfflineLaunch : ILaunchable
             ? clientDirectory
             : clientDirectory + ":" + existing;
         return environment;
+    }
+
+    private static bool LooksLikeJar(string path)
+    {
+        try
+        {
+            Span<byte> signature = stackalloc byte[4];
+            using var stream = File.OpenRead(path);
+            return stream.Read(signature) == 4
+                && signature[0] == 0x50
+                && signature[1] == 0x4b
+                && signature[2] is 0x03 or 0x05 or 0x07;
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     private static string Caveat(HytaleClientPatchState patch, bool acceptPatch)

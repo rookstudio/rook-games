@@ -45,7 +45,23 @@ public sealed class HytaleOfflineModule : ILauncherModule
         var game = new HytaleGame(state, discovery, javaProbe, processes: processes);
         var data = options.Setting("RL_HYTALE_OFFLINE_DATA")
             ?? Path.Combine(paths.Data, "hytale-offline");
-        var tokens = new HytaleOfflineTokens();
+        var portSetting = options.Setting("RL_HYTALE_OFFLINE_PORT");
+        var port = HytaleClientPatch.DefaultPort;
+        if (!string.IsNullOrWhiteSpace(portSetting))
+        {
+            if (!int.TryParse(
+                    portSetting,
+                    System.Globalization.NumberStyles.Integer,
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    out port)
+                || port is < 1024 or > 65535)
+            {
+                throw new HytaleOfflineException(
+                    $"RL_HYTALE_OFFLINE_PORT must be an integer from 1024 through 65535; "
+                    + $"'{portSetting}' is not.");
+            }
+        }
+        var tokens = new HytaleOfflineTokens(port);
         var certificates = new HytaleOfflineCertificates(data);
         var launch = new HytaleOfflineLaunch(
             game,
@@ -54,6 +70,6 @@ public sealed class HytaleOfflineModule : ILauncherModule
             agentPath: options.Setting("RL_HYTALE_OFFLINE_AGENT"));
         builder.AddPlugin(
             HytaleOfflinePlugin.Id,
-            new HytaleOfflinePlugin(game, launch, workflow));
+            new HytaleOfflinePlugin(game, launch, workflow, certificates));
     }
 }

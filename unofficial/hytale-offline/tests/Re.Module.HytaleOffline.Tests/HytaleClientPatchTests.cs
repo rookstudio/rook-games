@@ -40,6 +40,36 @@ public sealed class HytaleClientPatchTests
     }
 
     [Fact]
+    public void PatchesAConfiguredPortAndRefusesAMismatchedMarker()
+    {
+        var root = TestTree.Root();
+        try
+        {
+            var game = Path.Combine(root, "game");
+            var client = TestTree.Client(game);
+
+            var result = HytaleClientPatch.Patch(client, 9443);
+
+            result.AlreadyPatched.Should().BeFalse();
+            var patched = File.ReadAllBytes(client);
+            Contains(patched, TestTree.LengthPrefixed("0.0.1:9443")).Should().BeTrue();
+            Contains(patched, TestTree.LengthPrefixed("https://127.0.0.1:9443")).Should().BeTrue();
+            HytaleClientPatch.Inspect(client, 9443).Patched.Should().BeTrue();
+            HytaleClientPatch.Inspect(client, 8443).Patched.Should().BeFalse();
+
+            var mismatch = () => HytaleClientPatch.Patch(client, 8443);
+            mismatch.Should().Throw<HytaleOfflineException>()
+                .WithMessage("*patched for loopback port 9443*");
+
+            HytaleClientPatch.Restore(client).Should().BeTrue();
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public void RefusesAClientWithoutTheExpectedStrings()
     {
         var root = TestTree.Root();

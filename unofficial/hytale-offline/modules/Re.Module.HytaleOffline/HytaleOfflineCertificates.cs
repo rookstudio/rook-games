@@ -17,6 +17,7 @@ internal sealed class HytaleOfflineCertificates : IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
         Root = Path.GetFullPath(root);
         Directory.CreateDirectory(Root);
+        RestrictRoot();
 
         CaPemPath = Path.Combine(Root, "local-ca.pem");
         ServerPfxPath = Path.Combine(Root, "loopback-server.pfx");
@@ -40,6 +41,12 @@ internal sealed class HytaleOfflineCertificates : IDisposable
 
     public X509Certificate2 ServerCertificate => _server;
 
+    /// <summary>The server certificate's SHA-256 thumbprint for status and trust diagnostics.</summary>
+    public string ServerThumbprint => _server.Thumbprint;
+
+    /// <summary>The server certificate's expiry; a short window is rotation evidence.</summary>
+    public DateTimeOffset ServerNotAfter => new(_server.NotAfter.ToUniversalTime());
+
     public string JavaTrustOptions =>
         $"-Djavax.net.ssl.trustStore=\"{JavaTrustStorePath}\" "
         + $"-Djavax.net.ssl.trustStorePassword={Password} "
@@ -57,14 +64,30 @@ internal sealed class HytaleOfflineCertificates : IDisposable
         }
         try
         {
-            using var certificate = X509CertificateLoader.LoadPkcs12FromFile(
+            using var ca = X509Certificate2.CreateFromPemFile(CaPemPath);
+            using var server = X509CertificateLoader.LoadPkcs12FromFile(
                 ServerPfxPath,
                 Password,
                 X509KeyStorageFlags.EphemeralKeySet);
-            return certificate.HasPrivateKey
-                && certificate.NotAfter > DateTimeOffset.UtcNow.AddDays(30);
+            using var trust = X509CertificateLoader.LoadPkcs12FromFile(
+                JavaTrustStorePath,
+                Password,
+                X509KeyStorageFlags.EphemeralKeySet);
+            var now = DateTimeOffset.UtcNow;
+            var san = server.Extensions
+                .OfType<X509SubjectAlternativeNameExtension>()
+                .FirstOrDefault();
+            return server.HasPrivateKey
+                && server.NotAfter > now.AddDays(7)
+                && ca.NotAfter > now.AddDays(7)
+                && string.Equals(server.Issuer, ca.Subject, StringComparison.Ordinal)
+                && san is not null
+                && san.EnumerateIPAddresses().Contains(IPAddress.Loopback)
+                && string.Equals(trust.Thumbprint, ca.Thumbprint, StringComparison.OrdinalIgnoreCase);
         }
-        catch (CryptographicException)
+        catch (Exception exception) when (
+            exception is CryptographicException or IOException or UnauthorizedAccessException
+                or FormatException)
         {
             return false;
         }
@@ -90,7 +113,8 @@ internal sealed class HytaleOfflineCertificates : IDisposable
             new X509SubjectKeyIdentifierExtension(caRequest.PublicKey, false));
 
         var notBefore = DateTimeOffset.UtcNow.AddDays(-1);
-        var notAfter = DateTimeOffset.UtcNow.AddYears(5);
+        var notAfter = DateTimeOffset.UtcNow.AddYears(10);
+        var serverNotAfter = DateTimeOffset.UtcNow.AddYears(1);
         using var ca = caRequest.CreateSelfSigned(notBefore, notAfter);
 
         using var serverKey = RSA.Create(2048);
@@ -115,20 +139,57 @@ internal sealed class HytaleOfflineCertificates : IDisposable
         serverRequest.CertificateExtensions.Add(names.Build());
 
         var serial = RandomNumberGenerator.GetBytes(16);
-        using var issued = serverRequest.Create(ca, notBefore, notAfter, serial);
+        using var issued = serverRequest.Create(ca, notBefore, serverNotAfter, serial);
         using var withKey = issued.CopyWithPrivateKey(serverKey);
 
-        File.WriteAllText(CaPemPath, ca.ExportCertificatePem());
-        File.WriteAllBytes(
-            ServerPfxPath,
-            withKey.Export(X509ContentType.Pkcs12, Password));
+        Write(CaPemPath, System.Text.Encoding.UTF8.GetBytes(ca.ExportCertificatePem()));
+        Write(ServerPfxPath, withKey.Export(X509ContentType.Pkcs12, Password));
 
         using var publicCa = X509CertificateLoader.LoadCertificate(
             ca.Export(X509ContentType.Cert));
         var trust = new X509Certificate2Collection { publicCa };
-        File.WriteAllBytes(
+        Write(
             JavaTrustStorePath,
             trust.Export(X509ContentType.Pkcs12, Password)
                 ?? throw new CryptographicException("The Java trust store could not be exported."));
+    }
+
+    private void RestrictRoot()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+        try
+        {
+            File.SetUnixFileMode(
+                Root,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException)
+        {
+            // A directory owned by the current user may already be private; file modes below are
+            // the stronger guarantee.
+        }
+    }
+
+    private static void Write(string path, byte[] bytes)
+    {
+        var temporary = path + ".tmp-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            File.WriteAllBytes(temporary, bytes);
+            if (!OperatingSystem.IsWindows())
+            {
+                File.SetUnixFileMode(
+                    temporary,
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            }
+            File.Move(temporary, path, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temporary))
+                File.Delete(temporary);
+        }
     }
 }

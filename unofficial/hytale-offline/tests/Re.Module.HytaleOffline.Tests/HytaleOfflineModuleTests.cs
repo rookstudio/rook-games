@@ -56,5 +56,6 @@ public sealed class HytaleOfflineModuleTests
         "RL_HYTALE_JAVA",
         "RL_HYTALE_OFFLINE_DATA",
         "RL_HYTALE_OFFLINE_AGENT",
+        "RL_HYTALE_OFFLINE_PORT",
     ];
 }

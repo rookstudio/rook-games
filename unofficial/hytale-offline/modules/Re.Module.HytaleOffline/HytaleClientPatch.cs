@@ -23,23 +23,23 @@ internal sealed record HytaleClientPatchResult(
 /// flag in the command layer.</summary>
 internal static class HytaleClientPatch
 {
-    public const string TargetDomain = "127.0.0.1:8443";
+    public const int DefaultPort = 8443;
     private const int SplitAt = 4;
     private const string OriginalDomain = "hytale.com";
     private const string BackupSuffix = ".hytale-offline.original";
     private const string FlagSuffix = ".hytale-offline.patched";
 
-    private static readonly (string Old, string New)[] FullServiceUrls =
+    private static (string Old, string New)[] FullServiceUrls(int port) =>
     [
-        ("https://tools.hytale.com", "https://127.0.0.1:8443"),
-        ("https://sessions.hytale.com", "https://127.0.0.1:8443"),
-        ("https://account-data.hytale.com", "https://127.0.0.1:8443"),
-        ("https://telemetry.hytale.com", "https://127.0.0.1:8443"),
-        ("https://api.hytale.com", "https://127.0.0.1:8443"),
-        ("https://liveconfig.hytale.com", "https://127.0.0.1:8443"),
-        ("https://server-discovery.hytale.com", "https://127.0.0.1:8443"),
-        ("https://social.hytale.com", "https://127.0.0.1:8443"),
-        ("wss://socket-gateway.hytale.com", "wss://127.0.0.1:8443"),
+        ("https://tools.hytale.com", $"https://{TargetDomain(port)}"),
+        ("https://sessions.hytale.com", $"https://{TargetDomain(port)}"),
+        ("https://account-data.hytale.com", $"https://{TargetDomain(port)}"),
+        ("https://telemetry.hytale.com", $"https://{TargetDomain(port)}"),
+        ("https://api.hytale.com", $"https://{TargetDomain(port)}"),
+        ("https://liveconfig.hytale.com", $"https://{TargetDomain(port)}"),
+        ("https://server-discovery.hytale.com", $"https://{TargetDomain(port)}"),
+        ("https://social.hytale.com", $"https://{TargetDomain(port)}"),
+        ("wss://socket-gateway.hytale.com", $"wss://{TargetDomain(port)}"),
     ];
 
     private static readonly (string Old, string New)[] ServicePrefixes =
@@ -57,19 +57,29 @@ internal static class HytaleClientPatch
 
     private const string OldSentry =
         "https://ca900df42fcf57d4dd8401a86ddd7da2@sentry.hytale.com/2";
-    private const string NewSentry = "https://t@127.0.0.1:8443/2";
+
+    public static string TargetDomain(int port = DefaultPort)
+    {
+        if (port is < 1 or > 65535)
+            throw new ArgumentOutOfRangeException(nameof(port));
+        return $"127.0.0.1:{port}";
+    }
 
     public static string BackupPath(string clientPath) => clientPath + BackupSuffix;
 
     public static string FlagPath(string clientPath) => clientPath + FlagSuffix;
 
-    public static HytaleClientPatchState Inspect(string clientPath)
+    public static HytaleClientPatchState Inspect(
+        string clientPath,
+        int port = DefaultPort)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(clientPath);
         var flag = FlagPath(clientPath);
+        var recorded = File.Exists(flag) ? RecordedPort(flag) : null;
         var patched = File.Exists(flag)
             && File.Exists(clientPath)
-            && ContainsTarget(File.ReadAllBytes(clientPath));
+            && (recorded is null || recorded == port)
+            && ContainsTarget(File.ReadAllBytes(clientPath), port);
         return new HytaleClientPatchState(
             patched,
             File.Exists(BackupPath(clientPath)),
@@ -77,7 +87,9 @@ internal static class HytaleClientPatch
             flag);
     }
 
-    public static HytaleClientPatchResult Patch(string clientPath)
+    public static HytaleClientPatchResult Patch(
+        string clientPath,
+        int port = DefaultPort)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(clientPath);
         if (!File.Exists(clientPath))
@@ -93,7 +105,15 @@ internal static class HytaleClientPatch
         var data = File.ReadAllBytes(clientPath);
         if (File.Exists(flag))
         {
-            if (ContainsTarget(data))
+            var recorded = RecordedPort(flag);
+            if (recorded is { } other && other != port)
+            {
+                throw new HytaleOfflineException(
+                    $"The client is patched for loopback port {other}, but the local module is "
+                    + $"configured for {port}. Restore the original client before changing the "
+                    + "port, then patch again.");
+            }
+            if (ContainsTarget(data, port))
                 return new HytaleClientPatchResult(true, 0, backup, flag);
             throw new HytaleOfflineException(
                 "The client changed after it was patched: the marker exists but the loopback "
@@ -101,7 +121,7 @@ internal static class HytaleClientPatch
                 + "or remove the marker and backup deliberately.");
         }
 
-        if (ContainsTarget(data))
+        if (ContainsLoopback(data))
         {
             throw new HytaleOfflineException(
                 "The client already points at a loopback authentication endpoint, but this module "
@@ -111,8 +131,8 @@ internal static class HytaleClientPatch
         if (!File.Exists(backup))
             File.Copy(clientPath, backup);
 
-        var replacements = PatchBytes(data);
-        if (replacements == 0 || !ContainsTarget(data))
+        var replacements = PatchBytes(data, port);
+        if (replacements == 0 || !ContainsTarget(data, port))
         {
             throw new HytaleOfflineException(
                 "This Hytale client build does not expose the length-prefixed authentication "
@@ -140,7 +160,8 @@ internal static class HytaleClientPatch
             flag,
             JsonSerializer.Serialize(new
             {
-                targetDomain = TargetDomain,
+                targetDomain = TargetDomain(port),
+                port,
                 patchedAt = DateTimeOffset.UtcNow,
                 originalDomain = OriginalDomain,
                 replacements,
@@ -148,12 +169,49 @@ internal static class HytaleClientPatch
         return new HytaleClientPatchResult(false, replacements, backup, flag);
     }
 
+    private static int? RecordedPort(string flagPath)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(File.ReadAllText(flagPath));
+            var root = document.RootElement;
+            if (root.TryGetProperty("port", out var port)
+                && port.TryGetInt32(out var number))
+            {
+                return number;
+            }
+            if (root.TryGetProperty("targetDomain", out var domain)
+                && domain.ValueKind == JsonValueKind.String)
+            {
+                var value = domain.GetString();
+                var colon = value?.LastIndexOf(':') ?? -1;
+                return colon > 0
+                    && int.TryParse(value![(colon + 1)..], out number)
+                    ? number
+                    : null;
+            }
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or JsonException)
+        {
+        }
+        return null;
+    }
+
     public static bool Restore(string clientPath)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(clientPath);
         var backup = BackupPath(clientPath);
         if (!File.Exists(backup))
+        {
+            var flagPath = FlagPath(clientPath);
+            if (File.Exists(flagPath) && File.Exists(clientPath)
+                && !ContainsLoopback(File.ReadAllBytes(clientPath)))
+            {
+                File.Delete(flagPath);
+            }
             return false;
+        }
 
         var mode = OperatingSystem.IsWindows()
             ? (UnixFileMode?)null
@@ -168,21 +226,36 @@ internal static class HytaleClientPatch
         return true;
     }
 
-    internal static bool ContainsTarget(ReadOnlySpan<byte> data)
+    internal static bool ContainsTarget(
+        ReadOnlySpan<byte> data,
+        int port = DefaultPort)
     {
-        var suffix = Encoding.UTF8.GetBytes(TargetDomain[SplitAt..]);
+        var domain = TargetDomain(port);
+        var suffix = Encoding.UTF8.GetBytes(domain[SplitAt..]);
         var prefix = Encoding.UTF8.GetBytes("https://127.");
         return ContainsLengthPrefixed(data, suffix)
-            || ContainsFrozen(data, TargetDomain[SplitAt..])
+            || ContainsFrozen(data, domain[SplitAt..])
             || ContainsLengthPrefixed(data, prefix);
     }
 
-    private static int PatchBytes(byte[] data)
+    internal static bool ContainsLoopback(ReadOnlySpan<byte> data)
+    {
+        var prefix = Encoding.UTF8.GetBytes("https://127.");
+        var suffix = Encoding.UTF8.GetBytes("0.0.1:");
+        return ContainsLengthPrefixed(data, prefix)
+            || ContainsFrozen(data, "127.0.0.1:")
+            || ContainsLengthPrefixed(data, suffix)
+            || ContainsFrozen(data, "0.0.1:")
+            || ContainsFrozen(data, "0.0.1:8443");
+    }
+
+    private static int PatchBytes(byte[] data, int port)
     {
         var count = 0;
-        count += ReplaceLengthPrefixed(data, OriginalDomain, TargetDomain[SplitAt..]);
-        count += ReplaceFrozen(data, OriginalDomain, TargetDomain[SplitAt..]);
-        foreach (var (oldValue, newValue) in FullServiceUrls)
+        var domain = TargetDomain(port);
+        count += ReplaceLengthPrefixed(data, OriginalDomain, domain[SplitAt..]);
+        count += ReplaceFrozen(data, OriginalDomain, domain[SplitAt..]);
+        foreach (var (oldValue, newValue) in FullServiceUrls(port))
         {
             count += ReplaceLengthPrefixed(data, oldValue, newValue);
             count += ReplaceFrozen(data, oldValue, newValue);
@@ -192,7 +265,9 @@ internal static class HytaleClientPatch
             count += ReplaceLengthPrefixed(data, oldValue, newValue);
             count += ReplaceFrozen(data, oldValue, newValue);
         }
-        count += ReplaceLengthPrefixed(data, OldSentry, NewSentry);
+        var sentry = $"https://t@{domain}/2";
+        count += ReplaceLengthPrefixed(data, OldSentry, sentry);
+        count += ReplaceFrozen(data, OldSentry, sentry);
         return count;
     }
 

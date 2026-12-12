@@ -134,10 +134,82 @@ internal sealed class HytaleOfflineTokens
         return Sign(claims, DateTimeOffset.UtcNow.Add(SessionLifetime), includePrivateKey: false);
     }
 
-    /// <summary>Reads the identity claims of a bearer token. This local issuer only needs the
-    /// values it minted; it does not accept tokens from another source.</summary>
+    /// <summary>Verifies a bearer token minted by this issuer: Ed25519 signature, issuer, expiry
+    /// and, when supplied, audience. Decoding claims alone is never enough for a grant exchange.
+    /// </summary>
+    public bool TryValidateBearer(
+        string token,
+        out string uuid,
+        out string name,
+        string? audience = null)
+    {
+        uuid = string.Empty;
+        name = string.Empty;
+        try
+        {
+            var parts = token.Split('.');
+            if (parts.Length != 3)
+                return false;
+            using var header = JsonDocument.Parse(Base64UrlDecode(parts[0]));
+            if (!header.RootElement.TryGetProperty("alg", out var algorithm)
+                || !string.Equals(algorithm.GetString(), "EdDSA", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            var signingInput = Encoding.ASCII.GetBytes($"{parts[0]}.{parts[1]}");
+            var verifier = new Ed25519Signer();
+            verifier.Init(false, _publicKey);
+            verifier.BlockUpdate(signingInput, 0, signingInput.Length);
+            if (!verifier.VerifySignature(Base64UrlDecode(parts[2])))
+                return false;
+
+            using var document = JsonDocument.Parse(Base64UrlDecode(parts[1]));
+            var root = document.RootElement;
+            if (!root.TryGetProperty("sub", out var subject)
+                || !root.TryGetProperty("name", out var player)
+                || !root.TryGetProperty("exp", out var expiry)
+                || !expiry.TryGetInt64(out var expires)
+                || expires <= DateTimeOffset.UtcNow.ToUnixTimeSeconds()
+                || !root.TryGetProperty("iss", out var issuer)
+                || !string.Equals(issuer.GetString(), Issuer, StringComparison.Ordinal))
+            {
+                return false;
+            }
+            if (!string.IsNullOrWhiteSpace(audience)
+                && (!root.TryGetProperty("aud", out var actual)
+                    || !AudienceMatches(actual, audience)))
+            {
+                return false;
+            }
+
+            uuid = subject.GetString() ?? string.Empty;
+            name = player.GetString() ?? string.Empty;
+            return uuid.Length > 0 && name.Length > 0;
+        }
+        catch (Exception exception) when (
+            exception is FormatException or JsonException or InvalidOperationException
+                or ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Verified form of a local bearer token with no audience constraint. Kept for the
+    /// routes that only need identity; the caller still must enforce its own authorization.</summary>
     public bool TryReadBearer(string token, out string uuid, out string name) =>
-        TryReadClaims(token, out uuid, out name);
+        TryValidateBearer(token, out uuid, out name);
+
+    private static bool AudienceMatches(JsonElement value, string expected) =>
+        value.ValueKind switch
+        {
+            JsonValueKind.String => string.Equals(
+                value.GetString(), expected, StringComparison.Ordinal),
+            JsonValueKind.Array => value.EnumerateArray().Any(item =>
+                item.ValueKind == JsonValueKind.String
+                && string.Equals(item.GetString(), expected, StringComparison.Ordinal)),
+            _ => false,
+        };
 
     public static bool TryReadClaims(string token, out string uuid, out string name)
     {
