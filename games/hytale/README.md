@@ -401,7 +401,8 @@ per-level counts for the matching window. `--level` applies a minimum severity (
 warn, error or fatal), `--filter` matches literal text, `--skip` pages backwards, and `--cursor`
 reads only complete lines after a previous `Next cursor`, which supports live polling without
 re-reading the window. `rl hytale logs follow` streams new complete lines until Ctrl-C and starts at
-the current end unless a cursor is given. With `--background` the stream is hosted by the daemon:
+the current end unless a cursor is given. Without `--source` it follows the newest source and
+switches to a newer log when the game rotates files. With `--background` the stream is hosted by the daemon:
 the command returns an operation id, `rl attach <id> --follow` renders the live records, and Ctrl-C
 detaches without stopping the daemon child. Every line is redacted for session tokens; the shared
 `LogStream` frame carries the level so a daemon attach does not parse a prefix. Diagnostics read

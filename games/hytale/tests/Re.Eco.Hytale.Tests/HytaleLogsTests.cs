@@ -244,6 +244,47 @@ public sealed class HytaleLogsTests
     }
 
     [Fact]
+    public async Task FollowSwitchesToANewerSourceWhenNoSourceIsNamed()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var (game, instance) = await PrepareAsync(root);
+            var logs = new HytaleLogs(game);
+            var first = Path.Combine(instance.UserDataDirectory, "Logs", "server-old.log");
+            Write(first, "[INFO] old");
+            Stamp(first, 10, 0);
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await using var stream = logs.FollowAsync(
+                instance.Id,
+                sourceId: null,
+                cursor: 0,
+                interval: TimeSpan.FromMilliseconds(20),
+                ct: cts.Token).GetAsyncEnumerator(cts.Token);
+
+            (await stream.MoveNextAsync()).Should().BeTrue();
+            stream.Current.SourceId.Should().Be("game-server-old.log");
+
+            var second = Path.Combine(instance.UserDataDirectory, "Logs", "server-new.log");
+            Write(second, "[INFO] new");
+            Stamp(second, 10, 10);
+
+            (await stream.MoveNextAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5)))
+                .Should().BeTrue();
+            stream.Current.Reset.Should().BeTrue();
+            stream.Current.SourceId.Should().Be("game-server-new.log");
+
+            (await stream.MoveNextAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5)))
+                .Should().BeTrue();
+            stream.Current.Entries.Select(entry => entry.Text).Should().Equal("[INFO] new");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task RefusesAnUnknownLevelFilter()
     {
         var root = TestTree.NewRoot();

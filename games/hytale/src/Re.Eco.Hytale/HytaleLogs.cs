@@ -101,7 +101,9 @@ public sealed class HytaleLogs(HytaleGame game)
     }
 
     /// <summary>Follows one source and yields each non-empty batch of newly appended lines. With
-    /// no cursor it starts at the current end, so replaying old output stays an explicit
+    /// no source id it follows the newest source and switches when a newer file appears, yielding
+    /// one empty batch with <see cref="HytaleLogTail.Reset"/> for the switch. With no cursor it
+    /// starts at the current end, so replaying old output stays an explicit
     /// <see cref="TailAsync"/> read. Redaction, line caps and level filtering are the same as a
     /// bounded tail; the caller persists <see cref="HytaleLogTail.NextCursor"/> or keeps the
     /// enumerator alive.</summary>
@@ -118,6 +120,7 @@ public sealed class HytaleLogs(HytaleGame game)
         var instance = await game.ResolveInstanceAsync(instanceReference, ct).ConfigureAwait(false);
         var sources = Describe(instance, ct);
         var source = ResolveSource(instance, sources, sourceId);
+        var explicitSource = !string.IsNullOrWhiteSpace(sourceId);
         var offset = cursor ?? new FileInfo(source.Path).Length;
         var poll = interval ?? TimeSpan.FromSeconds(1);
         if (poll <= TimeSpan.Zero)
@@ -126,6 +129,29 @@ public sealed class HytaleLogs(HytaleGame game)
         while (true)
         {
             ct.ThrowIfCancellationRequested();
+            if (!explicitSource)
+            {
+                var newest = Describe(instance, ct).FirstOrDefault();
+                if (newest is not null
+                    && !string.Equals(newest.Path, source.Path, PathComparison))
+                {
+                    source = newest;
+                    offset = 0;
+                    yield return new HytaleLogTail(
+                        source.Id,
+                        source.Kind,
+                        source.Path,
+                        [],
+                        [],
+                        false,
+                        "A newer log source appeared; following it from the beginning.",
+                        0,
+                        0,
+                        0,
+                        true);
+                }
+            }
+
             var tail = await ReadTailAsync(
                 source, lines, filter, 0, level, offset, ct).ConfigureAwait(false);
             offset = tail.NextCursor;
