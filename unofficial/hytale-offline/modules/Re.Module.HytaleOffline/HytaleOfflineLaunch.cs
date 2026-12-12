@@ -204,6 +204,7 @@ internal sealed class HytaleOfflineLaunch : ILaunchable
         // Verify or apply the patch; an existing marker with a replaced binary is repaired, and a
         // stale marker refuses instead of launching an unpatched client.
         HytaleClientPatch.Patch(executable, _tokens.Port);
+        await HytaleOfflineMacSignature.SignAsync(executable, ct: ct).ConfigureAwait(false);
 
         var externalNode = _node is not null
             && await _node.IsRunningAsync(ct).ConfigureAwait(false);

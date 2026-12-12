@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using Re.Eco.Hytale;
 
 namespace Re.Module.HytaleOffline;
@@ -11,9 +10,6 @@ internal enum HytaleOfflineTrustHost
     MacOs,
     Other,
 }
-
-/// <summary>The exit code and combined output of one trust command.</summary>
-internal sealed record HytaleOfflineTrustProcess(int ExitCode, string Output);
 
 /// <summary>Whether the local CA is in the native store and which store it is.</summary>
 internal sealed record HytaleOfflineTrustState(
@@ -32,19 +28,19 @@ internal sealed class HytaleOfflineNativeTrust
     private readonly HytaleOfflineCertificates _certificates;
     private readonly HytaleOfflineTrustHost _host;
     private readonly Func<string, IReadOnlyList<string>, CancellationToken,
-        Task<HytaleOfflineTrustProcess>> _run;
+        Task<HytaleOfflineProcessResult>> _run;
     private readonly string _keychain;
 
     public HytaleOfflineNativeTrust(
         HytaleOfflineCertificates certificates,
         HytaleOfflineTrustHost? host = null,
         Func<string, IReadOnlyList<string>, CancellationToken,
-            Task<HytaleOfflineTrustProcess>>? run = null,
+            Task<HytaleOfflineProcessResult>>? run = null,
         string? home = null)
     {
         _certificates = certificates ?? throw new ArgumentNullException(nameof(certificates));
         _host = host ?? Detect();
-        _run = run ?? RunProcessAsync;
+        _run = run ?? HytaleOfflineProcessRunner.RunAsync;
         var profile = home ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         _keychain = Path.Combine(profile, "Library", "Keychains", "login.keychain-db");
     }
@@ -164,7 +160,7 @@ internal sealed class HytaleOfflineNativeTrust
         throw new HytaleException("Native trust is not implemented for this platform.");
     }
 
-    private static void Fail(string tool, HytaleOfflineTrustProcess result)
+    private static void Fail(string tool, HytaleOfflineProcessResult result)
     {
         if (result.ExitCode == 0)
             return;
@@ -185,30 +181,5 @@ internal sealed class HytaleOfflineNativeTrust
         if (OperatingSystem.IsLinux())
             return HytaleOfflineTrustHost.Linux;
         return HytaleOfflineTrustHost.Other;
-    }
-
-    private static async Task<HytaleOfflineTrustProcess> RunProcessAsync(
-        string file,
-        IReadOnlyList<string> arguments,
-        CancellationToken ct)
-    {
-        var start = new ProcessStartInfo(file)
-        {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-        };
-        foreach (var argument in arguments)
-            start.ArgumentList.Add(argument);
-        using var process = new Process { StartInfo = start };
-        if (!process.Start())
-            throw new HytaleException($"Could not start '{file}' for native trust.");
-        var stdout = process.StandardOutput.ReadToEndAsync(ct);
-        var stderr = process.StandardError.ReadToEndAsync(ct);
-        await process.WaitForExitAsync(ct).ConfigureAwait(false);
-        var output = (await stdout.ConfigureAwait(false)) + "\n"
-            + (await stderr.ConfigureAwait(false));
-        return new HytaleOfflineTrustProcess(process.ExitCode, output.Trim());
     }
 }

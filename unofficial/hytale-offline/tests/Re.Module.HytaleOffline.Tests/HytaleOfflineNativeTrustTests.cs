@@ -19,7 +19,7 @@ public sealed class HytaleOfflineNativeTrustTests
                 (file, arguments, _) =>
                 {
                     calls.Add(new Call(file, arguments.ToArray()));
-                    return Task.FromResult(new HytaleOfflineTrustProcess(
+                    return Task.FromResult(new HytaleOfflineProcessResult(
                         0,
                         certificates.CaThumbprint));
                 });
@@ -53,7 +53,7 @@ public sealed class HytaleOfflineNativeTrustTests
                 (file, arguments, _) =>
                 {
                     calls.Add(new Call(file, arguments.ToArray()));
-                    return Task.FromResult(new HytaleOfflineTrustProcess(
+                    return Task.FromResult(new HytaleOfflineProcessResult(
                         0,
                         certificates.CaThumbprint));
                 },
@@ -115,7 +115,7 @@ public sealed class HytaleOfflineNativeTrustTests
                 certificates,
                 HytaleOfflineTrustHost.Windows,
                 (_, _, _) => Task.FromResult(
-                    new HytaleOfflineTrustProcess(1, "access denied")));
+                    new HytaleOfflineProcessResult(1, "access denied")));
 
             var act = () => trust.InstallAsync();
 

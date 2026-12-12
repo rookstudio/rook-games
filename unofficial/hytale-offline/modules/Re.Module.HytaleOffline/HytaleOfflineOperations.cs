@@ -294,6 +294,7 @@ internal sealed class HytaleOfflineOperations(
         }
         var client = HytaleLayout.ClientExecutable(instance.GameDirectory);
         var result = HytaleClientPatch.Patch(client, launch.Tokens.Port);
+        await HytaleOfflineMacSignature.SignAsync(client, ct: ct).ConfigureAwait(false);
         return new ProductCommandResult(
             true,
             [
@@ -328,6 +329,8 @@ internal sealed class HytaleOfflineOperations(
         }
         var client = HytaleLayout.ClientExecutable(instance.GameDirectory);
         var restored = HytaleClientPatch.Restore(client);
+        if (restored)
+            await HytaleOfflineMacSignature.SignAsync(client, ct: ct).ConfigureAwait(false);
         return restored
             ? new ProductCommandResult(
                 true,

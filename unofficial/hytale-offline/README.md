@@ -68,7 +68,8 @@ without one, `play` keeps the in-process fallback. `node stop` uses the per-run 
 the module data root; it never kills a pid and refuses a foreign listener or a rotated secret.
 `trust install --yes` adds the local CA to the current user's Root store on Windows or the login
 keychain on macOS. Linux launches already set `SSL_CERT_FILE`, so no store change is made there;
-`trust remove --yes` removes the entry again.
+`trust remove --yes` removes the entry again. On macOS the patch and restore paths re-apply an
+ad-hoc code signature to the client bundle (or executable) after rewriting it.
 
 ## Data
 
