@@ -19,20 +19,6 @@ internal sealed class MinecraftDiagnosticGame(
     private const int MaximumExcerptCharacters = 300;
     private const int MaximumEvidencePerFinding = 3;
 
-    private static readonly Regex SensitiveValue = new(
-        @"(?i)\b(accessToken|clientToken|refreshToken|authorization|auth_uuid|clientId)\b\s*[:=]\s*(?!Bearer\b)[^\s,;]+",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
-
-    /// <summary>JVM launch arguments separate a sensitive key from its value with whitespace
-    /// (<c>--accessToken 0abc</c>), which the assignment form above never matches.</summary>
-    private static readonly Regex SensitiveArgument = new(
-        @"(?i)(?<!\w)(?<key>-{0,2}(?:accessToken|clientToken|refreshToken|auth_uuid|clientId))\b\s+[""']?[^\s""',;]+",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
-
-    private static readonly Regex SensitiveBearer = new(
-        @"(?i)\bBearer\s+[A-Za-z0-9\-._~+/]+=*",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
-
     private static readonly DiagnosticRule[] Rules =
     [
         new(
@@ -302,7 +288,7 @@ internal sealed class MinecraftDiagnosticGame(
                 if (string.IsNullOrWhiteSpace(line) || !rule.Pattern.IsMatch(line))
                     continue;
 
-                var excerpt = Redact(line.Trim());
+                var excerpt = LogRedactor.Redact(line.Trim());
                 evidence.Add(new DiagnosticEvidence(
                     source.Id,
                     index + 1,
@@ -339,14 +325,6 @@ internal sealed class MinecraftDiagnosticGame(
         "minecraft.world.corrupt" => "rl saves list",
         _ => "rl minecraft crash list",
     };
-
-    private static string Redact(string value)
-    {
-        var redacted = SensitiveBearer.Replace(value, "Bearer ***");
-        redacted = SensitiveValue.Replace(redacted, match => match.Groups[1].Value + "=***");
-        return SensitiveArgument.Replace(
-            redacted, match => match.Groups["key"].Value + "=***");
-    }
 
     private sealed record DiagnosticRule(
         string Code,

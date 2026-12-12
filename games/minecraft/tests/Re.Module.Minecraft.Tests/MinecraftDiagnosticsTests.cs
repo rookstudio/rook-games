@@ -62,9 +62,9 @@ public sealed class MinecraftDiagnosticsTests
             .And.NotContain("uuid-secret")
             .And.NotContain("client-secret")
             .And.NotContain("header-secret")
-            .And.Contain("accessToken=***")
-            .And.Contain("--accessToken=***")
-            .And.Contain("Bearer ***");
+            .And.Contain("accessToken=[redacted]")
+            .And.Contain("--accessToken [redacted]")
+            .And.Contain("Authorization=[redacted]");
         memory.Next.Should().Contain(instanceId);
 
         var crashOnly = await diagnostics.DiagnoseAsync(
