@@ -122,12 +122,12 @@ public sealed record DrgModsRollbackInput(
         Effect = ParamEffect.Write)]
     bool AllowWrite = false);
 
-/// <summary>Opens Steam's install flow for the game.</summary>
+/// <summary>Opens Steam's direct-install deep link for the game.</summary>
 [Command("re.product/drg.install", Summary = "Install Deep Rock Galactic through Steam",
     Execution = CommandExecution.ExternalHandoff,
     Description =
-        "Deep Rock Galactic is supported only through Steam. This asks the Steam client to open "
-        + "the game's install flow; Steam performs the download and updates.",
+        "Deep Rock Galactic is supported only through Steam. This opens Steam's direct-install "
+        + "deep link; Steam performs the download and updates.",
     Examples = new[] { "rl drg install --allow-launch" })]
 public sealed class DrgInstallCommand(IDrgOperations service)
     : ProductCommand<IDrgOperations, DrgInstallInput>(service, "drg.install");
@@ -135,7 +135,7 @@ public sealed class DrgInstallCommand(IDrgOperations service)
 /// <summary>Input for the Steam install request.</summary>
 public sealed record DrgInstallInput(
     [property: Flag("--allow-launch", help:
-        "Actually ask Steam to open the install flow; without it the command only describes it.",
+        "Actually open Steam's install deep link; without it the command only describes it.",
         Effect = ParamEffect.Process)]
     bool AllowLaunch = false);
 
