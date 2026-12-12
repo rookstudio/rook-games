@@ -231,7 +231,9 @@ public sealed class HytaleInstancePackageTests
                         Enabled: true,
                         "0163f1eea7894350060624d315234d40c508ab251ba121714e234503045faadd",
                         3, ["modifold:beta"],
-                        DateTimeOffset.UtcNow),
+                        DateTimeOffset.UtcNow,
+                        "maker",
+                        "release"),
                     new HytaleContentEntry(
                         "modifold", "missing", "f2", "Missing", "1.0.0", "Missing.jar",
                         Enabled: true, "def", 8, [],
@@ -250,7 +252,10 @@ public sealed class HytaleInstancePackageTests
                 lockEntry.Should().NotBeNull();
                 using var stream = lockEntry!.Open();
                 using var document = JsonDocument.Parse(stream);
-                document.RootElement.GetProperty("entries").GetArrayLength().Should().Be(2);
+                var entries = document.RootElement.GetProperty("entries");
+                entries.GetArrayLength().Should().Be(2);
+                entries[0].GetProperty("author").GetString().Should().Be("maker");
+                entries[0].GetProperty("releaseType").GetString().Should().Be("release");
             }
 
             var second = Path.Combine(root, "second");
@@ -263,7 +268,10 @@ public sealed class HytaleInstancePackageTests
 
             var imported = new HytaleContentState(secondState).Read(secondInstance.Id);
             imported.Entries.Should().ContainSingle(entry =>
-                entry.Key == "modifold:alpha" && entry.FileName == "Cool.jar");
+                entry.Key == "modifold:alpha"
+                && entry.FileName == "Cool.jar"
+                && entry.Author == "maker"
+                && entry.ReleaseType == "release");
         }
         finally
         {

@@ -15,7 +15,14 @@ public sealed record HytaleInstalledMod(
     string? Sha256,
     long? SizeBytes,
     bool Managed,
-    IReadOnlyList<string> Dependencies);
+    IReadOnlyList<string> Dependencies)
+{
+    /// <summary>The catalog project owner, or the manifest author for a local entry.</summary>
+    public string? Author { get; init; }
+
+    /// <summary>The catalog release channel, or the manifest release type for a local entry.</summary>
+    public string? ReleaseType { get; init; }
+}
 
 /// <summary>One file an install or update changed.</summary>
 public sealed record HytaleModChange(
@@ -102,7 +109,11 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
                     entry.Sha256,
                     entry.SizeBytes,
                     true,
-                    entry.Dependencies));
+                    entry.Dependencies)
+                {
+                    Author = entry.Author,
+                    ReleaseType = entry.ReleaseType,
+                });
                 continue;
             }
 
@@ -836,7 +847,9 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
                     .Select(dependency => $"{package.Project.Source}:{dependency.ProjectId}")
                     .Distinct(StringComparer.Ordinal)
                     .ToArray(),
-                DateTimeOffset.UtcNow);
+                DateTimeOffset.UtcNow,
+                package.Project.Owner,
+                package.File.ReleaseChannel);
             entries.RemoveAll(candidate =>
                 (string.Equals(candidate.Source, entry.Source, StringComparison.Ordinal)
                     && string.Equals(candidate.ProjectId, entry.ProjectId, StringComparison.Ordinal))
@@ -998,7 +1011,11 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
             null,
             item.IsDirectory ? null : new FileInfo(item.Path).Length,
             false,
-            item.Manifest?.DependencyIds.ToArray() ?? []);
+            item.Manifest?.DependencyIds.ToArray() ?? [])
+        {
+            Author = item.Manifest?.Author,
+            ReleaseType = item.Manifest?.ReleaseType,
+        };
     }
 
     private HytaleContentEntry LocalEntry(ScannedMod item)
@@ -1015,7 +1032,9 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
             string.Empty,
             item.IsDirectory ? 0 : new FileInfo(item.Path).Length,
             item.Manifest?.DependencyIds.ToArray() ?? [],
-            DateTimeOffset.UtcNow);
+            DateTimeOffset.UtcNow,
+            item.Manifest?.Author,
+            item.Manifest?.ReleaseType);
     }
 
     private static int FindLocked(List<HytaleContentEntry> entries, string value)

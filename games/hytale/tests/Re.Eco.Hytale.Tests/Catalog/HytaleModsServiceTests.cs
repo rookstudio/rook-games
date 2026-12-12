@@ -37,9 +37,14 @@ public sealed class HytaleModsServiceTests
                 && mod.Enabled
                 && mod.Source == "modifold"
                 && mod.FileId == "a1"
-                && mod.Sha256 == sha);
+                && mod.Sha256 == sha
+                && mod.Author == "maker"
+                && mod.ReleaseType == "release");
             var document = new HytaleContentState(state).Read("play");
-            document.Entries.Should().ContainSingle().Which.FileName.Should().Be("alpha.jar");
+            var entry = document.Entries.Should().ContainSingle().Subject;
+            entry.FileName.Should().Be("alpha.jar");
+            entry.Author.Should().Be("maker");
+            entry.ReleaseType.Should().Be("release");
         }
         finally
         {

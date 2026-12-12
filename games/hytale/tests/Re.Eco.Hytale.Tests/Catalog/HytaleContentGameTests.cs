@@ -122,6 +122,8 @@ public sealed class HytaleContentGameTests
             package.Id.Should().Be("modifold:alpha");
             package.Version.Should().Be("1.0");
             package.Facts["fileId"].Should().Be("a1");
+            package.Facts["author"].Should().Be("maker");
+            package.Facts["releaseType"].Should().Be("release");
             result.NextCommand.Should().NotBeNull();
             result.NextCommand!.ToCommandLine().Should().Be("rl hytale mods list");
             File.Exists(Path.Combine(

@@ -253,6 +253,10 @@ internal sealed class HytaleContentGame(
             facts["size"] = size.ToString(System.Globalization.CultureInfo.InvariantCulture);
         if (!string.IsNullOrWhiteSpace(mod.Sha256))
             facts["sha256"] = mod.Sha256;
+        if (!string.IsNullOrWhiteSpace(mod.Author))
+            facts["author"] = mod.Author;
+        if (!string.IsNullOrWhiteSpace(mod.ReleaseType))
+            facts["releaseType"] = mod.ReleaseType;
         return new ContentEntry(
             id,
             mod.Name,
@@ -285,7 +289,11 @@ internal sealed class HytaleContentGame(
                 System.Globalization.CultureInfo.InvariantCulture);
             if (!string.IsNullOrWhiteSpace(file.Sha256))
                 facts["sha256"] = file.Sha256;
+            if (!string.IsNullOrWhiteSpace(file.ReleaseChannel))
+                facts["releaseType"] = file.ReleaseChannel;
         }
+        if (!string.IsNullOrWhiteSpace(project.Owner))
+            facts["author"] = project.Owner;
 
         return new ContentPackage(
             project.Key,
@@ -313,6 +321,10 @@ internal sealed class HytaleContentGame(
         };
         if (!string.IsNullOrWhiteSpace(file.Sha256))
             facts["sha256"] = file.Sha256;
+        if (!string.IsNullOrWhiteSpace(file.ReleaseChannel))
+            facts["releaseType"] = file.ReleaseChannel;
+        if (!string.IsNullOrWhiteSpace(project.Owner))
+            facts["author"] = project.Owner;
         return new ContentPackage(
             project.Key,
             project.Title,

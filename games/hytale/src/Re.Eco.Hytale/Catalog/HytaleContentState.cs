@@ -17,7 +17,9 @@ public sealed record HytaleContentEntry(
     string Sha256,
     long SizeBytes,
     IReadOnlyList<string> Dependencies,
-    DateTimeOffset InstalledAtUtc)
+    DateTimeOffset InstalledAtUtc,
+    string? Author = null,
+    string? ReleaseType = null)
 {
     /// <summary>The stable <c>source:project</c> id, or the file name for a local entry.</summary>
     [JsonIgnore]

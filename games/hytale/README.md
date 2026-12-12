@@ -352,8 +352,8 @@ one instance therefore rewrites one row and cannot lose another instance's concu
 or renaming an instance reserves its name and directory through one atomic index update, so two
 processes cannot both create the same name. Schema 3 migrates the schema-2 index in place and the
 former whole document without dropping data. The rows contain names, paths, UUIDs and play time; they contain no tokens or
-passwords. The content lock contains catalog ids, file names, enabled state and SHA-256 values,
-never mod bytes; the deployment lockfile is the file-ownership record. A `state.json`
+passwords. The content lock contains catalog ids, file names, enabled state, SHA-256 values and
+the catalog owner/release channel, never mod bytes; the deployment lockfile is the file-ownership record. A `state.json`
 from an older build is imported once on first use, split into rows and then kept as
 `state.json.bak`.
 
