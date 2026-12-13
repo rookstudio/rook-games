@@ -5,10 +5,10 @@ Owner: Deep Rock Galactic game corner.
 Read next: `../../README.md` for the official DRG module, `THIRD-PARTY-MINT.txt` for the bundled
 third-party notice.
 
-`drg-mint` supplies the Mint cooked-asset plan, integration assets and `x3daudio1_7.dll` runtime
-file to the official DRG module through `IDrgIntegrationProvider`. It is deliberately a separate
-module: installing it is the user's choice, and the official `drg` module does not depend on it or
-mention it.
+`drg-mint` contributes the Mint cooked-asset plan, integration assets and `x3daudio1_7.dll` runtime
+file to the official DRG module through the `drg/integration@1` extension point. It is deliberately
+a separate module: installing it is the user's choice, and the official `drg` module does not
+depend on it or mention it.
 
 ## Build and install
 

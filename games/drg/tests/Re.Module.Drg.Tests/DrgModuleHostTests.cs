@@ -542,6 +542,36 @@ public sealed class DrgModuleHostTests
     }
 
     [Fact]
+    public async Task ModsApplyWithAProviderInstallsItsRuntimeFile()
+    {
+        await using var fixture = await DrgModuleFixture.StartAsync();
+        var pak = fixture.CreatePak();
+        await fixture.Ok("--json", "drg", "mods", "add", pak, "--allow-write");
+
+        await fixture.Ok("--json", "drg", "mods", "apply", "--allow-write");
+
+        File.Exists(fixture.ModsPak).Should().BeTrue();
+        File.Exists(fixture.RuntimeFile).Should().BeTrue(
+            "the provider module exports the runtime file through the plugin broker");
+    }
+
+    [Fact]
+    public async Task TwoProvidersRefuseApplyInsteadOfBuildingAPlainPak()
+    {
+        await using var fixture = await DrgModuleFixture.StartAsync(secondProvider: true);
+        var pak = fixture.CreatePak();
+        await fixture.Ok("--json", "drg", "mods", "add", pak, "--allow-write");
+
+        var run = await fixture.Host.RunAsync(
+            "--json", "drg", "mods", "apply", "--allow-write");
+
+        run.Succeeded.Should().BeFalse();
+        DrgModuleFixture.ErrorCode(run).Should().Be("drg.provider-conflict");
+        File.Exists(fixture.ModsPak).Should().BeFalse("a conflict must not write a plain pak");
+        File.Exists(fixture.RuntimeFile).Should().BeFalse();
+    }
+
+    [Fact]
     public async Task ModsUninstallNeedsConfirmationAndReportsNoIntegration()
     {
         await using var fixture = await DrgModuleFixture.StartAsync(steam: false);

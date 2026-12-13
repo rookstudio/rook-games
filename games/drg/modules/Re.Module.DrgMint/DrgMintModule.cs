@@ -1,4 +1,3 @@
-using Re.Eco.Drg;
 using Re.Module.Sdk;
 
 [assembly: LauncherModuleContract(ModuleContract.Version)]
@@ -19,6 +18,6 @@ public sealed class DrgMintModule : ILauncherModule
     public void Register(IModuleBuilder builder)
     {
         ArgumentNullException.ThrowIfNull(builder);
-        builder.Services.Provide<IDrgIntegrationProvider>(new DrgMintProvider());
+        builder.AddPlugin(DrgMintPlugin.Id, new DrgMintPlugin());
     }
 }

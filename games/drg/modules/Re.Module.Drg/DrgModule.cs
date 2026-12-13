@@ -63,12 +63,15 @@ public sealed class DrgModule : ILauncherModule
                     CompletedItems: update.Completed,
                     TotalItems: update.Total,
                     CurrentItem: update.Item)));
+        var integration = new DrgIntegrationSlot();
+        services.Provide(integration);
         var integrator = new DrgIntegrator(
             layout,
             running,
             () => environment?.FindApp(DrgSteam.AppId)?.BuildId,
             build,
-            () => services.Find<IDrgIntegrationProvider>());
+            () => integration.Provider,
+            () => integration.Status);
         var deployment = new DrgContentDeployment(layout, integrator, running);
         var transfer = options.GameProgress is null
             ? null
@@ -114,7 +117,7 @@ public sealed class DrgModule : ILauncherModule
         builder.AddPlugin(
             DrgProductPlugin.Id,
             new DrgProductPlugin(
-                game, profiles, mods, integrator, launch, steam, deployment,
+                game, profiles, mods, integrator, launch, steam, integration, deployment,
                 services.Find<IGameLaunchGate>()));
     }
 

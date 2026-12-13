@@ -1,3 +1,5 @@
+using Re.Abi;
+
 namespace Re.Eco.Drg;
 
 /// <summary>
@@ -6,6 +8,12 @@ namespace Re.Eco.Drg;
 /// </summary>
 public interface IDrgIntegrationProvider
 {
+    /// <summary>Stable provider identity for diagnostics, conflict reports and the build digest.</summary>
+    string Id => GetType().FullName ?? GetType().Name;
+
+    /// <summary>Provider contract/version string; changing the supplied plan should change it.</summary>
+    string Version => "1.0.0";
+
     /// <summary>Cooked asset edits applied to the base game files.</summary>
     IReadOnlyList<DrgAssetEdit> Edits { get; }
 
@@ -23,6 +31,23 @@ public interface IDrgIntegrationProvider
 
     /// <summary>True when <paramref name="path"/> is byte-identical to this provider's runtime file.</summary>
     bool IsCurrentRuntimeFile(string path);
+}
+
+/// <summary>One operation's view of the provider point. A caller reads this once and passes it
+/// down, so a status read, preview and apply cannot disagree about which provider was active.</summary>
+public sealed record DrgIntegrationSnapshot(
+    ExtensionPointStatus Status,
+    IDrgIntegrationProvider? Provider,
+    string ProviderId,
+    string ProviderVersion,
+    string CacheKey,
+    string? Detail = null)
+{
+    /// <summary>True when a provider is usable; false for absence or a refused point.</summary>
+    public bool HasProvider => Provider is not null;
+
+    /// <summary>The stable refusal for a point that is not ready.</summary>
+    public string? Refusal => Detail ?? DrgIntegrationPoint.Refusal(Status);
 }
 
 /// <summary>One cooked asset edit supplied by a provider.</summary>

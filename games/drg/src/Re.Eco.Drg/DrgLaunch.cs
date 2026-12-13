@@ -26,6 +26,11 @@ public sealed class DrgLaunch(
     {
         ArgumentNullException.ThrowIfNull(arguments);
         status ??= await _game.StatusAsync(ct).ConfigureAwait(false);
+        var integration = status.Provider ?? _game.ProviderSnapshot;
+        if (integration.Refusal is { } providerRefusal)
+        {
+            return Refused(providerRefusal, arguments, status.Integration);
+        }
         if (_isGameRunning())
         {
             return Refused(
@@ -47,7 +52,7 @@ public sealed class DrgLaunch(
                 arguments,
                 status.Integration);
         }
-        var provider = _game.HasIntegrationProvider;
+        var provider = integration.HasProvider;
         var managed = status.Integration.Installed
             && status.Integration.Kind != DrgIntegrationKind.Foreign;
         if (provider && status.Integration.Kind == DrgIntegrationKind.Foreign)
@@ -103,9 +108,20 @@ public sealed class DrgLaunch(
                 arguments,
                 status.Integration);
         }
+        var providerArguments = integration.Provider?.LaunchArguments ?? [];
+        var invalid = providerArguments.FirstOrDefault(
+            argument => !DrgIntegrationPoint.IsAllowedLaunchArgument(argument));
+        if (invalid is not null)
+        {
+            return Refused(
+                $"The DRG integration provider supplied launch argument '{invalid}', which is "
+                + "not in the provider allowlist.",
+                arguments,
+                status.Integration);
+        }
         var effective = new List<string>();
         if (managed && provider)
-            effective.AddRange(_game.IntegrationLaunchArguments);
+            effective.AddRange(providerArguments);
         effective.AddRange(arguments);
         var spec = client.LaunchSpec(DrgSteam.AppId, effective);
         var command = Display(spec.Program, spec.Arguments);

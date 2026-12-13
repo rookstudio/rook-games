@@ -1,6 +1,43 @@
+using Re.Abi;
 using Re.Eco.Drg;
+using Re.Module.Sdk;
 
 namespace Re.Module.Drg.Tests;
+
+/// <summary>A second module that exports the test provider, mirroring the real DrgMint module's
+/// late registration instead of seeding the service bag before the official module runs.</summary>
+internal sealed class TestIntegrationProviderModule(
+    string providerPluginId = "re.test.drg-provider",
+    string moduleId = "test-drg-provider") : ILauncherModule
+{
+    public string Id => moduleId;
+
+    public IReadOnlyList<ModuleCommandGroup> Groups => [];
+
+    public void Register(IModuleBuilder builder)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        builder.AddPlugin(
+            new PluginId(providerPluginId),
+            new TestIntegrationProviderPlugin());
+    }
+}
+
+internal sealed class TestIntegrationProviderPlugin : IPlugin
+{
+    public void Configure(IPluginBuilder builder)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        builder.Contribute<IDrgIntegrationProvider>(
+            DrgIntegrationPoint.Id, new TestIntegrationProvider());
+    }
+
+    public Task ActivateAsync(IActivationContext context, CancellationToken ct) =>
+        Task.CompletedTask;
+
+    public Task DeactivateAsync(CancellationToken ct) =>
+        Task.CompletedTask;
+}
 
 /// <summary>A provider with no cooked edits and a small runtime file. Module tests exercise the
 /// official host path; the real asset plan lives in the separate provider package.</summary>

@@ -291,7 +291,13 @@ public sealed record DrgStatus(
     string Next,
     IReadOnlyList<string> Warnings,
     DrgAuditReport? Audit = null,
-    SteamLaunchConfiguration? Launch = null);
+    SteamLaunchConfiguration? Launch = null)
+{
+    /// <summary>The provider snapshot this status was read from. It is carried to the launch path
+    /// so one operation cannot mix a status read with a later provider.</summary>
+    [JsonIgnore]
+    public DrgIntegrationSnapshot? Provider { get; init; }
+}
 
 /// <summary>A request to add one source. <see cref="Name"/> is the profile-local display name.</summary>
 public sealed record DrgModSource(

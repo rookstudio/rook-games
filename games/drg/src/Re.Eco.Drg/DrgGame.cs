@@ -1,3 +1,4 @@
+using Re.Abi;
 using Re.Steam;
 
 namespace Re.Eco.Drg;
@@ -26,9 +27,35 @@ public sealed class DrgGame(
     /// <summary>True when a separately installed provider supplied the external integration plan.</summary>
     internal bool HasIntegrationProvider => integrator.HasProvider;
 
-    /// <summary>Additional Steam arguments supplied by the external provider.</summary>
-    internal IReadOnlyList<string> IntegrationLaunchArguments =>
-        integrator.Provider?.LaunchArguments ?? [];
+    /// <summary>The provider point's status; Ready also covers the valid no-provider case.</summary>
+    internal ExtensionPointStatus IntegrationStatus => integrator.ProviderStatus;
+
+    /// <summary>True when the provider slot refused its candidates and a write must not fall
+    /// back to a plain pak.</summary>
+    internal bool IntegrationBlocked => IntegrationStatus != ExtensionPointStatus.Ready;
+
+    /// <summary>A fresh provider snapshot for a caller that did not receive one in a status.</summary>
+    internal DrgIntegrationSnapshot ProviderSnapshot => integrator.Snapshot();
+
+    /// <summary>Additional Steam arguments supplied by the external provider, restricted to the
+    /// exact allowlist so a provider cannot smuggle an arbitrary launch option into Steam.</summary>
+    internal IReadOnlyList<string> IntegrationLaunchArguments
+    {
+        get
+        {
+            var arguments = integrator.Provider?.LaunchArguments ?? [];
+            var invalid = arguments.FirstOrDefault(
+                argument => !DrgIntegrationPoint.IsAllowedLaunchArgument(argument));
+            if (invalid is not null)
+            {
+                throw new DrgIntegrationException(
+                    "drg.provider-launch-args",
+                    $"The DRG integration provider supplied launch argument '{invalid}', which is "
+                    + "not in the provider allowlist.");
+            }
+            return arguments;
+        }
+    }
 
     /// <summary>What Steam discovery searched, including when no root was found.</summary>
     public SteamDiscoveryReport? Discovery { get; } = discovery;
@@ -37,12 +64,13 @@ public sealed class DrgGame(
     public Task<DrgStatus> StatusAsync(CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
+        var providerSnapshot = integrator.Snapshot();
         var app = AppState();
         var activeName = profiles.ActiveName ?? DrgProfiles.DefaultName;
         var document = profiles.TryRead(activeName);
         var summary = profiles.List().FirstOrDefault(profile => string.Equals(
             profile.Name, activeName, StringComparison.Ordinal));
-        var integration = integrator.Inspect(activeName);
+        var integration = integrator.Inspect(activeName, providerSnapshot);
         var launch = Environment?.Root is { Length: > 0 } root
             ? SteamLaunchConfigurationProbe.Inspect(root, DrgSteam.AppId, Environment.Libraries)
             : null;
@@ -50,6 +78,8 @@ public sealed class DrgGame(
         var enabled = document?.Mods.Count(mod => mod.Enabled) ?? 0;
         var audit = document is null ? null : DrgAudit.Analyze(Layout, document);
         var warnings = new List<string>();
+        if (providerSnapshot.Refusal is { } providerRefusal)
+            warnings.Add(providerRefusal);
         if (document is null && File.Exists(Layout.ProfileFile(activeName)))
         {
             warnings.Add(
@@ -68,12 +98,13 @@ public sealed class DrgGame(
         }
         var runtimePath = Layout.RuntimeFile;
         var runtimePresent = runtimePath is { } && File.Exists(runtimePath);
-        var runtimeCurrent = runtimePresent && integrator.IsCurrentRuntimeFile(runtimePath!);
+        var runtimeCurrent = runtimePresent
+            && integrator.IsCurrentRuntimeFile(runtimePath!, providerSnapshot);
         if (runtimePresent && !runtimeCurrent)
         {
             warnings.Add("A runtime file is present in the game's Win64 folder that this module does not own.");
         }
-        if (integrator.HasProvider && integration.Installed && !runtimePresent)
+        if (providerSnapshot.HasProvider && integration.Installed && !runtimePresent)
         {
             warnings.Add("The integration pak is installed without its runtime file.");
         }
@@ -93,7 +124,7 @@ public sealed class DrgGame(
             warnings.Add(integration.Detail ?? "The installed pak cannot be inspected.");
         var next = DrgNext.Command(
             app, summary, enabled, integration, running, runtimePresent, audit,
-            providerAvailable: integrator.HasProvider);
+            providerAvailable: providerSnapshot.HasProvider);
         return Task.FromResult(new DrgStatus(
             Environment is not null,
             Environment?.Root,
@@ -111,7 +142,10 @@ public sealed class DrgGame(
             next,
             warnings,
             audit,
-            launch));
+            launch)
+        {
+            Provider = providerSnapshot,
+        });
     }
 
     /// <summary>The Steam app's install and the required main pak.</summary>

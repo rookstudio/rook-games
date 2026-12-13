@@ -1,5 +1,6 @@
 using System.Text.Json;
 using FluentAssertions;
+using Re.Abi;
 using Re.Eco.Drg;
 using Re.Kernel;
 using Re.Module.Sdk;
@@ -76,7 +77,8 @@ internal sealed class DrgModuleFixture : IAsyncDisposable
         bool appInstalled = true,
         bool mainPak = true,
         IGameLaunchGate? launchGate = null,
-        bool withProvider = true)
+        bool withProvider = true,
+        bool secondProvider = false)
     {
         var root = Path.Combine(
             Path.GetTempPath(), "re-drg-module-tests", Guid.NewGuid().ToString("n"));
@@ -101,14 +103,19 @@ internal sealed class DrgModuleFixture : IAsyncDisposable
             ["RELIB_STEAM_ROOT"] = steamRoot,
         };
         services.Provide(new ModuleOptions(false, null, configuration).WithSettings(SettingNames));
-        if (withProvider)
-            services.Provide<IDrgIntegrationProvider>(new TestIntegrationProvider());
         if (launchGate is not null)
             services.Provide<IGameLaunchGate>(launchGate);
 
+        var modules = new List<ILauncherModule> { new DrgModule() };
+        if (withProvider)
+            modules.Add(new TestIntegrationProviderModule());
+        if (secondProvider)
+            modules.Add(new TestIntegrationProviderModule(
+                "re.test.drg-provider-2", "test-drg-provider-2"));
+
         var fixture = new DrgModuleFixture(root, paths, http, processes, steamRoot, game);
         fixture.Host = await ModuleTestHost.StartAsync(
-            new DrgModule(),
+            modules,
             new ModuleTestHostOptions
             {
                 Services = services,
@@ -185,7 +192,12 @@ internal sealed class DrgModuleFixture : IAsyncDisposable
         var environment = SteamEnvironment.Discover(
             [DrgSteam.AppId], new SteamDiscoveryOptions(Root: SteamRoot));
         var buildId = environment?.FindApp(DrgSteam.AppId)?.BuildId;
-        var integrator = new DrgIntegrator(layout, () => false, () => buildId);
+        var integrator = new DrgIntegrator(
+            layout,
+            () => false,
+            () => buildId,
+            provider: () => new TestIntegrationProvider(),
+            providerStatus: () => ExtensionPointStatus.Ready);
         var digest = integrator.Digest(profile, enabled);
         var artifact = layout.BuildFile(profile, digest);
         Directory.CreateDirectory(Path.GetDirectoryName(artifact)!);

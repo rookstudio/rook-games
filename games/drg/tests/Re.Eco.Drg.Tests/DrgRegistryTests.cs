@@ -60,6 +60,22 @@ public sealed class DrgRegistryTests
     }
 
     [Fact]
+    public void DigestChangesWithTheProviderRuntimeIdentity()
+    {
+        using var temp = new TempDirectory();
+        var layout = DrgLayout.Create(Path.Combine(temp.Path, "state"), null);
+        var profiles = new DrgProfiles(layout);
+        profiles.Create(DrgProfiles.DefaultName);
+        var withRuntime = new DrgIntegrator(
+            layout, provider: () => new TestIntegrationProvider(withRuntime: true));
+        var withoutRuntime = new DrgIntegrator(
+            layout, provider: () => new TestIntegrationProvider(withRuntime: false));
+
+        withRuntime.Digest(DrgProfiles.DefaultName)
+            .Should().NotBe(withoutRuntime.Digest(DrgProfiles.DefaultName));
+    }
+
+    [Fact]
     public async Task FailedBuildDoesNotInstallTheRuntimeFile()
     {
         using var temp = new TempDirectory();

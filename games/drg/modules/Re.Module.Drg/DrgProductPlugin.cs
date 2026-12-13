@@ -19,6 +19,7 @@ internal sealed class DrgProductPlugin(
     DrgIntegrator integrator,
     DrgLaunch launch,
     SteamClient? steam,
+    DrgIntegrationSlot integration,
     DrgContentDeployment? deployment = null,
     IGameLaunchGate? launchGate = null) : IPlugin
 {
@@ -26,17 +27,31 @@ internal sealed class DrgProductPlugin(
 
     public void Configure(IPluginBuilder builder)
     {
+        // The owner declares the slot; the extension contributes statically and the broker
+        // resolves both regardless of module registration order.
+        builder.DefineExtensionPoint<IDrgIntegrationProvider>(
+            DrgIntegrationPoint.Id, DrgIntegrationPoint.Policy);
         builder.Export<IDrgOperations>(_ => new DrgOperations(
             game, profiles, mods, integrator, launch, steam, deployment, launchGate));
         builder.AddCommandsFromAssembly(
             typeof(DrgProductPlugin).Assembly, typeof(IDrgOperations));
     }
 
-    public Task ActivateAsync(IActivationContext context, CancellationToken ct) =>
-        Task.CompletedTask;
+    public Task ActivateAsync(IActivationContext context, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        integration.Bind(
+            context.TryExtensionPoint<IDrgIntegrationProvider>(DrgIntegrationPoint.Id, out var point)
+                ? point
+                : null);
+        return Task.CompletedTask;
+    }
 
-    public Task DeactivateAsync(CancellationToken ct) =>
-        Task.CompletedTask;
+    public Task DeactivateAsync(CancellationToken ct)
+    {
+        integration.Bind(null);
+        return Task.CompletedTask;
+    }
 }
 
 /// <summary>Turns local DRG facts, Steam requests and profile changes into the shared product
@@ -93,6 +108,10 @@ internal sealed class DrgOperations(
                 _ => ProductCommandResult.Failure(
                     $"DRG operation '{operation}' is not available in this build."),
             };
+        }
+        catch (DrgIntegrationException exception)
+        {
+            return ProductCommandResult.Refusal(exception.Code, exception.Message);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {

@@ -6,6 +6,12 @@ namespace Re.Module.DrgMint;
 public sealed class DrgMintProvider : IDrgIntegrationProvider
 {
     /// <inheritdoc />
+    public string Id => "drg-mint";
+
+    /// <inheritdoc />
+    public string Version => "0.1.0-pre";
+
+    /// <inheritdoc />
     public IReadOnlyList<DrgAssetEdit> Edits => DrgMintPatches.All;
 
     /// <inheritdoc />
