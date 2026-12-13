@@ -56,6 +56,10 @@ rl ss14 logs [--name FILE] [--tail N]
 rl ss14 repair [--shallow] --yes
 rl ss14 doctor
 rl ss14 settings [--extra-args "..."] [--clear]
+
+rl game verify eco:ss14 [--instance local]
+rl game repair eco:ss14 --yes [--allow-download]
+rl diagnose --game eco:ss14 --instance local [--source session-log|launcher-log|content-db]
 ```
 
 `--json` returns the typed payload named on each command: `SS14ServerList`, `SS14PlayView`,
@@ -97,7 +101,10 @@ The engine and module manifests are read from the official Robust CDN:
 - `https://robust-builds.cdn.spacestation14.com/manifest.json`
 - `https://robust-builds.cdn.spacestation14.com/modules.json`
 
-`RL_SS14_BUILDS_URL` and `RL_SS14_MODULES_URL` point at a fork or a local mirror. Version redirects
+`RL_SS14_BUILDS_URL` and `RL_SS14_MODULES_URL` point at a fork or a local mirror. A configured URL is
+the only source: when it is unreachable the command refuses with `ss14.manifest-unreachable` naming
+that URL, and a cache written from another source is ignored. It never falls back to the official
+CDN or its mirror, so a fork install cannot silently receive an official engine. Version redirects
 are followed; an `insecure: true` build is refused. The platform archive is selected from the
 running RID (with an explicit `RL_SS14_RID` override). Every downloaded engine and engine module is
 checked against the published SHA-256 and Ed25519 signature before it is installed. The official
@@ -141,6 +148,12 @@ The engine receives the upstream launch contract: `--username`, `--launcher`, `-
 The engine's redial call goes to a generated `ss14-launcher` script that runs
 `rl ss14 redial -- "$@"` (or `%*` after `--` on Windows), decodes the upstream `C`/`R` tokens, waits
 for the old client to exit, and starts the next server through a fresh supervised `play`. The
+handoff preserves the identity the session declared: an anonymous session spawns `--anonymous`, a
+named account spawns `--account ID`, and a redial never silently switches between them. The engine's
+`R` reason travels as `--redial-reason` and the successor writes it into its session log. A redial is
+non-interactive, so it runs only when the target's exact privacy-policy version was already
+accepted; otherwise it refuses with `ss14.privacy-policy` and names
+`rl ss14 play ADDRESS --accept-policy` instead of silently accepting or changing identity. The
 handoff clears every auth and loader variable before the successor starts, so a token never leaks
 between sessions. The session log keeps a redacted copy of the engine console: every current
 `ROBUST_AUTH_*` value is replaced with `[redacted]` before it reaches disk.
@@ -156,6 +169,26 @@ Every built-in host writes a session log under `logs/`. `rl ss14 sessions` reads
 PID whose main module still matches the recorded path. `rl ss14 logs` shows the newest log. Two
 launches are refused while a session lock is held, in this process and across launcher processes,
 so a double click cannot start two clients on one content version.
+
+## Diagnostics and verification
+
+`rl game verify eco:ss14` is read-only: it checks every installed Robust engine archive against its
+SHA-256 and Ed25519 signature, every engine module the selected (most recently used) content version
+pins, and that version's blobs by Blake2b. `ChecksKind` is `manifest`: the count is manifest entries,
+not raw files, and module directories are checked by their install marker and presence because the
+engine-module manifest publishes no per-file hashes. Findings carry the exact archive, module
+directory or `content.db` path. `rl game repair eco:ss14 --yes --allow-download` restores a damaged
+engine at the same version and never follows a manifest redirect to another version; a redirect is
+reported and the archive is left untouched. A damaged content version is removed through the
+content store's existing repair path for a same-version re-download on the next play. Without
+`--allow-download`, repair changes nothing and says so.
+
+`rl diagnose --game eco:ss14 --instance local` reads the newest client session log, the launcher
+failure journal (`logs/launcher.log`) and the content database. It reports stable codes for a native
+library load failure, a missing or expired auth token, an engine/module/content download failure, an
+unreachable server and a content integrity failure; every finding carries bounded, redacted evidence
+and a next command. The run never writes, launches or reaches the network. Engine user-data logs are
+not read because the module has no verified path for them.
 
 ## Storage and safety
 
@@ -181,8 +214,8 @@ and never weakens a server's authentication policy.
 | `RL_SS14_NO_DEFAULT_HUBS` | Suppress the built-in official hub. |
 | `RL_SS14_AUTH_URL` | Primary SS14 auth base URL. |
 | `RL_SS14_AUTH_FALLBACK_URL` | Fallback auth base URL. |
-| `RL_SS14_BUILDS_URL` | Robust build manifest URL. |
-| `RL_SS14_MODULES_URL` | Robust engine-module manifest URL. |
+| `RL_SS14_BUILDS_URL` | Robust build manifest URL; the only build source when set. |
+| `RL_SS14_MODULES_URL` | Robust engine-module manifest URL; the only module source when set. |
 | `RL_SS14_PUBLIC_KEY` | Ed25519 public key PEM text or path. |
 | `RL_SS14_LOADER` | External `SS14.Loader` executable. |
 | `RL_SS14_RID` | Override the runtime identifier used to pick engine archives. |

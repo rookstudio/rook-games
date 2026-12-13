@@ -22,9 +22,14 @@ public static class HonkaiGame
         MinimumExecutableBytes = 64 * 1024,
         DefaultInstallPaths =
         [
+            "HoYoPlay/games/Honkai Impact 3rd game",
             "Honkai Impact 3rd glb/Games",
             "Honkai Impact 3rd/Games",
         ],
+        ScreenshotDirectoryName = "ScreenShot",
+        LogDirectorySegments = ["AppData", "LocalLow", "miHoYo", "Honkai Impact 3rd"],
+        CrashDirectorySegments =
+            ["AppData", "LocalLow", "miHoYo", "Honkai Impact 3rd", "Crashes"],
         SteamAppId = "1671200",
         SettingsNamespace = "honkai",
         GameDirectoryVariable = "RL_HONKAI_DIR",

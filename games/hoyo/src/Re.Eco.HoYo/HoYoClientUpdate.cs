@@ -43,7 +43,38 @@ public sealed class HoYoClientUpdate(
                 GameUpdateErrorCodes.NoInstance,
                 $"{_game.DisplayName} was not found. Point Rook at the install with: "
                 + _game.SetupCommand);
-        if (!install.IsSteam && !install.IsUsable)
+
+        if (install.IsSteam)
+        {
+            var local = install.Version;
+            var steamName = _game.DisplayName;
+            return new GameUpdateCheck(
+                GameId,
+                instanceId,
+                local,
+                AvailableVersion: null,
+                Available: false,
+                Mandatory: true,
+                local is { Length: > 0 }
+                    ? $"{steamName}: Steam owns this install (local version {local}); "
+                        + "Steam's build is not compared with the HYP global branch."
+                    : $"{steamName}: Steam owns this install and no local version is readable; "
+                        + "Steam's build is not compared with the HYP global branch.")
+            {
+                Source = "steam",
+                Detail = "Steam updates and repairs this install before it launches the game. "
+                    + "Rook made no HYP request and will never write Steam's files; run: "
+                    + _game.UpdateCommand + " to open Steam.",
+                ExternalCommand = _game.UpdateCommand,
+                Changes =
+                [
+                    "Steam applies its own update before it starts the game.",
+                    "Use Steam's \"Verify integrity of game files\" to repair this install.",
+                ],
+            };
+        }
+
+        if (!install.IsUsable)
         {
             throw new GameUpdateException(
                 GameUpdateErrorCodes.CheckFailed,
@@ -62,34 +93,20 @@ public sealed class HoYoClientUpdate(
             && !string.Equals(installed, available, StringComparison.Ordinal);
 
         var detail = MandatoryBasis;
-        if (install.IsSteam)
-        {
-            detail += " This install belongs to Steam: Rook does not compare Steam's build with "
-                + "the HYP global branch and will never write it; the HYP tag is reported for "
-                + "information only.";
-        }
-
         if (!string.IsNullOrWhiteSpace(document.LatestVersionOverride))
         {
             detail += " The available version is pinned by the durable latest-version setting "
                 + $"('{available}'), so no HYP request was made.";
         }
 
-        var availableNow = !install.IsSteam
-            && (installed is not { Length: > 0 } || differs);
+        var availableNow = installed is not { Length: > 0 } || differs;
         var name = _game.DisplayName;
-        var summary = install.IsSteam
-            ? $"{name}: Steam owns the install"
-                + (installed is { Length: > 0 }
-                    ? $" (local version {installed}); "
-                    : " and no local version is readable; ")
-                + $"the supported HYP branch offers {available} but is not compared with Steam."
-            : installed is { Length: > 0 }
-                ? differs
-                    ? $"{name}: installed {installed}, the supported HYP branch offers {available}."
-                    : $"{name}: client {installed} is current for the supported HYP branch."
-                : $"{name}: the local version is unreadable; the supported HYP branch offers "
-                    + $"{available}.";
+        var summary = installed is { Length: > 0 }
+            ? differs
+                ? $"{name}: installed {installed}, the supported HYP branch offers {available}."
+                : $"{name}: client {installed} is current for the supported HYP branch."
+            : $"{name}: the local version is unreadable; the supported HYP branch offers "
+                + $"{available}.";
 
         return new GameUpdateCheck(
             GameId,
@@ -106,8 +123,7 @@ public sealed class HoYoClientUpdate(
             Changes =
             [
                 "The official launcher applies a Sophon chunk patch; Rook never writes game files.",
-                "Opening the official launcher (or Steam for a Steam install) is the supported "
-                    + "update path.",
+                "Opening the official launcher is the supported update path.",
             ],
         };
     }

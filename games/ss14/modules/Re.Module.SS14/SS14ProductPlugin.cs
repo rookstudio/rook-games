@@ -25,7 +25,8 @@ internal sealed class SS14ProductPlugin(
             new SS14Launch(game),
             launchWorkflow,
             machineReadable,
-            progress));
+            progress,
+            new SS14LauncherJournal(game.Root)));
         builder.Export<ISS14ServerListing>(_ => new SS14ServerListing(game));
         builder.Export<ISS14AccountListing>(_ => new SS14AccountListing(game));
         builder.Export<ISS14EngineListing>(_ => new SS14EngineListing(game));

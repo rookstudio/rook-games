@@ -85,6 +85,8 @@ public sealed class HytaleModule : ILauncherModule
             http,
             Path.Combine(paths.Data, "hytale", "runtime"));
         var packages = new HytaleInstancePackage(game, installer);
+        var share = new HytaleShareGame(game, mods);
+        var captures = new HytaleCaptureSource(game);
 
         var ecosystem = new HytalePlugin(game, accounts: accounts, stats: playStats);
 
@@ -98,7 +100,10 @@ public sealed class HytaleModule : ILauncherModule
             updates,
             clientUpdate,
             clientVerify,
-            clientVersions));
+            clientVersions,
+            content,
+            captures));
+        builder.AddShareGame(share);
         builder.AddPlugin(HytalePlugin.Id, ecosystem);
         builder.AddPlugin(
             HytaleProductPlugin.Id,

@@ -155,9 +155,12 @@ public static class TerrariaLocalData
                 $"'{path}' is not a {TerrariaModpack.CurrentFormat} modpack.");
         }
 
-        var installed = Files(layout.Mods, "*.tmod")
-            .Select(file => Path.GetFileNameWithoutExtension(file.Name))
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var installed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var file in Files(layout.Mods, "*.tmod"))
+        {
+            if (TerrariaTmodFile.TryRead(file.Path, out var metadata) && metadata is not null)
+                installed.Add(metadata.Name);
+        }
         var enabled = new List<string>();
         var missing = new List<string>();
         foreach (var entry in pack.Mods)

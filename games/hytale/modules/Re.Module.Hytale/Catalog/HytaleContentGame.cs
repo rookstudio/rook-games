@@ -10,7 +10,7 @@ namespace Re.Module.Hytale;
 internal sealed class HytaleContentGame(
     HytaleGame game,
     HytaleModsService mods,
-    HytaleCatalogClient catalog) : IContentGame, IContentApply
+    HytaleCatalogClient catalog) : IContentGame, IContentApply, IContentEdit
 {
     private static readonly ContentPolicy Policy = new(
         Install: ContentVersionPolicies.LatestCompatible,
@@ -20,11 +20,12 @@ internal sealed class HytaleContentGame(
 
     private static readonly ContentSource[] Sources =
     [
-        new("modifold", "https://api.modifold.com", "Modifold project search, metadata and files"),
-        new("curseforge", "https://api.curseforge.com",
+        new("modifold", HytaleCatalogEndpoints.ModifoldApi,
+            "Modifold project search, metadata and files"),
+        new("curseforge", HytaleCatalogEndpoints.CurseForgeApi,
             "CurseForge search, metadata and files (needs the user's key)"),
-        new("cdn", "https://cdn.modifold.com", "Modifold file downloads"),
-        new("cdn", "https://edge.forgecdn.net", "CurseForge file downloads"),
+        new("cdn", HytaleCatalogEndpoints.ModifoldCdn, "Modifold file downloads"),
+        new("cdn", HytaleCatalogEndpoints.CurseForgeCdn, "CurseForge file downloads"),
     ];
 
     /// <inheritdoc />
@@ -39,20 +40,135 @@ internal sealed class HytaleContentGame(
         foreach (var instance in document.Instances)
         {
             ct.ThrowIfCancellationRequested();
-            var installed = mods.Installed(instance);
-            profiles.Add(new ContentProfile(
-                GameId,
-                instance.Id,
-                instance.Name,
-                HytaleGameVersion.Detect(instance),
-                installed.Select(Entry).ToArray(),
-                Policy)
-            {
-                Sources = Sources,
-            });
+            profiles.Add(Profile(instance));
         }
 
         return profiles;
+    }
+
+    /// <summary>One instance's content profile, the same shape a list returns and an edit
+    /// returns after its write.</summary>
+    private ContentProfile Profile(HytaleInstance instance) => new(
+        GameId,
+        instance.Id,
+        instance.Name,
+        HytaleGameVersion.Detect(instance),
+        mods.Installed(instance).Select(Entry).ToArray(),
+        Policy)
+    {
+        Sources = Sources,
+        Edit = Edits,
+    };
+
+    /// <inheritdoc />
+    public ContentEditView Edits => new(Enabled: true);
+
+    /// <inheritdoc />
+    public async Task<ContentProfile> SetEnabledAsync(
+        ContentToggleRequest request,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (!request.Confirmed)
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.ConsentRequired,
+                "Enabling or disabling Hytale mods renames files in UserData/Mods; re-run with --yes.");
+        }
+
+        if (request.EntryIds.Count == 0)
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.InvalidPackage,
+                "Add at least one entry id from the content profile.");
+        }
+
+        var instance = await RequireInstanceAsync(request.InstanceId, ct).ConfigureAwait(false);
+        var installed = mods.Installed(instance);
+        var selected = new List<HytaleInstalledMod>(request.EntryIds.Count);
+        foreach (var id in request.EntryIds)
+        {
+            if (string.IsNullOrWhiteSpace(id))
+            {
+                throw new ContentCapabilityException(
+                    ContentErrorCodes.InvalidPackage, "An entry id cannot be empty.");
+            }
+
+            var matches = installed
+                .Where(mod => string.Equals(EntryId(mod), id.Trim(), StringComparison.Ordinal))
+                .ToArray();
+            if (matches.Length == 0)
+            {
+                throw new ContentCapabilityException(
+                    ContentErrorCodes.InvalidPackage,
+                    $"No installed Hytale mod has entry id '{id}'. Run: rl hytale mods list");
+            }
+
+            if (matches.Length > 1)
+            {
+                throw new ContentCapabilityException(
+                    ContentErrorCodes.InvalidPackage,
+                    $"The entry id '{id}' matches more than one installed mod.");
+            }
+
+            if (!selected.Contains(matches[0]))
+                selected.Add(matches[0]);
+        }
+
+        try
+        {
+            foreach (var mod in selected)
+            {
+                ct.ThrowIfCancellationRequested();
+                await mods.SetEnabledAsync(instance.Id, mod.FileName, request.Enabled, ct)
+                    .ConfigureAwait(false);
+            }
+        }
+        catch (HytaleException exception)
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.Unresolvable, exception.Message);
+        }
+
+        return Profile(instance);
+    }
+
+    /// <inheritdoc />
+    public Task<ContentProfile> ReorderAsync(
+        ContentOrderRequest request,
+        CancellationToken ct = default) =>
+        throw new ContentCapabilityException(
+            ContentErrorCodes.EditUnsupported,
+            "Hytale has no launcher-owned mod load order; files in UserData/Mods are "
+            + "loaded by the client without a recorded order.");
+
+    /// <inheritdoc />
+    public Task<ContentProfile> SortAsync(
+        ContentSortRequest request,
+        CancellationToken ct = default) =>
+        throw new ContentCapabilityException(
+            ContentErrorCodes.EditUnsupported,
+            "Hytale has no launcher-owned mod load order to sort.");
+
+    private async Task<HytaleInstance> RequireInstanceAsync(
+        string instanceId,
+        CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(instanceId))
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.NoInstance, "A Hytale content edit needs an instance id.");
+        }
+
+        try
+        {
+            return await game.InstanceByIdAsync(instanceId, ct).ConfigureAwait(false);
+        }
+        catch (HytaleInstanceNotFoundException)
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.NoInstance, $"No Hytale instance '{instanceId}'.");
+        }
     }
 
     /// <inheritdoc />
@@ -241,11 +357,16 @@ internal sealed class HytaleContentGame(
         return parsed;
     }
 
-    private static ContentEntry Entry(HytaleInstalledMod mod)
-    {
-        var id = string.IsNullOrWhiteSpace(mod.Source) || string.IsNullOrWhiteSpace(mod.ProjectId)
+    /// <summary>The stable id a content profile lists for one installed mod: the catalog
+    /// <c>source:project</c>, or the file name for a local entry.</summary>
+    internal static string EntryId(HytaleInstalledMod mod) =>
+        string.IsNullOrWhiteSpace(mod.Source) || string.IsNullOrWhiteSpace(mod.ProjectId)
             ? mod.FileName
             : $"{mod.Source}:{mod.ProjectId}";
+
+    private static ContentEntry Entry(HytaleInstalledMod mod)
+    {
+        var id = EntryId(mod);
         var facts = new Dictionary<string, string>(StringComparer.Ordinal);
         if (!string.IsNullOrWhiteSpace(mod.Source))
             facts["provider"] = mod.Source;

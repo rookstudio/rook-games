@@ -17,13 +17,18 @@ public sealed class TerrariaMods(
     Func<bool>? isGameRunning = null,
     TimeSpan? downloadTimeout = null,
     ITerrariaModFileApply? apply = null,
-    IProcessQuery? processes = null)
+    IProcessQuery? processes = null,
+    Func<string?>? installedTModLoaderVersion = null)
 {
     private readonly TimeSpan _downloadTimeout = downloadTimeout ?? TimeSpan.FromMinutes(3);
     private readonly Func<bool> _isGameRunning = isGameRunning
         ?? (processes is null
             ? TerrariaProcess.IsRunning
             : () => ProcessProbe.IsRunning(processes, TerrariaProcess.Names));
+    private readonly Func<string?> _installedVersion = installedTModLoaderVersion
+        ?? (() => environment?.FindApp(TerrariaSteam.TModLoaderAppId) is { } app
+            ? TerrariaInstallProbe.InstalledBuild(app.InstallDirectory)
+            : null);
     private IReadOnlyList<TerrariaModIssue> _lastIssues = [];
 
     /// <summary>Issues from the most recent listing, so a product surface can show skipped or
@@ -40,6 +45,7 @@ public sealed class TerrariaMods(
     {
         var issues = new List<TerrariaModIssue>();
         var enabled = await ReadEnabledAsync(ct).ConfigureAwait(false);
+        var installed = _installedVersion();
         var discovered = new Dictionary<string, TerrariaMod>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var content in environment?.WorkshopContents(TerrariaSteam.TModLoaderAppId) ?? [])
@@ -52,35 +58,69 @@ public sealed class TerrariaMods(
                 {
                     continue;
                 }
-                foreach (var file in TmodFiles(item))
+                foreach (var file in TmodCandidates(item))
                 {
-                    var name = Path.GetFileNameWithoutExtension(file);
-                    var nameError = TerrariaModName.Validate(name);
+                    if (!TerrariaTmodFile.TryRead(file, out var metadata) || metadata is null)
+                    {
+                        issues.Add(new TerrariaModIssue(
+                            file, "The file is not a readable .tmod archive."));
+                        continue;
+                    }
+
+                    // tModLoader offers only archives from the installed release stream and no
+                    // newer loader build. A skipped build is evidence, not a mod row.
+                    var nameError = TerrariaModName.Validate(metadata.Name);
                     if (nameError is not null)
                     {
                         issues.Add(new TerrariaModIssue(file, nameError));
                         continue;
                     }
-                    var version = VersionOf(file);
-                    var mod = new TerrariaMod(
-                        name, name, version, enabled.Contains(name), "workshop",
-                        workshopId, file);
-                    AddPreferred(discovered, mod, issues);
+                    if (!TerrariaTmodFile.IsSelectable(metadata, installed))
+                    {
+                        issues.Add(new TerrariaModIssue(
+                            file,
+                            $"'{metadata.Name}' targets tModLoader {metadata.TModLoaderVersion}, "
+                            + $"which {installed} cannot load."));
+                        continue;
+                    }
+
+                    AddPreferred(discovered, new TerrariaMod(
+                        metadata.Name,
+                        metadata.Name,
+                        metadata.Version,
+                        enabled.Contains(metadata.Name),
+                        "workshop",
+                        workshopId,
+                        file), issues);
                 }
             }
         }
 
-        foreach (var file in TmodFiles(layout.Mods))
+        foreach (var file in TmodCandidates(layout.Mods))
         {
-            var name = Path.GetFileNameWithoutExtension(file);
-            var nameError = TerrariaModName.Validate(name);
+            if (!TerrariaTmodFile.TryRead(file, out var metadata) || metadata is null)
+            {
+                issues.Add(new TerrariaModIssue(
+                    file, "The file is not a readable .tmod archive."));
+                continue;
+            }
+            var nameError = TerrariaModName.Validate(metadata.Name);
             if (nameError is not null)
             {
                 issues.Add(new TerrariaModIssue(file, nameError));
                 continue;
             }
+            if (!TerrariaTmodFile.IsSelectable(metadata, installed))
+            {
+                issues.Add(new TerrariaModIssue(
+                    file,
+                    $"'{metadata.Name}' targets tModLoader {metadata.TModLoaderVersion}, "
+                    + $"which {installed} cannot load."));
+                continue;
+            }
             AddPreferred(discovered, new TerrariaMod(
-                name, name, "local", enabled.Contains(name), "local", null, file), issues);
+                metadata.Name, metadata.Name, metadata.Version,
+                enabled.Contains(metadata.Name), "local", null, file), issues);
         }
 
         _lastIssues = issues;
@@ -235,29 +275,62 @@ public sealed class TerrariaMods(
             }
         }
 
-        // A numeric id with an unavailable catalog still gets enabled from the downloaded filename.
+        // A numeric id with an unavailable catalog still gets enabled from the downloaded archive.
+        // An item that settled without one compatible archive is a failure, not an empty success.
+        var installedBuild = _installedVersion();
+        var unresolvedIds = new List<ulong>();
         foreach (var id in ids)
         {
             var item = environment?.WorkshopItem(TerrariaSteam.TModLoaderAppId, id);
             if (item is null)
-                continue;
-            if (!requested.Any(mod => mod.WorkshopId == id)
-                && !dependencies.Any(mod => mod.WorkshopId == id))
             {
-                foreach (var file in TmodFiles(item))
-                {
-                    var name = Path.GetFileNameWithoutExtension(file);
-                    if (TerrariaModName.Validate(name) is null)
-                    {
-                        requested.Add(new TerrariaModInfo(id, name, name, VersionOf(file), []));
-                    }
-                }
+                unresolvedIds.Add(id);
+                continue;
             }
+            if (requested.Any(mod => mod.WorkshopId == id)
+                || dependencies.Any(mod => mod.WorkshopId == id))
+            {
+                continue;
+            }
+
+            var usable = 0;
+            foreach (var archive in TmodArchives(item))
+            {
+                if (TerrariaModName.Validate(archive.Metadata.Name) is not null
+                    || !TerrariaTmodFile.IsSelectable(archive.Metadata, installedBuild))
+                {
+                    continue;
+                }
+                usable++;
+                if (requested.Concat(dependencies).Any(mod => string.Equals(
+                        mod.InternalName,
+                        archive.Metadata.Name,
+                        StringComparison.OrdinalIgnoreCase)))
+                {
+                    continue;
+                }
+                requested.Add(new TerrariaModInfo(
+                    id,
+                    archive.Metadata.Name,
+                    archive.Metadata.Name,
+                    archive.Metadata.Version,
+                    []));
+            }
+            if (usable == 0)
+                unresolvedIds.Add(id);
         }
 
         RefuseWhileRunning();
+        if (unresolvedIds.Count > 0)
+        {
+            throw new InvalidOperationException(
+                "Steam did not provide settled content compatible with this install for: "
+                + string.Join(", ", unresolvedIds)
+                + ". Nothing was enabled; retry after Steam finishes the download.");
+        }
+
         var unresolved = requested.Concat(dependencies)
-            .Where(mod => !HasSettledFile(mod))
+            .Where(mod => !HasSettledFile(mod, installedBuild))
             .ToArray();
         if (unresolved.Length > 0)
         {
@@ -363,16 +436,17 @@ public sealed class TerrariaMods(
             $"Downloaded Workshop item {id}", Math.Min(0.95, start + span)));
     }
 
-    private bool HasSettledFile(TerrariaModInfo mod)
+    private bool HasSettledFile(TerrariaModInfo mod, string? installedBuild)
     {
         var item = mod.WorkshopId is { } workshop
             ? environment?.WorkshopItem(TerrariaSteam.TModLoaderAppId, workshop)
             : null;
         return item is not null
-            && TmodFiles(item).Any(file => string.Equals(
-                Path.GetFileNameWithoutExtension(file),
+            && TmodArchives(item).Any(archive => string.Equals(
+                archive.Metadata.Name,
                 mod.InternalName,
-                StringComparison.OrdinalIgnoreCase));
+                StringComparison.OrdinalIgnoreCase)
+                && TerrariaTmodFile.IsSelectable(archive.Metadata, installedBuild));
     }
 
     private WorkshopFingerprint? Fingerprint(ulong itemId)
@@ -380,23 +454,26 @@ public sealed class TerrariaMods(
         var item = environment?.WorkshopItem(TerrariaSteam.TModLoaderAppId, itemId);
         if (item is null || HasTransientFiles(item))
             return null;
-        var files = TmodFiles(item);
+        var files = TmodArchives(item);
         if (files.Length == 0)
             return null;
         return new WorkshopFingerprint(
             files.Length,
-            files.Sum(file => new FileInfo(file).Length),
-            files.Max(file => File.GetLastWriteTimeUtc(file).Ticks));
+            files.Sum(file => new FileInfo(file.Path).Length),
+            files.Max(file => File.GetLastWriteTimeUtc(file.Path).Ticks));
     }
 
-    private static string[] TmodFiles(string directory)
+    /// <summary>Every <c>.tmod</c> path under one item. A partial or placeholder file is not
+    /// eligible to be enabled, even if its size and timestamp are stable; readability is checked
+    /// once, by the same header reader the listing and settle checks use.</summary>
+    private static string[] TmodCandidates(string directory)
     {
         if (!Directory.Exists(directory))
             return [];
         try
         {
             return Directory.GetFiles(directory, "*.tmod", SearchOption.AllDirectories)
-                .Where(HasTmodHeader)
+                .Order(StringComparer.Ordinal)
                 .ToArray();
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
@@ -405,23 +482,15 @@ public sealed class TerrariaMods(
         }
     }
 
-    /// <summary>A tModLoader archive starts with the ASCII magic <c>TMOD</c>; the next byte is the
-    /// 7-bit length of the build-version string, not a delimiter, so only the magic is checked. A
-    /// partial or placeholder file is not eligible to be enabled, even if its size and timestamp
-    /// are stable. tModLoader itself is still the final reader; this is a corruption gate, not a
-    /// parser.</summary>
-    internal static bool HasTmodHeader(string file)
+    private static (string Path, TerrariaTmodMetadata Metadata)[] TmodArchives(string directory)
     {
-        try
+        var archives = new List<(string, TerrariaTmodMetadata)>();
+        foreach (var file in TmodCandidates(directory))
         {
-            using var stream = File.OpenRead(file);
-            Span<byte> header = stackalloc byte[4];
-            return stream.Read(header) == 4 && header.SequenceEqual("TMOD"u8);
+            if (TerrariaTmodFile.TryRead(file, out var metadata) && metadata is not null)
+                archives.Add((file, metadata));
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            return false;
-        }
+        return archives.ToArray();
     }
 
     /// <summary>Steam may leave a temporary file while an item is still being written. A stable
@@ -452,14 +521,6 @@ public sealed class TerrariaMods(
         {
             return [];
         }
-    }
-
-    private static string VersionOf(string tmodPath)
-    {
-        var directory = Path.GetFileName(Path.GetDirectoryName(tmodPath));
-        return string.IsNullOrWhiteSpace(directory) || directory == "content"
-            ? "workshop"
-            : directory;
     }
 
     private static void AddPreferred(

@@ -549,6 +549,8 @@ public sealed class HoYoOperations(
     {
         if (install.IsSteam)
         {
+            if (direct)
+                return SteamDirectRefusal();
             return _game.SteamRunUrl is { } steamUrl
                 ? new LaunchTarget(steamUrl, null, true, Steam: true, null)
                 : Unsupported("Steam hand-off is not available for this game.");
@@ -573,6 +575,8 @@ public sealed class HoYoOperations(
     {
         if (install.IsSteam)
         {
+            if (direct)
+                return SteamDirectRefusal();
             return _game.SteamRunUrl is { } steamUrl
                 ? new LaunchTarget(steamUrl, null, true, Steam: true, null)
                 : Unsupported("Steam hand-off is not available for this game.");
@@ -613,6 +617,23 @@ public sealed class HoYoOperations(
         }
 
         return new LaunchTarget(found.Path, found.Root, false, Steam: false, null);
+    }
+
+    private LaunchTarget SteamDirectRefusal()
+    {
+        var next = _game.PlayCommand;
+        var message = $"Steam owns this {_game.DisplayName} install, so --direct cannot start a "
+            + "game executable Rook does not own. Run: " + next
+            + " to hand the launch to Steam, or " + _game.UpdateCommand + " to open Steam.";
+        return new LaunchTarget(
+            string.Empty,
+            null,
+            false,
+            Steam: true,
+            ProductCommandResult.Failed(new ProductError(
+                $"{_game.ModuleId}.steam-direct-unsupported",
+                message,
+                next)));
     }
 
     private LaunchTarget Unsupported(string message) => new(

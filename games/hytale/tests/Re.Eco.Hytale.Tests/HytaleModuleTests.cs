@@ -639,4 +639,27 @@ public sealed class HytaleModuleTests
             Directory.Delete(root, recursive: true);
         }
     }
+
+    [Fact]
+    public async Task TheContributionCarriesEditCaptureAndAShareAdapter()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var game = Path.Combine(root, "game");
+            TestTree.Client(game);
+            await using var host = await StartAsync(root, game);
+
+            var contribution = host.Games.Should().ContainSingle().Subject;
+            contribution.Should().BeAssignableTo<IContentEdit>();
+            contribution.Should().BeAssignableTo<ICaptureSource>();
+            host.ShareGames.Find(HytaleGameStatus.EcosystemId).Should()
+                .NotBeNull()
+                .And.BeOfType<HytaleShareGame>();
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
 }

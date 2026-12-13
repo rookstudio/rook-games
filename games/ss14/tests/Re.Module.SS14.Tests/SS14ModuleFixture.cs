@@ -24,6 +24,15 @@ internal sealed record SS14ModuleFixtureOptions
     /// <summary>Seeds a store that exposes only <see cref="IStore"/>; the host wraps it in the
     /// migration-aware atomic component store at activation.</summary>
     public bool NonAtomicStore { get; init; }
+
+    /// <summary>Sets <c>RL_SS14_BUILDS_URL</c>, making the configured URL the only build source.</summary>
+    public string? BuildsUrl { get; init; }
+
+    /// <summary>Sets <c>RL_SS14_MODULES_URL</c>, making the configured URL the only module source.</summary>
+    public string? ModulesUrl { get; init; }
+
+    /// <summary>Sets <c>RL_SS14_RID</c> so a manifest install picks a deterministic platform.</summary>
+    public string? Rid { get; init; }
 }
 
 /// <summary>A real module host over a temp data root and a canned HTTP transport. Every command
@@ -115,6 +124,12 @@ internal sealed class SS14ModuleFixture : IAsyncDisposable
         };
         if (options.NoDefaultHubs)
             configuration["RL_SS14_NO_DEFAULT_HUBS"] = "1";
+        if (options.BuildsUrl is { Length: > 0 } buildsUrl)
+            configuration["RL_SS14_BUILDS_URL"] = buildsUrl;
+        if (options.ModulesUrl is { Length: > 0 } modulesUrl)
+            configuration["RL_SS14_MODULES_URL"] = modulesUrl;
+        if (options.Rid is { Length: > 0 } rid)
+            configuration["RL_SS14_RID"] = rid;
 
         var host = await ModuleTestHost.StartAsync(
             new SS14Module(),

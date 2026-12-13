@@ -113,17 +113,40 @@ rl content list [--game eco:hytale] [--instance NAME]
 rl content search QUERY --game eco:hytale --instance NAME [--source modifold|curseforge]
 rl content plan SELECTORS --game eco:hytale --instance NAME
 rl content install SELECTORS --game eco:hytale --instance NAME --allow-download --yes
+rl content enable ENTRIES --game eco:hytale --instance NAME --yes
+rl content disable ENTRIES --game eco:hytale --instance NAME --yes
 rl content status --game eco:hytale --instance NAME
 rl content diff --game eco:hytale --instance NAME
 rl content deploy --game eco:hytale --instance NAME --yes
 rl content verify --game eco:hytale --instance NAME
 rl content purge --game eco:hytale --instance NAME --yes
+
+rl share targets [--game eco:hytale]
+rl share create TARGET --game eco:hytale [--name NAME]
+rl share code PROFILE [--out FILE]
+rl share preview CODE
+rl share import CODE --yes --allow-sources all
+rl share rollback PROFILE [--revision N]
+
+rl captures list [--game eco:hytale] [--instance NAME]
+rl captures open CAPTURE [--game eco:hytale]
+rl captures share CAPTURE --to DIR [--game eco:hytale]
 ```
 
 The platform `content` commands and the Hytale-specific `mods` commands use the same catalog,
 resolver and content lock. `rl content install` is the game-neutral path: it requires `--yes`,
 passes `--allow-download` to Hytale's network gate, and returns the exact applied dependency
 closure. `rl hytale mods install` remains available for Hytale-specific options and diagnostics.
+`rl content enable|disable` resolves the profile's entry ids (`modifold:alpha` or a local file name)
+through the same service as `rl hytale mods enable|disable`; `rl content order|sort` refuse because
+Hytale has no launcher-owned mod load order.
+
+A shared Hytale profile is one instance's catalog mods: provider project ids, exact pinned file
+ids and the enabled set. It carries no mod bytes, saves or worlds, so the receiver downloads the
+same pinned files through the existing catalog paths; mods outside the profile and local
+file-only mods are left in place. `rl share preview` lists the missing and changing files and every
+source prefix before anything downloads, and `rl share import` needs `--yes` plus those prefixes.
+Publishing and each applied revision are the platform's own immutable generations.
 
 `install` downloads through the official Hytale downloader protocol: it prints a device URL and
 code, waits for approval, verifies the package SHA-256, and extracts atomically into
@@ -389,7 +412,15 @@ comma-separated selectors or `all`, resolves every selector before changing anyt
 mod another installed mod requires. `mods enable|disable` accept the same selectors or `all`.
 Disabled files (`<name>.jar.disabled`) stay listed with `Enabled=no` and re-enable to their original
 extension. `mods check --allow-network` reports the exact managed files a later `mods update` would
-replace without downloading or writing.
+replace without downloading or writing. A catalog update that changes a mod's file name removes the
+old name only through the deployment journal; a file the journal does not own is left in place and
+reported in the command's warnings instead of being deleted by the adapter.
+
+`rl captures list|open|share --game eco:hytale` reads the client's F12 screenshots. On Linux the
+folder is `<instance game directory>/Client/Hytale Screenshots`, so it belongs to that instance. On
+Windows the client writes the user-wide `Pictures/Hytale Screenshots` folder; it is exposed under
+the selected (or only) instance, and the scan refuses instead of guessing when several instances
+exist and none is selected. macOS has no documented location, so no root is declared.
 
 `worlds list` reads `UserData/Saves/<world>` newest first and reports its last-write time,
 `preview.png` when the game wrote one, and the total size. `worlds show` reads one world;

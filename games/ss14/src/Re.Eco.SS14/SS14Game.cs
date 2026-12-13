@@ -55,6 +55,21 @@ public sealed class SS14Game
     internal const int ProbeConcurrency = 8;
 
     private readonly Func<bool> _isRunning;
+    private string? _pendingRedialReason;
+
+    /// <summary>Records the engine-supplied reason for the next planned redial session. It is
+    /// process-local because the play command and the platform's launch path are two views of the
+    /// same handoff.</summary>
+    internal void SetRedialReason(string? reason) =>
+        _pendingRedialReason = string.IsNullOrWhiteSpace(reason) ? null : reason.Trim();
+
+    /// <summary>Takes the pending reason once, so it reaches exactly one planned session.</summary>
+    internal string? TakeRedialReason()
+    {
+        var reason = _pendingRedialReason;
+        _pendingRedialReason = null;
+        return reason;
+    }
 
     /// <summary>Binds the module's durable state to the store the host activated it over.</summary>
     internal void BindStore(IStore store) => State.Bind(store);

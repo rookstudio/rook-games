@@ -297,6 +297,59 @@ public sealed class SS14ContentTests
         }
     }
 
+    [Fact]
+    public async Task VerifiesOnlyTheRequestedContentVersion()
+    {
+        var root = TestRoot.New();
+        try
+        {
+            var data = Path.Combine(root, "ss14");
+            var first = new TestContentServer(
+                [("Resources/first.txt", Encoding.UTF8.GetBytes("first"))]);
+            var second = new TestContentServer(
+                [("Resources/second.txt", Encoding.UTF8.GetBytes("second"))]);
+            var olderStore = new SS14ContentStore(first.Client(), new SS14ContentOptions
+            {
+                Root = data,
+            });
+            var older = await olderStore.InstallAsync(
+                first.Build(), "298.0.0", allowDownload: true);
+            var store = new SS14ContentStore(second.Client(), new SS14ContentOptions
+            {
+                Root = data,
+            });
+            var newer = await store.InstallAsync(
+                second.Build() with { Version = "test-version-2" },
+                "298.0.0",
+                allowDownload: true);
+            await using (var connection = new Microsoft.Data.Sqlite.SqliteConnection(
+                $"Data Source={store.DatabasePath}"))
+            {
+                await connection.OpenAsync();
+                using var command = connection.CreateCommand();
+                command.CommandText = """
+                    UPDATE Content SET Data=@Data
+                    WHERE Id IN (SELECT ContentId FROM ContentManifest WHERE VersionId=@Version)
+                    """;
+                command.Parameters.AddWithValue("@Data", new byte[] { 9, 9, 9 });
+                command.Parameters.AddWithValue("@Version", newer.Version.Id);
+                await command.ExecuteNonQueryAsync();
+            }
+
+            var newerResult = await store.VerifyVersionAsync(newer.Version.Id, deep: true);
+            newerResult.Healthy.Should().BeFalse();
+            newerResult.CorruptBlobs.Should().Be(1);
+            newerResult.Files.Should().Be(1);
+
+            var olderResult = await store.VerifyVersionAsync(older.Version.Id, deep: true);
+            olderResult.Healthy.Should().BeTrue(string.Join("; ", olderResult.Problems));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private static void Write(ZipArchive zip, string name, string text)
     {
         using var writer = new StreamWriter(zip.CreateEntry(name).Open(), Encoding.UTF8);

@@ -9,8 +9,6 @@ namespace Re.Eco.Terraria.Tests;
 
 public sealed class TerrariaModsTests : IDisposable
 {
-    private const string Tmod = "TMOD\n1.0\n";
-
     private readonly string _root = Path.Combine(
         Path.GetTempPath(), "re-terraria-tests", Guid.NewGuid().ToString("n"));
 
@@ -27,40 +25,16 @@ public sealed class TerrariaModsTests : IDisposable
     }
 
     [Fact]
-    public void TheHeaderGateAcceptsAnyBuildVersionLength()
-    {
-        // A .tmod starts with the magic, then a 7-bit string length for the build version. The
-        // length is not a delimiter, so every length must pass and only a missing magic must fail.
-        foreach (var version in new[] { "1.4.4", "2026.06.4", "2026.06.04.2" })
-        {
-            var file = Path.Combine(_root, $"gate-{version}.tmod");
-            Directory.CreateDirectory(_root);
-            var bytes = new List<byte>("TMOD"u8.ToArray()) { (byte)version.Length };
-            bytes.AddRange(Encoding.UTF8.GetBytes(version));
-            File.WriteAllBytes(file, [.. bytes]);
-            TerrariaMods.HasTmodHeader(file).Should().BeTrue(version);
-        }
-
-        var truncated = Path.Combine(_root, "gate-truncated.tmod");
-        File.WriteAllBytes(truncated, "TMO"u8.ToArray());
-        TerrariaMods.HasTmodHeader(truncated).Should().BeFalse();
-
-        var foreign = Path.Combine(_root, "gate-foreign.tmod");
-        File.WriteAllBytes(foreign, "PK\u0003\u0004"u8.ToArray());
-        TerrariaMods.HasTmodHeader(foreign).Should().BeFalse();
-    }
-
-    [Fact]
     public async Task ListsWorkshopAndLocalModsWithEnabledState()
     {
         var layout = TerrariaLayout.FromDataRoot(Path.Combine(_root, "save"));
         Directory.CreateDirectory(layout.Mods);
-        await File.WriteAllTextAsync(Path.Combine(layout.Mods, "LocalMod.tmod"), Tmod);
+        TmodFixture.Write(Path.Combine(layout.Mods, "LocalMod.tmod"), "LocalMod");
         var workshop = Path.Combine(
             _root, "steam", "steamapps", "workshop", "content", "1281930", "2562953970");
         Directory.CreateDirectory(Path.Combine(workshop, "2026.6"));
-        await File.WriteAllTextAsync(
-            Path.Combine(workshop, "2026.6", "BetterZoom.tmod"), Tmod);
+        TmodFixture.Write(
+            Path.Combine(workshop, "2026.6", "BetterZoom.tmod"), "BetterZoom");
         await File.WriteAllTextAsync(
             layout.EnabledFile, JsonSerializer.Serialize(new[] { "BetterZoom" }));
         var mods = CreateMods(layout);
@@ -72,6 +46,74 @@ public sealed class TerrariaModsTests : IDisposable
         list.Should().ContainSingle(mod => mod.Name == "BetterZoom")
             .Which.WorkshopId.Should().Be(2562953970);
         list.Should().Contain(mod => mod.Name == "LocalMod" && mod.Source == "local");
+    }
+
+    [Fact]
+    public async Task ListsByTheArchiveIdentityNotTheFileName()
+    {
+        var layout = TerrariaLayout.FromDataRoot(Path.Combine(_root, "save"));
+        Directory.CreateDirectory(layout.Mods);
+        TmodFixture.Write(
+            Path.Combine(layout.Mods, "renamed-file.tmod"),
+            "BetterZoom",
+            version: "5.3.0");
+
+        var list = await CreateMods(layout).ListAsync(default);
+
+        list.Should().ContainSingle().Which.Name.Should().Be("BetterZoom");
+        list[0].Version.Should().Be("5.3.0");
+    }
+
+    [Fact]
+    public async Task SelectsTheCompatibleWorkshopArchiveAndReportsTheSkippedBuild()
+    {
+        var layout = TerrariaLayout.FromDataRoot(Path.Combine(_root, "save"));
+        var environment = Environment();
+        var content = environment.WorkshopContent(TerrariaSteam.TModLoaderAppId)!;
+        TmodFixture.Write(
+            Path.Combine(content, "1001", "2022.9", "CalamityMod.tmod"),
+            "CalamityMod",
+            version: "4.3.1",
+            tModLoaderVersion: "2022.9.47.30");
+        TmodFixture.Write(
+            Path.Combine(content, "1001", "2026.6", "CalamityMod.tmod"),
+            "CalamityMod",
+            version: "5.3.0",
+            tModLoaderVersion: "2026.6.3.4");
+        var mods = new TerrariaMods(
+            layout,
+            environment,
+            new SteamClient(environment, new WorkshopRunner(environment)),
+            catalog: null,
+            isGameRunning: () => false,
+            installedTModLoaderVersion: () => "2026.6.3.4");
+
+        var listing = await mods.ListWithIssuesAsync(default);
+
+        listing.Mods.Should().ContainSingle().Which.Version.Should().Be("5.3.0");
+        listing.Issues.Should().ContainSingle()
+            .Which.Reason.Should().Contain("targets tModLoader 2022.9.47.30");
+    }
+
+    [Fact]
+    public async Task AnIncompatibleWorkshopArchiveIsNeverEnabled()
+    {
+        var layout = TerrariaLayout.FromDataRoot(Path.Combine(_root, "save"));
+        var environment = Environment();
+        var mods = new TerrariaMods(
+            layout,
+            environment,
+            new SteamClient(environment, new WorkshopRunner(
+                environment, tModLoaderVersion: "2022.9.47.30")),
+            catalog: null,
+            isGameRunning: () => false,
+            installedTModLoaderVersion: () => "2026.6.3.4");
+
+        var act = () => mods.InstallAsync(["1001"], false, null, default);
+
+        await act.Should().ThrowAsync<InvalidOperationException>()
+            .WithMessage("*did not provide settled content*");
+        File.Exists(layout.EnabledFile).Should().BeFalse();
     }
 
     [Fact]
@@ -109,8 +151,8 @@ public sealed class TerrariaModsTests : IDisposable
     {
         var layout = TerrariaLayout.FromDataRoot(Path.Combine(_root, "save"));
         Directory.CreateDirectory(layout.Mods);
-        await File.WriteAllTextAsync(Path.Combine(layout.Mods, "...tmod"), Tmod);
-        await File.WriteAllTextAsync(Path.Combine(layout.Mods, "ValidMod.tmod"), Tmod);
+        TmodFixture.Write(Path.Combine(layout.Mods, "...tmod"), "..");
+        TmodFixture.Write(Path.Combine(layout.Mods, "ValidMod.tmod"), "ValidMod");
         var mods = CreateMods(layout);
 
         var listing = await mods.ListWithIssuesAsync(default);
@@ -145,7 +187,7 @@ public sealed class TerrariaModsTests : IDisposable
             var directory = Path.Combine(
                 environment.WorkshopContent(TerrariaSteam.TModLoaderAppId)!, id, "2026.6");
             Directory.CreateDirectory(directory);
-            await File.WriteAllTextAsync(Path.Combine(directory, "SameName.tmod"), Tmod);
+            TmodFixture.Write(Path.Combine(directory, "SameName.tmod"), "SameName");
         }
         var mods = new TerrariaMods(
             layout, environment, new SteamClient(environment, new WorkshopRunner(environment)),
@@ -166,7 +208,7 @@ public sealed class TerrariaModsTests : IDisposable
         var workshop = Path.Combine(
             environment.WorkshopContent(TerrariaSteam.TModLoaderAppId)!, "1001", "2026.6");
         Directory.CreateDirectory(workshop);
-        await File.WriteAllTextAsync(Path.Combine(workshop, "CalamityMod.tmod"), Tmod);
+        TmodFixture.Write(Path.Combine(workshop, "CalamityMod.tmod"), "CalamityMod");
         Directory.CreateDirectory(layout.Mods);
         await File.WriteAllTextAsync(
             layout.EnabledFile, JsonSerializer.Serialize(new[] { "CalamityMod" }));
@@ -286,7 +328,9 @@ public sealed class TerrariaModsTests : IDisposable
         }
     }
 
-    private sealed class WorkshopRunner(SteamEnvironment environment) : ISteamCommandRunner
+    private sealed class WorkshopRunner(
+        SteamEnvironment environment,
+        string tModLoaderVersion = "2026.6.3.4") : ISteamCommandRunner
     {
         public Task<SteamCommandResult> RunAsync(SteamCommandSpec spec, CancellationToken ct)
         {
@@ -299,7 +343,11 @@ public sealed class TerrariaModsTests : IDisposable
                 var name = id == "1001" ? "CalamityMod" : "CalamityModMusic";
                 var directory = Path.Combine(content, id, "2026.6");
                 Directory.CreateDirectory(directory);
-                File.WriteAllText(Path.Combine(directory, name + ".tmod"), Tmod);
+                TmodFixture.Write(
+                    Path.Combine(directory, "renamed-" + name + ".tmod"),
+                    name,
+                    version: "2.0",
+                    tModLoaderVersion: tModLoaderVersion);
             }
             return Task.FromResult(new SteamCommandResult(true, 0, string.Empty, string.Empty));
         }
@@ -319,16 +367,22 @@ public sealed class TerrariaModsTests : IDisposable
                     mod_id = "1001",
                     internal_name = "CalamityMod",
                     display_name = "Calamity Mod",
-                    version = "2.0",
                     mod_references = "CalamityModMusic",
+                    versions = new[]
+                    {
+                        new { mod_version = "2026.6.3.4", tmodloader_version = "2.0" },
+                    },
                 }),
                 "CalamityModMusic" => Json(new
                 {
                     mod_id = 1002,
                     internal_name = "CalamityModMusic",
                     display_name = "Calamity Mod Music",
-                    version = "2.0",
                     mod_references = "",
+                    versions = new[]
+                    {
+                        new { mod_version = "2026.6.3.4", tmodloader_version = "2.0" },
+                    },
                 }),
                 _ => null,
             };
@@ -347,8 +401,6 @@ public sealed class TerrariaModsTests : IDisposable
 
 public sealed class TerrariaModsRunningTests : IDisposable
 {
-    private const string Tmod = "TMOD\n1.0\n";
-
     private readonly string _root = Path.Combine(
         Path.GetTempPath(), "re-terraria-running-tests", Guid.NewGuid().ToString("n"));
 
@@ -369,7 +421,7 @@ public sealed class TerrariaModsRunningTests : IDisposable
     {
         var layout = TerrariaLayout.FromDataRoot(Path.Combine(_root, "save"));
         Directory.CreateDirectory(layout.Mods);
-        await File.WriteAllTextAsync(Path.Combine(layout.Mods, "LocalMod.tmod"), Tmod);
+        TmodFixture.Write(Path.Combine(layout.Mods, "LocalMod.tmod"), "LocalMod");
         var mods = new TerrariaMods(
             layout, environment: null, steam: null, catalog: null, isGameRunning: () => true);
 
@@ -384,7 +436,7 @@ public sealed class TerrariaModsRunningTests : IDisposable
     {
         var layout = TerrariaLayout.FromDataRoot(Path.Combine(_root, "save"));
         Directory.CreateDirectory(layout.Mods);
-        await File.WriteAllTextAsync(Path.Combine(layout.Mods, "LocalMod.tmod"), Tmod);
+        TmodFixture.Write(Path.Combine(layout.Mods, "LocalMod.tmod"), "LocalMod");
         var mods = new TerrariaMods(
             layout, environment: null, steam: null, catalog: null, isGameRunning: () => false);
 

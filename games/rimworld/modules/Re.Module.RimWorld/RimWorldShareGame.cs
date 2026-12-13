@@ -191,20 +191,28 @@ internal sealed class RimWorldShareGame(RimWorldWorkspace workspace) : IShareGam
             + "mods to ModsConfig.xml.");
         steps.Add("Nothing is downloaded; every mod must already be installed.");
 
-        var missing = MissingMods(payload.ActiveMods);
-        if (missing.Count > 0)
+        if (install.Found)
         {
-            warnings.Add(
-                "Not installed locally and will be reported missing by the game: "
-                + string.Join(", ", missing) + ".");
+            var candidate = new RimWorldProfile(
+                RimWorldProfile.CurrentSchemaVersion,
+                localName,
+                payload.GameVersion,
+                DateTimeOffset.UtcNow,
+                payload.ActiveMods);
+            foreach (var finding in workspace.CheckProfile(candidate))
+            {
+                var line = $"[{finding.Code}] {finding.Message}";
+                if (string.Equals(finding.Severity, "error", StringComparison.Ordinal))
+                    conflicts.Add(line);
+                else
+                    warnings.Add(line);
+            }
         }
-        if (!string.IsNullOrWhiteSpace(payload.GameVersion)
-            && !string.IsNullOrWhiteSpace(install.GameVersion)
-            && !string.Equals(payload.GameVersion, install.GameVersion, StringComparison.Ordinal))
+        else if (!string.IsNullOrWhiteSpace(payload.GameVersion))
         {
             warnings.Add(
-                $"The profile targets RimWorld {payload.GameVersion}; this machine runs "
-                + $"{install.GameVersion}.");
+                $"The profile targets RimWorld {payload.GameVersion}; no local install is "
+                + "available to compare it with.");
         }
 
         return Task.FromResult(new SharePreview(

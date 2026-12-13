@@ -59,7 +59,9 @@ public sealed class MinecraftInstanceResolutionTests
             new SealedSubtreeDeclaration(
                 "fs", "eco.minecraft/instance/main/screenshots", "minecraft-user-screenshots", Custody.Borrowed),
             new SealedSubtreeDeclaration(
-                "fs", "eco.minecraft/instance/main/resourcepacks", "minecraft-user-resourcepacks", Custody.Borrowed));
+                "fs", "eco.minecraft/instance/main/resourcepacks", "minecraft-user-resourcepacks", Custody.Borrowed),
+            new SealedSubtreeDeclaration(
+                "fs", "eco.minecraft/instance/main/shaderpacks", "minecraft-user-shaderpacks", Custody.Borrowed));
     }
 
     [Fact]

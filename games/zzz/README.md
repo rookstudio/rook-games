@@ -1,8 +1,9 @@
 # Zenless Zone Zero
 
 Zenless Zone Zero is a Windows HoYoPlay client with a global branch. Rook owns **discovery**, the
-**mandatory-version check** and **read-only presence verification**; the official HoYoPlay launcher
-owns the client files, the Sophon patch transport and the launch process.
+**mandatory-version check**, **read-only presence verification**, **diagnostics** and a
+**screenshot index**; the official HoYoPlay launcher owns the client files, the Sophon patch
+transport and the launch process.
 
 The module is thin: `ZzzGame.Descriptor` carries every ZZZ-specific fact and the behaviours live in
 the shared [`games/hoyo`](../hoyo/README.md) library. The commands are mounted under `rl zzz`; the
@@ -24,8 +25,10 @@ code truth.
 | Executable / data folder | `ZenlessZoneZero.exe` / `ZenlessZoneZero_Data` |
 | Local version | `config.ini` `[General] game_version` (raw; the reader is case-insensitive) |
 | Default root | `%ProgramFiles%\HoYoPlay\games\ZenlessZoneZero Game` |
+| Diagnostics | log folder `%USERPROFILE%\AppData\LocalLow\miHoYo\ZenlessZoneZero` (newest `.log`/`.txt`), crash folder `%LOCALAPPDATA%\Temp\miHoYo\ZenlessZoneZero\Crashes`, and `config.ini` |
+| Screenshots | `ScreenShot` under the install root (HYP `game_screenshot_dir`) |
 | Env override / settings namespace | `RL_ZZZ_DIR` / `zzz` |
-| User data | not claimed: the `LocalLow` company folder differs between global and CN builds |
+| User data | not claimed as a generic root: the `LocalLow` company folder differs between global and CN builds. Diagnostics reads HYP's global log folder read-only. |
 | Steam app | none — Steam ships the game since 2026-06-17, but the Steam library layout and uninstall key are unverified, so the shared Steam path stays inactive |
 
 Two facts are deliberately **not** guessed:
@@ -45,6 +48,8 @@ Two facts are deliberately **not** guessed:
 | Update check | `rl game update check --game eco:zzz` reads the newest global tag from the public HYP `getGameBranches` endpoint, selecting `game.id == U5hbdsT9W7`. A response without that branch is a `CheckFailed` refusal. `rl zzz setup --latest-version VERSION` pins the available version durably. |
 | Mandatory gate | The check is `Mandatory` and the capability declares `RequiresCurrentVersion`, so the composed launch gate blocks a stale client under the strict policy and names the fix. |
 | Verify | `rl game verify --game eco:zzz` checks the executable (present and larger than 64 KiB), `ZenlessZoneZero_Data/`, `config.ini` readability and `game_version`. It reports `ChecksKind = "presence"` and a presence-only warning. Verification never writes. |
+| Diagnose | `rl diagnose --game eco:zzz --instance install` reads the verified log folder, crash folder and `config.ini`, tails them with a byte cap and reports stable `hoyo.log.*` findings. It never launches or reaches the network. |
+| Captures | `rl captures list --game eco:zzz --instance install` indexes the `ScreenShot` folder; only suffixes the install actually contains are declared. |
 | Play | `rl zzz play --allow-launch` runs the composed launch gate and hands off to the official HoYoPlay launcher. `--direct` starts `ZenlessZoneZero.exe` itself and bypasses HoYoPlay's anti-cheat and media setup. Without `--allow-launch` it only previews. |
 | Update open | `rl zzz update open` starts `HYP.exe`/`Launcher.exe` under the documented HoYoPlay roots. A missing launcher is a named refusal. |
 
@@ -67,7 +72,9 @@ rl zzz update open
 ```
 
 There is no selectable version list, so `rl game versions list --game eco:zzz` answers
-`game-update.versions-unavailable` honestly.
+`game-update.versions-unavailable` honestly. Diagnostics and captures use the single `install`
+instance: `rl diagnose --game eco:zzz --instance install` and
+`rl captures list --game eco:zzz --instance install`.
 
 ## Durable state
 
@@ -77,10 +84,11 @@ changed by a command.
 
 ## Tests
 
-- `games/hoyo/tests/Re.Eco.HoYo.Tests` covers the shared code.
+- `games/hoyo/tests/Re.Eco.HoYo.Tests` covers the shared code, including diagnostics/captures on a
+  temporary install and the HYP `getGameConfigs` screenshot/log/crash parsing.
 - `Re.Module.Zzz.Tests`: descriptor facts, conformance and routes, local status, setup, HYP branch
   tag, mandatory Play refusal, official-launcher hand-off, `--direct`, update open, presence
-  verification and `NotOwned` apply.
+  verification, `NotOwned` apply, and the `IDiagnostics`/`ICaptureSource` registration.
 
 No real Zenless Zone Zero client, live Windows launch or Sophon patch was run: the automated rows
 use a fake install, a fake public HYP response and a fake process starter.

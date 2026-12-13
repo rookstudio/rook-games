@@ -18,7 +18,14 @@ launcher.
   per-game memory/window/JVM/Java defaults a new instance inherits; `instance create` can override
   any of them. `--quick-play-world` opens a saved world directly on 1.20+.
 - Modrinth/CurseForge mod search and per-instance mod lifecycle.
-- Server-list editing over `servers.dat` (add/list/remove, icons and unknown tags preserved).
+- Server-list editing over `servers.dat` (add/list/remove, icons and unknown tags preserved). The
+  platform-neutral `rl servers --game eco:minecraft` view reads every instance's saved entries
+  through the same parser; a row carries the saved name and address only, with no invented players,
+  latency or favorite flag.
+- A reviewed `.zip` archive installer capability for the three folders the game scans for content:
+  `mods`, `resourcepacks` and `shaderpacks`. The plan is read-only and hash-pinned; an apply needs
+  consent, refuses an archive whose plan no longer matches, and records the installed files as
+  adopted external bytes so a later pack or mod generation leaves them in place.
 - Modpack inspect/import/export/update, including a Modrinth pack browser that resolves a project
   version, verifies the published `.mrpack` digest and then uses the same import path as a local
   archive. `pack install` records the Modrinth project/version identity; `pack update` resolves a
@@ -42,7 +49,8 @@ launcher.
   removed. It journals the file set, backs up a displaced file, verifies every write and recovers an
   interrupted run before launch. The pack and mod desired states remain intent;
   `deployment/<instance>/lockfile.json` is the file-ownership record.
-- Save/config snapshots, content-store collection and the Minecraft-specific doctor probes.
+- Save/config snapshots over `saves`, `config`, `screenshots`, `resourcepacks` and `shaderpacks`,
+  content-store collection and the Minecraft-specific doctor probes.
 - The kernel's verified-fingerprint ledger makes repeated launch/repair inspection re-stat
   unchanged files instead of re-hashing the whole install; the ledger is invalidated by every
   realm write and a metadata change forces a fresh hash.
@@ -132,6 +140,10 @@ rl saves list --game eco:minecraft --instance INSTANCE
 rl saves create --game eco:minecraft --instance INSTANCE --label TEXT
 rl saves restore SNAPSHOT --game eco:minecraft --instance INSTANCE --yes
 rl saves delete SNAPSHOT --game eco:minecraft --instance INSTANCE --yes
+
+# Saved servers across every instance through the neutral browser. Reads servers.dat only; it does
+# not ping, connect or launch.
+rl servers --game eco:minecraft [--search TEXT] [--limit N]
 rl minecraft store collect [--yes]
 rl minecraft play [NAME] [--offline] --yes
 
@@ -197,6 +209,9 @@ load.
   intermediary mapping and Quilt's hashed component are reported and re-derived. A local component
   is exported with this launcher's `localJar` extension (Prism ignores the extra fields) so the
   jar and its main-class/tweaker/JVM contributions survive a round trip.
+- The neutral server browser is read-only and reports saved `servers.dat` rows. It does not ping a
+  server, show player counts or join it; `server add/remove` remains the edit surface and a launch
+  still needs the normal instance route.
 - Resource packs can be selected, unselected and reordered; shader packs can be selected or
   disabled only when a recognized Iris (`config/iris.properties`) or OptiFine
   (`optionsshaders.txt`) file already exists. The launcher never creates a guessed shader options

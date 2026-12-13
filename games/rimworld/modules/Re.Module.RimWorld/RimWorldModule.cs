@@ -62,7 +62,8 @@ public sealed class RimWorldModule : ILauncherModule
         builder.AddGame(new RimWorldGameStatus(
             workspace,
             new RimWorldContentGame(workspace),
-            new RimWorldContentUpdateGame(workspace)));
+            new RimWorldContentUpdateGame(workspace),
+            new RimWorldDiagnostics(workspace)));
         builder.AddPlugin(
             RimWorldProductPlugin.Id,
             new RimWorldProductPlugin(

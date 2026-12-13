@@ -21,6 +21,11 @@ public sealed class HsrGameTests
         game.DataDirectoryName.Should().Be("StarRail_Data");
         game.ConfigFileName.Should().Be("config.ini");
         game.GameDirectoryVariable.Should().Be("RL_HSR_DIR");
+        game.ScreenshotDirectoryName.Should().Be("StarRail_Data/ScreenShots");
+        game.LogDirectorySegments.Should().Equal(
+            "AppData", "LocalLow", "COGNOSPHERE", "Star Rail");
+        game.LogFileNames.Should().Equal("Player.log", "output_log.txt");
+        game.InstanceId.Should().Be("install");
         game.UpdateCommand.Should().Be("rl hsr update open");
     }
 

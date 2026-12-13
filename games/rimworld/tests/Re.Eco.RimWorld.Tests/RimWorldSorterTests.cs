@@ -65,6 +65,40 @@ public sealed class RimWorldSorterTests
     }
 
     [Fact]
+    public void ASoftDanglingLoadReferenceIsAWarningAndDoesNotBlock()
+    {
+        var result = RimWorldSorter.Sort(
+            [TestTree.Mod("a.mod", loadAfter: ["inactive.mod"])],
+            "1.6");
+
+        result.Diagnostics.Should().Contain(diagnostic =>
+            diagnostic.Code == RimWorldDiagnosticCodes.MissingReference
+            && diagnostic.Severity == "warning"
+            && diagnostic.PackageId == "a.mod"
+            && diagnostic.Message.Contains("inactive.mod"));
+        result.MissingReferences.Should().BeEmpty();
+        result.HasBlockingIssues.Should().BeFalse();
+        result.Order.Should().Equal("a.mod");
+    }
+
+    [Fact]
+    public void AForcedDanglingLoadReferenceBlocksWithTheNeutralMissingReferenceCode()
+    {
+        var result = RimWorldSorter.Sort(
+            [TestTree.Mod("a.mod", forceLoadBefore: ["inactive.mod"])],
+            "1.6");
+
+        result.Diagnostics.Should().Contain(diagnostic =>
+            diagnostic.Code == RimWorldDiagnosticCodes.MissingReference
+            && diagnostic.Severity == "error"
+            && diagnostic.PackageId == "a.mod"
+            && diagnostic.Message.Contains("forceLoadBefore"));
+        result.MissingReferences.Should().ContainSingle()
+            .Which.Should().Contain("inactive.mod");
+        result.HasBlockingIssues.Should().BeTrue();
+    }
+
+    [Fact]
     public void ReturnsCycleMembersAndStillProducesAForcedOrder()
     {
         var result = RimWorldSorter.Sort(

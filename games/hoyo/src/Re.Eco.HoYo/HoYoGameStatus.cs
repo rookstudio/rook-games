@@ -3,15 +3,18 @@ using Re.Product;
 namespace Re.Eco.HoYo;
 
 /// <summary>The single game contribution for one HoYo title. It carries the status read and the
-/// game's install-update and integrity capabilities on one identity, so the platform discovers both
-/// from the same registration. No method here fetches in a status read.</summary>
+/// game's install-update, integrity, diagnostic and capture capabilities on one identity, so the
+/// platform discovers all of them from the same registration. No method here fetches in a status
+/// read.</summary>
 public sealed class HoYoGameStatus(
     HoYoGameDescriptor game,
     HoYoDiscovery discovery,
     HoYoClientUpdate update,
     HoYoClientVerify verify,
-    IHoYoPlatform platform)
-    : IGameStatus, IGameUpdate, IGameVerify
+    IHoYoPlatform platform,
+    HoYoDiagnostics diagnostics,
+    HoYoCaptureSource captures)
+    : IGameStatus, IGameUpdate, IGameVerify, IDiagnostics, ICaptureSource
 {
     private readonly HoYoGameDescriptor _game =
         game ?? throw new ArgumentNullException(nameof(game));
@@ -23,10 +26,16 @@ public sealed class HoYoGameStatus(
         verify ?? throw new ArgumentNullException(nameof(verify));
     private readonly IHoYoPlatform _platform =
         platform ?? throw new ArgumentNullException(nameof(platform));
+    private readonly HoYoDiagnostics _diagnostics =
+        diagnostics ?? throw new ArgumentNullException(nameof(diagnostics));
+    private readonly HoYoCaptureSource _captures =
+        captures ?? throw new ArgumentNullException(nameof(captures));
 
     private static readonly GameCapabilities Capabilities = new()
     {
-        ManagesLaunch = true,
+        // Play hands the launch to HoYoPlay or Steam; Rook never sees the game process, its exit
+        // code or its runtime, so it must not promise supervision.
+        ManagesLaunch = false,
         RequiresCurrentVersion = true,
         ExternalStore = "hoyoplay",
     };
@@ -66,7 +75,8 @@ public sealed class HoYoGameStatus(
                             + string.Join(" ", install.Problems)
                         : steam
                             ? $"Steam owns the install; local version {version ?? "unknown"}. "
-                                + "Rook checks the HYP version and hands launch to Steam."
+                                + "Rook hands launch and updates to Steam and never compares its "
+                                + "build with the HYP branch."
                             : $"{name} {version} is installed; Play checks the mandatory HYP "
                                 + "version first.";
 
@@ -155,6 +165,30 @@ public sealed class HoYoGameStatus(
         IProgress<GameUpdateProgress>? progress,
         CancellationToken ct) =>
         _verify.RepairAsync(request, progress, ct);
+
+    /// <inheritdoc />
+    string IDiagnostics.GameId => _game.EcosystemId;
+
+    /// <inheritdoc />
+    Task<IReadOnlyList<DiagnosticSource>> IDiagnostics.ListSourcesAsync(
+        string instanceId,
+        CancellationToken ct) =>
+        _diagnostics.ListSourcesAsync(instanceId, ct);
+
+    /// <inheritdoc />
+    Task<DiagnosticReport> IDiagnostics.DiagnoseAsync(
+        DiagnosticRequest request,
+        CancellationToken ct) =>
+        _diagnostics.DiagnoseAsync(request, ct);
+
+    /// <inheritdoc />
+    string ICaptureSource.GameId => _game.EcosystemId;
+
+    /// <inheritdoc />
+    Task<IReadOnlyList<CaptureRoot>> ICaptureSource.ListRootsAsync(
+        CaptureSourceRequest request,
+        CancellationToken ct) =>
+        _captures.ListRootsAsync(request, ct);
 
     private string NextCommand(HoYoDiscoveryResult result)
     {

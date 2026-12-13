@@ -37,6 +37,7 @@ internal sealed class MinecraftStorageBoundaryProvider : IStorageBoundaryProvide
                 Protected(root, "config", "minecraft-user-config"),
                 Protected(root, "screenshots", "minecraft-user-screenshots"),
                 Protected(root, "resourcepacks", "minecraft-user-resourcepacks"),
+                Protected(root, "shaderpacks", "minecraft-user-shaderpacks"),
             ]);
     }
 

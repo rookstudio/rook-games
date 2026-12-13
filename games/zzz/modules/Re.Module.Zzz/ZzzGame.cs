@@ -25,6 +25,10 @@ public static class ZzzGame
         AppInfoFileName = null,
         MinimumExecutableBytes = 64 * 1024,
         DefaultInstallPaths = ["HoYoPlay/games/ZenlessZoneZero Game"],
+        ScreenshotDirectoryName = "ScreenShot",
+        LogDirectorySegments = ["AppData", "LocalLow", "miHoYo", "ZenlessZoneZero"],
+        CrashDirectorySegments =
+            ["AppData", "Local", "Temp", "miHoYo", "ZenlessZoneZero", "Crashes"],
         SteamAppId = null,
         SettingsNamespace = "zzz",
         GameDirectoryVariable = "RL_ZZZ_DIR",

@@ -94,18 +94,36 @@ public sealed class SunriseInstaller(SunriseLayout layout, HttpClient http)
         return releases;
     }
 
-    private static bool IsGameTag(string tag) =>
-        tag.StartsWith("dev-", StringComparison.Ordinal)
-        || tag.StartsWith("nightly", StringComparison.Ordinal)
-        || tag.StartsWith("snapshot-", StringComparison.Ordinal)
-        || (tag.Length > 1 && tag[0] == 'v' && char.IsAsciiDigit(tag[1]));
+    // The feed mixes game builds with the launcher, SDK and mod-tool releases. A game build is one
+    // of the three documented identities: the moving `nightly` tag, `nightly-<date>[-<commit>]`,
+    // `dev-<date>-<short sha>`, or a stable `<minecraft>-<semver>` tag such as `26.3-0.1.0`.
+    // `launcher@1.4.1`, `launcher-v0.16.0`, `sdk-…`, `mod-tool`, `nightly-source/…` and a bare
+    // `v1.4.1` are not game builds.
+    private static readonly System.Text.RegularExpressions.Regex NightlyTag = new(
+        @"^nightly-\d{4}-\d{2}-\d{2}(?:-[0-9a-f]{7,40})?$",
+        System.Text.RegularExpressions.RegexOptions.Compiled
+        | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
-    /// <summary>A tag a channel names after a moving branch is a pre-release regardless of its
-    /// spelling. A <c>v</c>-prefixed tag is a published release, not a pre-release.</summary>
-    private static bool IsPrerelease(string tag) =>
-        tag.StartsWith("dev-", StringComparison.Ordinal)
-        || tag.StartsWith("nightly", StringComparison.Ordinal)
-        || tag.StartsWith("snapshot-", StringComparison.Ordinal);
+    private static readonly System.Text.RegularExpressions.Regex DevTag = new(
+        @"^dev-\d{4}-\d{2}-\d{2}-[0-9a-f]{7,40}$",
+        System.Text.RegularExpressions.RegexOptions.Compiled
+        | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    private static readonly System.Text.RegularExpressions.Regex StableTag = new(
+        @"^\d+(?:\.\d+)+-\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$",
+        System.Text.RegularExpressions.RegexOptions.Compiled
+        | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    private static bool IsGameTag(string tag) =>
+        string.Equals(tag, "nightly", StringComparison.Ordinal)
+        || NightlyTag.IsMatch(tag)
+        || DevTag.IsMatch(tag)
+        || StableTag.IsMatch(tag);
+
+    /// <summary>A stable tag is a published release; the moving Nightly tag and a dated Nightly or
+    /// Dev build are pre-releases. The tag alone carries no channel field, so this is the whole
+    /// classification a feed row can honestly make.</summary>
+    private static bool IsPrerelease(string tag) => !StableTag.IsMatch(tag);
 
     /// <summary>A release tag becomes one folder under <c>versions</c>; it may not be a path.</summary>
     private static string ValidateTag(string tag)

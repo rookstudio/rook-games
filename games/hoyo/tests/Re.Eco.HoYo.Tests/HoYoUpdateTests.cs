@@ -138,14 +138,17 @@ public sealed class HoYoUpdateTests
     }
 
     [Fact]
-    public async Task ASteamClientIsNeverComparedWithTheHypGlobalBranch()
+    public async Task ASteamInstallIsStoreOwnedEvenWhenHypIsDown()
     {
         using var tree = new TempTree();
         var root = tree.Install(version: "8.0.0");
         var settings = new HoYoSettingsStore(new InMemoryStore(), Game.Descriptor);
         var platform = new TestHoYoPlatform { IsWindows = true }
             .SetRegistry(Game.Descriptor.SteamRegistryKey!, root);
-        var http = new TestHttpHandler().Map(Game.Descriptor.GameBranchesUrl, BranchResponse);
+        var http = new TestHttpHandler().Map(
+            Game.Descriptor.GameBranchesUrl,
+            "upstream failure",
+            System.Net.HttpStatusCode.InternalServerError);
         var update = new HoYoClientUpdate(Game.Descriptor, new HoYoDiscovery(Game.Descriptor, platform, settings),
             settings,
             new HoYoVersionSource(http.CreateClient(), Game.Descriptor));
@@ -153,9 +156,14 @@ public sealed class HoYoUpdateTests
         var check = await update.CheckAsync(null);
 
         check.InstalledVersion.Should().Be("8.0.0");
-        check.AvailableVersion.Should().Be("9.1.0");
-        check.Available.Should().BeFalse("Steam builds are a separate account universe");
+        check.AvailableVersion.Should().BeNull("Steam's build is never compared with the HYP tag");
+        check.Available.Should().BeFalse("Steam owns the update");
+        check.Mandatory.Should().BeTrue("the ecosystem still refuses a stale client");
+        check.Source.Should().Be("steam");
+        check.ExternalCommand.Should().Be("rl honkai update open");
         check.Summary.Should().Contain("not compared");
+        check.Detail.Should().Contain("no HYP request");
+        http.Requests.Should().BeEmpty("a Steam install never depends on a HYP outage");
     }
 
     [Fact]
@@ -176,5 +184,6 @@ public sealed class HoYoUpdateTests
         check.Available.Should().BeFalse("a Steam install without a path has no version to compare");
         check.Mandatory.Should().BeTrue();
         check.Detail.Should().Contain("Steam");
+        http.Requests.Should().BeEmpty();
     }
 }

@@ -68,10 +68,13 @@ public static class HoYoComposition
         var update = new HoYoClientUpdate(game, discovery, settings, versions);
         var verify = new HoYoClientVerify(game, discovery, platform);
         var launcher = new HoYoLauncherFinder(discovery, platform);
+        var diagnostics = new HoYoDiagnostics(game, discovery, platform);
+        var captures = new HoYoCaptureSource(game, discovery);
         var updateGate = services.Find<IGameUpdateGate>();
         var launchGate = services.Find<IGameLaunchGate>();
 
-        builder.AddGame(new HoYoGameStatus(game, discovery, update, verify, platform));
+        builder.AddGame(new HoYoGameStatus(
+            game, discovery, update, verify, platform, diagnostics, captures));
         builder.AddPlugin(
             new PluginId(game.PluginId),
             new HoYoProductPlugin(

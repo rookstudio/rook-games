@@ -508,6 +508,178 @@ public sealed class RimWorldWorkspaceTests : IDisposable
         RimWorldVersion.Parse(null).Should().BeNull();
     }
 
+    [Fact]
+    public void ProfileApplyRefusesAVersionMismatchBeforeWriting()
+    {
+        var game = _tree.CreateGame();
+        var config = _tree.Combine("config");
+        var modsConfig = _tree.WriteModsConfig(config, ["ludeon.rimworld"]);
+        var workspace = Workspace(game, config);
+        workspace.Profiles.Save(
+            new RimWorldProfile(
+                RimWorldProfile.CurrentSchemaVersion,
+                "future",
+                "1.7",
+                DateTimeOffset.UtcNow,
+                ["ludeon.rimworld"]),
+            overwrite: false);
+        var before = File.ReadAllBytes(modsConfig);
+
+        var apply = () => workspace.ApplyProfile("future");
+
+        apply.Should().Throw<InvalidOperationException>()
+            .WithMessage("*profile-version-mismatch*1.7*");
+        File.ReadAllBytes(modsConfig).Should().Equal(before);
+    }
+
+    [Fact]
+    public void ProfileApplyRefusesMissingDlcBeforeWriting()
+    {
+        var game = _tree.CreateGame();
+        var config = _tree.Combine("config");
+        var modsConfig = _tree.WriteModsConfig(config, ["ludeon.rimworld"]);
+        var workspace = Workspace(game, config);
+        workspace.Profiles.Save(
+            new RimWorldProfile(
+                RimWorldProfile.CurrentSchemaVersion,
+                "dlc",
+                "1.6",
+                DateTimeOffset.UtcNow,
+                ["ludeon.rimworld", "ludeon.rimworld.royalty"]),
+            overwrite: false);
+        var before = File.ReadAllBytes(modsConfig);
+
+        var apply = () => workspace.ApplyProfile("dlc");
+
+        apply.Should().Throw<InvalidOperationException>()
+            .WithMessage("*profile-missing-dlc*royalty*");
+        File.ReadAllBytes(modsConfig).Should().Equal(before);
+    }
+
+    [Fact]
+    public void ProfileApplyWarnsAboutAMissingLocalModButStillWrites()
+    {
+        var game = _tree.CreateGame();
+        _tree.CreateMod(game, "Alpha", "author.alpha");
+        var config = _tree.Combine("config");
+        _tree.WriteModsConfig(config, ["ludeon.rimworld", "author.alpha"]);
+        var workspace = Workspace(game, config);
+        workspace.Profiles.Save(
+            new RimWorldProfile(
+                RimWorldProfile.CurrentSchemaVersion,
+                "missing-mod",
+                "1.6",
+                DateTimeOffset.UtcNow,
+                ["ludeon.rimworld", "author.alpha", "author.missing"]),
+            overwrite: false);
+
+        var applied = workspace.ApplyProfile("missing-mod");
+
+        applied.MissingMods.Should().Equal("author.missing");
+        applied.Findings.Should().Contain(finding =>
+            finding.Code == RimWorldDiagnosticCodes.ProfileMissingMod
+            && finding.Severity == "warning"
+            && finding.PackageId == "author.missing");
+        ReadActiveIds(workspace).Should().Contain("author.missing");
+    }
+
+    [Fact]
+    public void ProfileApplyAcceptsAnAlternativeDependency()
+    {
+        var game = _tree.CreateGame();
+        var dependent = _tree.CreateRawMod(
+            "Dependent",
+            """
+            <ModMetaData>
+              <name>Dependent</name><author>Test Author</author>
+              <packageId>dependent.mod</packageId>
+              <modDependencies>
+                <li>
+                  <packageId>dep.primary</packageId>
+                  <alternativePackageIds><li>dep.alternative</li></alternativePackageIds>
+                </li>
+              </modDependencies>
+            </ModMetaData>
+            """);
+        dependent.Should().Contain(Path.Combine("Mods", "Dependent"));
+        _tree.CreateMod(game, "Alternative", "dep.alternative");
+        var config = _tree.Combine("config");
+        _tree.WriteModsConfig(
+            config, ["ludeon.rimworld", "dependent.mod", "dep.alternative"]);
+        var workspace = Workspace(game, config);
+        workspace.Profiles.Save(
+            new RimWorldProfile(
+                RimWorldProfile.CurrentSchemaVersion,
+                "alternative",
+                "1.6",
+                DateTimeOffset.UtcNow,
+                ["ludeon.rimworld", "dependent.mod", "dep.alternative"]),
+            overwrite: false);
+
+        var applied = workspace.ApplyProfile("alternative");
+
+        applied.Findings.Should().NotContain(finding =>
+            finding.Code == RimWorldDiagnosticCodes.ProfileMissingDependency
+            || finding.Code == RimWorldDiagnosticCodes.ProfileDependencyNotEnabled);
+        ReadActiveIds(workspace).Should().Contain("dep.alternative");
+    }
+
+    [Fact]
+    public void ProfileApplyRefusesAnUnsatisfiedDependencyBeforeWriting()
+    {
+        var game = _tree.CreateGame();
+        _tree.CreateRawMod(
+            "Dependent",
+            """
+            <ModMetaData>
+              <name>Dependent</name><author>Test Author</author>
+              <packageId>dependent.mod</packageId>
+              <modDependencies>
+                <li><packageId>dep.primary</packageId></li>
+              </modDependencies>
+            </ModMetaData>
+            """);
+        var config = _tree.Combine("config");
+        var modsConfig = _tree.WriteModsConfig(
+            config, ["ludeon.rimworld", "dependent.mod"]);
+        var workspace = Workspace(game, config);
+        workspace.Profiles.Save(
+            new RimWorldProfile(
+                RimWorldProfile.CurrentSchemaVersion,
+                "missing-dep",
+                "1.6",
+                DateTimeOffset.UtcNow,
+                ["ludeon.rimworld", "dependent.mod"]),
+            overwrite: false);
+        var before = File.ReadAllBytes(modsConfig);
+
+        var apply = () => workspace.ApplyProfile("missing-dep");
+
+        apply.Should().Throw<InvalidOperationException>()
+            .WithMessage("*profile-missing-dependency*dep.primary*");
+        File.ReadAllBytes(modsConfig).Should().Equal(before);
+    }
+
+    [Fact]
+    public void ExportingAModsConfigWritesTheInstalledKnownExpansions()
+    {
+        var game = _tree.CreateGame();
+        _tree.CreateOfficial(game, "Royalty", "ludeon.rimworld.royalty");
+        var config = _tree.Combine("config");
+        _tree.WriteModsConfig(config, ["ludeon.rimworld"]);
+        var workspace = Workspace(game, config);
+        workspace.SaveProfile("vanilla", overwrite: false);
+        var destination = _tree.Combine("export", "ModsConfig.xml");
+
+        workspace.ExportProfile("vanilla", destination);
+
+        var document = System.Xml.Linq.XDocument.Load(destination);
+        document.Root!.Element("knownExpansions")!
+            .Elements("li")
+            .Select(element => element.Value)
+            .Should().BeEquivalentTo("ludeon.rimworld", "ludeon.rimworld.royalty");
+    }
+
     private RimWorldWorkspace Workspace(string? game, string? config)
     {
         var workspace = new RimWorldWorkspace(

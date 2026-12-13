@@ -91,8 +91,30 @@ public sealed class HonkaiModuleTests
         status.Steps.Should().HaveCount(4);
         status.InstallState.Should().Be(LauncherGameInstallState.Installed);
         status.Capabilities.ExternalStore.Should().Be("hoyoplay");
+        status.Capabilities.ManagesLaunch.Should().BeFalse(
+            "Play hands the launch to HoYoPlay or Steam, so Rook never supervises the process");
         game.Should().BeAssignableTo<IGameUpdate>();
         game.Should().BeAssignableTo<IGameVerify>();
+        game.Should().BeAssignableTo<IDiagnostics>();
+        game.Should().BeAssignableTo<ICaptureSource>();
+    }
+
+    [Fact]
+    public async Task Hi3DiscoveryPrefersTheModernHoYoPlayRoot()
+    {
+        HonkaiGame.Descriptor.DefaultInstallPaths[0]
+            .Should().Be("HoYoPlay/games/Honkai Impact 3rd game");
+        await using var fixture = await HonkaiModuleFixture.StartAsync(install: false);
+        var modern = Path.Combine(
+            fixture.Root, "HoYoPlay", "games", "Honkai Impact 3rd game");
+        fixture.WriteInstall(modern, version: "9.5.0");
+
+        var payload = HonkaiModuleFixture.Payload(
+            await fixture.Ok("--json", "honkai", "status"));
+
+        payload.GetProperty("installation").GetString().Should().Be(modern);
+        payload.GetProperty("source").GetString().Should().Be("default");
+        payload.GetProperty("version").GetString().Should().Be("9.5.0");
     }
 
     [Fact]

@@ -1023,6 +1023,12 @@ internal sealed class RimWorldOperations(
             fields.Add(new ResultField(
                 "Missing",
                 "Not installed: " + string.Join(", ", view.MissingMods)));
+        if (view.Findings.Count > 0)
+            fields.Add(new ResultField(
+                "Findings",
+                string.Join(", ", view.Findings
+                    .Select(finding => finding.Code)
+                    .Distinct(StringComparer.Ordinal))));
         return new RichProductResult(
             true,
             fields,

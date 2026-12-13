@@ -1,4 +1,3 @@
-using System.Reflection;
 using System.Runtime.InteropServices;
 using Re.GameKit;
 using Re.Platform;
@@ -35,30 +34,11 @@ public sealed class TerrariaGame(
     /// install is broken: the first Play may download tModLoader's private runtime.</summary>
     public TerrariaBootstrapState Bootstrap => InspectBootstrap(App(TerrariaEdition.TModLoader));
 
-    /// <summary>The installed tModLoader assembly version, or null when the app/files are absent.
-    /// This is local evidence used only to annotate catalog compatibility.</summary>
-    public string? InstalledTModLoaderVersion
-    {
-        get
-        {
-            var install = App(TerrariaEdition.TModLoader).InstallDirectory;
-            if (string.IsNullOrWhiteSpace(install))
-                return null;
-            var assembly = Path.Combine(install, "tModLoader.dll");
-            if (!File.Exists(assembly))
-                return null;
-            try
-            {
-                return AssemblyName.GetAssemblyName(assembly).Version?.ToString();
-            }
-            catch (Exception exception) when (exception is IOException
-                or BadImageFormatException
-                or UnauthorizedAccessException)
-            {
-                return null;
-            }
-        }
-    }
+    /// <summary>The installed tModLoader build (for example <c>2026.1.3.3</c>), or null when the
+    /// app/files are absent or carry no tModLoader build identifier. This is local evidence used
+    /// only to annotate catalog compatibility; it is never the Terraria assembly version.</summary>
+    public string? InstalledTModLoaderVersion =>
+        TerrariaInstallProbe.InstalledBuild(App(TerrariaEdition.TModLoader).InstallDirectory);
 
     /// <summary>Reads only local Steam manifests and mod files; no network and no writes.</summary>
     public async Task<TerrariaStatus> StatusAsync(CancellationToken ct)

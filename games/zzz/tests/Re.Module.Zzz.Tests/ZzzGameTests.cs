@@ -21,6 +21,12 @@ public sealed class ZzzGameTests
         game.DataDirectoryName.Should().Be("ZenlessZoneZero_Data");
         game.ConfigFileName.Should().Be("config.ini");
         game.GameDirectoryVariable.Should().Be("RL_ZZZ_DIR");
+        game.ScreenshotDirectoryName.Should().Be("ScreenShot");
+        game.LogDirectorySegments.Should().Equal(
+            "AppData", "LocalLow", "miHoYo", "ZenlessZoneZero");
+        game.LogFileNames.Should().BeEmpty(
+            "HYP publishes no fixed file name, so only files that exist are declared");
+        game.InstanceId.Should().Be("install");
         game.UpdateCommand.Should().Be("rl zzz update open");
     }
 

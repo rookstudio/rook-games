@@ -37,6 +37,28 @@ public sealed class TerrariaModCatalogTests : IDisposable
     }
 
     [Fact]
+    public async Task TheRecordedMirrorSchemaMapsModAndLoaderVersionsToTheRealFields()
+    {
+        // Recorded from https://tmlapis.le0n.dev/1.4/mod/2562953970: the mirror's `mod_version`
+        // holds the tModLoader build (versionsummary's first half) and `tmodloader_version` holds
+        // the mod's own version. Reading the labels as their names suggests inverts both.
+        var recorded = await File.ReadAllTextAsync(
+            Path.Combine(AppContext.BaseDirectory, "Fixtures", "tmlapis-1.4-betterzoom.json"));
+        var catalog = Catalog(new StaticHandler("[" + recorded + "]"));
+
+        var result = await catalog.AllWithMetadataAsync(default);
+
+        var mod = result.Mods.Should().ContainSingle().Subject;
+        mod.InternalName.Should().Be("BetterZoom");
+        mod.Version.Should().Be("5.3.0");
+        mod.Version.Should().NotBe("2026.6.3.4");
+        mod.Versions.Should().Contain(new TerrariaCatalogVersion("5.3.0", "2026.6.3.4"));
+        TerrariaModCatalog.IsCompatible(mod, "2026.6.3.4").Should().BeTrue();
+        TerrariaModCatalog.IsCompatible(mod, "2023.1.0").Should().BeFalse(
+            "2023.1 is the transitional 1.4.4 stream, not the 1.4.4 release stream");
+    }
+
+    [Fact]
     public async Task AnItemWithoutVersionMetadataIsKeptWithAWarningOnlyWhenItCannotBeJudged()
     {
         var catalog = Catalog(new StaticHandler(CatalogJson(loaderVersion: null)));
@@ -84,19 +106,30 @@ public sealed class TerrariaModCatalogTests : IDisposable
         new(new HttpClient(handler), Path.Combine(_root, "cache"));
 
     private static string CatalogJson(string? loaderVersion) =>
-        $$"""
-        [
-          {
-            "mod_id": 1001,
-            "internal_name": "CalamityMod",
-            "display_name": "Calamity Mod",
-            "mod_references": "",
-            "versions": [
-              { "mod_version": "2.0.0", "tmodloader_version": "{{loaderVersion ?? "2.2.4"}}" }
-            ]
-          }
-        ]
-        """;
+        loaderVersion is null
+            ? """
+              [
+                {
+                  "mod_id": 1001,
+                  "internal_name": "CalamityMod",
+                  "display_name": "Calamity Mod",
+                  "mod_references": ""
+                }
+              ]
+              """
+            : $$"""
+              [
+                {
+                  "mod_id": 1001,
+                  "internal_name": "CalamityMod",
+                  "display_name": "Calamity Mod",
+                  "mod_references": "",
+                  "versions": [
+                    { "mod_version": "{{loaderVersion}}", "tmodloader_version": "2.0.0" }
+                  ]
+                }
+              ]
+              """;
 
     private sealed class StaticHandler(string body) : HttpMessageHandler
     {

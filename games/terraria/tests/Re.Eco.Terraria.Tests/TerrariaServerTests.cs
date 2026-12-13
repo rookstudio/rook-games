@@ -52,4 +52,22 @@ public sealed class TerrariaServerTests : IDisposable
         File.WriteAllText(script, "#!/bin/sh\n");
         TerrariaServer.Command(install).Should().Be(script);
     }
+
+    [Fact]
+    public void CommandFindsTheWindowsBatchScriptAndPrefersItOnWindows()
+    {
+        var install = Path.Combine(_root, "tModLoader");
+        Directory.CreateDirectory(install);
+        var batch = Path.Combine(install, "start-tModLoaderServer.bat");
+        File.WriteAllText(batch, "@echo off\n");
+
+        TerrariaServer.Command(install, windows: true).Should().Be(batch);
+        TerrariaServer.Command(install, windows: false).Should().Be(batch,
+            "a distribution that ships only the batch file is still a usable entrypoint");
+
+        var shell = Path.Combine(install, "start-tModLoaderServer.sh");
+        File.WriteAllText(shell, "#!/bin/sh\n");
+        TerrariaServer.Command(install, windows: true).Should().Be(batch);
+        TerrariaServer.Command(install, windows: false).Should().Be(shell);
+    }
 }

@@ -70,12 +70,27 @@ public static class TerrariaServer
     }
 
     /// <summary>The exact server entrypoint for the installed app, or null when Steam has not
-    /// installed tModLoader. The launcher describes this command; starting it is a manual action.</summary>
-    public static string? Command(string? installDirectory)
+    /// installed tModLoader. tModLoader ships both <c>start-tModLoaderServer.bat</c> and
+    /// <c>start-tModLoaderServer.sh</c>; the platform's own script wins, and the other is a
+    /// fallback when a distribution omits one. Starting it is a manual action.</summary>
+    public static string? Command(string? installDirectory) =>
+        Command(installDirectory, OperatingSystem.IsWindows());
+
+    /// <summary>The platform-explicit form used by tests.</summary>
+    internal static string? Command(string? installDirectory, bool windows)
     {
         if (string.IsNullOrWhiteSpace(installDirectory))
             return null;
-        var script = Path.Combine(installDirectory, "start-tModLoaderServer.sh");
-        return File.Exists(script) ? script : null;
+        string[] names = windows
+            ? ["start-tModLoaderServer.bat", "start-tModLoaderServer.sh"]
+            : ["start-tModLoaderServer.sh", "start-tModLoaderServer.bat"];
+        foreach (var name in names)
+        {
+            var script = Path.Combine(installDirectory, name);
+            if (File.Exists(script))
+                return script;
+        }
+
+        return null;
     }
 }

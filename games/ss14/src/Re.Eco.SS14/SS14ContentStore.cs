@@ -488,6 +488,27 @@ public sealed class SS14ContentStore
         return values;
     }
 
+    /// <summary>Reads one cached version's engine-module dependencies, including the exact module
+    /// version that was resolved for it.</summary>
+    public async Task<IReadOnlyList<(string Name, string Version)>> ModuleDependenciesAsync(
+        long versionId,
+        CancellationToken ct = default)
+    {
+        await InitializeAsync(ct).ConfigureAwait(false);
+        await using var connection = await OpenAsync(ct).ConfigureAwait(false);
+        var values = new List<(string, string)>();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT ModuleName, ModuleVersion FROM ContentEngineDependency
+            WHERE VersionId=@Id AND ModuleName <> 'Robust' ORDER BY ModuleName
+            """;
+        command.Parameters.AddWithValue("@Id", versionId);
+        await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            values.Add((reader.GetString(0), reader.GetString(1)));
+        return values;
+    }
+
     /// <summary>Reads the engine version and module list a cached content version declares.</summary>
     public async Task<(string EngineVersion, IReadOnlyList<string> Modules)> DependenciesAsync(
         long versionId, CancellationToken ct = default)
@@ -776,6 +797,81 @@ public sealed class SS14ContentStore
         }
         return new SS14ContentVerification(
             problems.Count == 0, versionCount, files, missing, corrupt, problems);
+    }
+
+    /// <summary>Verifies one cached version's manifest rows and, when <paramref name="deep"/> is
+    /// set, every blob that version references. Other cached versions are not touched.</summary>
+    public async Task<SS14ContentVerification> VerifyVersionAsync(
+        long versionId,
+        bool deep,
+        CancellationToken ct = default)
+    {
+        await InitializeAsync(ct).ConfigureAwait(false);
+        var problems = new List<string>();
+        await using var connection = await OpenAsync(ct).ConfigureAwait(false);
+        using (var check = connection.CreateCommand())
+        {
+            check.CommandText = "PRAGMA integrity_check";
+            var result = Convert.ToString(await check.ExecuteScalarAsync(ct).ConfigureAwait(false));
+            if (!string.Equals(result, "ok", StringComparison.OrdinalIgnoreCase))
+                problems.Add("SQLite integrity_check: " + result);
+        }
+
+        var missing = 0;
+        var files = 0;
+        using (var count = connection.CreateCommand())
+        {
+            count.CommandText = """
+                SELECT COUNT(*) FROM ContentManifest
+                WHERE VersionId=@Id
+                """;
+            count.Parameters.AddWithValue("@Id", versionId);
+            files = Convert.ToInt32(await count.ExecuteScalarAsync(ct).ConfigureAwait(false));
+            using var missingCommand = connection.CreateCommand();
+            missingCommand.CommandText = """
+                SELECT COUNT(*) FROM ContentManifest cm
+                LEFT JOIN Content c ON c.Id = cm.ContentId
+                WHERE cm.VersionId=@Id AND c.Id IS NULL
+                """;
+            missingCommand.Parameters.AddWithValue("@Id", versionId);
+            missing = Convert.ToInt32(
+                await missingCommand.ExecuteScalarAsync(ct).ConfigureAwait(false));
+            if (missing > 0)
+                problems.Add($"{missing} manifest rows in version {versionId} reference missing blobs.");
+            if (!deep)
+            {
+                return new SS14ContentVerification(
+                    problems.Count == 0, 1, files, missing, 0, problems);
+            }
+        }
+
+        var corrupt = 0;
+        using (var command = connection.CreateCommand())
+        {
+            command.CommandText = """
+                SELECT DISTINCT c.Id, c.Hash, c.Size, c.Data FROM Content c
+                JOIN ContentManifest cm ON cm.ContentId = c.Id
+                WHERE cm.VersionId=@Id
+                """;
+            command.Parameters.AddWithValue("@Id", versionId);
+            await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                ct.ThrowIfCancellationRequested();
+                var id = reader.GetInt64(0);
+                var hash = reader.GetFieldValue<byte[]>(1);
+                var size = reader.GetInt64(2);
+                var data = reader.GetFieldValue<byte[]>(3);
+                if (!SS14Hashes.Blake2b(data).AsSpan().SequenceEqual(hash)
+                    || size != data.LongLength)
+                {
+                    corrupt++;
+                    problems.Add($"Version {versionId} blob {id} does not match its manifest hash.");
+                }
+            }
+        }
+        return new SS14ContentVerification(
+            problems.Count == 0, 1, files, missing, corrupt, problems);
     }
 
     /// <summary>Deletes old versions, preserving running sessions and the newest

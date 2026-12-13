@@ -32,6 +32,10 @@ public interface IHoYoPlatform
     /// <summary>The per-user local application data folder, or null when unknown.</summary>
     string? LocalAppData { get; }
 
+    /// <summary>The current user's profile folder (<c>%USERPROFILE%</c>), or null when unknown. It
+    /// is the anchor for the LocalLow and Temp folders HYP publishes.</summary>
+    string? UserProfile { get; }
+
     /// <summary>Reads one process environment variable.</summary>
     string? GetEnvironmentVariable(string name);
 
@@ -63,6 +67,9 @@ public sealed class HoYoSystemPlatform(IPlatformEnvironment environment) : IHoYo
 
     /// <inheritdoc />
     public string? LocalAppData => Folder(Environment.SpecialFolder.LocalApplicationData);
+
+    /// <inheritdoc />
+    public string? UserProfile => Folder(Environment.SpecialFolder.UserProfile);
 
     /// <inheritdoc />
     public string? GetEnvironmentVariable(string name) =>

@@ -92,9 +92,13 @@ public sealed class HsrModuleTests
         status.InstallState.Should().Be(LauncherGameInstallState.Installed);
         status.Capabilities.ExternalStore.Should().Be("hoyoplay");
         status.Capabilities.RequiresCurrentVersion.Should().BeTrue();
+        status.Capabilities.ManagesLaunch.Should().BeFalse(
+            "Play hands the launch to HoYoPlay, so Rook never supervises the game process");
         game.Should().BeAssignableTo<IGameUpdate>()
             .Which.RequiresCurrentVersion.Should().BeTrue();
         game.Should().BeAssignableTo<IGameVerify>();
+        game.Should().BeAssignableTo<IDiagnostics>();
+        game.Should().BeAssignableTo<ICaptureSource>();
     }
 
     [Fact]

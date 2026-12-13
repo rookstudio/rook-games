@@ -21,6 +21,12 @@ public sealed class GenshinGameTests
         game.DataDirectoryName.Should().Be("GenshinImpact_Data");
         game.ConfigFileName.Should().Be("config.ini");
         game.GameDirectoryVariable.Should().Be("RL_GENSHIN_DIR");
+        game.ScreenshotDirectoryName.Should().Be("ScreenShot");
+        game.LogDirectorySegments.Should().Equal(
+            "AppData", "LocalLow", "miHoYo", "Genshin Impact");
+        game.LogFileNames.Should().Equal("output_log.txt");
+        game.CrashFilePrefix.Should().Be("mihoyocrash");
+        game.InstanceId.Should().Be("install");
         game.UpdateCommand.Should().Be("rl genshin update open");
     }
 

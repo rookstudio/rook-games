@@ -21,6 +21,12 @@ public sealed class SS14Launch(SS14Game game) : ILaunchable
     private readonly SS14Game _game = game ?? throw new ArgumentNullException(nameof(game));
     private readonly SemaphoreSlim _launchGate = new(1, 1);
 
+    /// <summary>Records the engine-supplied reason for the next planned redial session. It travels
+    /// into the session environment so the successor writes it to its log.</summary>
+    public void SetRedialReason(string? reason) => _game.SetRedialReason(reason);
+
+    private string? TakeRedialReason() => _game.TakeRedialReason();
+
     /// <summary>What the launcher cannot promise about a server fork's content.</summary>
     public const string Caveat =
         "SS14 runs the engine and content release the server publishes. The launcher verifies the "
@@ -39,6 +45,7 @@ public sealed class SS14Launch(SS14Game game) : ILaunchable
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(subject);
         var state = await _game.State.ReadAsync(ct).ConfigureAwait(false);
+        var reason = TakeRedialReason();
         if (subject.StartsWith(SS14Kinds.BundlePrefix, StringComparison.Ordinal))
         {
             return await PlanBundleAsync(
@@ -47,6 +54,7 @@ public sealed class SS14Launch(SS14Game game) : ILaunchable
                 Merge(extraArguments, state.ExtraArguments),
                 allowDownload,
                 progress,
+                reason,
                 ct).ConfigureAwait(false);
         }
         return await PlanServerAsync(
@@ -55,6 +63,7 @@ public sealed class SS14Launch(SS14Game game) : ILaunchable
             Merge(extraArguments, state.ExtraArguments),
             allowDownload,
             progress,
+            reason,
             ct).ConfigureAwait(false);
     }
 
@@ -180,6 +189,7 @@ public sealed class SS14Launch(SS14Game game) : ILaunchable
         IReadOnlyList<string> extraArguments,
         bool allowDownload,
         IProgress<SS14Progress>? progress,
+        string? redialReason,
         CancellationToken ct)
     {
         var parsed = SS14Uris.Parse(address);
@@ -239,6 +249,7 @@ public sealed class SS14Launch(SS14Game game) : ILaunchable
             env["ROBUST_AUTH_PUBKEY"] = info.Auth!.PublicKey!;
             env["ROBUST_AUTH_SERVER"] = _game.Auth.ServerUrl;
         }
+        AddRedialIdentity(env, identity, account, redialReason);
         return new SS14LaunchPlan(
             SS14LaunchKind.Server,
             parsed.Value,
@@ -262,6 +273,7 @@ public sealed class SS14Launch(SS14Game game) : ILaunchable
         IReadOnlyList<string> extraArguments,
         bool allowDownload,
         IProgress<SS14Progress>? progress,
+        string? redialReason,
         CancellationToken ct)
     {
         var inspection = await SS14Bundles.InspectAsync(path, ct).ConfigureAwait(false);
@@ -308,6 +320,7 @@ public sealed class SS14Launch(SS14Game game) : ILaunchable
         AddModuleEnvironment(env, environment);
         if (prepared.Inspection.Metadata.ServerGc)
             env["DOTNET_gcServer"] = "1";
+        AddRedialIdentity(env, identity, account, redialReason);
         return new SS14LaunchPlan(
             SS14LaunchKind.Bundle,
             SS14Kinds.BundlePrefix + inspection.Path,
@@ -414,6 +427,22 @@ public sealed class SS14Launch(SS14Game game) : ILaunchable
             arguments.Add("--cvar");
             arguments.Add($"build.{name}={value}");
         }
+    }
+
+    /// <summary>Records the identity and reason a redial successor must preserve. The engine
+    /// process inherits this environment, and <see cref="SS14Redial.SpawnPlay"/> reads it back.</summary>
+    private static void AddRedialIdentity(
+        IDictionary<string, string> environment,
+        LaunchIdentity? identity,
+        Account? account,
+        string? redialReason)
+    {
+        if (identity?.Mode == LaunchIdentityMode.Anonymous)
+            environment[SS14ClientHost.AnonymousVariable] = "1";
+        else if (account is not null)
+            environment[SS14ClientHost.AccountVariable] = account.Id;
+        if (!string.IsNullOrWhiteSpace(redialReason))
+            environment[SS14ClientHost.RedialReasonVariable] = redialReason;
     }
 
     private void AddModuleEnvironment(

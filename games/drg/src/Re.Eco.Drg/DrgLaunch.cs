@@ -94,16 +94,23 @@ public sealed class DrgLaunch(
                 arguments,
                 status.Integration);
         }
+        var staleHookLog = false;
         if (status.Integration.Installed)
         {
             var hookLog = DrgHookLog.Inspect(_game.Layout.MintHookLog, true);
             if (hookLog.Status == DrgCheckStatus.Fail)
             {
-                return Refused(
-                    "The native hook failed on the previous launch: " + hookLog.Detail
-                    + " Run: rl drg mods apply --allow-write",
-                    arguments,
-                    status.Integration);
+                if (!DrgHookLog.IsStale(_game.Layout.MintHookLog, _game.Layout.MintHook))
+                {
+                    return Refused(
+                        "The native hook failed on the installed build: " + hookLog.Detail
+                        + " Run: rl drg mods apply --allow-write --force",
+                        arguments,
+                        status.Integration);
+                }
+                // A failure older than the installed hook describes a previous attempt; the play
+                // path resets it before launch, and it must never block the current hook.
+                staleHookLog = true;
             }
         }
         var client = _steam;
@@ -130,6 +137,11 @@ public sealed class DrgLaunch(
         {
             warning += " The installed Mint hook is not the build Rook ships; replace it with "
                 + "rl drg mods apply --allow-write --force.";
+        }
+        if (staleHookLog)
+        {
+            warning += " A previous hook attempt failed before the current hook was installed; "
+                + "that log must be reset before the next native attempt.";
         }
         if (!allowLaunch)
         {

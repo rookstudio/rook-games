@@ -64,9 +64,16 @@ Installing:
    `+workshop_download_item 1281930 <id> ...` (one invocation for all missing items). Valve does
    not document this client command: it is an explicit, opt-in convenience, not a subscription,
    and Steam will not auto-update the result;
-3. waits until each item directory contains stable `.tmod` files with a `TMOD` header and no
-   temporary download files;
+3. waits until each item directory contains stable `.tmod` archives with a readable `TMOD`
+   header and no temporary download files;
 4. writes the requested internal names and dependencies to `enabled.json`.
+
+A `.tmod` archive carries its own identity: the internal name, the mod version and the tModLoader
+build that produced it. The launcher reads those three values from the header and uses them for the
+listing, the enabled set, shared profiles and the settle check, so a renamed file still lists under
+its real name and a Workshop item that publishes several builds is narrowed the same way tModLoader
+narrows it (same 1.3/1.4.3/1.4.4 release stream, no newer monthly build). A file whose header is
+truncated or unreadable is reported as an issue and is never enabled.
 
 `enabled.json` is written through the kernel, not directly: the ecosystem declares the
 tModLoader data root as the profile's writable root and seals the `Worlds` and `Players` subtrees
@@ -81,11 +88,16 @@ Pass `--force` to ask Steam to download the item again, or run `mods update` to 
 Workshop item already installed. Disabling a mod only edits `enabled.json`; Steam content is never
 deleted by the launcher.
 
-Catalog search labels its source (`network`, `cache`, or `none`) and timestamp. When the local
-tModLoader assembly version is readable, results whose published versions target a different
-tModLoader are skipped with a warning; a result without version metadata is retained and marked
-unknown rather than silently rejected. The catalog is still a third-party mirror, so an offline
-Workshop-id install is the supported fallback.
+Catalog search labels its source (`network`, `cache`, or `none`) and timestamp. The mirror's
+version fields are inverted relative to their names: `versions[].mod_version` is the tModLoader
+build and `versions[].tmodloader_version` is the mod's own version (tMLAPIs maps tModLoader's
+`versionsummary` `{tModLoaderVersion}:{modVersion}` onto those names in that order). The launcher
+maps them to their meaning, reports the mod version, and accepts a result when any published build
+belongs to the installed release stream and is not a newer monthly build. The installed tModLoader
+build is read from `tModLoader.dll`'s informational version (`1.4.4.9+2026.1.3.3...`), never from
+the Terraria assembly version. A result without version metadata is retained rather than silently
+rejected. The catalog is still a third-party mirror, so an offline Workshop-id install is the
+supported fallback.
 
 The first tModLoader launch may download its private .NET runtime. `status` and the doctor report a
 pending bootstrap instead of claiming playable; `play` still hands the launch to Steam. A second
@@ -105,9 +117,32 @@ and non-file entries are refused. A rename never overwrites an existing world or
 
 `rl terraria server config` reads `serverconfig.txt` from the tModLoader install or its data root,
 redacts `pass`/`password`, and reports a missing config or world explicitly. `rl terraria server
-command` prints the exact `start-tModLoaderServer.sh` invocation and whether a build is selected; it
-does not start the server. Starting and supervising a server is deliberately left to the operator
-until a server-owned lifecycle exists.
+command` prints the exact server script and whether a build is selected; it does not start the
+server. tModLoader ships both `start-tModLoaderServer.sh` and `start-tModLoaderServer.bat`, so the
+platform's script is preferred and the other is a fallback. Starting and supervising a server is
+deliberately left to the operator until a server-owned lifecycle exists.
+
+## Save snapshots, diagnostics and captures
+
+The game contribution also exposes the platform's save, diagnostic and capture capabilities from
+the same `eco:terraria` registration; there is no second game identity.
+
+- `ISaveGame` declares one instance, `install`, with three roots: `worlds`
+  (`tModLoader/Worlds`), `players` (`tModLoader/Players`) and `config` (the tModLoader save root,
+  which holds `config.json`, `input profiles.json` and `ModConfigs`). `Worlds`, `Players`, `Mods`,
+  `Logs` and `Cache` are excluded from the config root because another root owns them or they are
+  generated. The platform owns capture, manifests, restore confinement and retention; the adapter
+  only states the verified boundary. List and restore worlds/players under the same save root.
+- `IDiagnostics` declares the four logs tModLoader writes under `tModLoader-Logs` in the install
+  directory: `client.log`, `server.log`, `Natives.log` and `Launch.log`. Reads use a bounded tail
+  and redact passwords, tokens, SteamID64 values and the user's home path. Findings are stable
+  codes: a JIT exception, a missing required mod, a hash mismatch, and a private-.NET bootstrap
+  failure. The last two logs exist before the managed runtime starts, so they are the evidence for
+  a launch that never produced `client.log`. Rules match tModLoader's English messages.
+- `ICaptureSource` declares Camera Mode's `Captures` folder inside the tModLoader save
+  (`Terraria/tModLoader/Captures`, because the game derives it from `Main.SavePath`). Only `.png`
+  is declared, and the scan is recursive because an unpacked snapshot is a folder of PNG chunks.
+  The platform owns the bounded index; the launcher never reads image bytes.
 
 `status` also reports the host target (`linux-x64`, `windows-x64`, ...), whether it is supported, and
 a Workshop hint. On a pending first launch the hint says Workshop content becomes visible only after

@@ -360,7 +360,9 @@ internal sealed class RimWorldContentGame(RimWorldWorkspace workspace)
             .Where(diagnostic =>
                 string.Equals(diagnostic.Severity, "error", StringComparison.Ordinal))
             .Select(diagnostic => new ContentConflict(
-                diagnostic.PackageId ?? string.Empty, diagnostic.Code, diagnostic.Message))
+                diagnostic.PackageId ?? string.Empty,
+                NeutralKind(diagnostic.Code),
+                diagnostic.Message))
             .ToArray();
 
     private static IReadOnlyList<string> Warnings(RimWorldStatus status) =>
@@ -370,6 +372,18 @@ internal sealed class RimWorldContentGame(RimWorldWorkspace workspace)
             .Select(diagnostic => diagnostic.Message)
             .Distinct(StringComparer.Ordinal)
             .ToArray();
+
+    /// <summary>Maps RimWorld's stable findings onto the neutral sort vocabulary. A code with no
+    /// neutral equivalent stays as-is, so a surface still sees the game's own token.</summary>
+    private static string NeutralKind(string code) => code switch
+    {
+        RimWorldDiagnosticCodes.MissingDependency
+            or RimWorldDiagnosticCodes.MissingActiveMod => ContentSortConflictKinds.MissingMaster,
+        RimWorldDiagnosticCodes.MissingReference => ContentSortConflictKinds.MissingReference,
+        RimWorldDiagnosticCodes.DuplicatePackageId => ContentSortConflictKinds.Duplicate,
+        RimWorldDiagnosticCodes.Cycle => ContentSortConflictKinds.Cycle,
+        _ => code,
+    };
 
     private ContentPlan Plan(IReadOnlyList<ContentSelection> selections)
     {
@@ -480,8 +494,17 @@ internal sealed class RimWorldContentGame(RimWorldWorkspace workspace)
             .Where(installed.Contains)
             .Select(id => byId[id])
             .ToArray();
+        // Duplicates are a catalog fact, not a property of the single entry the closure keeps, so
+        // the sorter receives them explicitly or they would be silently dropped from the plan.
+        var duplicates = status.Mods
+            .GroupBy(mod => mod.PackageId, StringComparer.OrdinalIgnoreCase)
+            .Where(group => group.Count() > 1)
+            .Select(group => new RimWorldDuplicate(
+                group.Key,
+                group.Select(mod => mod.Path).Distinct(StringComparer.Ordinal).ToArray()))
+            .ToArray();
         var sort = RimWorldSorter.Sort(
-            desiredMods, status.GameVersion, rules: workspace.Rules);
+            desiredMods, status.GameVersion, duplicates, workspace.Rules);
         var warnings = new List<string>();
         foreach (var diagnostic in sort.Diagnostics)
         {
@@ -489,7 +512,7 @@ internal sealed class RimWorldContentGame(RimWorldWorkspace workspace)
             {
                 conflicts.Add(new ContentConflict(
                     diagnostic.PackageId ?? string.Empty,
-                    diagnostic.Code,
+                    NeutralKind(diagnostic.Code),
                     diagnostic.Message));
             }
             else
@@ -497,6 +520,14 @@ internal sealed class RimWorldContentGame(RimWorldWorkspace workspace)
                 warnings.Add(diagnostic.Message);
             }
         }
+
+        // Catalog and configuration findings are not part of the desired-set sort (a skipped
+        // About.xml or a duplicate report would vanish), so carry them separately. Duplicates are
+        // already a typed conflict from the sorter above. A skipped or malformed mod is an
+        // observation, not a reason to refuse the selected closure: a selected mod that needs it
+        // still produces the missing-dependency conflict.
+        foreach (var issue in status.Issues)
+            warnings.Add(issue.Message);
 
         foreach (var (required, dependent) in autoEnabled
             .OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase))

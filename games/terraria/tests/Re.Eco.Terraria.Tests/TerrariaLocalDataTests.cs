@@ -65,7 +65,7 @@ public sealed class TerrariaLocalDataTests : IDisposable
     {
         var layout = TerrariaLayout.FromDataRoot(Path.Combine(_root, "save"));
         Directory.CreateDirectory(layout.Mods);
-        await File.WriteAllTextAsync(Path.Combine(layout.Mods, "Installed.tmod"), "TMOD\n1.0\n");
+        TmodFixture.Write(Path.Combine(layout.Mods, "renamed-installed.tmod"), "Installed");
         var mods = new[]
         {
             new TerrariaMod("Installed", "Installed", "1.0", true, "local", null,

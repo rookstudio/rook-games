@@ -24,6 +24,7 @@ public sealed class MinecraftSnapshotPlanTests
             "eco.minecraft/instance/main/config",
             "eco.minecraft/instance/main/screenshots",
             "eco.minecraft/instance/main/resourcepacks",
+            "eco.minecraft/instance/main/shaderpacks",
         });
         plan.Promises.ByteRollback.Should().BeTrue(
             "every captured byte is admitted into the content store and restored exactly");
@@ -31,7 +32,6 @@ public sealed class MinecraftSnapshotPlanTests
         plan.Excluded.Select(exclusion => exclusion.Target).Should().BeEquivalentTo(new[]
         {
             "eco.minecraft/instance/main/mods",
-            "eco.minecraft/instance/main/shaderpacks",
             "eco.minecraft/instance/main/logs",
             "eco.minecraft/instance/main/crash-reports",
         });

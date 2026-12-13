@@ -6,11 +6,14 @@ namespace Re.Module.SS14;
 /// <summary>SS14's one game contribution. It deliberately reports no instance model: a server
 /// session is transient, and the module's favorites/history are reached through its own commands.
 /// The status is a local read only; the account comes from the shared account directory.</summary>
-internal sealed class SS14GameStatus(SS14Game game) : IGameStatus, IBackupGame
+internal sealed class SS14GameStatus(SS14Game game)
+    : IGameStatus, IBackupGame, IDiagnostics, IGameVerify
 {
     internal const string EcosystemId = "eco:ss14";
 
     private readonly SS14BackupGame _backups = new(game);
+    private readonly SS14DiagnosticGame _diagnostics = new(game);
+    private readonly SS14VerifyGame _verify = new(game);
 
     internal static readonly GameCapabilities DeclaredCapabilities = new()
     {
@@ -36,6 +39,31 @@ internal sealed class SS14GameStatus(SS14Game game) : IGameStatus, IBackupGame
         BackupRestoreContext context,
         CancellationToken ct = default) =>
         _backups.RestoreAsync(context, ct);
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<DiagnosticSource>> ListSourcesAsync(
+        string instanceId,
+        CancellationToken ct = default) =>
+        _diagnostics.ListSourcesAsync(instanceId, ct);
+
+    /// <inheritdoc />
+    public Task<DiagnosticReport> DiagnoseAsync(
+        DiagnosticRequest request,
+        CancellationToken ct = default) =>
+        _diagnostics.DiagnoseAsync(request, ct);
+
+    /// <inheritdoc />
+    public Task<GameVerifyResult> VerifyAsync(
+        string? instanceId,
+        CancellationToken ct = default) =>
+        _verify.VerifyAsync(instanceId, ct);
+
+    /// <inheritdoc />
+    public Task<GameVerifyResult> RepairAsync(
+        GameRepairRequest request,
+        IProgress<GameUpdateProgress>? progress = null,
+        CancellationToken ct = default) =>
+        _verify.RepairAsync(request, progress, ct);
 
     public async Task<GameStatus> InspectAsync(CancellationToken ct = default)
     {

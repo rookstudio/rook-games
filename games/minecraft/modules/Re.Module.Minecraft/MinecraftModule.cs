@@ -82,6 +82,10 @@ public sealed class MinecraftModule : ILauncherModule
         var diagnostics = new MinecraftDiagnosticGame(minecraft, workspace);
         var captures = new MinecraftCaptureSource(minecraft, workspace);
         var updates = new MinecraftContentUpdateGame(minecraft, () => minecraft.ActiveStore, reconciliation);
+        var installer = new MinecraftContentInstaller(
+            () => minecraft.ActiveStore,
+            deployment,
+            Path.Combine(paths.Data, "minecraft", "install"));
         var backups = new MinecraftBackupGame(
             () => minecraft.ActiveStore,
             workspace,
@@ -95,9 +99,35 @@ public sealed class MinecraftModule : ILauncherModule
         }
         var readiness = new MinecraftReadiness(
             accounts, () => minecraft.ActiveStore, content, saves, diagnostics, captures, updates,
-            backups, deployment, DeleteStorage,
+            backups, deployment, installer, DeleteStorage,
             new MinecraftGameVersions(() => minecraft.ActiveStore, minecraft.CreateVersionCatalog));
         builder.AddGame(readiness);
+        var browsers = services.Find<ServerBrowserRegistry>();
+        if (browsers is not null)
+        {
+            var existingBrowser = browsers.List().FirstOrDefault(browser =>
+                string.Equals(browser.GameId, MinecraftPlugin.EcosystemId, StringComparison.Ordinal));
+            if (existingBrowser is null)
+            {
+                browsers.Add(new MinecraftServerBrowser(() => minecraft.ActiveStore, workspace));
+            }
+            else if (string.Equals(
+                         existingBrowser.GetType().FullName,
+                         typeof(MinecraftServerBrowser).FullName,
+                         StringComparison.Ordinal))
+            {
+                // A staging load gets its own AssemblyLoadContext, so the already-installed adapter
+                // is a different runtime type with the same identity. Compare the stable name and
+                // replace this game's own browser during the validation registration.
+                browsers.Remove(MinecraftPlugin.EcosystemId);
+                browsers.Add(new MinecraftServerBrowser(() => minecraft.ActiveStore, workspace));
+            }
+            else
+            {
+                throw new InvalidOperationException(
+                    $"A different server browser already claims game '{MinecraftPlugin.EcosystemId}'.");
+            }
+        }
         var product = new MinecraftProductPlugin(
             accounts,
             accountSessions,

@@ -105,6 +105,25 @@ public sealed class RimWorldProfileTests : IDisposable
     }
 
     [Fact]
+    public void WritesKnownExpansionsAsPackageIds()
+    {
+        var store = new RimWorldProfileStore(_tree.Combine("profiles"), new TestJournal());
+        store.Save(Profile("source", ["ludeon.rimworld"]), overwrite: false);
+        var destination = _tree.Combine("ModsConfig.xml");
+
+        store.Export(
+            "source",
+            destination,
+            ["ludeon.rimworld", "ludeon.rimworld.royalty", "ludeon.rimworld.royalty"]);
+
+        var document = XDocument.Load(destination);
+        document.Root!.Element("knownExpansions")!
+            .Elements("li")
+            .Select(element => element.Value)
+            .Should().Equal("ludeon.rimworld", "ludeon.rimworld.royalty");
+    }
+
+    [Fact]
     public void ReadsModsConfigWithoutActiveModsAsAnEmptyList()
     {
         var path = _tree.Write(

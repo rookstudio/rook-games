@@ -378,7 +378,7 @@ public sealed class SunriseModuleTests
     public async Task VersionsAvailableNeedsNetworkConsentAndThenListsTheFeed()
     {
         await using var fixture = await SunriseModuleFixture.StartAsync();
-        fixture.ServeReleaseFeed("v0.9.0", "dev-2026-11-24");
+        fixture.ServeReleaseFeed("26.3-0.1.0", "dev-2026-11-24-f8aa80e");
 
         var refused = await fixture.Fails("--json", "sunrise", "versions", "--available");
         SunriseModuleFixture.ErrorCode(refused.StandardOutput)
@@ -391,7 +391,7 @@ public sealed class SunriseModuleTests
         payload.GetProperty("selected").ValueKind
             .Should().Be(System.Text.Json.JsonValueKind.Null);
         payload.GetProperty("versions").GetArrayLength().Should().Be(2);
-        payload.GetProperty("versions")[0].GetProperty("tag").GetString().Should().Be("v0.9.0");
+        payload.GetProperty("versions")[0].GetProperty("tag").GetString().Should().Be("26.3-0.1.0");
         payload.GetProperty("versions")[0].GetProperty("availableHere").GetBoolean()
             .Should().BeTrue();
         fixture.Http.Requests.Should().ContainSingle();

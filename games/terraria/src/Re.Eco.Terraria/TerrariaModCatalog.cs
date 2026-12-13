@@ -218,8 +218,9 @@ public sealed class TerrariaModCatalog
             warnings);
     }
 
-    /// <summary>Whether an item's published tModLoader versions include the installed loader.
-    /// Missing metadata is unknown, not incompatible, so it is retained.</summary>
+    /// <summary>Whether any published build of an item can load on the installed loader.
+    /// tModLoader compares the release stream and the loader's major.minor, not the exact build;
+    /// missing metadata is unknown, not incompatible, so it is retained.</summary>
     public static bool IsCompatible(
         TerrariaModInfo mod,
         string? installedTModLoaderVersion)
@@ -227,10 +228,9 @@ public sealed class TerrariaModCatalog
         ArgumentNullException.ThrowIfNull(mod);
         return string.IsNullOrWhiteSpace(installedTModLoaderVersion)
             || mod.Versions.Count == 0
-            || mod.Versions.Any(version => string.Equals(
+            || mod.Versions.Any(version => TerrariaTmodVersion.IsCompatible(
                 version.TModLoaderVersion,
-                installedTModLoaderVersion,
-                StringComparison.OrdinalIgnoreCase));
+                installedTModLoaderVersion));
     }
 
     /// <summary>Resolves one item and its transitive internal-name references. Duplicate cycles
@@ -279,7 +279,6 @@ public sealed class TerrariaModCatalog
             return null;
 
         var display = String(item, "display_name") ?? internalName!;
-        var version = String(item, "version") ?? VersionFromArray(item) ?? "unknown";
         var references = (String(item, "mod_references") ?? string.Empty)
             .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -290,8 +289,12 @@ public sealed class TerrariaModCatalog
         {
             foreach (var entry in versions.EnumerateArray())
             {
-                var modVersion = String(entry, "mod_version");
-                var loaderVersion = String(entry, "tmodloader_version");
+                // The public mirror's field names are inverted relative to their meaning:
+                // tModLoader publishes `versionsummary` as `{tModLoaderVersion}:{modVersion}` and
+                // tMLAPIs maps the first half onto `mod_version` and the second onto
+                // `tmodloader_version`. Read the meaning, not the label.
+                var loaderVersion = String(entry, "mod_version");
+                var modVersion = String(entry, "tmodloader_version");
                 if (!string.IsNullOrWhiteSpace(modVersion)
                     && !string.IsNullOrWhiteSpace(loaderVersion))
                 {
@@ -299,22 +302,47 @@ public sealed class TerrariaModCatalog
                 }
             }
         }
+
+        var version = CurrentVersion(published) ?? "unknown";
         return new TerrariaModInfo(id.Value, internalName!, display, version, references)
         {
             Versions = published,
         };
     }
 
-    private static string? VersionFromArray(JsonElement item)
+    /// <summary>The newest published mod version: the entry with the highest loader build, with
+    /// the mod version as a tie-breaker. The live list endpoint sorts versions by loader build
+    /// ascending and the single-item endpoint returns the current publish first, so selecting by
+    /// the loader build is stable for both shapes.</summary>
+    private static string? CurrentVersion(IReadOnlyList<TerrariaCatalogVersion> versions)
     {
-        if (!item.TryGetProperty("versions", out var versions)
-            || versions.ValueKind != JsonValueKind.Array)
+        TerrariaCatalogVersion? current = null;
+        Version? currentBuild = null;
+        foreach (var candidate in versions)
         {
-            return null;
+            if (!Version.TryParse(candidate.TModLoaderVersion, out var build))
+                continue;
+            if (current is null
+                || currentBuild is null
+                || build > currentBuild
+                || (build == currentBuild
+                    && CompareModVersion(candidate.ModVersion, current.ModVersion) > 0))
+            {
+                current = candidate;
+                currentBuild = build;
+            }
         }
-        return versions.EnumerateArray()
-            .Select(version => String(version, "mod_version"))
-            .FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
+        return current?.ModVersion;
+    }
+
+    private static int CompareModVersion(string left, string right)
+    {
+        if (Version.TryParse(left, out var leftVersion)
+            && Version.TryParse(right, out var rightVersion))
+        {
+            return leftVersion.CompareTo(rightVersion);
+        }
+        return string.CompareOrdinal(left, right);
     }
 
     private static string? String(JsonElement item, string name) =>

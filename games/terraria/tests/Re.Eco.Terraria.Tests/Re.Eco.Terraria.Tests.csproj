@@ -9,6 +9,9 @@
     <Using Include="Xunit" />
   </ItemGroup>
   <ItemGroup>
+    <None Include="Fixtures/**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\..\src\Re.Eco.Terraria\Re.Eco.Terraria.csproj" />
     <ProjectReference Include="$(RookRoot)\src\Re.Steam\Re.Steam.csproj" />
     <ProjectReference Include="$(RookRoot)\src\Re.Kernel\Re.Kernel.csproj" />

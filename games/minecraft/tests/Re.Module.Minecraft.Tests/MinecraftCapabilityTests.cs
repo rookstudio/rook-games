@@ -25,7 +25,7 @@ public sealed class MinecraftCapabilityTests
         set!.GameId.Should().Be(MinecraftPlugin.EcosystemId);
         set.InstanceId.Should().Be(instanceId);
         set.GameVersion.Should().Be("1.20.1");
-        set.Roots.Should().HaveCount(4);
+        set.Roots.Should().HaveCount(5);
         set.Roots.Should().OnlyContain(root => Path.IsPathFullyQualified(root.Path));
         set.Roots.Select(root => root.Id).Should().OnlyHaveUniqueItems();
         (await saves.GetAsync("missing")).Should().BeNull();

@@ -84,11 +84,12 @@ internal sealed class MinecraftReadiness(
     IContentUpdate updates,
     MinecraftBackupGame backups,
     MinecraftContentDeployment deployment,
+    IContentInstaller installer,
     Func<MinecraftInstance, CancellationToken, Task>? deleteStorage = null,
     IGameVersions? versions = null)
     : IGameStatus, IBackupGame, IContentGame, IContentApply, IContentEdit, ISaveGame, IDiagnostics,
         ICaptureSource, IContentUpdate, IGameTargetSwitch, IGameTargetLifecycle, IGameVersions,
-        IContentDeployment, IContentDeploymentIngest
+        IContentDeployment, IContentDeploymentIngest, IContentInstaller
 {
     /// <summary>The ecosystem id the platform status and instance payloads share.</summary>
     internal const string EcosystemId = MinecraftPlugin.EcosystemId;
@@ -405,4 +406,20 @@ internal sealed class MinecraftReadiness(
         DiagnosticRequest request,
         CancellationToken ct = default) =>
         diagnostics.DiagnoseAsync(request, ct);
+
+    /// <inheritdoc />
+    public Task<ContentArchiveInstallPlan> PlanAsync(
+        string instanceId,
+        string archivePath,
+        IReadOnlyList<ContentArchiveMapping> mappings,
+        ContentInstallChoices choices,
+        CancellationToken ct = default) =>
+        installer.PlanAsync(instanceId, archivePath, mappings, choices, ct);
+
+    /// <inheritdoc />
+    public Task<ContentArchiveInstallResult> ApplyAsync(
+        ContentArchiveInstallRequest request,
+        IProgress<ContentApplyProgress>? progress = null,
+        CancellationToken ct = default) =>
+        installer.ApplyAsync(request, progress, ct);
 }

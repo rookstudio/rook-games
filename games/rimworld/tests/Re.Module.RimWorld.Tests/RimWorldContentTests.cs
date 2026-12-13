@@ -351,7 +351,7 @@ public sealed class RimWorldContentTests
 
         var profile = (await content.ListProfilesAsync()).Should().ContainSingle().Subject;
         profile.Conflicts.Should().Contain(conflict =>
-            conflict.Kind == RimWorldDiagnosticCodes.MissingDependency
+            conflict.Kind == ContentSortConflictKinds.MissingMaster
             && conflict.PackageId == "author.beta");
 
         var refused = () => content.SortAsync(new ContentSortRequest(
@@ -366,6 +366,92 @@ public sealed class RimWorldContentTests
 
         forced.Entries.Single(entry => entry.Id == "author.beta").Order.Should().Be(1);
         ReadActive(fixture.ModsConfigPath).Should().Equal("ludeon.rimworld", "author.beta");
+    }
+
+    [Fact]
+    public async Task ResolveReportsADanglingForcedReferenceAsNeutralMissingReference()
+    {
+        using var fixture = new RimWorldFixture();
+        fixture.CreateRawMod(
+            "Forced",
+            """
+            <ModMetaData>
+              <name>Forced</name><author>Test Author</author>
+              <packageId>author.forced</packageId>
+              <forceLoadAfter><li>ghost.mod</li></forceLoadAfter>
+            </ModMetaData>
+            """);
+        fixture.WriteConfig(["ludeon.rimworld", "author.forced"]);
+        var content = new RimWorldContentGame(Workspace(fixture));
+
+        var resolution = await content.ResolveAsync(new ContentPlanRequest(
+            ContentInstanceIds.Single,
+            [new ContentSelection("author.forced")]));
+
+        resolution.CanApply.Should().BeFalse();
+        resolution.Conflicts.Should().Contain(conflict =>
+            conflict.Kind == ContentSortConflictKinds.MissingReference
+            && conflict.PackageId == "author.forced"
+            && conflict.Message.Contains("ghost.mod"));
+    }
+
+    [Fact]
+    public async Task ResolveKeepsASoftDanglingReferenceAsAWarning()
+    {
+        using var fixture = new RimWorldFixture();
+        fixture.CreateRawMod(
+            "Soft",
+            """
+            <ModMetaData>
+              <name>Soft</name><author>Test Author</author>
+              <packageId>author.soft</packageId>
+              <loadAfter><li>ghost.mod</li></loadAfter>
+            </ModMetaData>
+            """);
+        fixture.WriteConfig(["ludeon.rimworld", "author.soft"]);
+        var content = new RimWorldContentGame(Workspace(fixture));
+
+        var resolution = await content.ResolveAsync(new ContentPlanRequest(
+            ContentInstanceIds.Single,
+            [new ContentSelection("author.soft")]));
+
+        resolution.CanApply.Should().BeTrue();
+        resolution.Conflicts.Should().NotContain(conflict =>
+            conflict.Kind == ContentSortConflictKinds.MissingReference);
+        resolution.Warnings.Should().Contain(warning => warning.Contains("ghost.mod"));
+    }
+
+    [Fact]
+    public async Task ResolveReportsCatalogDuplicatesWithTheNeutralDuplicateKind()
+    {
+        using var fixture = new RimWorldFixture();
+        fixture.CreateMod("DupA", "author.dup");
+        fixture.CreateMod("DupB", "author.dup");
+        fixture.WriteConfig(["ludeon.rimworld", "author.dup"]);
+        var content = new RimWorldContentGame(Workspace(fixture));
+
+        var resolution = await content.ResolveAsync(new ContentPlanRequest(
+            ContentInstanceIds.Single, []));
+
+        resolution.CanApply.Should().BeFalse();
+        resolution.Conflicts.Should().Contain(conflict =>
+            conflict.Kind == ContentSortConflictKinds.Duplicate
+            && conflict.PackageId == "author.dup");
+    }
+
+    [Fact]
+    public async Task ResolveCarriesCatalogScanFindingsAsWarnings()
+    {
+        using var fixture = new RimWorldFixture();
+        fixture.CreateRawMod("Broken", "<ModMetaData><name>Broken");
+        fixture.WriteConfig(["ludeon.rimworld"]);
+        var content = new RimWorldContentGame(Workspace(fixture));
+
+        var resolution = await content.ResolveAsync(new ContentPlanRequest(
+            ContentInstanceIds.Single, []));
+
+        resolution.Warnings.Should().Contain(warning =>
+            warning.Contains("Broken", StringComparison.OrdinalIgnoreCase));
     }
 
     private static RimWorldWorkspace Workspace(RimWorldFixture fixture, bool running = false)

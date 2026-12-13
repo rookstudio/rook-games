@@ -38,6 +38,8 @@
     "ss14:storage",
     "ss14:sessions",
     "ss14:repair",
+    "ss14:diagnostics",
+    "ss14:verify",
     "ss14:backups"
   ]
 }

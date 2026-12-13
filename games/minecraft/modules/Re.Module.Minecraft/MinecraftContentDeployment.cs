@@ -19,7 +19,7 @@ namespace Re.Module.Minecraft;
 internal sealed class MinecraftContentDeployment(
     Func<IStore> store,
     KernelWorkspace workspace,
-    string stateRoot) : IContentDeployment, IContentDeploymentIngest
+    string stateRoot) : IContentDeployment, IContentDeploymentIngest, IMinecraftArchiveDeployment
 {
     private const string RootId = "instance";
     private readonly ConcurrentDictionary<string, (long Size, DateTime Modified, string Sha256)> _digests =
@@ -75,6 +75,50 @@ internal sealed class MinecraftContentDeployment(
             ? result
             : result with { Warnings = [.. result.Warnings, .. desired.Warnings] };
     }
+
+    /// <summary>Applies an installer's approved files as one desired set with the pack and mod
+    /// generations. A separate desired set would retire the other writers' owned files, so the
+    /// installer's bytes are merged here instead. They carry the external origin, which makes a
+    /// later pack or mod apply leave them in place rather than treat their absence as removal.</summary>
+    async Task<ContentDeploymentResult> IMinecraftArchiveDeployment.ApplyArchiveAsync(
+        string instanceId,
+        IReadOnlyList<ContentDeploymentFile> files,
+        IProgress<ContentApplyProgress>? progress,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(files);
+        var instance = await ResolveAsync(instanceId, ct).ConfigureAwait(false);
+        var desired = await DesiredAsync(instance, ct).ConfigureAwait(false);
+        var merged = new Dictionary<string, ContentDeploymentFile>(StringComparer.Ordinal);
+        foreach (var file in desired.Files)
+            merged[Key(file.Target)] = file;
+        foreach (var file in files)
+        {
+            if (!merged.TryAdd(Key(file.Target), file))
+            {
+                throw new ContentCapabilityException(
+                    ContentInstallErrorCodes.DuplicateTarget,
+                    $"The archive target '{file.Target.RelativePath}' is already claimed by "
+                    + $"'{merged[Key(file.Target)].EntryId}'.");
+            }
+        }
+
+        var applied = await Engine(instance, allowsArchiveInstallRoots: true)
+            .ApplyAsync(
+                instance.Id,
+                [.. merged.Values],
+                new ContentDeploymentRequest(
+                    instance.Id, Confirmed: true, Method: ContentDeploymentMethods.Copy),
+                progress,
+                ct)
+            .ConfigureAwait(false);
+        return desired.Warnings.Count == 0
+            ? applied
+            : applied with { Warnings = [.. applied.Warnings, .. desired.Warnings] };
+    }
+
+    private static string Key(ContentFileTarget target) =>
+        target.RootId + "\u0000" + target.RelativePath;
 
     /// <inheritdoc />
     public async Task<ContentDeploymentIngestResult> IngestAsync(
@@ -133,30 +177,40 @@ internal sealed class MinecraftContentDeployment(
                 $"No Minecraft instance matches '{instanceId}'.");
     }
 
-    private ContentDeploymentEngine Engine(MinecraftInstance instance) =>
+    private ContentDeploymentEngine Engine(
+        MinecraftInstance instance,
+        bool allowsArchiveInstallRoots = false) =>
         new(
             Path.Combine(stateRoot, instance.Id),
             new ContentDeploymentLayout(
                 [new ContentRoot(RootId, Path.Combine(workspace.World, instance.StorageRoot))],
-                IgnoredFor(instance),
+                IgnoredFor(allowsArchiveInstallRoots),
                 CaseInsensitive: null,
                 DefaultMethod: ContentDeploymentMethods.Copy));
 
     /// <summary>The same boundary the pack ownership predicate names. An ignored prefix is never
     /// scanned, tracked or removed by this deployment. <c>mods/</c> is not ignored: the engine owns
     /// only the exact files a pack or a Forge-family generation names, so a user-dropped jar in a
-    /// Fabric instance stays untracked and untouched while a stale pack jar can be retired.</summary>
-    private static IReadOnlyList<ContentFileTarget> IgnoredFor(MinecraftInstance instance)
+    /// Fabric instance stays untracked and untouched while a stale pack jar can be retired.
+    /// <c>resourcepacks/</c> and <c>shaderpacks/</c> stay ignored for pack and mod applies because
+    /// the direct pack surface and the person own them; an archive install opens exactly those two
+    /// prefixes for the approved files, which are recorded as adopted external bytes.</summary>
+    private static IReadOnlyList<ContentFileTarget> IgnoredFor(bool allowsArchiveInstallRoots)
     {
-        _ = instance;
-        return
-        [
+        var ignored = new List<ContentFileTarget>
+        {
             Ignore("mod-generations"), Ignore("saves"), Ignore("config"),
-            Ignore("screenshots"), Ignore("resourcepacks"), Ignore("shaderpacks"), Ignore("logs"),
-            Ignore("crash-reports"), Ignore("libraries"), Ignore("assets"), Ignore("versions"),
-            Ignore("runtime"), Ignore("options.txt"), Ignore("servers.dat"),
-            Ignore("usercache.json"), Ignore("launcher_profiles.json"),
-        ];
+            Ignore("screenshots"), Ignore("logs"), Ignore("crash-reports"),
+            Ignore("libraries"), Ignore("assets"), Ignore("versions"), Ignore("runtime"),
+            Ignore("options.txt"), Ignore("servers.dat"), Ignore("usercache.json"),
+            Ignore("launcher_profiles.json"),
+        };
+        if (!allowsArchiveInstallRoots)
+        {
+            ignored.Add(Ignore("resourcepacks"));
+            ignored.Add(Ignore("shaderpacks"));
+        }
+        return ignored;
     }
 
     private static ContentFileTarget Ignore(string path) => new(RootId, path);

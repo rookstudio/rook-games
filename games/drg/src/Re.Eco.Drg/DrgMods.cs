@@ -405,17 +405,31 @@ public sealed class DrgMods
         return List();
     }
 
-    /// <summary>Re-downloads URL-backed entries and updates changed library content.</summary>
+    /// <summary>Re-downloads URL-backed entries of the active profile and updates changed library
+    /// content.</summary>
     public async Task<DrgModAddResult> RefreshAsync(
+        IReadOnlyCollection<string> names,
+        bool allowNetwork,
+        CancellationToken ct)
+    {
+        var active = _profiles.ActiveName ?? DrgProfiles.DefaultName;
+        if (_profiles.TryRead(active) is null)
+            active = _profiles.EnsureDefaultActive();
+        return await RefreshAsync(active, names, allowNetwork, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Re-downloads URL-backed entries of one named profile. The named profile is never
+    /// activated and no other profile is read or written.</summary>
+    public async Task<DrgModAddResult> RefreshAsync(
+        string profile,
         IReadOnlyCollection<string> names,
         bool allowNetwork,
         CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(names);
         using var mutation = _profiles.Lock();
-        var active = _profiles.EnsureDefaultActive();
-        var document = _profiles.Read(active);
-        var wanted = Expand(document, names);
+        var document = _profiles.Read(profile);
+        var wanted = Expand(document, names, profile);
         var updated = new List<DrgProfileMod>();
         var unchanged = new List<string>();
         var warnings = new List<string>();
@@ -570,11 +584,32 @@ public sealed class DrgMods
 
     /// <summary>Compares every mod.io-backed entry with its catalogue file without downloading
     /// content. A pinned <c>#&lt;mod&gt;/&lt;file&gt;</c> link is compared with that pinned file.</summary>
-    public async Task<DrgModsViewResult> CheckUpdatesAsync(
+    public Task<DrgModsViewResult> CheckUpdatesAsync(
         bool allowNetwork,
         CancellationToken ct)
     {
-        var (active, document) = ActiveReadOnly();
+        var active = _profiles.ActiveName ?? DrgProfiles.DefaultName;
+        return CheckUpdatesCoreAsync(active, _profiles.TryRead(active), allowNetwork, ct);
+    }
+
+    /// <summary>Compares one named profile's mod.io entries. No other profile is read.</summary>
+    public Task<DrgModsViewResult> CheckUpdatesAsync(
+        string profile,
+        bool allowNetwork,
+        CancellationToken ct) =>
+        CheckUpdatesCoreAsync(
+            profile,
+            _profiles.TryRead(profile) ?? throw new InvalidOperationException(
+                $"No DRG profile named '{profile}' exists."),
+            allowNetwork,
+            ct);
+
+    private async Task<DrgModsViewResult> CheckUpdatesCoreAsync(
+        string profile,
+        DrgProfileDocument? document,
+        bool allowNetwork,
+        CancellationToken ct)
+    {
         var entries = new List<DrgModIoUpdateEntry>();
         var warnings = new List<string>();
         if (document is not null)
@@ -617,7 +652,7 @@ public sealed class DrgMods
                 }
             }
         }
-        var listing = Listing(active, document);
+        var listing = Listing(profile, document);
         return listing with
         {
             Updates = new DrgModIoUpdateReport(
@@ -839,7 +874,8 @@ public sealed class DrgMods
 
     private static HashSet<string> Expand(
         DrgProfileDocument document,
-        IReadOnlyCollection<string> names)
+        IReadOnlyCollection<string> names,
+        string profile = DrgProfiles.DefaultName)
     {
         if (names.Count == 0)
             throw new InvalidOperationException("No mods were named.");
@@ -853,7 +889,7 @@ public sealed class DrgMods
                 continue;
             }
             if (!all.Contains(name, StringComparer.Ordinal))
-                throw new InvalidOperationException($"No mod named '{name}' is in the active profile.");
+                throw new InvalidOperationException($"No mod named '{name}' is in profile '{profile}'.");
             wanted.Add(name);
         }
         return wanted;

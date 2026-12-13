@@ -231,6 +231,24 @@ public static class RimWorldDiagnosticCodes
 
     /// <summary>Steam records a DLC app with no known RimWorld folder mapping.</summary>
     public const string DlcUnknownApp = "dlc-unknown-app";
+
+    /// <summary>A loadAfter/loadBefore target that is not part of the active set.</summary>
+    public const string MissingReference = "missing-reference";
+
+    /// <summary>A profile targets a different major/minor game version than the install.</summary>
+    public const string ProfileVersionMismatch = "profile-version-mismatch";
+
+    /// <summary>A profile enables a local mod that is not installed.</summary>
+    public const string ProfileMissingMod = "profile-missing-mod";
+
+    /// <summary>A profile enables official content or a DLC that is not installed.</summary>
+    public const string ProfileMissingDlc = "profile-missing-dlc";
+
+    /// <summary>A profile enables a mod whose required dependency is not installed.</summary>
+    public const string ProfileMissingDependency = "profile-missing-dependency";
+
+    /// <summary>A profile enables a mod but not an installed dependency it requires.</summary>
+    public const string ProfileDependencyNotEnabled = "profile-dependency-not-enabled";
 }
 
 /// <summary>The result of scanning every install surface: official content, local mods and
@@ -383,10 +401,14 @@ public sealed record RimWorldSortResult(
     /// <summary>Active package ids that are not installed. A sort must not silently drop them.</summary>
     public IReadOnlyList<string> MissingActiveMods { get; init; } = [];
 
-    /// <summary>Whether a cycle, a missing dependency or an uninstalled active id makes an ordinary
-    /// write unsafe.</summary>
+    /// <summary>Forced loadAfter/loadBefore targets that no active mod satisfies.</summary>
+    public IReadOnlyList<string> MissingReferences { get; init; } = [];
+
+    /// <summary>Whether a cycle, a missing dependency, an uninstalled active id or a dangling
+    /// forced edge makes an ordinary write unsafe.</summary>
     public bool HasBlockingIssues =>
-        CycleMembers.Count > 0 || MissingDependencies.Count > 0 || MissingActiveMods.Count > 0;
+        CycleMembers.Count > 0 || MissingDependencies.Count > 0 || MissingActiveMods.Count > 0
+        || MissingReferences.Count > 0;
 
     /// <summary>Community and user rules that matched an active mod.</summary>
     public int RulesApplied { get; init; }
@@ -531,6 +553,10 @@ public sealed record RimWorldProfileView(string Action, RimWorldProfile Profile,
 {
     /// <summary>Active package ids that are not installed on this machine.</summary>
     public IReadOnlyList<string> MissingMods { get; init; } = [];
+
+    /// <summary>Every preflight finding the apply reported. Blocking findings refuse the write;
+    /// the warnings travel with a successful apply.</summary>
+    public IReadOnlyList<RimWorldDiagnostic> Findings { get; init; } = [];
 }
 
 /// <summary>The settings the setup command persisted. Deployment settings are read-only fallbacks

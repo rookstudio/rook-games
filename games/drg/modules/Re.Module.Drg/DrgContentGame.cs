@@ -238,82 +238,161 @@ internal sealed class DrgContentGame(
                 Mark(dependency.ModId, resolution, planned);
         }
 
-        var added = sources.Count == 0
-            ? new DrgModAddResult([], warnings)
-            : await AddAsync(sources, warnings, progress, ct).ConfigureAwait(false);
+        if (sources.Count > 0)
+            await AddAsync(sources, warnings, progress, ct).ConfigureAwait(false);
 
+        var desiredStates = DesiredStates(resolved);
         var afterAdd = profiles.TryRead(active)
             ?? throw new ContentCapabilityException(
                 ContentErrorCodes.Unresolvable,
                 $"Profile '{active}' became unreadable after adding content.");
-        var deploy = afterAdd.Mods.Any(mod => mod.Enabled);
-        if (deploy)
+        // An entry that is enabled for another installed mod must stay enabled even when this
+        // request only selects it as a disabled dependency.
+        var required = RequiredByOtherEnabledEntries(afterAdd, desiredStates.Keys);
+        foreach (var (id, enabled) in desiredStates.ToArray())
         {
-            progress?.Report(new ContentApplyProgress(
-                ContentApplyStages.Write, afterAdd.Mods.Count(mod => mod.Enabled),
-                afterAdd.Mods.Count(mod => mod.Enabled)));
-            try
+            if (!enabled && required.Contains(id))
+                desiredStates[id] = true;
+        }
+
+        var deploy = false;
+        try
+        {
+            if (afterAdd.Mods.Any(mod => mod.ModIoModId is { } id
+                && desiredStates.TryGetValue(id, out var want) && mod.Enabled != want))
             {
+                using var mutation = profiles.Lock();
+                var latest = profiles.Read(active);
+                var updated = latest.Mods
+                    .Select(mod => mod.ModIoModId is { } id
+                        && desiredStates.TryGetValue(id, out var want)
+                        ? mod with { Enabled = want }
+                        : mod)
+                    .ToList();
+                profiles.Save(latest with { Mods = updated });
+                afterAdd = profiles.Read(active);
+            }
+            deploy = afterAdd.Mods.Any(mod => mod.Enabled);
+            if (deploy)
+            {
+                progress?.Report(new ContentApplyProgress(
+                    ContentApplyStages.Write, afterAdd.Mods.Count(mod => mod.Enabled),
+                    afterAdd.Mods.Count(mod => mod.Enabled)));
                 await _deploy(ct).ConfigureAwait(false);
             }
-            catch (Exception exception) when (exception is not OperationCanceledException)
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            try
             {
-                try
-                {
-                    profiles.Save(before);
-                }
-                catch (Exception restore) when (restore is not OperationCanceledException)
-                {
-                    warnings.Add(
-                        $"The profile could not be restored after a failed deployment: {restore.Message}");
-                }
-                throw new ContentCapabilityException(
-                    ContentErrorCodes.Unresolvable,
-                    "DRG deployment failed; the profile was restored. " + exception.Message);
+                profiles.Save(before);
             }
+            catch (Exception restore) when (restore is not OperationCanceledException)
+            {
+                warnings.Add(
+                    $"The profile could not be restored after a failed write: {restore.Message}");
+            }
+            throw new ContentCapabilityException(
+                ContentErrorCodes.Unresolvable,
+                "DRG content write failed; the profile was restored. " + exception.Message);
         }
 
         progress?.Report(new ContentApplyProgress(ContentApplyStages.Verify));
-        var packages = new Dictionary<string, ContentPackage>(StringComparer.Ordinal);
-        foreach (var item in resolved)
-        {
-            var resolution = item.Resolution;
-            foreach (var file in resolution.Dependencies.Prepend(resolution.Main))
-            {
-                if (!present.Contains(file.ModId))
-                    continue;
-                var existing = document.Mods.FirstOrDefault(mod =>
-                    mod.ModIoModId == file.ModId);
-                if (existing is not null)
-                    packages[Entry(existing).Id] = Package(existing);
-            }
-        }
-        foreach (var entry in added.Added)
-            packages[Entry(entry).Id] = Package(entry);
-
         var after = profiles.TryRead(active);
-        foreach (var entry in added.Added)
+        var mismatches = new List<string>();
+        var packages = new Dictionary<string, ContentPackage>(StringComparer.Ordinal);
+        foreach (var (id, enabled) in desiredStates)
         {
-            if (after is null || !after.Mods.Any(mod =>
-                    string.Equals(mod.Sha256, entry.Sha256, StringComparison.Ordinal)))
+            var entry = after?.Mods.FirstOrDefault(mod => mod.ModIoModId == id);
+            if (entry is null)
             {
-                warnings.Add($"Verification did not find '{entry.Name}' in profile '{active}'.");
+                mismatches.Add($"selected mod '{id}' is missing from profile '{active}'");
+                continue;
+            }
+            packages[Entry(entry).Id] = Package(entry);
+            if (entry.Enabled != enabled)
+            {
+                mismatches.Add(
+                    $"'{entry.Name}' is {(entry.Enabled ? "enabled" : "disabled")} but the plan "
+                    + $"wants it {(enabled ? "enabled" : "disabled")}");
             }
         }
+        foreach (var mismatch in mismatches)
+            warnings.Add("Verification: " + mismatch + ".");
 
+        var applied = mismatches.Count == 0;
         progress?.Report(new ContentApplyProgress(
             ContentApplyStages.Complete, packages.Count, packages.Count, 1));
-        var next = deploy
-            ? new LauncherNextCommand("drg play", ["--allow-launch"])
-            : new LauncherNextCommand("drg mods uninstall", ["--yes"]);
+        LauncherNextCommand? next = applied
+            ? deploy
+                ? new LauncherNextCommand("drg play", ["--allow-launch"])
+                : new LauncherNextCommand("drg mods uninstall", ["--yes"])
+            : null;
         return new ContentApplyResult(
-            Applied: true,
+            Applied: applied,
             packages.Values.ToArray(),
             warnings,
-            next.ToCommandLine())
+            next?.ToCommandLine())
         {
             NextCommand = next,
         };
+    }
+
+    /// <summary>The enabled state each resolved mod and dependency should have when this request is
+    /// done. A disabled selection installs its closure disabled; an enabled one installs it
+    /// enabled, and an already-installed entry is enabled too.</summary>
+    private static Dictionary<long, bool> DesiredStates(
+        IReadOnlyList<(ContentSelection Selection, DrgModIoResolution Resolution)> resolved)
+    {
+        var states = new Dictionary<long, bool>();
+        foreach (var (selection, resolution) in resolved)
+        {
+            Set(selection.Enabled, resolution.Main.ModId);
+            foreach (var dependency in resolution.Dependencies)
+                Set(selection.Enabled, dependency.ModId);
+        }
+        return states;
+
+        void Set(bool enabled, long id)
+        {
+            if (states.TryGetValue(id, out var current))
+                states[id] = current || enabled;
+            else
+                states[id] = enabled;
+        }
+    }
+
+    /// <summary>Closure of ids that an enabled entry outside this plan still requires, so a
+    /// disabled selection cannot silently disable a dependency another installed mod needs.</summary>
+    private static HashSet<long> RequiredByOtherEnabledEntries(
+        DrgProfileDocument document,
+        IEnumerable<long> planned)
+    {
+        var plannedIds = planned.ToHashSet();
+        var byId = document.Mods
+            .Where(mod => mod.ModIoModId is not null)
+            .GroupBy(mod => mod.ModIoModId!.Value)
+            .ToDictionary(group => group.Key, group => group.First());
+        var required = new HashSet<long>();
+        var queue = new Queue<long>();
+        foreach (var mod in document.Mods)
+        {
+            if (!mod.Enabled || mod.ModIoModId is not { } id || plannedIds.Contains(id))
+                continue;
+            if (required.Add(id))
+                queue.Enqueue(id);
+        }
+        while (queue.Count > 0)
+        {
+            if (!byId.TryGetValue(queue.Dequeue(), out var mod))
+                continue;
+            foreach (var dependency in mod.Dependencies)
+            {
+                if (required.Add(dependency))
+                    queue.Enqueue(dependency);
+            }
+        }
+        return required;
     }
 
     private async Task<DrgModAddResult> AddAsync(

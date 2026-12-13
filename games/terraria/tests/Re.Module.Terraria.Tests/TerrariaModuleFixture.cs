@@ -125,22 +125,39 @@ internal sealed class TerrariaModuleFixture : IAsyncDisposable
     }
 
     /// <summary>Creates a minimal Well-formed Workshop item under the fake library.</summary>
-    public string WriteWorkshopMod(ulong id, string name, string version = "1.0.0")
+    public string WriteWorkshopMod(
+        ulong id,
+        string name,
+        string version = "1.0.0",
+        string tModLoaderVersion = "2026.6.3.4")
     {
         var directory = Path.Combine(WorkshopContent, id.ToString(), version);
         Directory.CreateDirectory(directory);
         var file = Path.Combine(directory, name + ".tmod");
-        File.WriteAllBytes(file, TmodBytes(name));
+        File.WriteAllBytes(file, TmodBytes(name, version, tModLoaderVersion));
         return file;
     }
 
     /// <summary>Creates a local (non-Workshop) mod under the tModLoader save root.</summary>
-    public string WriteLocalMod(string name)
+    public string WriteLocalMod(
+        string name,
+        string version = "1.0.0",
+        string tModLoaderVersion = "2026.6.3.4")
     {
         Directory.CreateDirectory(Layout.Mods);
         var file = Path.Combine(Layout.Mods, name + ".tmod");
-        File.WriteAllBytes(file, TmodBytes(name));
+        File.WriteAllBytes(file, TmodBytes(name, version, tModLoaderVersion));
         return file;
+    }
+
+    /// <summary>Writes one of the four logs tModLoader keeps under the install directory.</summary>
+    public string WriteLog(string fileName, string text)
+    {
+        var install = Path.Combine(SteamRoot, "steamapps", "common", "tModLoader");
+        var logs = Directory.CreateDirectory(Path.Combine(install, "tModLoader-Logs"));
+        var path = Path.Combine(logs.FullName, fileName);
+        File.WriteAllText(path, text);
+        return path;
     }
 
     /// <summary>Writes the exact enabled.json bytes tModLoader reads.</summary>
@@ -175,10 +192,20 @@ internal sealed class TerrariaModuleFixture : IAsyncDisposable
         }
     }
 
-    private static byte[] TmodBytes(string name)
+    private static byte[] TmodBytes(string name, string version, string tModLoaderVersion)
     {
-        var header = new byte[] { (byte)'T', (byte)'M', (byte)'O', (byte)'D', (byte)'\r' };
-        return [.. header, .. Encoding.UTF8.GetBytes(name)];
+        using var stream = new MemoryStream();
+        using (var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true))
+        {
+            // The real layout: magic, 7-bit length-prefixed build version, hash/signature/length,
+            // then the 7-bit length-prefixed internal name and mod version.
+            writer.Write("TMOD"u8);
+            writer.Write(tModLoaderVersion);
+            writer.Write(new byte[20 + 256 + 4]);
+            writer.Write(name);
+            writer.Write(version);
+        }
+        return stream.ToArray();
     }
 
     private static void WriteSteamClient(string root, bool appsInstalled, bool bootstrapReady)
@@ -258,14 +285,19 @@ internal sealed class FakeTerrariaHttp(bool allowNetwork) : HttpMessageHandler
             "mod_id": 2562953970,
             "internal_name": "CalamityMod",
             "display_name": "Calamity Mod",
-            "version": "2.0.3",
-            "mod_references": "CalamityModMusic"
+            "mod_references": "CalamityModMusic",
+            "versions": [
+              { "mod_version": "2026.6.3.4", "tmodloader_version": "2.0.3" }
+            ]
           },
           {
             "mod_id": 2562953971,
             "internal_name": "CalamityModMusic",
             "display_name": "Calamity Mod Music",
-            "version": "2.0.3"
+            "mod_references": "",
+            "versions": [
+              { "mod_version": "2026.6.3.4", "tmodloader_version": "2.0.3" }
+            ]
           }
         ]
         """;

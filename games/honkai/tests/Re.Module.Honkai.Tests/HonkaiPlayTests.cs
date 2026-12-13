@@ -68,6 +68,28 @@ public sealed class HonkaiPlayTests
     }
 
     [Fact]
+    public async Task DirectOnASteamInstallRefusesWithTheNamedCodeAndNext()
+    {
+        await using var fixture = await HonkaiModuleFixture.StartAsync(install: false);
+        var steamRoot = Path.Combine(fixture.Root, "steam-game");
+        fixture.WriteInstall(steamRoot, version: "9.0.0");
+        fixture.Platform.SetRegistry(HonkaiGame.Descriptor.SteamRegistryKey!, steamRoot);
+
+        var preview = await fixture.Fails("--json", "honkai", "play", "--direct");
+        HonkaiModuleFixture.ErrorCode(preview).Should().Be(
+            "honkai.steam-direct-unsupported");
+        HonkaiModuleFixture.ErrorNext(preview).Should().Be("rl honkai play --allow-launch");
+        HonkaiModuleFixture.ErrorMessage(preview).Should().Contain("Steam");
+
+        var launched = await fixture.Fails(
+            "--json", "honkai", "play", "--allow-launch", "--direct");
+        HonkaiModuleFixture.ErrorCode(launched).Should().Be(
+            "honkai.steam-direct-unsupported");
+        fixture.Platform.Started.Should().BeEmpty(
+            "Rook does not own the Steam executable, so it must not start one");
+    }
+
+    [Fact]
     public async Task ASteamInstallHandsLaunchAndUpdateToSteam()
     {
         await using var fixture = await HonkaiModuleFixture.StartAsync(install: false);

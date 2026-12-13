@@ -22,6 +22,7 @@
     <ProjectReference Include="..\..\games\zzz\modules\Re.Module.Zzz\Re.Module.Zzz.csproj" />
     <ProjectReference Include="$(RookRoot)\src\Re.Module.Sdk\Re.Module.Sdk.csproj" />
     <ProjectReference Include="$(RookRoot)\src\Re.Module.Testing\Re.Module.Testing.csproj" />
+    <ProjectReference Include="$(CoreRoot)\src\Re.Testing\Re.Testing.csproj" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="xunit" />

@@ -28,6 +28,7 @@
     "rimworld:backups",
     "rimworld:deps",
     "rimworld:rules",
-    "rimworld:updates"
+    "rimworld:updates",
+    "rimworld:diagnostics"
   ]
 }

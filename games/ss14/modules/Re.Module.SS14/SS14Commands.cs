@@ -449,7 +449,8 @@ public sealed record SS14PlayInput(
     string? Account = null,
     [property: Option("--args", help: "Extra engine arguments, space-separated. Quote the value.")]
     string? Args = null,
-    [property: Option("--redial-reason", help: "The reason text from a redial handoff.")]
+    [property: Option("--redial-reason",
+        help: "The reason text from a redial handoff; recorded in the session log.")]
     string? RedialReason = null,
     [property: Flag("--anonymous", help: "Do not use the selected account for this server.")]
     bool Anonymous = false,
@@ -498,8 +499,9 @@ public sealed record SS14BundleInput(
     Visibility = CommandVisibility.Hidden,
     Description =
         "Internal handoff invoked by the engine through SS14_LAUNCHER_PATH. It decodes the robust "
-        + "C/R command tokens from the raw arguments after -- and starts the next supervised play "
-        + "after the old client exits.",
+        + "C/R command tokens from the raw arguments after --, refuses a target whose privacy-policy "
+        + "version was not accepted, preserves the session's anonymous or named identity, and "
+        + "starts the next supervised play after the old client exits.",
     Examples = new[] { "rl ss14 redial -- :RedialWait C... R..." })]
 public sealed class SS14RedialCommand(ISS14Operations service)
     : ProductCommand<ISS14Operations, SS14RedialInput>(service, "ss14.redial");

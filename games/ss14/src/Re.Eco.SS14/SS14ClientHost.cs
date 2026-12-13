@@ -36,6 +36,13 @@ public sealed class SS14ClientHost
     public const string PublicKeyPathVariable = "SS14_CLIENT_PUBLIC_KEY";
     /// <summary>The native extraction directory variable.</summary>
     public const string NativeDirectoryVariable = "SS14_CLIENT_NATIVE_DIR";
+    /// <summary>The identity the next redial must preserve: <c>1</c> when this session is
+    /// anonymous.</summary>
+    public const string AnonymousVariable = "SS14_LAUNCHER_ANONYMOUS";
+    /// <summary>The account id the next redial must preserve, when this session used one.</summary>
+    public const string AccountVariable = "SS14_LAUNCHER_ACCOUNT";
+    /// <summary>The engine-supplied redial reason the successor records in its session log.</summary>
+    public const string RedialReasonVariable = "SS14_LAUNCHER_REDIAL_REASON";
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly SS14ClientOptions _options;
@@ -135,12 +142,6 @@ public sealed class SS14ClientHost
             $"client-{DateTimeOffset.UtcNow:yyyyMMdd-HHmmss}-{Environment.ProcessId}.log");
         var originalOut = Console.Out;
         var originalError = Console.Error;
-        using var log = new StreamWriter(
-            new FileStream(logPath, FileMode.Create, FileAccess.Write, FileShare.Read),
-            System.Text.Encoding.UTF8)
-        {
-            AutoFlush = true,
-        };
         // The engine's console may echo its environment; the session log keeps a redacted copy so a
         // ROBUST_AUTH_* value never reaches disk, while the terminal still shows what the engine wrote.
         var secrets = Environment.GetEnvironmentVariables()
@@ -153,6 +154,16 @@ public sealed class SS14ClientHost
             .Distinct(StringComparer.Ordinal)
             .OrderByDescending(value => value.Length)
             .ToArray();
+        using var log = new StreamWriter(
+            new FileStream(logPath, FileMode.Create, FileAccess.Write, FileShare.Read),
+            System.Text.Encoding.UTF8)
+        {
+            AutoFlush = true,
+        };
+        WriteSessionPreamble(
+            log,
+            Environment.GetEnvironmentVariable(RedialReasonVariable),
+            secrets);
         var redactedOut = new RedactingTextWriter(log, secrets);
         var redactedError = new RedactingTextWriter(log, secrets);
         Console.SetOut(new TeeTextWriter(originalOut, redactedOut));
@@ -163,6 +174,12 @@ public sealed class SS14ClientHost
                 run,
                 (uri, text) => SS14Redial.SpawnPlay(rl, uri, text),
                 ct).ConfigureAwait(false);
+            if (result.Error is { Length: > 0 } error)
+            {
+                log.WriteLine("[rook] session-failed error="
+                    + RedactingTextWriter.Redact(
+                        error.Replace('\n', ' ').Replace('\r', ' '), secrets));
+            }
             return result with { Error = RedactingTextWriter.Redact(result.Error, secrets) };
         }
         finally
@@ -172,6 +189,20 @@ public sealed class SS14ClientHost
             redactedOut.Flush();
             redactedError.Flush();
         }
+    }
+
+    /// <summary>Writes the one-line session preamble: the redial reason the previous session
+    /// supplied, already redacted. A blank reason writes nothing.</summary>
+    internal static void WriteSessionPreamble(
+        TextWriter log,
+        string? reason,
+        IReadOnlyList<string> secrets)
+    {
+        if (string.IsNullOrWhiteSpace(reason))
+            return;
+        var text = RedactingTextWriter.Redact(
+            reason.Replace('\n', ' ').Replace('\r', ' ').Trim(), secrets);
+        log.WriteLine("[rook] redial-reason=" + text);
     }
 
     private IReadOnlyDictionary<string, string> BuildEnvironment(SS14ClientRun run, bool external)
@@ -352,6 +383,9 @@ public static class SS14Redial
         "SS14_CLIENT_SIGNATURE",
         "SS14_CLIENT_PUBLIC_KEY",
         "SS14_CLIENT_NATIVE_DIR",
+        "SS14_LAUNCHER_ANONYMOUS",
+        "SS14_LAUNCHER_ACCOUNT",
+        "SS14_LAUNCHER_REDIAL_REASON",
         "DOTNET_MULTILEVEL_LOOKUP",
         "DOTNET_TieredPGO",
         "DOTNET_TC_QuickJitForLoops",
@@ -404,7 +438,9 @@ public static class SS14Redial
     }
 
     /// <summary>Starts a detached <c>rl ss14 play</c> for the redial target. The caller is the
-    /// old engine process (or a redial command); it never waits for the successor.</summary>
+    /// old engine process (or a redial command); it never waits for the successor. The identity
+    /// this session declared is forwarded, so a redial never silently switches account or turns an
+    /// anonymous session into an authenticated one.</summary>
     public static bool SpawnPlay(string rlExecutable, Uri connect, string reason)
     {
         if (!SS14Uris.TryParse(connect.ToString(), out var address))
@@ -415,15 +451,17 @@ public static class SS14Redial
             UseShellExecute = false,
             WorkingDirectory = Path.GetDirectoryName(rlExecutable) ?? Environment.CurrentDirectory,
         };
-        start.ArgumentList.Add("ss14");
-        start.ArgumentList.Add("play");
-        start.ArgumentList.Add(address.Value);
-        start.ArgumentList.Add("--allow-launch");
-        start.ArgumentList.Add("--allow-download");
-        if (!string.IsNullOrWhiteSpace(reason))
+        foreach (var argument in PlayArguments(
+                     address.Value,
+                     reason,
+                     anonymous: string.Equals(
+                         Environment.GetEnvironmentVariable(SS14ClientHost.AnonymousVariable),
+                         "1",
+                         StringComparison.Ordinal),
+                     accountId: Environment.GetEnvironmentVariable(
+                         SS14ClientHost.AccountVariable)))
         {
-            start.ArgumentList.Add("--redial-reason");
-            start.ArgumentList.Add(reason);
+            start.ArgumentList.Add(argument);
         }
         foreach (var variable in EnvironmentToClear)
             start.Environment.Remove(variable);
@@ -437,5 +475,38 @@ public static class SS14Redial
         {
             return false;
         }
+    }
+
+    /// <summary>The exact successor command line: connect, consent, the preserved identity and the
+    /// engine-supplied reason. Anonymous wins over an account id because the two cannot both hold.</summary>
+    internal static IReadOnlyList<string> PlayArguments(
+        string address,
+        string reason,
+        bool anonymous,
+        string? accountId)
+    {
+        var arguments = new List<string>
+        {
+            "ss14",
+            "play",
+            address,
+            "--allow-launch",
+            "--allow-download",
+        };
+        if (anonymous)
+        {
+            arguments.Add("--anonymous");
+        }
+        else if (!string.IsNullOrWhiteSpace(accountId))
+        {
+            arguments.Add("--account");
+            arguments.Add(accountId);
+        }
+        if (!string.IsNullOrWhiteSpace(reason))
+        {
+            arguments.Add("--redial-reason");
+            arguments.Add(reason);
+        }
+        return arguments;
     }
 }

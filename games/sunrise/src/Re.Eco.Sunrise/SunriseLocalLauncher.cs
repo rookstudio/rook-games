@@ -1,13 +1,15 @@
 namespace Re.Eco.Sunrise;
 
 using Re.GameKit;
+using Re.Product;
 
 /// <summary>The launcher state <c>rl</c> owns itself: installed builds and local instances. No
 /// <c>sunrise-launcher</c> executable is consulted, and no account token is stored here.</summary>
 public sealed class SunriseLocalLauncher(
     SunriseLayout layout,
     SunriseState state,
-    SunriseInstaller installer) : ISunriseLauncher
+    SunriseInstaller installer,
+    IPlayStats? stats = null) : ISunriseLauncher
 {
     /// <inheritdoc />
     public string Executable => layout.Root;
@@ -26,22 +28,28 @@ public sealed class SunriseLocalLauncher(
     public async Task<IReadOnlyList<SunriseInstance>> InstancesAsync(CancellationToken ct)
     {
         var local = await state.ListAsync(ct).ConfigureAwait(false);
+        var play = await PlayStatsAsync(ct).ConfigureAwait(false);
         return local
-            .Select(item => new SunriseInstance(
-                item.Id,
-                item.Name,
-                "own",
-                item.Home,
-                null,
-                null,
-                item.Selected,
-                null,
-                null,
-                null,
-                0,
-                null)
+            .Select(item =>
             {
-                Kind = item.Kind,
+                var instanceStats = play?.Instances.FirstOrDefault(entry =>
+                    string.Equals(entry.InstanceId, item.Id, StringComparison.Ordinal));
+                return new SunriseInstance(
+                    item.Id,
+                    item.Name,
+                    "own",
+                    item.Home,
+                    null,
+                    null,
+                    item.Selected,
+                    null,
+                    null,
+                    null,
+                    instanceStats?.TotalSeconds ?? 0,
+                    instanceStats?.LastPlayedAt?.ToUnixTimeMilliseconds())
+                {
+                    Kind = item.Kind,
+                };
             })
             .ToArray();
     }
@@ -104,24 +112,32 @@ public sealed class SunriseLocalLauncher(
         if (instance is null)
             return [];
 
-        var mods = new List<SunriseMod>();
-        foreach (var directory in new[] { "sunrise-mods", "sunrise-native-mods" })
+        return SunriseMods.Read(instance.Home)
+            .Select(mod => new SunriseMod(
+                mod.Name,
+                mod.Version ?? string.Empty,
+                mod.Source,
+                mod.Id,
+                mod.File,
+                null,
+                ContentKinds.Mod))
+            .ToArray();
+    }
+
+    /// <summary>Reads the durable play ledger for this game. A broken ledger is display evidence
+    /// only; it must never hide the instances or block a launch.</summary>
+    private async Task<GameStats?> PlayStatsAsync(CancellationToken ct)
+    {
+        if (stats is null)
+            return null;
+        try
         {
-            var path = Path.Combine(instance.Home, directory);
-            if (!Directory.Exists(path))
-                continue;
-            foreach (var file in Directory.EnumerateFiles(path))
-            {
-                var extension = Path.GetExtension(file);
-                if (!extension.Equals(".smod", StringComparison.OrdinalIgnoreCase))
-                    continue;
-                var name = Path.GetFileNameWithoutExtension(file);
-                mods.Add(new SunriseMod(
-                    name, string.Empty, "local", name, Path.GetFileName(file), null,
-                    extension.TrimStart('.')));
-            }
+            return await stats.GetGameAsync(SunriseIds.Ecosystem, ct).ConfigureAwait(false);
         }
-        return mods;
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            return null;
+        }
     }
 
     private bool Prepared(string? tag)

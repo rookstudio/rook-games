@@ -18,11 +18,13 @@ internal sealed class HytaleGameStatus(
     IContentUpdate? updates = null,
     IGameUpdate? gameUpdate = null,
     IGameVerify? gameVerify = null,
-    IGameVersions? gameVersions = null)
+    IGameVersions? gameVersions = null,
+    IContentEdit? edits = null,
+    ICaptureSource? captures = null)
     : IGameStatus, IBackupGame, IContentGame, IContentApply, IContentDeployment,
         IContentDeploymentIngest, ISaveGame,
         IDiagnostics, IContentUpdate, IGameTargetSwitch, IGameTargetLifecycle, IGameUpdate,
-        IGameVerify, IGameVersions
+        IGameVerify, IGameVersions, IContentEdit, ICaptureSource
 {
     internal const string EcosystemId = "eco:hytale";
 
@@ -190,6 +192,43 @@ internal sealed class HytaleGameStatus(
         gameVersions is null
             ? Task.FromResult<IReadOnlyList<GameVersionInfo>>([])
             : gameVersions.ListAsync(instanceId, ct);
+
+    /// <inheritdoc />
+    public ContentEditView Edits => edits?.Edits ?? new ContentEditView();
+
+    /// <inheritdoc />
+    public Task<ContentProfile> SetEnabledAsync(
+        ContentToggleRequest request, CancellationToken ct = default) =>
+        edits is null
+            ? throw new ContentCapabilityException(
+                ContentErrorCodes.NoEdit,
+                "This Hytale composition has no content edit adapter.")
+            : edits.SetEnabledAsync(request, ct);
+
+    /// <inheritdoc />
+    public Task<ContentProfile> ReorderAsync(
+        ContentOrderRequest request, CancellationToken ct = default) =>
+        edits is null
+            ? throw new ContentCapabilityException(
+                ContentErrorCodes.NoEdit,
+                "This Hytale composition has no content edit adapter.")
+            : edits.ReorderAsync(request, ct);
+
+    /// <inheritdoc />
+    public Task<ContentProfile> SortAsync(
+        ContentSortRequest request, CancellationToken ct = default) =>
+        edits is null
+            ? throw new ContentCapabilityException(
+                ContentErrorCodes.NoEdit,
+                "This Hytale composition has no content edit adapter.")
+            : edits.SortAsync(request, ct);
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<CaptureRoot>> ListRootsAsync(
+        CaptureSourceRequest request, CancellationToken ct = default) =>
+        captures is null
+            ? Task.FromResult<IReadOnlyList<CaptureRoot>>([])
+            : captures.ListRootsAsync(request, ct);
 
     /// <inheritdoc />
     public Task<IReadOnlyList<SaveSet>> ListAsync(CancellationToken ct = default) =>

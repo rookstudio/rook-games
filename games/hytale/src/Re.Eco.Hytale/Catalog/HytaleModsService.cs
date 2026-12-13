@@ -191,9 +191,12 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
             version, selections, document.Entries, ct).ConfigureAwait(false);
         if (!plan.CanApply)
             throw new HytaleException(Explain(plan));
-        var changes = await ApplyAsync(instance, document, plan.Packages, progress, ct)
+        var (changes, leftovers) = await ApplyAsync(instance, document, plan.Packages, progress, ct)
             .ConfigureAwait(false);
-        return new HytaleModsResult(Installed(instance), changes, plan.Warnings)
+        return new HytaleModsResult(
+            Installed(instance),
+            changes,
+            [.. plan.Warnings, .. leftovers])
         {
             Packages = plan.Packages,
         };
@@ -224,9 +227,10 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
             update.GameVersion, update.Selections, document.Entries, ct).ConfigureAwait(false);
         if (!plan.CanApply)
             throw new HytaleException(Explain(plan));
-        var warnings = update.Warnings.Concat(plan.Warnings).ToArray();
-        var changes = await ApplyAsync(instance, document, plan.Packages, progress, ct)
+        var warnings = update.Warnings.Concat(plan.Warnings).ToList();
+        var (changes, leftovers) = await ApplyAsync(instance, document, plan.Packages, progress, ct)
             .ConfigureAwait(false);
+        warnings.AddRange(leftovers);
         return new HytaleModsResult(Installed(instance), changes, warnings)
         {
             Packages = plan.Packages,
@@ -563,7 +567,8 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
         return true;
     }
 
-    private async Task<IReadOnlyList<HytaleModChange>> ApplyAsync(
+    private async Task<(IReadOnlyList<HytaleModChange> Changes, IReadOnlyList<string> Warnings)>
+        ApplyAsync(
         HytaleInstance instance,
         HytaleContentLock document,
         IReadOnlyList<HytaleResolvedMod> packages,
@@ -575,7 +580,7 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
             .Select(group => group.First())
             .ToArray();
         if (distinct.Length == 0)
-            return [];
+            return ([], []);
 
         var mods = HytaleLayout.Mods(instance.UserDataDirectory);
         Directory.CreateDirectory(mods);
@@ -638,11 +643,11 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
         Validate(downloads, instance, document);
         progress?.Report(new HytaleModProgress(
             "write", null, 0, distinct.Length, downloadedBytes, knownBytes));
-        var changes = await StageAsync(instance, document, mods, downloads, ct)
+        var staged = await StageAsync(instance, document, mods, downloads, ct)
             .ConfigureAwait(false);
         progress?.Report(new HytaleModProgress(
             "write", null, distinct.Length, distinct.Length, downloadedBytes, knownBytes));
-        return changes;
+        return staged;
     }
 
     private async Task<VerifiedContent> DownloadModAsync(
@@ -820,7 +825,8 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
             yield return manifest.Group;
     }
 
-    private async Task<IReadOnlyList<HytaleModChange>> StageAsync(
+    private async Task<(IReadOnlyList<HytaleModChange> Changes, IReadOnlyList<string> Warnings)>
+        StageAsync(
         HytaleInstance instance,
         HytaleContentLock document,
         string mods,
@@ -915,6 +921,7 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
         await _deployment.ApplyDocumentAsync(instance, updated, request: null, progress: null, ct: ct)
             .ConfigureAwait(false);
         _state.Write(instance.Id, updated);
+        var warnings = new List<string>();
         foreach (var staleName in stale.Distinct(StringComparer.Ordinal))
         {
             if (destinations.Contains(staleName))
@@ -922,22 +929,19 @@ public sealed class HytaleModsService(HytaleGame game, HytaleCatalogClient catal
             var stalePath = Path.Combine(mods, staleName);
             if (!PathSafety.IsWithin(mods, stalePath))
                 continue;
-            try
-            {
-                if (File.Exists(stalePath))
-                    File.Delete(stalePath);
-                else if (Directory.Exists(stalePath))
-                    Directory.Delete(stalePath, recursive: true);
-            }
-            catch (Exception exception) when (
-                exception is IOException or UnauthorizedAccessException)
-            {
-                // The install is already durable; a leftover file is reported by the next scan,
-                // not by failing a completed batch.
-            }
+            if (!File.Exists(stalePath) && !Directory.Exists(stalePath))
+                continue;
+
+            // The deployment engine only removes a file its journal owns. An old name it does
+            // not own is left in place and reported; deleting it here would be a second writer
+            // outside the journal, which an interrupted apply cannot recover.
+            warnings.Add(
+                $"The previous mod file '{staleName}' was left in '{mods}': the deployment "
+                + "journal does not own it, so the launcher did not delete it. Remove it "
+                + "manually if the old version should not stay beside the new one.");
         }
 
-        return changes;
+        return (changes, warnings);
     }
 
     private string? RequiredBy(

@@ -21,7 +21,10 @@ public sealed class HoYoClientTests
               {
                 "game": { "id": "5TIVvvcwtM", "biz": "bh3_global" },
                 "exe_file_name": "BH3.exe",
-                "installation_dir": "Honkai Impact 3rd game"
+                "installation_dir": "Honkai Impact 3rd game",
+                "game_screenshot_dir": "ScreenShot",
+                "game_log_gen_dir": "%systemdrive%/Users/%username%/AppData/LocalLow/miHoYo/Honkai Impact 3rd",
+                "game_crash_file_gen_dir": "%systemdrive%/Users/%username%/AppData/LocalLow/miHoYo/Honkai Impact 3rd/Crashes"
               }
             ]
           }
@@ -39,6 +42,9 @@ public sealed class HoYoClientTests
         selected.Should().NotBeNull();
         selected!.Executable.Should().Be("BH3.exe");
         selected.InstallationDirectory.Should().Be("Honkai Impact 3rd game");
+        selected.ScreenshotDirectory.Should().Be("ScreenShot");
+        selected.LogDirectory.Should().Contain("Honkai Impact 3rd");
+        selected.CrashDirectory.Should().EndWith("Crashes");
     }
 
     [Fact]

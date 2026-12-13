@@ -92,8 +92,13 @@ public sealed class RimWorldProfileStore(string profilesDirectory, IRimWorldJour
     /// <summary>Writes a copy of a stored profile to an explicit destination. The destination is a
     /// place the person named rather than launcher storage, so its own directory is the root the
     /// write is relative to. A <c>.xml</c> destination gets RimWorld's <c>ModsConfig.xml</c> shape
-    /// for RimPy/RimSort; any other destination gets the profile JSON.</summary>
-    public RimWorldProfileFile Export(string name, string destination)
+    /// for RimPy/RimSort; any other destination gets the profile JSON. <paramref name="knownExpansions"/>
+    /// is the installed official package ids, written as <c>knownExpansions</c> so an imported
+    /// document matches the game's own copy instead of claiming no expansion is known.</summary>
+    public RimWorldProfileFile Export(
+        string name,
+        string destination,
+        IReadOnlyList<string>? knownExpansions = null)
     {
         var stored = Load(name)
             ?? throw new InvalidOperationException(
@@ -103,7 +108,7 @@ public sealed class RimWorldProfileStore(string profilesDirectory, IRimWorldJour
             ?? throw new InvalidOperationException(
                 $"'{target}' has no parent directory to write into.");
         var bytes = IsXmlPath(target)
-            ? SerializeModsConfig(stored.Profile)
+            ? SerializeModsConfig(stored.Profile, knownExpansions)
             : RimWorldAtomicFile.SerializeJson(stored.Profile);
         Journal.Apply(
             [RimWorldSteps.Write(root, System.IO.Path.GetFileName(target), bytes)]);
@@ -198,8 +203,11 @@ public sealed class RimWorldProfileStore(string profilesDirectory, IRimWorldJour
             active);
     }
 
-    /// <summary>Renders the <c>ModsConfig.xml</c> shape RimPy and RimSort read.</summary>
-    private static byte[] SerializeModsConfig(RimWorldProfile profile)
+    /// <summary>Renders the <c>ModsConfig.xml</c> shape RimPy and RimSort read. RimWorld stores
+    /// package ids, not folder names, in <c>knownExpansions</c>.</summary>
+    private static byte[] SerializeModsConfig(
+        RimWorldProfile profile,
+        IReadOnlyList<string>? knownExpansions)
     {
         var document = new XDocument(
             new XDeclaration("1.0", "utf-8", null),
@@ -209,7 +217,13 @@ public sealed class RimWorldProfileStore(string profilesDirectory, IRimWorldJour
                 new XElement(
                     "activeMods",
                     profile.ActiveMods.Select(id => new XElement("li", id))),
-                new XElement("knownExpansions")));
+                new XElement(
+                    "knownExpansions",
+                    (knownExpansions ?? [])
+                        .Where(id => !string.IsNullOrWhiteSpace(id))
+                        .Select(id => id.Trim())
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .Select(id => new XElement("li", id)))));
         using var stream = new MemoryStream();
         var settings = new XmlWriterSettings
         {

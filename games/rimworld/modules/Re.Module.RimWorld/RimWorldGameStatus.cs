@@ -9,10 +9,11 @@ namespace Re.Module.RimWorld;
 internal sealed class RimWorldGameStatus(
     RimWorldWorkspace workspace,
     IContentGame? content = null,
-    IContentUpdate? updates = null)
+    IContentUpdate? updates = null,
+    IDiagnostics? diagnostics = null)
     : IGameStatus, ISaveGame, ICaptureSource, IBackupGame, IContentGame, IContentApply,
         IContentEdit,
-        IContentUpdate, IGameTargetSwitch, IGameTargetLifecycle
+        IContentUpdate, IGameTargetSwitch, IGameTargetLifecycle, IDiagnostics
 {
     internal const string EcosystemId = "eco:rimworld";
 
@@ -194,6 +195,7 @@ internal sealed class RimWorldGameStatus(
                 Capabilities =
                 [
                     GameTargetCapabilities.Content,
+                    GameTargetCapabilities.Diagnostics,
                     GameTargetCapabilities.Backup,
                 ],
                 CheckpointSets = ["config"],
@@ -243,6 +245,7 @@ internal sealed class RimWorldGameStatus(
                 Capabilities =
                 [
                     GameTargetCapabilities.Share,
+                    GameTargetCapabilities.Diagnostics,
                     GameTargetCapabilities.Backup,
                 ],
                 CheckpointSets = ["config"],
@@ -350,6 +353,27 @@ internal sealed class RimWorldGameStatus(
                 AllowsAutoApply: false,
                 RequiresClosedGame: true),
         };
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<DiagnosticSource>> ListSourcesAsync(
+        string instanceId,
+        CancellationToken ct = default) =>
+        diagnostics is null
+            ? Task.FromResult<IReadOnlyList<DiagnosticSource>>([])
+            : diagnostics.ListSourcesAsync(instanceId, ct);
+
+    /// <inheritdoc />
+    public Task<DiagnosticReport> DiagnoseAsync(
+        DiagnosticRequest request,
+        CancellationToken ct = default) =>
+        diagnostics is null
+            ? Task.FromResult(new DiagnosticReport(
+                Id,
+                request.InstanceId,
+                DateTimeOffset.UtcNow.ToString("O"),
+                [],
+                ["No RimWorld diagnostic adapter is installed."]))
+            : diagnostics.DiagnoseAsync(request, ct);
 
     /// <inheritdoc />
     public Task<IReadOnlyList<SaveSet>> ListAsync(CancellationToken ct = default) =>

@@ -19,14 +19,15 @@ internal sealed class DrgProductPlugin(
     DrgIntegrator integrator,
     DrgLaunch launch,
     SteamClient? steam,
-    DrgContentDeployment? deployment = null) : IPlugin
+    DrgContentDeployment? deployment = null,
+    IGameLaunchGate? launchGate = null) : IPlugin
 {
     internal static readonly PluginId Id = new("re.product.drg");
 
     public void Configure(IPluginBuilder builder)
     {
         builder.Export<IDrgOperations>(_ => new DrgOperations(
-            game, profiles, mods, integrator, launch, steam, deployment));
+            game, profiles, mods, integrator, launch, steam, deployment, launchGate));
         builder.AddCommandsFromAssembly(
             typeof(DrgProductPlugin).Assembly, typeof(IDrgOperations));
     }
@@ -47,7 +48,8 @@ internal sealed class DrgOperations(
     DrgIntegrator integrator,
     DrgLaunch launch,
     SteamClient? steam,
-    DrgContentDeployment? deployment = null) : IDrgOperations
+    DrgContentDeployment? deployment = null,
+    IGameLaunchGate? launchGate = null) : IDrgOperations
 {
     /// <inheritdoc />
     public async Task<ProductCommandResult> ExecuteAsync(
@@ -353,8 +355,67 @@ internal sealed class DrgOperations(
 
     private async Task<ProductCommandResult> PlayAsync(DrgPlayInput input, CancellationToken ct)
     {
+        var warnings = new List<string>();
+        var arguments = string.IsNullOrWhiteSpace(input.Args)
+            ? []
+            : input.Args.Split(
+                ' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var profile = profiles.ActiveName ?? DrgProfiles.DefaultName;
         ProductCommandResult? applied = null;
-        if (deployment is not null)
+        DrgStatus? status = await game.StatusAsync(ct).ConfigureAwait(false);
+        if (launchGate is not null && input.AllowLaunch)
+        {
+            LaunchGateDecision decision;
+            try
+            {
+                decision = await launchGate
+                    .PrepareLaunchAsync(DrgGameStatus.EcosystemId, profile, ct)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                return ProductCommandResult.Failed(new ProductError(
+                    "drg.launch-gate-failed",
+                    exception.Message,
+                    Next: "rl content status --game eco:drg --instance " + profile));
+            }
+            warnings.AddRange(decision.Warnings);
+            if (!decision.Allowed)
+            {
+                var gateNext = string.IsNullOrWhiteSpace(decision.Next)
+                    ? "rl drg status"
+                    : decision.Next;
+                var reason = string.IsNullOrWhiteSpace(decision.BlockingReason)
+                    ? "The platform launch gate blocked this launch."
+                    : decision.BlockingReason;
+                var failure = new ProductError(
+                    "drg.launch-blocked", $"{reason} Run: {gateNext}", gateNext);
+                return new ProductCommandResult(
+                    false,
+                    [
+                        new ResultField("Error code", failure.Code),
+                        new ResultField("Error", failure.Message),
+                        .. warnings.Select(warning => new ResultField("Warning", warning)),
+                        new ResultField("Next", gateNext),
+                    ],
+                    new DrgPlayView(
+                        false,
+                        false,
+                        "refused",
+                        null,
+                        failure.Message,
+                        gateNext,
+                        null,
+                        arguments,
+                        status.Integration))
+                {
+                    Error = failure,
+                };
+            }
+            // The gate may have updated content or recovered a journal; read the install again.
+            status = null;
+        }
+        else if (deployment is not null)
         {
             try
             {
@@ -366,15 +427,36 @@ internal sealed class DrgOperations(
                 return ProductCommandResult.Failed(new ProductError(
                     "drg.deployment-recovery-failed",
                     exception.Message,
-                    Next: "rl content status --game eco:drg --instance "
-                        + (profiles.ActiveName ?? DrgProfiles.DefaultName)));
+                    Next: "rl content status --game eco:drg --instance " + profile));
             }
         }
-        DrgStatus? status = await game.StatusAsync(ct).ConfigureAwait(false);
-        var arguments = string.IsNullOrWhiteSpace(input.Args)
-            ? []
-            : input.Args.Split(
-                ' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (deployment is not null && input.AllowLaunch)
+        {
+            DrgHookLogPreparation preparation;
+            try
+            {
+                preparation = await deployment.PrepareHookLogAsync(ct).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                return ProductCommandResult.Failed(new ProductError(
+                    "drg.hook-log-failed",
+                    exception.Message,
+                    Next: "rl drg doctor"));
+            }
+            if (preparation.Refusal is { } refusal)
+            {
+                return ProductCommandResult.Failed(new ProductError(
+                    "drg.hook-log-failed", refusal, Next: "rl drg doctor"));
+            }
+            if (preparation.Reset)
+            {
+                warnings.Add(
+                    "The previous hook log predated the installed hook and was reset before "
+                    + "launch.");
+            }
+        }
+        status ??= await game.StatusAsync(ct).ConfigureAwait(false);
         if (status.Integration.Kind == DrgIntegrationKind.Stale)
         {
             if (!input.AllowWrite)
@@ -422,6 +504,14 @@ internal sealed class DrgOperations(
         }
         var result = await launch.LaunchAsync(input.AllowLaunch, arguments, ct, status)
             .ConfigureAwait(false);
+        if (warnings.Count > 0)
+        {
+            result = result with
+            {
+                Warning = string.Join(' ', warnings.Append(result.Warning)
+                    .Where(value => !string.IsNullOrWhiteSpace(value))),
+            };
+        }
         var fields = new List<ResultField>();
         if (applied is not null)
             fields.AddRange(applied.Fields);

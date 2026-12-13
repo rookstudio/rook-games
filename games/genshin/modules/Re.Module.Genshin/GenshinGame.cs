@@ -7,7 +7,7 @@ namespace Re.Module.Genshin;
 public static class GenshinGame
 {
     /// <summary>The single Genshin Impact descriptor for the global client. It has no Steam app id:
-    /// Genshin ships through HoYoPlay, Epic and the Microsoft Store, not Steam, so the shared Steam
+    /// Genshin ships through HoYoPlay and the Epic Games Store, not Steam, so the shared Steam
     /// path stays inactive instead of guessing one.</summary>
     public static readonly HoYoGameDescriptor Descriptor = new()
     {
@@ -23,6 +23,12 @@ public static class GenshinGame
         AppInfoFileName = null,
         MinimumExecutableBytes = 64 * 1024,
         DefaultInstallPaths = ["HoYoPlay/games/Genshin Impact game"],
+        ScreenshotDirectoryName = "ScreenShot",
+        LogDirectorySegments = ["AppData", "LocalLow", "miHoYo", "Genshin Impact"],
+        LogFileNames = ["output_log.txt"],
+        InstallLogFileNames = ["driverError.log"],
+        CrashDirectorySegments = ["AppData", "Local", "Temp"],
+        CrashFilePrefix = "mihoyocrash",
         SteamAppId = null,
         SettingsNamespace = "genshin",
         GameDirectoryVariable = "RL_GENSHIN_DIR",

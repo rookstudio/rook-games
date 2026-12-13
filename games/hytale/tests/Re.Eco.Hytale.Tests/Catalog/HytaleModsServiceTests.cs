@@ -1024,6 +1024,125 @@ public sealed class HytaleModsServiceTests
         }
     }
 
+    [Fact]
+    public async Task ARenamedUpdateIsRemovedByTheDeploymentJournal()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var (state, game, instance) = TestTree.Instance(root);
+            var first = CatalogFixtures.Archive("Test", "Alpha", "1.0");
+            var second = CatalogFixtures.Archive("Test", "Alpha", "2.0");
+            using var http = new HttpClient(RenameHandler(first, second));
+            var service = new HytaleModsService(game, new HytaleCatalogClient(http));
+            await service.InstallAsync(
+                "play",
+                [new HytaleModSelection("modifold", "alpha", "a1")],
+                allowDownload: true);
+
+            var result = await service.InstallAsync(
+                "play",
+                [new HytaleModSelection("modifold", "alpha", "a2")],
+                allowDownload: true);
+
+            var mods = HytaleLayout.Mods(instance.UserDataDirectory);
+            File.Exists(Path.Combine(mods, "alpha.jar")).Should().BeFalse(
+                "the engine owns the old target and unlinks it inside its journal");
+            File.Exists(Path.Combine(mods, "alpha-2.jar")).Should().BeTrue();
+            result.Warnings.Should().NotContain(warning => warning.Contains("left in"));
+            new HytaleContentState(state).Read("play").Entries
+                .Should().ContainSingle().Which.FileId.Should().Be("a2");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task AnOldFileTheJournalDoesNotOwnIsLeftAndReported()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var (state, game, instance) = TestTree.Instance(root);
+            var old = CatalogFixtures.Archive("Test", "Alpha", "1.0");
+            var modsDirectory = HytaleLayout.Mods(instance.UserDataDirectory);
+            Directory.CreateDirectory(modsDirectory);
+            await File.WriteAllBytesAsync(Path.Combine(modsDirectory, "alpha.jar"), old);
+            new HytaleContentState(state).Write("play", new HytaleContentLock(
+                HytaleContentState.SchemaVersion,
+                [
+                    new HytaleContentEntry(
+                        "modifold",
+                        "alpha",
+                        "a1",
+                        "Alpha",
+                        "1.0",
+                        "alpha.jar",
+                        true,
+                        CatalogFixtures.Sha256(old),
+                        old.Length,
+                        [],
+                        DateTimeOffset.UnixEpoch),
+                ]));
+
+            var updated = CatalogFixtures.Archive("Test", "Alpha", "2.0");
+            using var http = new HttpClient(RenameHandler(old, updated));
+            var service = new HytaleModsService(game, new HytaleCatalogClient(http));
+
+            var result = await service.InstallAsync(
+                "play",
+                [new HytaleModSelection("modifold", "alpha", "a2")],
+                allowDownload: true);
+
+            File.Exists(Path.Combine(modsDirectory, "alpha.jar")).Should().BeTrue(
+                "no deployment record owns the old name, so the adapter must not delete it");
+            File.Exists(Path.Combine(modsDirectory, "alpha-2.jar")).Should().BeTrue();
+            result.Warnings.Should().Contain(warning =>
+                warning.Contains("alpha.jar") && warning.Contains("left in"));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static FakeHandler RenameHandler(byte[] first, byte[] second) =>
+        new(request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (path == "/projects/alpha")
+            {
+                return CatalogFixtures.Json($$"""
+                {
+                  "id": "alpha",
+                  "slug": "alpha",
+                  "title": "Alpha",
+                  "summary": "summary",
+                  "downloads": 1,
+                  "versions": [
+                    {{CatalogFixtures.File(
+                        "a1", "1.0", "alpha.jar", first.Length,
+                        sha256: CatalogFixtures.Sha256(first),
+                        downloadUrl: "https://cdn.modifold.com/alpha-1.jar")}},
+                    {{CatalogFixtures.File(
+                        "a2", "2.0", "alpha-2.jar", second.Length,
+                        createdAt: "2026-03-01T00:00:00Z",
+                        sha256: CatalogFixtures.Sha256(second),
+                        downloadUrl: "https://cdn.modifold.com/alpha-2.jar")}}
+                  ]
+                }
+                """);
+            }
+
+            return path == "/alpha-1.jar"
+                ? CatalogFixtures.File(first)
+                : path == "/alpha-2.jar"
+                    ? CatalogFixtures.File(second)
+                    : CatalogFixtures.Missing();
+        });
+
     private sealed class RecordingModProgress(List<HytaleModProgress> reports)
         : IProgress<HytaleModProgress>
     {

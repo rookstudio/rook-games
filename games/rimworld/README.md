@@ -87,6 +87,26 @@ The module also registers a read-only `doctor` probe. It reports a missing insta
 load-order errors and Workshop updates. It never walks Workshop item bytes, starts Steam or writes
 `ModsConfig.xml`; run `rl rimworld mods verify` for the explicit size check.
 
+### Diagnostics
+
+The module exposes the platform diagnostic surface for the one install:
+
+```bash
+rl diagnose --game eco:rimworld --instance install
+rl diagnose --game eco:rimworld --instance install --source log --strict
+```
+
+It declares only the `Player.log` files that exist. RimWorld 1.6 and older use Unity's player log:
+`<config>/Player.log` on Windows and Linux, and Unity's
+`~/Library/Logs/Ludeon Studios/RimWorld by Ludeon Studios/Player.log` on macOS. The 1.7 Waylith
+build writes `<config>/Logs/Player.log`; the launcher prefers the newest existing file and never
+declares a path it did not find. `Player-prev.log` is offered as the previous session. The tail is
+byte- and line-bounded, user paths and Steam ids are redacted, and every finding carries a stable
+code: `rimworld.mod.load-exception` (with the mod namespace), `rimworld.mod.missing-dependency`,
+`rimworld.mod.duplicate-package-id`, `rimworld.mod.unsupported-version`,
+`rimworld.mod.invalid-metadata`, `rimworld.xml.load-failure`, `rimworld.memory.out-of-memory` and
+`rimworld.gpu.initialize-failed`. A finding never launches the game or writes a file.
+
 ```bash
 rl rimworld setup [--game-dir PATH] [--config-dir PATH] [--clear]
 ```
@@ -193,8 +213,11 @@ timestamped backup in `<launcher data>/rimworld/backups`, and is refused while R
 - Alphabetical package id is the deterministic tie-break.
 - The sorter reports cycles (including their members), missing active dependencies, incompatible
   active pairs, unsupported game versions, duplicate package ids, active ids that are not installed,
-  unused framework mods, and tier rules that a hard edge overrode. Only cycles, missing
-  dependencies and active ids that are not installed require `--force`; the others are diagnostics.
+  unused framework mods, tier rules that a hard edge overrode, and dangling `loadAfter`/`loadBefore`
+  targets. A soft dangling target is a warning; a dangling `forceLoadAfter`/`forceLoadBefore` edge
+  blocks an ordinary write until it is enabled or removed. The content plan maps these findings onto
+  the neutral conflict kinds (`missing-master`, `missing-reference`, `duplicate`, `cycle`) while a
+  soft dangling warning stays a warning.
   Status reports `Load order: needs sort` and points at `rl rimworld mods sort --apply` until the
   active list matches the computed order.
 
@@ -310,9 +333,18 @@ Profiles are JSON files under `<launcher data>/rimworld/profiles/<name>.json` wi
 traversal, Windows device names and trailing dots/spaces are rejected. Writes are atomic, overwrite
 is explicit, and applying a profile goes through the same guarded `ModsConfig.xml` writer as sorting.
 
+Before a profile is written, it is compared with the install. A `gameVersion` mismatch, a missing
+Core/DLC package, or a required dependency that is not installed refuses the apply with the stable
+finding code in the message (`profile-version-mismatch`, `profile-missing-dlc`,
+`profile-missing-dependency`). A missing local mod and an installed dependency the profile leaves out
+are warnings: the profile is still written and the payload lists `missingMods` and `findings`.
+Dependency alternatives satisfy the check just as they do in the sorter.
+
 `profiles import` also accepts RimPy/RimSort `ModsConfig.xml`-shaped XML, and `profiles export`
 writes that shape when the destination ends in `.xml`; the JSON shape remains the launcher's own
-portable format.
+portable format. An XML export writes the installed official package ids into `knownExpansions` (Core
+and every installed DLC), which is what RimWorld itself stores, rather than an empty list. A machine
+without an install writes an empty list instead of inventing expansions.
 
 ### Storage and kernel
 

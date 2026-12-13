@@ -20,7 +20,11 @@ Sunrise.
 | Instances | The default `sunrise` instance and named instances live in `rl`'s own state. `rl sunrise create`, `select` and `remove` manage them; their game folders hold saves, options and local content. |
 | Session | A selected online account with the `minecraft:java-session` capability supplies a read-once Minecraft session file. Without one, `--offline` starts the game with an offline player name and no session. |
 | Play | The kernel starts `<data>/sunrise/versions/<tag>/sunrise-client --resources <prepared>`, with `SUNRISE_HOME` and either `SUNRISE_SESSION_FILE` or `SUNRISE_PLAYER_NAME`. There is no inner launch. |
-| Inspect | `present` reads local instance settings; `contain` describes the instance's game folder and seals user data; `mods` lists local `.smod` files. |
+| Inspect | `present` reads local instance settings; `contain` describes the instance's game folder and seals user data; `mods` lists installed content and native mods with their `sunrise-mod.toml` id, version, dependencies and real on/off state. |
+| Content | `rl content list --game eco:sunrise` reads every instance's `sunrise-mods/` and `sunrise-native-mods/` entries. A `.smod` is a zip with a root `sunrise-mod.toml`; a mod may also be a folder holding that manifest. `rl content enable/disable` writes `mod.<id>:true|false` in `sunrise-mods.txt` and preserves every other line. Listing and switching are local; the signed registry catalog is not wired. |
+| Saves | `rl saves list --game eco:sunrise` declares each instance's `saves/` folder as the `saves` root. Snapshots and restores use the platform save workflow. `options.txt` is a file, so the directory-only save contract does not include it. |
+| Diagnostics | `rl diagnose --game eco:sunrise --instance INSTANCE` reads `logs/latest.log` and the newest `crash-reports/crash-*-client.txt`. Stable findings cover a crash report, missing/damaged/stale prepared files, the Java preparation runtime, native-mod failures, mod dependency refusals and rejected sessions. Reads are tail-bounded and token-redacted. |
+| Captures | `rl captures list --game eco:sunrise` indexes `screenshots/` and the recursive `screenshots/debug/` folder for every instance. Only PNG files are declared. |
 
 ## Commands
 
@@ -67,6 +71,32 @@ $XDG_DATA_HOME/rook/sunrise/
 Installed builds and game folders are durable. The Minecraft cache is rebuildable; deleting it
 makes the next `prepare` download the missing files again.
 
+## Content and play time
+
+Local content rows come from the game's own files, not a launcher database:
+
+- A content mod lives in `sunrise-mods/`; a native source mod lives in
+  `sunrise-native-mods/`. A `.smod` is a zip whose root holds `sunrise-mod.toml`; a folder holding
+  that manifest is also a mod.
+- The row id and version are the manifest's `id` and `version`. The manifest's top-level
+  `[dependencies]` ids are the row's dependencies, and `side` is shown as a fact.
+- `sunrise-mods.txt` beside `options.txt` holds the switches. An explicit `mod.<id>:true` or
+  `mod.<id>:false` wins; without a line the manifest's `default_enabled` decides, as the game's
+  loader does. The launcher writes only switch lines and leaves comments, `key.<id>.<name>` bindings
+  and every other line untouched.
+- A file whose manifest cannot be read is still listed, with a `file:content/<name>` fallback id
+  and `manifest=unreadable`; it cannot be switched because it has no id.
+
+`PlayedSeconds` and the last-played timestamp in `status`, `instances` and the typed payload are
+read from the platform play ledger (`IPlayStats`) for `eco:sunrise`, not stored in the instance
+record. A new instance with no sessions shows zero.
+
+`versions` classifies a feed tag by its documented shape: the moving `nightly`, a dated
+`nightly-<date>` build, `dev-<date>-<short sha>`, or a stable `<minecraft>-<semver>` tag such as
+`26.3-0.1.0`. Launcher, SDK and mod-tool releases (`launcher@1.4.1`, `sdk-…`, `mod-tool`) and a bare
+`v1.4.1` are not game builds. The module lists the tag it can install; it does not read
+`sunrise-release.json` for a channel or build id, so a moving `nightly` row keeps that name.
+
 ## Requirements and limits
 
 - Network access for install/prepare; preparation downloads roughly 1.2 GB and the archive is about
@@ -82,12 +112,18 @@ makes the next `prepare` download the missing files again.
   is refused. Imported copies launch like own instances; mod projection/conflict merging is not
   attempted.
 - `sunrise packs` lists local `.smodpack`, `.pack` and `.zip` archives inside the selected instance.
+  Sunrise documents `.spack` as its modpack format; `.smodpack`/`.pack` are not official names, so
+  this scan is a conservative file listing, not a pack or profile model.
 - `sunrise server command` previews the selected build's `sunrise-server` path and refuses when no
   build or entrypoint exists; it does not start a server.
-- The installer verifies the archive's published SHA-256. Mojang files are verified against their
-  SHA-1 hashes from the version JSON and asset index.
-- `rl` claims local snapshots, local pack archives, server command preview and ported copies; it does
-  not claim a remote pack browser, mod projection or a supervised Sunrise server.
+- The installer verifies the archive's published SHA-256 against `SHA256SUMS`. The same channel also
+  publishes `SHA256SUMS.sig`/`SHA256SUMS.v2.sig`, but the platform has no signed-manifest verifier,
+  so the module checks the digest and does not claim an authenticated release.
+- Mojang files are verified against their SHA-1 hashes from the version JSON and asset index.
+- `rl` claims local snapshots, the instance `saves` root, captures, diagnostics, local content
+  listing/switching, local pack archives, server command preview and ported copies; it does not
+  claim a signed registry catalog, remote pack browser, mod projection or a supervised Sunrise
+  server.
 
 ## What is not claimed
 

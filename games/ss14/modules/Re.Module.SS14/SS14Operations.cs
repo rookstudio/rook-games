@@ -17,7 +17,8 @@ internal sealed class SS14Operations(
     SS14Launch launch,
     LaunchWorkflow? launchWorkflow,
     bool machineReadable = false,
-    IProgress<GameProgress>? progress = null) : ISS14Operations
+    IProgress<GameProgress>? progress = null,
+    SS14LauncherJournal? journal = null) : ISS14Operations
 {
     private readonly IProgress<SS14Progress>? _progress =
         progress is null ? null : new ProgressAdapter(progress, machineReadable);
@@ -77,16 +78,19 @@ internal sealed class SS14Operations(
         }
         catch (SS14Exception exception)
         {
+            journal?.Append(exception.Code, exception.Message, exception.Next);
             return ProductCommandResult.Failed(new ProductError(
                 exception.Code, exception.Message, exception.Next));
         }
         catch (AccountProviderException exception)
         {
+            journal?.Append("ss14.account." + exception.Code, exception.Message);
             return ProductCommandResult.Failed(new ProductError(
                 "ss14.account." + exception.Code, exception.Message));
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
+            journal?.Append("ss14.operation-failed", exception.Message);
             return ProductCommandResult.Failure(exception.Message);
         }
     }
@@ -556,11 +560,15 @@ internal sealed class SS14Operations(
         {
             if (!input.AcceptPolicy)
             {
+                var message =
+                    $"The server requires accepting its privacy policy "
+                    + $"'{info.PrivacyPolicy!.Identifier}' version {info.PrivacyPolicy.Version}.";
+                var next = $"rl ss14 play {parsed.Value} --accept-policy";
+                journal?.Append("ss14.privacy-policy", message, next);
                 return ProductCommandResult.Failed(new ProductError(
                     "ss14.privacy-policy",
-                    $"The server requires accepting its privacy policy "
-                    + $"'{info.PrivacyPolicy!.Identifier}' version {info.PrivacyPolicy.Version}.",
-                    $"rl ss14 play {parsed.Value} --accept-policy",
+                    message,
+                    next,
                     new Dictionary<string, string>(StringComparer.Ordinal)
                     {
                         ["link"] = info.PrivacyPolicy.Link,
@@ -586,9 +594,11 @@ internal sealed class SS14Operations(
         }
         if (info.RequiresAuth && account is null)
         {
+            var message = $"'{parsed.Value}' requires an SS14 account.";
+            journal?.Append("ss14.auth-required", message, "rl ss14 account add --username NAME");
             return ProductCommandResult.Failed(new ProductError(
                 "ss14.auth-required",
-                $"'{parsed.Value}' requires an SS14 account.",
+                message,
                 "rl ss14 account add --username NAME"));
         }
 
@@ -597,6 +607,7 @@ internal sealed class SS14Operations(
             SS14LaunchPlan? plan = null;
             try
             {
+                launch.SetRedialReason(input.RedialReason);
                 plan = await launch.PlanAsync(
                     parsed.Value,
                     input.Anonymous
@@ -649,6 +660,7 @@ internal sealed class SS14Operations(
 
         if (launchWorkflow is null)
             return ProductCommandResult.Failure("The launch workflow is unavailable.");
+        launch.SetRedialReason(input.RedialReason);
         var planForLaunch = await launch.PlanAsync(
             parsed.Value,
             input.Anonymous
@@ -665,6 +677,7 @@ internal sealed class SS14Operations(
         {
             session = await game.Accounts!.AcquireAsync(account, ct).ConfigureAwait(false);
         }
+        launch.SetRedialReason(input.RedialReason);
         var request = new ApplicationLaunchRequest(
             new LaunchTarget(parsed.Value, SS14Kinds.Server),
             Identity: input.Anonymous
@@ -681,6 +694,12 @@ internal sealed class SS14Operations(
         {
             await game.State.RecordConnectionAsync(parsed.Value, info.Name, ct)
                 .ConfigureAwait(false);
+        }
+        else
+        {
+            journal?.Append(
+                result.Refusal?.Code ?? "ss14.launch-failed",
+                result.Error ?? result.Refusal?.Message ?? "The engine did not start.");
         }
         var view = new SS14PlayView(
             parsed.Value,
@@ -808,6 +827,41 @@ internal sealed class SS14Operations(
             return ProductCommandResult.Refusal(
                 "ss14.redial-invalid", "The engine redial command queue is invalid.");
         }
+        // A redial is non-interactive. The successor may only run when its server's exact policy
+        // version was already accepted; otherwise the failure names the accepting command instead
+        // of silently changing identity or consent.
+        SS14ServerInfo info;
+        try
+        {
+            info = await game.ResolveServerAsync(connect!.ToString(), ct: ct).ConfigureAwait(false);
+        }
+        catch (SS14Exception exception)
+        {
+            journal?.Append(exception.Code, exception.Message, exception.Next);
+            return ProductCommandResult.Failed(new ProductError(
+                exception.Code,
+                exception.Message,
+                exception.Next ?? $"rl ss14 server {connect}"));
+        }
+        var document = await game.State.ReadAsync(ct).ConfigureAwait(false);
+        if (!SS14State.HasAccepted(document, info.PrivacyPolicy))
+        {
+            var message =
+                $"The redial target requires accepting privacy policy "
+                + $"'{info.PrivacyPolicy!.Identifier}' version {info.PrivacyPolicy.Version}; a "
+                + "redial cannot prompt.";
+            var next = $"rl ss14 play {connect} --accept-policy";
+            journal?.Append("ss14.privacy-policy", message, next);
+            return ProductCommandResult.Failed(new ProductError(
+                "ss14.privacy-policy",
+                message,
+                next,
+                new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["link"] = info.PrivacyPolicy.Link,
+                    ["version"] = info.PrivacyPolicy.Version,
+                }));
+        }
         await Task.Delay(TimeSpan.FromSeconds(1), ct).ConfigureAwait(false);
         var spawned = SS14Redial.SpawnPlay(
             Environment.ProcessPath ?? "rl", connect!, reason);
@@ -820,6 +874,8 @@ internal sealed class SS14Operations(
     private async Task<ProductCommandResult> ClientAsync(CancellationToken ct)
     {
         var result = await game.ClientHost.RunFromEnvironmentAsync(ct).ConfigureAwait(false);
+        if (result.Error is { Length: > 0 } error)
+            journal?.Append("ss14.client-failed", error);
         var view = new SS14ClientView(result.ExitCode, result.Error);
         return new ProductCommandResult(
             result.ExitCode == 0,

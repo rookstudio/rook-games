@@ -6,13 +6,16 @@ using Re.Product;
 namespace Re.Eco.HoYo;
 
 /// <summary>One game's launch configuration from HYP <c>getGameConfigs</c>. It is descriptive
-/// evidence (executable and install folder names), not a second source of truth: the descriptor
-/// already owns them.</summary>
+/// evidence (executable, install, screenshot, log and crash folders), not a second source of truth:
+/// the descriptor already owns them.</summary>
 public sealed record HoYoLaunchConfig(
     string GameId,
     string Biz,
     string? Executable,
-    string? InstallationDirectory);
+    string? InstallationDirectory,
+    string? ScreenshotDirectory = null,
+    string? LogDirectory = null,
+    string? CrashDirectory = null);
 
 /// <summary>The public HYP client for one game. <c>getGameBranches</c> supplies the supported
 /// <c>main.tag</c>; <c>getGameConfigs</c> answers the launcher's launch metadata. The branch is
@@ -175,7 +178,10 @@ public sealed class HoYoVersionSource(HttpClient http, HoYoGameDescriptor game, 
                     id,
                     biz,
                     OptionalString(config, "exe_file_name"),
-                    OptionalString(config, "installation_dir")));
+                    OptionalString(config, "installation_dir"),
+                    OptionalString(config, "game_screenshot_dir"),
+                    OptionalString(config, "game_log_gen_dir"),
+                    OptionalString(config, "game_crash_file_gen_dir")));
             }
 
             return parsed;

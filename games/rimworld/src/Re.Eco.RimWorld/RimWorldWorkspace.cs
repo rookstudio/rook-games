@@ -122,6 +122,11 @@ public sealed class RimWorldWorkspace
             _xdgConfigHome,
             _platform));
 
+    /// <summary>The <c>Player.log</c> candidates for one install, using the home and platform this
+    /// workspace was built with. A caller still checks existence before declaring a source.</summary>
+    public IReadOnlyList<string> LogCandidates(RimWorldInstall install, bool previous = false) =>
+        RimWorldLogs.Candidates(install, _home, Platform, previous);
+
     /// <summary>Reads the current status without writing anything.</summary>
     public RimWorldStatus Status()
     {
@@ -242,7 +247,10 @@ public sealed class RimWorldWorkspace
                 ? $"cycle: {string.Join(", ", sort.CycleMembers)}"
                 : sort.MissingDependencies.Count > 0
                     ? $"missing dependencies: {string.Join(", ", sort.MissingDependencies)}"
-                    : $"uninstalled active mods: {string.Join(", ", sort.MissingActiveMods)}";
+                    : sort.MissingReferences.Count > 0
+                        ? "dangling forced references: "
+                            + string.Join(", ", sort.MissingReferences)
+                        : $"uninstalled active mods: {string.Join(", ", sort.MissingActiveMods)}";
             throw new InvalidOperationException(
                 $"Refusing to write a load order with {detail}. Re-run with --force to write it "
                 + "anyway and fix the mods later.");
@@ -725,6 +733,7 @@ public sealed class RimWorldWorkspace
         return new RimWorldProfileView("apply", plan.Profile, plan.Path)
         {
             MissingMods = plan.MissingMods,
+            Findings = plan.Findings,
         };
     }
 
@@ -732,6 +741,10 @@ public sealed class RimWorldWorkspace
     /// a refusal when the profile or the install cannot be read. Shared by the command and by the
     /// exported reconcilable so both name the same roots and targets.</summary>
     /// <param name="name">Stored profile name.</param>
+    /// <remarks>The profile is preflighted before any step is planned: a game-version mismatch, a
+    /// missing DLC or an unsatisfied dependency refuses the write, while a missing local mod and an
+    /// installed dependency the profile leaves out are warnings that travel with a successful
+    /// apply.</remarks>
     internal RimWorldProfileApplication PlanApplyProfile(string name)
     {
         var install = RequireInstall();
@@ -749,6 +762,19 @@ public sealed class RimWorldWorkspace
             _steam,
             config?.ActiveMods,
             install.GameVersion);
+        var findings = PreflightProfile(stored.Profile, install, catalog);
+        var blocking = findings
+            .Where(finding => string.Equals(finding.Severity, "error", StringComparison.Ordinal))
+            .ToArray();
+        if (blocking.Length > 0)
+        {
+            throw new InvalidOperationException(
+                $"Profile '{stored.Profile.Name}' cannot be applied: "
+                + string.Join("; ", blocking.Select(finding =>
+                    $"[{finding.Code}] {finding.Message}"))
+                + " Run 'rl rimworld mods validate' to review the installed set.");
+        }
+
         var installed = catalog.Mods
             .Select(mod => mod.PackageId)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -759,7 +785,112 @@ public sealed class RimWorldWorkspace
             .ToArray();
         var write = ConfigFile(install)
             .PlanActive(active, OfficialMods(catalog), install.GameVersion);
-        return new RimWorldProfileApplication(stored.Profile, write.Path, missing, write.Steps);
+        return new RimWorldProfileApplication(
+            stored.Profile, write.Path, missing, findings, write.Steps);
+    }
+
+    /// <summary>Preflights a profile against the local install without planning a write. The
+    /// share preview uses the same findings the apply path enforces, so it cannot promise an apply
+    /// the writer would refuse.</summary>
+    public IReadOnlyList<RimWorldDiagnostic> CheckProfile(RimWorldProfile profile)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+        var install = RequireInstall();
+        var issues = new List<RimWorldDiagnostic>();
+        var config = TryReadConfig(install, issues);
+        var catalog = CatalogFor(install, config, issues);
+        return PreflightProfile(profile, install, catalog);
+    }
+
+    /// <summary>Compares one stored profile with the local install before it can replace
+    /// <c>ModsConfig.xml</c>. A DLC or official package that is not installed and a required
+    /// dependency that is not installed are blocking; a missing local mod and an installed
+    /// dependency the profile omitted are warnings.</summary>
+    private static IReadOnlyList<RimWorldDiagnostic> PreflightProfile(
+        RimWorldProfile profile,
+        RimWorldInstall install,
+        RimWorldCatalogResult catalog)
+    {
+        var findings = new List<RimWorldDiagnostic>();
+        if (!string.IsNullOrWhiteSpace(profile.GameVersion)
+            && !string.IsNullOrWhiteSpace(install.GameVersion)
+            && !string.Equals(
+                profile.GameVersion, install.GameVersion, StringComparison.OrdinalIgnoreCase))
+        {
+            findings.Add(RimWorldDiagnostic.Error(
+                RimWorldDiagnosticCodes.ProfileVersionMismatch,
+                $"Profile '{profile.Name}' targets RimWorld {profile.GameVersion}, but this install "
+                + $"is {install.GameVersion}. Save a profile from this install or edit the profile "
+                + "before applying it."));
+        }
+
+        var byId = catalog.Mods
+            .GroupBy(mod => mod.PackageId, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.First(),
+                StringComparer.OrdinalIgnoreCase);
+        var installed = byId.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var active = CanonicalIds(profile.ActiveMods, catalog.Mods);
+        var activeSet = active.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var missing = active
+            .Where(id => !installed.Contains(id))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Order(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        foreach (var id in missing)
+        {
+            if (id.StartsWith("ludeon.rimworld", StringComparison.OrdinalIgnoreCase))
+            {
+                findings.Add(RimWorldDiagnostic.Error(
+                    RimWorldDiagnosticCodes.ProfileMissingDlc,
+                    $"Profile '{profile.Name}' enables official content '{id}', but that Core or "
+                    + "DLC content is not installed under this game tree.",
+                    id));
+            }
+            else
+            {
+                findings.Add(RimWorldDiagnostic.Warning(
+                    RimWorldDiagnosticCodes.ProfileMissingMod,
+                    $"Profile '{profile.Name}' enables '{id}', which is not installed; RimWorld "
+                    + "will report it missing until it is installed.",
+                    id));
+            }
+        }
+
+        foreach (var mod in active
+            .Where(installed.Contains)
+            .Select(id => byId[id]))
+        {
+            foreach (var dependency in EffectiveDependencies(mod))
+            {
+                if (dependency.AllPackageIds.Any(id =>
+                    activeSet.Contains(id) && installed.Contains(id)))
+                {
+                    continue;
+                }
+                var installedAlternative = dependency.AllPackageIds.FirstOrDefault(installed.Contains);
+                if (installedAlternative is not null)
+                {
+                    findings.Add(RimWorldDiagnostic.Warning(
+                        RimWorldDiagnosticCodes.ProfileDependencyNotEnabled,
+                        $"'{mod.PackageId}' requires '{dependency.PackageId}', which is installed but "
+                        + "not enabled by this profile. Enable it to keep the load order explicit.",
+                        mod.PackageId));
+                }
+                else
+                {
+                    findings.Add(RimWorldDiagnostic.Error(
+                        RimWorldDiagnosticCodes.ProfileMissingDependency,
+                        $"'{mod.PackageId}' requires '{dependency.PackageId}', which is not "
+                        + "installed. "
+                        + (dependency.WorkshopId is { } workshop
+                            ? $"Install it with: rl rimworld mods install {workshop}"
+                            : "Install it or edit the profile."),
+                        mod.PackageId));
+                }
+            }
+        }
+
+        return findings;
     }
 
     /// <summary>Deletes a stored profile.</summary>
@@ -773,10 +904,25 @@ public sealed class RimWorldWorkspace
         return new RimWorldProfileView("delete", stored.Profile, stored.Path);
     }
 
-    /// <summary>Writes a copy of a stored profile to an explicit path.</summary>
+    /// <summary>Writes a copy of a stored profile to an explicit path. A <c>.xml</c> destination
+    /// carries the installed official package ids so its <c>knownExpansions</c> matches the game's
+    /// own document; a machine without an install exports an empty list rather than inventing one.</summary>
     public RimWorldProfileView ExportProfile(string name, string destination)
     {
-        var exported = Profiles.Export(name, destination);
+        IReadOnlyList<string> expansions = [];
+        var install = ResolveInstall();
+        if (install.Found)
+        {
+            var issues = new List<RimWorldDiagnostic>();
+            var config = TryReadConfig(install, issues);
+            var catalog = CatalogFor(install, config, issues);
+            expansions = catalog.Mods
+                .Where(mod => mod.Source == RimWorldModSource.Official)
+                .Select(mod => mod.PackageId)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+        }
+        var exported = Profiles.Export(name, destination, expansions);
         return new RimWorldProfileView("export", exported.Profile, exported.Path);
     }
 
@@ -1203,13 +1349,16 @@ public sealed class RimWorldWorkspace
 }
 
 /// <summary>One profile application: the stored profile, the file it lands on, the active ids that
-/// are not installed, and the exact steps that write the backup and the new order.</summary>
+/// are not installed, the preflight findings, and the exact steps that write the backup and the
+/// new order.</summary>
 /// <param name="Profile">The profile being applied.</param>
 /// <param name="Path">The absolute <c>ModsConfig.xml</c> path the plan targets.</param>
 /// <param name="MissingMods">Active ids in the profile that are not installed.</param>
+/// <param name="Findings">Every preflight finding; blocking findings throw before this record exists.</param>
 /// <param name="Steps">The planned backup and rewrite.</param>
 internal sealed record RimWorldProfileApplication(
     RimWorldProfile Profile,
     string Path,
     IReadOnlyList<string> MissingMods,
+    IReadOnlyList<RimWorldDiagnostic> Findings,
     IReadOnlyList<PlannedStep> Steps);

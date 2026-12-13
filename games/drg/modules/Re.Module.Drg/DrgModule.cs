@@ -108,11 +108,13 @@ public sealed class DrgModule : ILauncherModule
 
         builder.AddPlugin(DrgPlugin.Id, ecosystem);
         builder.AddGame(new DrgGameStatus(
-            game, backups, content, new DrgContentUpdateGame(mods), deployment));
+            game, backups, content, new DrgContentUpdateGame(mods, profiles), deployment));
         builder.AddDoctorProbe(new DrgDoctorProbe(game));
         builder.AddPlugin(
             DrgProductPlugin.Id,
-            new DrgProductPlugin(game, profiles, mods, integrator, launch, steam, deployment));
+            new DrgProductPlugin(
+                game, profiles, mods, integrator, launch, steam, deployment,
+                services.Find<IGameLaunchGate>()));
     }
 
     private sealed class DelegateProgress<T>(Action<T> report) : IProgress<T>

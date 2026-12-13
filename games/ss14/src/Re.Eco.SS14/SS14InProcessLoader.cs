@@ -118,19 +118,37 @@ public static class SS14InProcessLoader
         ZipArchive archive, string nativeDirectory, string name)
     {
         var candidate = Path.Combine(nativeDirectory, name);
-        if (File.Exists(candidate) && NativeLibrary.TryLoad(candidate, out var loaded))
-            return loaded;
+        if (File.Exists(candidate))
+        {
+            if (NativeLibrary.TryLoad(candidate, out var cached))
+                return cached;
+            Console.Error.WriteLine($"[rook] native-load-failed name={name} reason=load");
+        }
 
         var entry = FindNative(archive, name);
         if (entry is null)
             return IntPtr.Zero;
         var target = Path.Combine(nativeDirectory, Path.GetFileName(entry.FullName));
-        if (!File.Exists(target))
+        try
         {
-            Directory.CreateDirectory(nativeDirectory);
-            entry.ExtractToFile(target, overwrite: true);
+            if (!File.Exists(target))
+            {
+                Directory.CreateDirectory(nativeDirectory);
+                entry.ExtractToFile(target, overwrite: true);
+            }
         }
-        return NativeLibrary.TryLoad(target, out loaded) ? loaded : IntPtr.Zero;
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException
+            or System.Security.SecurityException)
+        {
+            Console.Error.WriteLine(
+                $"[rook] native-load-failed name={name} reason=extract {exception.Message}");
+            return IntPtr.Zero;
+        }
+        if (NativeLibrary.TryLoad(target, out var loaded))
+            return loaded;
+        Console.Error.WriteLine($"[rook] native-load-failed name={name} reason=load");
+        return IntPtr.Zero;
     }
 
     private static ZipArchiveEntry? FindNative(ZipArchive archive, string name)

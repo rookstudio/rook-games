@@ -51,7 +51,7 @@ internal sealed class MinecraftSaveGame(
         var roots = boundary.SealedSubtrees
             .Where(subtree => string.Equals(subtree.Kind, "fs", StringComparison.Ordinal))
             .Select(subtree => new SaveRoot(
-                subtree.Prefix,
+                RootId(subtree.Prefix),
                 Physical(subtree.Prefix),
                 DisplayName(subtree.Prefix)))
             .ToArray();
@@ -73,12 +73,15 @@ internal sealed class MinecraftSaveGame(
     private string Physical(string target) => Path.GetFullPath(
         Path.Combine(workspace.World, target.Replace('/', Path.DirectorySeparatorChar)));
 
+    private static string RootId(string prefix) => prefix.Split('/').Last();
+
     private static string DisplayName(string prefix) => prefix.Split('/').Last() switch
     {
         "saves" => "Saves",
         "config" => "Config",
         "screenshots" => "Screenshots",
         "resourcepacks" => "Resource packs",
+        "shaderpacks" => "Shader packs",
         var name => name,
     };
 }

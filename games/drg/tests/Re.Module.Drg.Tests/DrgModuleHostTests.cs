@@ -720,4 +720,104 @@ public sealed class DrgModuleHostTests
         await wrongGame.Should().ThrowAsync<ContentUpdateException>()
             .Where(exception => exception.Code == ContentUpdateErrorCodes.ApplyFailed);
     }
+
+    [Fact]
+    public async Task PlayStopsWhenTheComposedLaunchGateBlocks()
+    {
+        var gate = new ScriptedLaunchGate(new LaunchGateDecision(
+            false,
+            "The interrupted content deployment could not be recovered.",
+            "rl content status --instance default"));
+        await using var fixture = await DrgModuleFixture.StartAsync(launchGate: gate);
+
+        var run = await fixture.Host.RunAsync("--json", "drg", "play", "--allow-launch");
+
+        run.Succeeded.Should().BeFalse();
+        DrgModuleFixture.ErrorCode(run).Should().Be("drg.launch-blocked");
+        DrgModuleFixture.Data(run).GetProperty("error").GetProperty("message").GetString()
+            .Should().Contain("could not be recovered");
+        DrgModuleFixture.Data(run).GetProperty("error").GetProperty("next").GetString()
+            .Should().Be("rl content status --instance default");
+        gate.Calls.Should().Be(1);
+        gate.InstanceIds.Should().Equal("default");
+    }
+
+    [Fact]
+    public async Task PlayLaunchesWhenTheComposedLaunchGateAllows()
+    {
+        var gate = new ScriptedLaunchGate(new LaunchGateDecision(true)
+        {
+            Warnings = ["The interrupted deployment was completed."],
+        });
+        await using var fixture = await DrgModuleFixture.StartAsync(launchGate: gate);
+
+        var run = await fixture.Ok("--json", "drg", "play", "--allow-launch");
+        var payload = DrgModuleFixture.Payload(run);
+
+        payload.GetProperty("accepted").GetBoolean().Should().BeTrue();
+        payload.GetProperty("action").GetString().Should().Be("external-handoff");
+        payload.GetProperty("warning").GetString().Should()
+            .Contain("interrupted deployment was completed");
+        gate.Calls.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task PlayResetsAStaleHookLogBeforeLaunch()
+    {
+        await using var fixture = await DrgModuleFixture.StartAsync();
+        await fixture.Ok(
+            "--json", "drg", "mods", "add", fixture.CreatePak(), "--allow-write");
+        fixture.SeedCurrentIntegration();
+        var hook = fixture.MintHook!;
+        var log = fixture.MintHookLog!;
+        Directory.CreateDirectory(Path.GetDirectoryName(log)!);
+        File.WriteAllText(log, "ERROR failed to resolve pattern\n");
+        File.SetLastWriteTimeUtc(log, File.GetLastWriteTimeUtc(hook).AddMinutes(-5));
+
+        var run = await fixture.Ok("--json", "drg", "play", "--allow-launch");
+
+        DrgModuleFixture.Payload(run).GetProperty("accepted").GetBoolean().Should().BeTrue();
+        File.ReadAllText(log).Should().NotContain("ERROR");
+        DrgModuleFixture.Payload(run).GetProperty("warning").GetString().Should()
+            .Contain("was reset before launch");
+    }
+
+    [Fact]
+    public async Task PlayRefusesAHookFailureNewerThanTheInstalledHook()
+    {
+        await using var fixture = await DrgModuleFixture.StartAsync();
+        await fixture.Ok(
+            "--json", "drg", "mods", "add", fixture.CreatePak(), "--allow-write");
+        fixture.SeedCurrentIntegration();
+        var hook = fixture.MintHook!;
+        var log = fixture.MintHookLog!;
+        Directory.CreateDirectory(Path.GetDirectoryName(log)!);
+        File.WriteAllText(log, "ERROR failed to resolve pattern\n");
+        File.SetLastWriteTimeUtc(log, File.GetLastWriteTimeUtc(hook).AddMinutes(5));
+
+        var run = await fixture.Host.RunAsync("--json", "drg", "play", "--allow-launch");
+
+        run.Succeeded.Should().BeFalse();
+        DrgModuleFixture.ErrorCode(run).Should().Be("drg.hook-log-failed");
+        DrgModuleFixture.Data(run).GetProperty("error").GetProperty("message").GetString()
+            .Should().Contain("newer than the hook");
+        File.ReadAllText(log).Should().Contain("ERROR", "a current failure must not be reset");
+    }
+
+    private sealed class ScriptedLaunchGate(LaunchGateDecision decision) : IGameLaunchGate
+    {
+        public int Calls { get; private set; }
+
+        public List<string?> InstanceIds { get; } = [];
+
+        public Task<LaunchGateDecision> PrepareLaunchAsync(
+            string gameId,
+            string? instanceId,
+            CancellationToken ct = default)
+        {
+            Calls++;
+            InstanceIds.Add(instanceId);
+            return Task.FromResult(decision);
+        }
+    }
 }

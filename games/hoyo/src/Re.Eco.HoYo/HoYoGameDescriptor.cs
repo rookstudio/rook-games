@@ -1,4 +1,5 @@
 using Re.GameKit;
+using Re.Product;
 
 namespace Re.Eco.HoYo;
 
@@ -71,6 +72,35 @@ public sealed record HoYoGameDescriptor
     /// <summary>User-data path segments under the per-user local application data folder. Empty when
     /// the folder is unknown or not applicable.</summary>
     public IReadOnlyList<string> UserDataSegments { get; init; } = [];
+
+    /// <summary>The screenshot folder relative to the install root, or null when no verified folder
+    /// exists. HYP publishes it as <c>game_screenshot_dir</c>.</summary>
+    public string? ScreenshotDirectoryName { get; init; }
+
+    /// <summary>Log-folder path segments under the user profile (<c>%USERPROFILE%</c>), taken from
+    /// HYP <c>game_log_gen_dir</c>. Empty when the game declares no log folder.</summary>
+    public IReadOnlyList<string> LogDirectorySegments { get; init; } = [];
+
+    /// <summary>Known log file names inside the log folder, most current first. The first is the
+    /// session log; later ones are auxiliary game logs. Empty means the game does not publish a
+    /// fixed name, so the newest existing <c>.log</c>/<c>.txt</c> file is the session log.</summary>
+    public IReadOnlyList<string> LogFileNames { get; init; } = [];
+
+    /// <summary>Known log file names at the install root, such as a driver error log. Empty when the
+    /// game publishes none.</summary>
+    public IReadOnlyList<string> InstallLogFileNames { get; init; } = [];
+
+    /// <summary>Crash-folder path segments under the user profile, taken from HYP
+    /// <c>game_crash_file_gen_dir</c>. Empty when the game declares no crash folder.</summary>
+    public IReadOnlyList<string> CrashDirectorySegments { get; init; } = [];
+
+    /// <summary>The crash-file or dump-folder prefix the game writes in its crash folder, or null
+    /// when the folder holds ordinary crash files.</summary>
+    public string? CrashFilePrefix { get; init; }
+
+    /// <summary>The one instance token this single-install family publishes everywhere; it is the
+    /// platform's shared <c>install</c> token, never a per-game invention.</summary>
+    public string InstanceId => ContentInstanceIds.Single;
 
     /// <summary>The plugin id this descriptor's product surface registers under.</summary>
     public string PluginId => $"re.product.{ModuleId}";

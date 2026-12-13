@@ -36,7 +36,6 @@ internal sealed class MinecraftSnapshots(MinecraftStorageBoundaryProvider bounda
     [
         ($"{root}/mods",
             "publisher-managed content: repair restores it from the desired generation"),
-        ($"{root}/shaderpacks", "not part of the instance's declared user-data seals"),
         ($"{root}/logs", "diagnostic output, never personal state"),
         ($"{root}/crash-reports", "diagnostic output, never personal state"),
     ];

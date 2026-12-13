@@ -16,8 +16,8 @@ public sealed class HytaleCatalogClient
     public const string CurseForgeKeyVariable = "RL_HYTALE_CURSEFORGE_KEY";
 
     private const long MaxJsonBytes = 8 * 1024 * 1024;
-    private const string ModifoldBase = "https://api.modifold.com";
-    private const string CurseForgeBase = "https://api.curseforge.com";
+    private const string ModifoldBase = HytaleCatalogEndpoints.ModifoldApi;
+    private const string CurseForgeBase = HytaleCatalogEndpoints.CurseForgeApi;
     private const int CurseForgeGameId = 70216;
     private const int CurseForgePageSize = 50;
 

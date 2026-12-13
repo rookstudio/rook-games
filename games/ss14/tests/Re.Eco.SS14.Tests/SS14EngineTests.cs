@@ -215,3 +215,134 @@ public sealed class SS14EngineTests
         }
     }
 }
+
+public sealed class SS14ConfiguredSourceTests
+{
+    [Fact]
+    public async Task ConfiguredForkNeverFallsBackToTheOfficialCdn()
+    {
+        var root = TestRoot.New();
+        try
+        {
+            var handler = new FakeHandler(request => Task.FromResult(
+                request.RequestUri!.Host == "fork.test"
+                    ? new HttpResponseMessage(HttpStatusCode.NotFound)
+                    : FakeHandler.Json(new Dictionary<string, object>
+                    {
+                        ["9.9.9"] = new
+                        {
+                            insecure = false,
+                            platforms = new Dictionary<string, object>
+                            {
+                                ["linux-x64"] = new { url = "https://fork.test/engine.zip" },
+                            },
+                        },
+                    })));
+            var catalog = new SS14EngineCatalog(new HttpClient(handler), new SS14EngineOptions
+            {
+                Root = Path.Combine(root, "ss14"),
+                Rid = "linux-x64",
+                ManifestUrl = "https://fork.test/manifest.json",
+                ManifestFallbackUrl = null,
+                ModulesUrl = "https://fork.test/modules.json",
+                ModulesFallbackUrl = null,
+            });
+
+            var action = () => catalog.BuildsAsync();
+            await action.Should().ThrowAsync<SS14Exception>()
+                .Where(exception => exception.Code == "ss14.manifest-unreachable"
+                    && exception.Message.Contains("fork.test", StringComparison.Ordinal));
+            handler.Requests.Should().ContainSingle();
+            handler.Requests.Should().OnlyContain(request =>
+                request.RequestUri!.Host == "fork.test");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task AConfiguredForkNeverReadsACachedOfficialManifest()
+    {
+        var root = TestRoot.New();
+        try
+        {
+            var data = Path.Combine(root, "ss14");
+            var cache = Path.Combine(data, "cache");
+            Directory.CreateDirectory(cache);
+            var official = new Dictionary<string, SS14EngineVersion>
+            {
+                ["1.0.0"] = new()
+                {
+                    Platforms = new Dictionary<string, SS14BuildPlatform>
+                    {
+                        ["linux-x64"] = new() { Url = "https://official.test/engine.zip" },
+                    },
+                },
+            };
+            await Re.GameKit.AtomicFile.WriteJsonAsync(
+                Path.Combine(cache, "manifest.json"),
+                new SS14CachedDocument<Dictionary<string, SS14EngineVersion>>(
+                    official,
+                    DateTimeOffset.UtcNow,
+                    SS14EngineOptions.OfficialManifestUrl));
+            var handler = new FakeHandler(_ => Task.FromResult(
+                new HttpResponseMessage(HttpStatusCode.NotFound)));
+            var catalog = new SS14EngineCatalog(new HttpClient(handler), new SS14EngineOptions
+            {
+                Root = data,
+                Rid = "linux-x64",
+                ManifestUrl = "https://fork.test/manifest.json",
+                ManifestFallbackUrl = null,
+                ModulesUrl = "https://fork.test/modules.json",
+                ModulesFallbackUrl = null,
+            });
+
+            var action = () => catalog.BuildsAsync();
+            await action.Should().ThrowAsync<SS14Exception>()
+                .Where(exception => exception.Code == "ss14.manifest-unreachable");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task AConfiguredForkReusesItsOwnStaleCache()
+    {
+        var root = TestRoot.New();
+        try
+        {
+            var data = Path.Combine(root, "ss14");
+            var cache = Path.Combine(data, "cache");
+            Directory.CreateDirectory(cache);
+            var fork = new Dictionary<string, SS14EngineVersion> { ["2.0.0"] = new() };
+            await Re.GameKit.AtomicFile.WriteJsonAsync(
+                Path.Combine(cache, "manifest.json"),
+                new SS14CachedDocument<Dictionary<string, SS14EngineVersion>>(
+                    fork,
+                    DateTimeOffset.UtcNow,
+                    "https://fork.test/manifest.json"));
+            var handler = new FakeHandler(_ => Task.FromResult(
+                new HttpResponseMessage(HttpStatusCode.NotFound)));
+            var catalog = new SS14EngineCatalog(new HttpClient(handler), new SS14EngineOptions
+            {
+                Root = data,
+                Rid = "linux-x64",
+                ManifestUrl = "https://fork.test/manifest.json",
+                ManifestFallbackUrl = null,
+                ModulesUrl = "https://fork.test/modules.json",
+                ModulesFallbackUrl = null,
+            });
+
+            var builds = await catalog.BuildsAsync(refresh: true);
+            builds.Keys.Should().Equal("2.0.0");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+}

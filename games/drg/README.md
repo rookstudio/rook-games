@@ -47,8 +47,11 @@ slide-in titled `MINT HOOK FAILED` / `MINT WILL NOT FUNCTION CORRECTLY` (the bod
 `The MINT hook was not sucessfully installed.`). Rook installs the hook it ships, leaves an
 identical copy alone, and replaces a different copy only with `--force`. `mods uninstall` removes
 Rook's integration pak and Rook's bundled hook; a hook whose bytes do not match Rook's is reported
-and left in place. `play` refuses a foreign hook and a hook log that records a previous pattern-scan
-failure, so the failed-hook slide-in is not presented silently.
+and left in place. A hook failure is scoped to the build that produced it: `play` refuses a foreign
+hook and a log failure recorded after the installed hook, but resets a failure older than the
+installed hook through the deployment engine before launching, so one bad attempt cannot brick
+`play` forever. The reset is a generated empty `mint_hook.log`; the engine backs up the old log in
+its deployment backup area, and the next native attempt appends a fresh result.
 
 ## Commands
 
@@ -124,6 +127,11 @@ Rook's `-disablemodding` argument; `doctor` and `status` call that out. Launch t
   launcher build directory, then applies the generated pak and hook through the deployment engine,
   which backs up displaced bytes and rolls back a failed batch. The game process is checked before
   the build. `content status/diff/deploy/verify/purge` expose the same plan and ownership record.
+- `play` calls the platform's composed launch gate (content-update policy plus deployment
+  recovery) before the handoff, so the module and the launcher-wide rule agree on what may launch.
+  A blocked gate refuses with the gate's reason and next command; a recovery or policy warning is
+  reported with the launch. When no composed gate is registered, `play` recovers an interrupted
+  deployment itself.
 - `play` asks Steam to launch the game. When a Rook integration is installed it adds
   `-disablemodding` so the in-game mod manager does not fight the external pak. Rook never edits
   Steam's launch options or saves. `play --allow-write` rebuilds a stale pak before the handoff;
@@ -132,8 +140,15 @@ Rook's `-disablemodding` argument; `doctor` and `status` call that out. Launch t
   to the profile and library, and the result says the rebuild is pending. Close the game, then run
   `rl drg play --allow-launch --allow-write` so the pak is rebuilt before the next launch;
   `rl drg mods apply --allow-write` remains the standalone rebuild.
-- `play` refuses a foreign hook, a missing hook, or a hook log that records a previous resolver
-  failure. This keeps the `MINT HOOK FAILED` slide-in from being the first symptom.
+- `play` refuses a foreign hook, a missing hook, or a hook log whose failure is newer than the
+  installed hook. A failure older than the installed hook is reset before launch, as described
+  above. A current failure points at `FSD/Binaries/Win64/mint_hook.log` instead of repeating the
+  same build.
+- `content install` honours each selection's enabled flag: a selected disabled entry is installed
+  disabled, and an existing disabled entry that is selected is enabled (together with the
+  dependencies the request enabled). Entries another enabled mod still needs stay enabled. The
+  result reports `Applied` only when the effective profile matches the resolved plan; a mismatch is
+  a warning and no next command.
 - A foreign or stale `mods_P.pak` is refused. A stale pak is one built for another profile, a
   different enabled-mod set, or a different game build (the Steam build id and main pak identity are
   part of the integration digest); rebuild with `rl drg mods apply --allow-write`.
@@ -191,8 +206,11 @@ rl content update apply eco:drg --yes
 
 `--check` compares every recorded mod.io file id with the catalogue and downloads no content.
 `apply` refreshes those entries and then rebuilds `mods_P.pak`, so a reported update is mounted on
-the next launch instead of only sitting in the library. Steam still owns the game binary; a direct
-Steam launch keeps Steam's own update.
+the next launch instead of only sitting in the library. Both act on the profile named by the
+instance (or the active profile when none is named); a non-active profile is refreshed in place and
+the result says the active profile's pak is unchanged, so an update check or apply cannot silently
+report on a different profile. Steam still owns the game binary; a direct Steam launch keeps
+Steam's own update.
 
 ## Layout
 

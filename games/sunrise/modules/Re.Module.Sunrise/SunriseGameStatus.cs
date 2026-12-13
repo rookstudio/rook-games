@@ -9,10 +9,16 @@ internal sealed class SunriseGameStatus(
     ISunriseLauncher launcher,
     ISunriseSessionSource sessions,
     SunriseBackupGame backups,
-    SunriseState? state = null)
-    : IGameStatus, IBackupGame, IGameTargetSwitch, IGameTargetLifecycle
+    SunriseState? state = null,
+    IContentGame? content = null,
+    IContentEdit? contentEdit = null,
+    ISaveGame? saves = null,
+    IDiagnostics? diagnostics = null,
+    ICaptureSource? captures = null)
+    : IGameStatus, IBackupGame, IGameTargetSwitch, IGameTargetLifecycle,
+        IContentGame, IContentEdit, ISaveGame, IDiagnostics, ICaptureSource
 {
-    internal const string EcosystemId = "eco:sunrise";
+    internal const string EcosystemId = SunriseIds.Ecosystem;
 
     /// <summary>The shortest command that installs and prepares a build in one step.</summary>
     internal static string SetupCommand => Prose(SetupTyped());
@@ -31,6 +37,94 @@ internal sealed class SunriseGameStatus(
 
     /// <inheritdoc />
     public string GameId => Id;
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<ContentProfile>> ListProfilesAsync(CancellationToken ct = default) =>
+        content is null
+            ? Task.FromResult<IReadOnlyList<ContentProfile>>([])
+            : content.ListProfilesAsync(ct);
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<ContentPackage>> SearchAsync(
+        ContentQuery query, CancellationToken ct = default) =>
+        content is null
+            ? Task.FromResult<IReadOnlyList<ContentPackage>>([])
+            : content.SearchAsync(query, ct);
+
+    /// <inheritdoc />
+    public Task<ContentResolution> ResolveAsync(
+        ContentPlanRequest request, CancellationToken ct = default) =>
+        content is null
+            ? Task.FromResult(new ContentResolution(false, []))
+            : content.ResolveAsync(request, ct);
+
+    /// <inheritdoc />
+    public ContentEditView Edits => contentEdit?.Edits ?? new ContentEditView();
+
+    /// <inheritdoc />
+    public Task<ContentProfile> SetEnabledAsync(
+        ContentToggleRequest request, CancellationToken ct = default) =>
+        contentEdit is null
+            ? throw new ContentCapabilityException(
+                ContentErrorCodes.NoEdit,
+                "This Sunrise composition has no local content edit adapter.")
+            : contentEdit.SetEnabledAsync(request, ct);
+
+    /// <inheritdoc />
+    public Task<ContentProfile> ReorderAsync(
+        ContentOrderRequest request, CancellationToken ct = default) =>
+        contentEdit is null
+            ? throw new ContentCapabilityException(
+                ContentErrorCodes.NoEdit,
+                "This Sunrise composition has no local content edit adapter.")
+            : contentEdit.ReorderAsync(request, ct);
+
+    /// <inheritdoc />
+    public Task<ContentProfile> SortAsync(
+        ContentSortRequest request, CancellationToken ct = default) =>
+        contentEdit is null
+            ? throw new ContentCapabilityException(
+                ContentErrorCodes.NoEdit,
+                "This Sunrise composition has no local content edit adapter.")
+            : contentEdit.SortAsync(request, ct);
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<SaveSet>> ListAsync(CancellationToken ct = default) =>
+        saves is null
+            ? Task.FromResult<IReadOnlyList<SaveSet>>([])
+            : saves.ListAsync(ct);
+
+    /// <inheritdoc />
+    public Task<SaveSet?> GetAsync(string instanceId, CancellationToken ct = default) =>
+        saves is null
+            ? Task.FromResult<SaveSet?>(null)
+            : saves.GetAsync(instanceId, ct);
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<DiagnosticSource>> ListSourcesAsync(
+        string instanceId, CancellationToken ct = default) =>
+        diagnostics is null
+            ? Task.FromResult<IReadOnlyList<DiagnosticSource>>([])
+            : diagnostics.ListSourcesAsync(instanceId, ct);
+
+    /// <inheritdoc />
+    public Task<DiagnosticReport> DiagnoseAsync(
+        DiagnosticRequest request, CancellationToken ct = default) =>
+        diagnostics is null
+            ? Task.FromResult(new DiagnosticReport(
+                EcosystemId,
+                request.InstanceId,
+                DateTimeOffset.UtcNow.ToString("O"),
+                [],
+                ["No Sunrise diagnostic adapter is installed."]))
+            : diagnostics.DiagnoseAsync(request, ct);
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<CaptureRoot>> ListRootsAsync(
+        CaptureSourceRequest request, CancellationToken ct = default) =>
+        captures is null
+            ? Task.FromResult<IReadOnlyList<CaptureRoot>>([])
+            : captures.ListRootsAsync(request, ct);
 
     /// <inheritdoc />
     public Task<IReadOnlyList<BackupSet>> DescribeBackupAsync(CancellationToken ct = default) =>
@@ -52,6 +146,16 @@ internal sealed class SunriseGameStatus(
         ManagesInstall = true,
         ManagesLaunch = true,
     };
+
+    private static readonly string[] TargetCapabilities =
+    [
+        GameTargetCapabilities.Content,
+        GameTargetCapabilities.Saves,
+        GameTargetCapabilities.Launch,
+        GameTargetCapabilities.Diagnostics,
+        GameTargetCapabilities.Capture,
+        GameTargetCapabilities.Backup,
+    ];
 
     /// <inheritdoc />
     public async Task<GameStatus> InspectAsync(CancellationToken ct = default)
@@ -77,30 +181,37 @@ internal sealed class SunriseGameStatus(
                 : "Build installed but not prepared";
         var account = await sessions.SelectedAccountAsync(ct).ConfigureAwait(false);
         var next = NextCommand(status, online);
-        var targets = status.Instances.Select(instance => new GameTarget(
-            Id,
-            DisplayName,
-            instance.Id,
-            instance.Name,
-            GameTargetKind.Instance,
-            GameTargetIsolation.Isolated,
-            instance.SunriseVersion,
-            0,
-            instance.Selected,
-            Installed: tag is not null)
+        var targets = status.Instances.Select(instance =>
         {
-            Detail = $"{instance.Kind} · {instance.SunriseVersion}",
-            Facts = new Dictionary<string, string>(StringComparer.Ordinal)
+            var mods = SunriseMods.Read(instance.Home).Count;
+            return new GameTarget(
+                Id,
+                DisplayName,
+                instance.Id,
+                instance.Name,
+                GameTargetKind.Instance,
+                GameTargetIsolation.Isolated,
+                instance.SunriseVersion,
+                mods,
+                instance.Selected,
+                Installed: tag is not null)
             {
-                ["kind"] = instance.Kind,
-                ["version"] = instance.SunriseVersion,
-            },
-            Capabilities =
-            [
-                GameTargetCapabilities.Launch,
-                GameTargetCapabilities.Backup,
-            ],
-            Rules = new GameTargetRules(CanCreate: true, CanDelete: true),
+                Detail = $"{instance.Kind} · {instance.SunriseVersion}",
+                Facts = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["kind"] = instance.Kind,
+                    ["version"] = instance.SunriseVersion,
+                    ["mods"] = mods.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    ["playedSeconds"] = instance.PlayedSeconds.ToString(
+                        System.Globalization.CultureInfo.InvariantCulture),
+                    ["lastPlayed"] = instance.LastPlayedMilliseconds is { } milliseconds
+                        ? DateTimeOffset.FromUnixTimeMilliseconds(milliseconds)
+                            .UtcDateTime.ToString("O", System.Globalization.CultureInfo.InvariantCulture)
+                        : string.Empty,
+                },
+                Capabilities = TargetCapabilities,
+                Rules = new GameTargetRules(CanCreate: true, CanDelete: true),
+            };
         }).ToArray();
         return new GameStatus(
             Id, DisplayName, ready, summary, steps, Prose(next))
@@ -147,11 +258,7 @@ internal sealed class SunriseGameStatus(
             {
                 ["kind"] = instance.Kind,
             },
-            Capabilities =
-            [
-                GameTargetCapabilities.Launch,
-                GameTargetCapabilities.Backup,
-            ],
+            Capabilities = TargetCapabilities,
             Rules = new GameTargetRules(CanCreate: true, CanDelete: true),
         };
     }
@@ -185,11 +292,7 @@ internal sealed class SunriseGameStatus(
             {
                 ["kind"] = instance.Kind,
             },
-            Capabilities =
-            [
-                GameTargetCapabilities.Launch,
-                GameTargetCapabilities.Backup,
-            ],
+            Capabilities = TargetCapabilities,
             Rules = new GameTargetRules(CanCreate: true, CanDelete: true),
         };
     }

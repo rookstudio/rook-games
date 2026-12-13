@@ -8,8 +8,12 @@ namespace Re.Module.Terraria;
 internal sealed class TerrariaGameStatus(
     TerrariaGame game,
     IContentGame? content = null,
-    IContentUpdate? updates = null)
-    : IGameStatus, IBackupGame, IContentGame, IContentApply, IContentEdit, IContentUpdate
+    IContentUpdate? updates = null,
+    ISaveGame? saves = null,
+    IDiagnostics? diagnostics = null,
+    ICaptureSource? captures = null)
+    : IGameStatus, IBackupGame, IContentGame, IContentApply, IContentEdit, IContentUpdate,
+        ISaveGame, IDiagnostics, ICaptureSource
 {
     internal const string EcosystemId = "eco:terraria";
 
@@ -116,6 +120,47 @@ internal sealed class TerrariaGameStatus(
         CancellationToken ct = default) =>
         _backups.RestoreAsync(context, ct);
 
+    /// <inheritdoc />
+    public Task<IReadOnlyList<SaveSet>> ListAsync(CancellationToken ct = default) =>
+        Saves.ListAsync(ct);
+
+    /// <inheritdoc />
+    public Task<SaveSet?> GetAsync(string instanceId, CancellationToken ct = default) =>
+        Saves.GetAsync(instanceId, ct);
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<DiagnosticSource>> ListSourcesAsync(
+        string instanceId,
+        CancellationToken ct = default) =>
+        Diagnostics.ListSourcesAsync(instanceId, ct);
+
+    /// <inheritdoc />
+    public Task<DiagnosticReport> DiagnoseAsync(
+        DiagnosticRequest request,
+        CancellationToken ct = default) =>
+        Diagnostics.DiagnoseAsync(request, ct);
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<CaptureRoot>> ListRootsAsync(
+        CaptureSourceRequest request,
+        CancellationToken ct = default) =>
+        Captures.ListRootsAsync(request, ct);
+
+    private ISaveGame Saves => saves
+        ?? throw new SaveException(
+            SaveErrorCodes.NoSaveSet,
+            "This Terraria composition has no save adapter.");
+
+    private IDiagnostics Diagnostics => diagnostics
+        ?? throw new DiagnosticException(
+            DiagnosticErrorCodes.NoCapability,
+            "This Terraria composition has no diagnostic adapter.");
+
+    private ICaptureSource Captures => captures
+        ?? throw new CaptureException(
+            CaptureErrorCodes.NoCapability,
+            "This Terraria composition has no capture adapter.");
+
     /// <summary>Terraria has no platform-managed instances or accounts, has Workshop mods, and
     /// delegates install and launch to Steam.</summary>
     internal static readonly GameCapabilities Capabilities = new()
@@ -180,6 +225,9 @@ internal sealed class TerrariaGameStatus(
                     [
                         GameTargetCapabilities.Share,
                         GameTargetCapabilities.Content,
+                        GameTargetCapabilities.Saves,
+                        GameTargetCapabilities.Capture,
+                        GameTargetCapabilities.Diagnostics,
                         GameTargetCapabilities.Backup,
                     ],
                     CheckpointSets = ["state"],

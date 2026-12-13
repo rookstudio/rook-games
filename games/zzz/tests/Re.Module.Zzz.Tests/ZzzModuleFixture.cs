@@ -24,6 +24,8 @@ internal sealed class ModulePlatform : IHoYoPlatform
 
     public string? LocalAppData { get; set; }
 
+    public string? UserProfile { get; set; }
+
     public bool StartResult { get; set; } = true;
 
     public string? StartError { get; set; }

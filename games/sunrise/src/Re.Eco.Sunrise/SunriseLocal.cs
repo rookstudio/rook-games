@@ -117,6 +117,28 @@ public sealed class SunriseState
         return document.Instances;
     }
 
+    /// <summary>The instance list without creating anything: no default home, no legacy-file
+    /// move, no directory. A store with no instance still reports the stable default so a
+    /// read-only capability can name the folder it would use. Diagnostics, saves and captures use
+    /// this, because their contract forbids writes.</summary>
+    public async Task<IReadOnlyList<SunriseLocalInstance>> ReadAsync(CancellationToken ct)
+    {
+        var stored = await Store.GetAsync<SunriseStateDocument>(StateEntity, ct)
+            .ConfigureAwait(false);
+        SunriseStateDocument document;
+        if (stored is not null)
+            document = Normalize(stored);
+        else if (File.Exists(_path))
+            document = await ReadLegacyAsync(ct).ConfigureAwait(false);
+        else
+            document = new SunriseStateDocument(CurrentSchema, []);
+
+        var instances = document.Instances.Count == 0
+            ? Default(document).Instances
+            : document.Instances;
+        return instances.ToArray();
+    }
+
     /// <summary>Adds a named instance and selects it.</summary>
     public async Task<SunriseLocalInstance> CreateAsync(
         string name,

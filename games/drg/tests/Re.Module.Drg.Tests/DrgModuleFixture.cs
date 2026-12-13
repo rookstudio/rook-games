@@ -6,6 +6,8 @@ using Re.Module.Sdk;
 using Re.Module.Testing;
 using Re.Platform;
 using Re.Platform.Local;
+using Re.Product;
+using Re.Steam;
 
 namespace Re.Module.Drg.Tests;
 
@@ -14,6 +16,9 @@ namespace Re.Module.Drg.Tests;
 /// (Steam files, HTTP, process table) is substituted.</summary>
 internal sealed class DrgModuleFixture : IAsyncDisposable
 {
+    /// <summary>The fake appmanifest build id every seeded deployment must name.</summary>
+    private const string BuildId = "1234567";
+
     private static readonly string[] SettingNames =
         ["RELIB_STEAM_ROOT", "RL_STEAM_ROOT", "RL_MODIO_TOKEN"];
 
@@ -54,14 +59,28 @@ internal sealed class DrgModuleFixture : IAsyncDisposable
 
     public string ProfileFile(string name) => Path.Combine(ProfilesRoot, name, "profile.json");
 
+    /// <summary>The fake Steam install directory, or null when the fixture has no game.</summary>
+    public string? GameDirectory => _gameDirectory;
+
     public string? ModsPak => _gameDirectory is null
         ? null
         : Path.Combine(_gameDirectory, DrgSteam.ModsPak);
 
+    /// <summary>The installed Mint proxy DLL path in the fake install.</summary>
+    public string? MintHook => _gameDirectory is null
+        ? null
+        : Path.Combine(_gameDirectory, DrgSteam.MintHookDll);
+
+    /// <summary>The hook log path in the fake install.</summary>
+    public string? MintHookLog => _gameDirectory is null
+        ? null
+        : Path.Combine(_gameDirectory, DrgSteam.MintHookLog);
+
     public static async Task<DrgModuleFixture> StartAsync(
         bool steam = true,
         bool appInstalled = true,
-        bool mainPak = true)
+        bool mainPak = true,
+        IGameLaunchGate? launchGate = null)
     {
         var root = Path.Combine(
             Path.GetTempPath(), "re-drg-module-tests", Guid.NewGuid().ToString("n"));
@@ -86,6 +105,8 @@ internal sealed class DrgModuleFixture : IAsyncDisposable
             ["RELIB_STEAM_ROOT"] = steamRoot,
         };
         services.Provide(new ModuleOptions(false, null, configuration).WithSettings(SettingNames));
+        if (launchGate is not null)
+            services.Provide<IGameLaunchGate>(launchGate);
 
         var fixture = new DrgModuleFixture(root, paths, http, processes, steamRoot, game);
         fixture.Host = await ModuleTestHost.StartAsync(
@@ -146,6 +167,51 @@ internal sealed class DrgModuleFixture : IAsyncDisposable
             new string('0', 64),
             DateTimeOffset.UtcNow,
             []);
+        WriteIntegrationPak(path, marker);
+    }
+
+    /// <summary>Plants a deployment the launch path accepts as current: the build artifact the
+    /// digest names, the same bytes as the installed pak, and Rook's bundled hook. The real asset
+    /// patcher needs a full game pak, so tests that are about deployment state use this instead.</summary>
+    public void SeedCurrentIntegration()
+    {
+        var game = _gameDirectory
+            ?? throw new InvalidOperationException("The fixture has no game install.");
+        var layout = DrgLayout.Create(LayoutRoot, game);
+        var profiles = new DrgProfiles(layout);
+        var profile = profiles.ActiveName ?? DrgProfiles.DefaultName;
+        var document = profiles.Read(profile);
+        var enabled = document.Mods.Where(mod => mod.Enabled).ToArray();
+        // Match the module's own integrator inputs so the cached artifact digest is the one the
+        // shipping deployment asks for.
+        var environment = SteamEnvironment.Discover(
+            [DrgSteam.AppId], new SteamDiscoveryOptions(Root: SteamRoot));
+        var buildId = environment?.FindApp(DrgSteam.AppId)?.BuildId;
+        var integrator = new DrgIntegrator(layout, () => false, () => buildId);
+        var digest = integrator.Digest(profile, enabled);
+        var artifact = layout.BuildFile(profile, digest);
+        Directory.CreateDirectory(Path.GetDirectoryName(artifact)!);
+        WriteIntegrationPak(
+            artifact,
+            new DrgIntegrationMarker(
+                1,
+                "rook",
+                DrgIntegrator.IntegrationVersion,
+                profile,
+                digest,
+                DateTimeOffset.UtcNow,
+                enabled.Select(mod => new DrgMarkerMod(
+                    mod.Name, mod.Sha256, mod.Enabled, mod.PakVersion)).ToArray()));
+        var installed = ModsPak!;
+        Directory.CreateDirectory(Path.GetDirectoryName(installed)!);
+        File.Copy(artifact, installed, overwrite: true);
+        var hook = MintHook!;
+        Directory.CreateDirectory(Path.GetDirectoryName(hook)!);
+        File.WriteAllBytes(hook, DrgMintHook.ReadAll());
+    }
+
+    private static void WriteIntegrationPak(string path, DrgIntegrationMarker marker)
+    {
         using var stream = File.Create(path);
         var writer = new UAssetAPI.PakBuilder()
             .Compression([UAssetAPI.PakCompression.Zlib])
@@ -205,7 +271,14 @@ internal sealed class DrgModuleFixture : IAsyncDisposable
     {
         var steamApps = Path.Combine(root, "steamapps");
         Directory.CreateDirectory(Path.Combine(steamApps, "common"));
-        File.WriteAllText(Path.Combine(root, "steam.sh"), "#!/bin/sh\nexit 0\n");
+        var steam = Path.Combine(root, "steam.sh");
+        File.WriteAllText(steam, "#!/bin/sh\nexit 0\n");
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(
+                steam,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
         if (!appInstalled)
             return null;
 
@@ -224,14 +297,14 @@ internal sealed class DrgModuleFixture : IAsyncDisposable
         }
         File.WriteAllText(
             Path.Combine(steamApps, "appmanifest_548430.acf"),
-            """
+            $$"""
             "AppState"
             {
                 "appid" "548430"
                 "name" "Deep Rock Galactic"
                 "StateFlags" "4"
                 "installdir" "Deep Rock Galactic"
-                "buildid" "1234567"
+                "buildid" "{{BuildId}}"
                 "LastUpdated" "1700000000"
             }
             """);

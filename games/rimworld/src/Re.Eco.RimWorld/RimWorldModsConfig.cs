@@ -173,10 +173,11 @@ public sealed class RimWorldModsConfigFile(
         IReadOnlyList<RimWorldMod> officialMods,
         string? version)
     {
-        var active = officialMods
+        var official = officialMods
             .Where(mod => mod.Source == RimWorldModSource.Official)
-            .Select(mod => mod.PackageId)
+            .OrderBy(mod => mod.PackageId, StringComparer.OrdinalIgnoreCase)
             .ToArray();
+        var active = official.Select(mod => mod.PackageId).ToArray();
         return new XDocument(
             new XDeclaration("1.0", "utf-8", null),
             new XElement(
@@ -185,7 +186,9 @@ public sealed class RimWorldModsConfigFile(
                 new XElement(
                     "activeMods",
                     active.Select(id => new XElement("li", id))),
-                new XElement("knownExpansions")));
+                new XElement(
+                    "knownExpansions",
+                    official.Select(mod => new XElement("li", mod.PackageId)))));
     }
 
     /// <summary>Replaces the <c>activeMods</c> list while keeping every other node, comment and

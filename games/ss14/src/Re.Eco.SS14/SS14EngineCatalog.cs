@@ -10,18 +10,29 @@ namespace Re.Eco.SS14;
 /// <summary>Where the Robust build manifests and the local engine/module trees live.</summary>
 public sealed record SS14EngineOptions
 {
-    /// <summary>The primary build manifest URL.</summary>
-    public string ManifestUrl { get; init; } =
+    /// <summary>The official build manifest URL.</summary>
+    public const string OfficialManifestUrl =
         "https://robust-builds.cdn.spacestation14.com/manifest.json";
-    /// <summary>The fallback build manifest URL.</summary>
-    public string? ManifestFallbackUrl { get; init; } =
+    /// <summary>The official build manifest fallback URL.</summary>
+    public const string OfficialManifestFallbackUrl =
         "https://robust-builds.fallback.cdn.spacestation14.com/manifest.json";
-    /// <summary>The engine module manifest URL.</summary>
-    public string ModulesUrl { get; init; } =
+    /// <summary>The official engine module manifest URL.</summary>
+    public const string OfficialModulesUrl =
         "https://robust-builds.cdn.spacestation14.com/modules.json";
-    /// <summary>The engine module manifest fallback URL.</summary>
-    public string? ModulesFallbackUrl { get; init; } =
+    /// <summary>The official engine module manifest fallback URL.</summary>
+    public const string OfficialModulesFallbackUrl =
         "https://robust-builds.fallback.cdn.spacestation14.com/modules.json";
+
+    /// <summary>The primary build manifest URL.</summary>
+    public string ManifestUrl { get; init; } = OfficialManifestUrl;
+    /// <summary>The fallback build manifest URL. A configured fork source sets this to null so an
+    /// unreachable fork can never be served by the official CDN.</summary>
+    public string? ManifestFallbackUrl { get; init; } = OfficialManifestFallbackUrl;
+    /// <summary>The engine module manifest URL.</summary>
+    public string ModulesUrl { get; init; } = OfficialModulesUrl;
+    /// <summary>The engine module manifest fallback URL, subject to the same rule as the build
+    /// manifest fallback.</summary>
+    public string? ModulesFallbackUrl { get; init; } = OfficialModulesFallbackUrl;
     /// <summary>The module data root.</summary>
     public required string Root { get; init; }
     /// <summary>The build signature public key as PEM text or a file path.</summary>
@@ -85,6 +96,7 @@ public sealed class SS14EngineCatalog
             "manifest.json",
             _options.ManifestUrl,
             _options.ManifestFallbackUrl,
+            "Robust build",
             refresh,
             ct).ConfigureAwait(false);
         return document;
@@ -98,6 +110,7 @@ public sealed class SS14EngineCatalog
             "modules.json",
             _options.ModulesUrl,
             _options.ModulesFallbackUrl,
+            "engine module",
             refresh,
             ct).ConfigureAwait(false);
     }
@@ -576,15 +589,20 @@ public sealed class SS14EngineCatalog
         string cacheName,
         string url,
         string? fallbackUrl,
+        string label,
         bool refresh,
         CancellationToken ct)
     {
         var cachePath = Path.Combine(_cache, cacheName);
         var cached = await ReadCachedDocumentAsync<T>(cachePath, ct).ConfigureAwait(false);
-        if (!refresh && cached is not null
-            && _time.GetUtcNow() - cached.FetchedAt < _options.ManifestFreshFor)
+        // A cache written from another source is not this source's data: a fork configured through
+        // its own URL must never silently read the official CDN's cached manifest.
+        var cacheMatchesSource = cached is not null
+            && SourceMatches(cached.Source, cacheName, url);
+        if (!refresh && cacheMatchesSource
+            && _time.GetUtcNow() - cached!.FetchedAt < _options.ManifestFreshFor)
         {
-            return cached.Value;
+            return cached!.Value;
         }
         foreach (var candidate in new[] { url, fallbackUrl })
         {
@@ -601,7 +619,7 @@ public sealed class SS14EngineCatalog
                     continue;
                 await AtomicFile.WriteJsonAsync(
                     cachePath,
-                    new SS14CachedDocument<T>(value, _time.GetUtcNow()),
+                    new SS14CachedDocument<T>(value, _time.GetUtcNow(), url),
                     Json,
                     ct: ct).ConfigureAwait(false);
                 return value;
@@ -609,14 +627,26 @@ public sealed class SS14EngineCatalog
             catch (Exception exception) when (exception is HttpRequestException or JsonException
                 or TaskCanceledException && !ct.IsCancellationRequested)
             {
-                // Try the mirror, then a stale cache.
+                // Try the configured mirror, then a stale cache from the same source.
             }
         }
-        if (cached is not null)
-            return cached.Value;
+        if (cacheMatchesSource)
+            return cached!.Value;
         throw new SS14Exception(
             "ss14.manifest-unreachable",
-            "The Robust build manifest could not be reached and no cached copy exists.");
+            $"The {label} manifest at '{url}' could not be reached and no cached copy from that "
+            + "source exists.");
+    }
+
+    /// <summary>Whether a cache entry was written from the configured URL. A legacy entry without
+    /// a source belongs to the official URL for its cache name, never to a configured fork.</summary>
+    private static bool SourceMatches(string? source, string cacheName, string url)
+    {
+        var expected = source
+            ?? (string.Equals(cacheName, "modules.json", StringComparison.Ordinal)
+                ? SS14EngineOptions.OfficialModulesUrl
+                : SS14EngineOptions.OfficialManifestUrl);
+        return string.Equals(expected, url, StringComparison.Ordinal);
     }
 
     private static async Task<SS14CachedDocument<T>?> ReadCachedDocumentAsync<T>(
@@ -764,7 +794,10 @@ public sealed class SS14EngineCatalog
 }
 
 /// <summary>One cached manifest with the time it was fetched.</summary>
-internal sealed record SS14CachedDocument<T>(T Value, DateTimeOffset FetchedAt);
+internal sealed record SS14CachedDocument<T>(
+    T Value,
+    DateTimeOffset FetchedAt,
+    string? Source = null);
 
 /// <summary>The marker written into an installed engine module directory.</summary>
 internal sealed record SS14InstalledModuleMarker(

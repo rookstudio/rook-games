@@ -10,6 +10,7 @@ using Re.Module.Sdk;
 using Re.Module.Testing;
 using Re.Platform;
 using Re.Platform.Local;
+using Re.Product;
 
 namespace Re.Module.Sunrise.Tests;
 
@@ -49,7 +50,7 @@ internal sealed class SunriseModuleFixture : IAsyncDisposable
 
     public string VersionsRoot => Path.Combine(SunriseRoot, "versions");
 
-    public static async Task<SunriseModuleFixture> StartAsync()
+    public static async Task<SunriseModuleFixture> StartAsync(IPlayStats? stats = null)
     {
         var root = Path.Combine(
             Path.GetTempPath(), "re-sunrise-module-tests", Guid.NewGuid().ToString("n"));
@@ -76,6 +77,8 @@ internal sealed class SunriseModuleFixture : IAsyncDisposable
             .SetVariable("JAVA_HOME", null);
         services.Provide<IPlatformEnvironment>(environment);
         services.Provide(new TestJavaRuntimeProbe());
+        if (stats is not null)
+            services.Provide(stats);
 
         var fixture = new SunriseModuleFixture(root, paths, accounts, http);
         fixture.Host = await ModuleTestHost.StartAsync(

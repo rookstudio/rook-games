@@ -39,6 +39,7 @@ public sealed class SunriseModule : ILauncherModule
         var options = services.Require<ModuleOptions>();
         var accounts = services.Require<IAccountDirectory>();
         var accountSessions = services.Require<IAccountSessionBroker>();
+        var playStats = services.Find<IPlayStats>();
 
         var layout = new SunriseLayout(Path.Combine(paths.Data, "sunrise"));
         IStore? activeStore = null;
@@ -48,11 +49,20 @@ public sealed class SunriseModule : ILauncherModule
             layout);
         var installer = new SunriseInstaller(layout, http);
         var preparation = new SunrisePreparation(layout, http, environment, javaProbe);
-        var launcher = new SunriseLocalLauncher(layout, state, installer);
+        var launcher = new SunriseLocalLauncher(layout, state, installer, playStats);
         var sessions = new SunrisePlatformSessions(accounts, accountSessions);
+        var content = new SunriseContentGame(state);
 
         builder.AddGame(new SunriseGameStatus(
-            launcher, sessions, new SunriseBackupGame(layout), state));
+            launcher,
+            sessions,
+            new SunriseBackupGame(layout),
+            state,
+            content,
+            content,
+            new SunriseSaveGame(state),
+            new SunriseDiagnosticGame(state),
+            new SunriseCaptureSource(state)));
         builder.AddPlugin(
             SunrisePlugin.Id,
             new SunrisePlugin(

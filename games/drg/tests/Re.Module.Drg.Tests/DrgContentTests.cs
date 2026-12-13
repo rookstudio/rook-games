@@ -262,6 +262,115 @@ public sealed class DrgContentTests
         profiles.Read("default").Mods.Should().BeEquivalentTo(before);
     }
 
+    [Fact]
+    public async Task ApplyEnablesAnExistingDisabledEntryWhenSelected()
+    {
+        await using var fixture = await StartedAsync();
+        var pak = ZipOfPak(fixture.CreatePak("ModHub.pak"));
+        MapCatalog(fixture, pak);
+        using var http = new HttpClient(fixture.Http);
+        var layout = DrgLayout.Create(Path.Combine(fixture.Paths.Data, "drg"), null);
+        var profiles = new DrgProfiles(layout);
+        var mods = new DrgMods(
+            layout, profiles, new DrgIntegrator(layout), http, () => false);
+        var content = new DrgContentGame(profiles, mods, _ => Task.CompletedTask);
+        var request = new ContentApplyRequest(
+            "default",
+            [new ContentSelection("modio:mod-hub")],
+            Confirmed: true,
+            AllowDownload: true);
+        await content.ApplyAsync(request, progress: null);
+        var installed = profiles.Read("default");
+        profiles.Save(installed with
+        {
+            Mods = installed.Mods
+                .Select(mod => mod with { Enabled = false })
+                .ToList(),
+        });
+
+        var result = await content.ApplyAsync(request, progress: null);
+
+        result.Applied.Should().BeTrue();
+        profiles.Read("default").Mods.Should().ContainSingle(mod =>
+            mod.ModIoModId == 1792770 && mod.Enabled);
+    }
+
+    [Fact]
+    public async Task ApplyHonoursADisabledSelection()
+    {
+        await using var fixture = await StartedAsync();
+        var pak = ZipOfPak(fixture.CreatePak("ModHub.pak"));
+        MapCatalog(fixture, pak);
+        using var http = new HttpClient(fixture.Http);
+        var layout = DrgLayout.Create(Path.Combine(fixture.Paths.Data, "drg"), null);
+        var profiles = new DrgProfiles(layout);
+        var mods = new DrgMods(
+            layout, profiles, new DrgIntegrator(layout), http, () => false);
+        var deployed = 0;
+        var content = new DrgContentGame(
+            profiles,
+            mods,
+            _ =>
+            {
+                deployed++;
+                return Task.CompletedTask;
+            });
+
+        var result = await content.ApplyAsync(
+            new ContentApplyRequest(
+                "default",
+                [new ContentSelection("modio:mod-hub", Enabled: false)],
+                Confirmed: true,
+                AllowDownload: true),
+            progress: null);
+
+        result.Applied.Should().BeTrue("the installed profile matches the disabled selection");
+        profiles.Read("default").Mods.Should().ContainSingle(mod =>
+            mod.ModIoModId == 1792770 && !mod.Enabled);
+        deployed.Should().Be(0, "a disabled selection installs nothing into the pak");
+        result.NextCommand!.Route.Should().Be("drg mods uninstall");
+    }
+
+    [Fact]
+    public async Task ApplyReportsNoMatchWhenTheEffectiveProfileDiffersFromThePlan()
+    {
+        await using var fixture = await StartedAsync();
+        var pak = ZipOfPak(fixture.CreatePak("ModHub.pak"));
+        MapCatalog(fixture, pak);
+        using var http = new HttpClient(fixture.Http);
+        var layout = DrgLayout.Create(Path.Combine(fixture.Paths.Data, "drg"), null);
+        var profiles = new DrgProfiles(layout);
+        var mods = new DrgMods(
+            layout, profiles, new DrgIntegrator(layout), http, () => false);
+        var content = new DrgContentGame(
+            profiles,
+            mods,
+            _ =>
+            {
+                // A concurrent writer disables the entry after apply prepared it.
+                var document = profiles.Read("default");
+                profiles.Save(document with
+                {
+                    Mods = document.Mods.Select(mod => mod with { Enabled = false }).ToList(),
+                });
+                return Task.CompletedTask;
+            });
+
+        var result = await content.ApplyAsync(
+            new ContentApplyRequest(
+                "default",
+                [new ContentSelection("modio:mod-hub")],
+                Confirmed: true,
+                AllowDownload: true),
+            progress: null);
+
+        result.Applied.Should().BeFalse();
+        result.Warnings.Should().Contain(warning =>
+            warning.StartsWith("Verification:", StringComparison.Ordinal)
+            && warning.Contains("disabled"));
+        result.NextCommand.Should().BeNull();
+    }
+
     private static async Task<DrgModuleFixture> StartedAsync()
     {
         var fixture = await DrgModuleFixture.StartAsync();

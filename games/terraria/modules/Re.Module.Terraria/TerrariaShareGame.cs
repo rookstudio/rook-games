@@ -246,9 +246,7 @@ public sealed class TerrariaShareGame(
                                 + $"{desired.WorkshopId.Value.ToString(CultureInfo.InvariantCulture)}.");
                     continue;
                 }
-                if (!string.Equals(match.Version, desired.Version, StringComparison.Ordinal)
-                    && !string.Equals(desired.Version, "local", StringComparison.Ordinal)
-                    && !string.Equals(match.Version, "local", StringComparison.Ordinal))
+                if (!string.Equals(match.Version, desired.Version, StringComparison.Ordinal))
                 {
                     warnings.Add(
                         $"'{match.Name}' is version {match.Version}, but the profile pins "

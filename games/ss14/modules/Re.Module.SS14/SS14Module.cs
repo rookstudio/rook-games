@@ -60,15 +60,23 @@ public sealed class SS14Module : ILauncherModule
         };
         var hubs = new SS14HubClient(http, hubOptions, time);
         var resolver = new SS14ServerResolver(http, hubs);
+        // A configured fork or mirror is the only source: an unreachable configured URL must
+        // refuse, never fall through to the official CDN's manifest or its mirror.
+        var buildsUrl = options.Setting("RL_SS14_BUILDS_URL");
+        var modulesUrl = options.Setting("RL_SS14_MODULES_URL");
         var engines = new SS14EngineCatalog(http, new SS14EngineOptions
         {
             Root = root,
             PublicKey = publicKey,
             Rid = options.Setting("RL_SS14_RID"),
-            ManifestUrl = options.Setting("RL_SS14_BUILDS_URL")
-                ?? "https://robust-builds.cdn.spacestation14.com/manifest.json",
-            ModulesUrl = options.Setting("RL_SS14_MODULES_URL")
-                ?? "https://robust-builds.cdn.spacestation14.com/modules.json",
+            ManifestUrl = buildsUrl ?? SS14EngineOptions.OfficialManifestUrl,
+            ManifestFallbackUrl = buildsUrl is null
+                ? SS14EngineOptions.OfficialManifestFallbackUrl
+                : null,
+            ModulesUrl = modulesUrl ?? SS14EngineOptions.OfficialModulesUrl,
+            ModulesFallbackUrl = modulesUrl is null
+                ? SS14EngineOptions.OfficialModulesFallbackUrl
+                : null,
         }, time);
         var content = new SS14ContentStore(http, new SS14ContentOptions
         {

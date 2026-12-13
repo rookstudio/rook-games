@@ -66,6 +66,8 @@ public static class RimWorldSorter
             StringComparer.OrdinalIgnoreCase);
         var indegree = mods.Keys.ToDictionary(key => key, _ => 0, StringComparer.OrdinalIgnoreCase);
         var missing = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        var references = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        var forcedMissing = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
         var incompatiblePairs = new SortedSet<string>(StringComparer.Ordinal);
         var unsupported = new SortedSet<string>(StringComparer.Ordinal);
         var rulesApplied = 0;
@@ -77,6 +79,41 @@ public static class RimWorldSorter
                 return;
             if (edges[from].Add(to))
                 indegree[to]++;
+        }
+
+        void AddReference(RimWorldMod mod, string? target, string field, bool after, bool forced)
+        {
+            if (string.IsNullOrWhiteSpace(target))
+                return;
+            if (mods.ContainsKey(target))
+            {
+                if (after)
+                    AddEdge(target, mod.PackageId);
+                else
+                    AddEdge(mod.PackageId, target);
+                return;
+            }
+
+            var key = $"{mod.PackageId}|{field}|{target}";
+            if (!references.Add(key))
+                return;
+            var message = $"'{mod.PackageId}' declares {field} '{target}', which is not active.";
+            if (forced)
+            {
+                forcedMissing.Add(key);
+                diagnostics.Add(RimWorldDiagnostic.Error(
+                    RimWorldDiagnosticCodes.MissingReference,
+                    message + " A forced edge has no target to honor; enable the mod or remove "
+                        + "the forced entry.",
+                    mod.PackageId));
+            }
+            else
+            {
+                diagnostics.Add(RimWorldDiagnostic.Warning(
+                    RimWorldDiagnosticCodes.MissingReference,
+                    message + " The edge is ignored for this order.",
+                    mod.PackageId));
+            }
         }
 
         void AddIncompatible(string left, string right)
@@ -134,10 +171,14 @@ public static class RimWorldSorter
                 }
             }
 
-            foreach (var target in mod.LoadAfter.Concat(mod.ForceLoadAfter))
-                AddEdge(target, mod.PackageId);
-            foreach (var target in mod.LoadBefore.Concat(mod.ForceLoadBefore))
-                AddEdge(mod.PackageId, target);
+            foreach (var target in mod.LoadAfter)
+                AddReference(mod, target, "loadAfter", after: true, forced: false);
+            foreach (var target in mod.ForceLoadAfter)
+                AddReference(mod, target, "forceLoadAfter", after: true, forced: true);
+            foreach (var target in mod.LoadBefore)
+                AddReference(mod, target, "loadBefore", after: false, forced: false);
+            foreach (var target in mod.ForceLoadBefore)
+                AddReference(mod, target, "forceLoadBefore", after: false, forced: true);
 
             if (rules?.Find(mod.PackageId) is { } rule)
             {
@@ -219,6 +260,7 @@ public static class RimWorldSorter
             unsupported.ToArray())
         {
             RulesApplied = rulesApplied,
+            MissingReferences = forcedMissing.ToArray(),
         };
     }
 

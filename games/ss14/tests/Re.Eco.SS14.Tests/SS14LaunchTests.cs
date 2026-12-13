@@ -79,6 +79,35 @@ public sealed class SS14LaunchTests
     }
 
     [Fact]
+    public async Task RecordsAnonymousIdentityAndRedialReasonForTheHandoff()
+    {
+        var root = TestRoot.New();
+        try
+        {
+            var fixture = await Fixture.CreateAsync(root, withAccount: true);
+            fixture.Launch.SetRedialReason("following a friend");
+            var plan = await fixture.Launch.PlanAsync(
+                "ss14://play.example:1212",
+                identity: LaunchIdentity.Anonymous,
+                allowDownload: true);
+            plan.Environment[SS14ClientHost.AnonymousVariable].Should().Be("1");
+            plan.Environment.Should().NotContainKey(SS14ClientHost.AccountVariable);
+            plan.Environment[SS14ClientHost.RedialReasonVariable]
+                .Should().Be("following a friend");
+
+            var next = await fixture.Launch.PlanAsync(
+                "ss14://play.example:1212", identity: null, allowDownload: true);
+            next.Environment.Should().NotContainKey(SS14ClientHost.RedialReasonVariable,
+                "the reason belongs to one handoff, not every later plan");
+            next.Environment[SS14ClientHost.AccountVariable].Should().Be(fixture.AccountId);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task StartsTheApprovedDescriptionWithoutPlanningAgain()
     {
         var root = TestRoot.New();
@@ -136,6 +165,7 @@ public sealed class SS14LaunchTests
         public required SS14Launch Launch { get; init; }
         public required FakeHandler Http { get; init; }
         public required string UserId { get; init; }
+        public required string AccountId { get; init; }
 
         public static async Task<Fixture> CreateAsync(string root, bool withAccount = false)
         {
@@ -214,6 +244,7 @@ public sealed class SS14LaunchTests
                 Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized)))));
             SS14Accounts? accounts = null;
             var userId = Guid.NewGuid().ToString();
+            var accountId = string.Empty;
             if (withAccount)
             {
                 var stack = new TestAccounts();
@@ -223,6 +254,7 @@ public sealed class SS14LaunchTests
                 await stack.Repository.SelectAsync(account.Id, SS14Accounts.Consumer);
                 accounts = new SS14Accounts(
                     stack.Repository, stack.Service, auth, stack.Service);
+                accountId = account.Id;
             }
             var client = new SS14ClientHost(new SS14ClientOptions { Root = data });
             var game = new SS14Game(
@@ -237,6 +269,7 @@ public sealed class SS14LaunchTests
                 Launch = new SS14Launch(game),
                 Http = resolverHandler,
                 UserId = userId,
+                AccountId = accountId,
             };
         }
     }

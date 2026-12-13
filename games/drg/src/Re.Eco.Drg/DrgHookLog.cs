@@ -52,6 +52,26 @@ public static class DrgHookLog
         }
     }
 
+    /// <summary>True when the recorded outcome predates the installed proxy DLL, so it describes a
+    /// previous hook and not the current one. A hook is rewritten before a fresh native attempt, so
+    /// a failure older than the DLL must not block the next launch.</summary>
+    public static bool IsStale(string? logPath, string? hookPath)
+    {
+        if (logPath is null || hookPath is null
+            || !File.Exists(logPath) || !File.Exists(hookPath))
+        {
+            return false;
+        }
+        try
+        {
+            return File.GetLastWriteTimeUtc(logPath) <= File.GetLastWriteTimeUtc(hookPath);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
     private static string Trim(string value) =>
         value.Length <= 160 ? value : value[..157] + "…";
 }
