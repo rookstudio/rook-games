@@ -102,7 +102,8 @@ public sealed class HytaleModule : ILauncherModule
             clientVerify,
             clientVersions,
             content,
-            captures));
+            captures),
+            HytaleProductPlugin.Id);
         builder.AddShareGame(share);
         builder.AddPlugin(HytalePlugin.Id, ecosystem);
         builder.AddPlugin(

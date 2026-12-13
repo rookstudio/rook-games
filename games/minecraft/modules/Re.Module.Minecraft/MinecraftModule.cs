@@ -100,7 +100,7 @@ public sealed class MinecraftModule : ILauncherModule
             accounts, () => minecraft.ActiveStore, content, saves, diagnostics, captures, updates,
             backups, deployment, installer, DeleteStorage,
             new MinecraftGameVersions(() => minecraft.ActiveStore, minecraft.CreateVersionCatalog));
-        builder.AddGame(readiness);
+        builder.AddGame(readiness, MinecraftProductPlugin.Id);
         var browsers = services.Find<ServerBrowserRegistry>();
         if (browsers is not null)
         {
@@ -108,7 +108,9 @@ public sealed class MinecraftModule : ILauncherModule
                 string.Equals(browser.GameId, MinecraftPlugin.EcosystemId, StringComparison.Ordinal));
             if (existingBrowser is null)
             {
-                browsers.Add(new MinecraftServerBrowser(() => minecraft.ActiveStore, workspace));
+                var browser = browsers.AddWithOwner(
+                    new MinecraftServerBrowser(() => minecraft.ActiveStore, workspace));
+                builder.Attach(MinecraftProductPlugin.Id, browser);
             }
             else if (string.Equals(
                          existingBrowser.GetType().FullName,
@@ -119,7 +121,9 @@ public sealed class MinecraftModule : ILauncherModule
                 // is a different runtime type with the same identity. Compare the stable name and
                 // replace this game's own browser during the validation registration.
                 browsers.Remove(MinecraftPlugin.EcosystemId);
-                browsers.Add(new MinecraftServerBrowser(() => minecraft.ActiveStore, workspace));
+                var browser = browsers.AddWithOwner(
+                    new MinecraftServerBrowser(() => minecraft.ActiveStore, workspace));
+                builder.Attach(MinecraftProductPlugin.Id, browser);
             }
             else
             {
@@ -148,7 +152,8 @@ public sealed class MinecraftModule : ILauncherModule
         var registered = netplay.Find(MinecraftNetplayGame.Id);
         if (registered is null)
         {
-            netplay.Register(new MinecraftNetplayGame(product));
+            var netplayRegistration = netplay.RegisterWithOwner(new MinecraftNetplayGame(product));
+            builder.Attach(MinecraftProductPlugin.Id, netplayRegistration);
         }
         else if (!string.Equals(
                      registered.GetType().FullName,

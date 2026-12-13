@@ -62,7 +62,8 @@ public sealed class SunriseModule : ILauncherModule
             content,
             new SunriseSaveGame(state),
             new SunriseDiagnosticGame(state),
-            new SunriseCaptureSource(state)));
+            new SunriseCaptureSource(state)),
+            SunriseProductPlugin.Id);
         builder.AddPlugin(
             SunrisePlugin.Id,
             new SunrisePlugin(

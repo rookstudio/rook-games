@@ -102,9 +102,10 @@ public sealed class SS14Module : ILauncherModule
             var registered = netplay.Find(SS14NetplayGame.Id);
             if (registered is null)
             {
-                netplay.Register(new SS14NetplayGame(
+                var netplayRegistration = netplay.RegisterWithOwner(new SS14NetplayGame(
                     connect => SS14Redial.SpawnPlay(
                         Environment.ProcessPath ?? "rl", connect, "netplay")));
+                builder.Attach(SS14ProductPlugin.Id, netplayRegistration);
             }
             else if (!string.Equals(
                          registered.GetType().FullName,
@@ -131,14 +132,18 @@ public sealed class SS14Module : ILauncherModule
             () => processes is not null
                 && ProcessProbe.IsRunning(processes, ["Robust.Client"]));
 
-        builder.AddGame(new SS14GameStatus(game));
+        builder.AddGame(new SS14GameStatus(game), SS14ProductPlugin.Id);
         builder.AddPlugin(SS14Kinds.PluginId, new SS14Plugin(game));
         builder.AddPlugin(
             SS14ProductPlugin.Id,
             new SS14ProductPlugin(game, launch, options.MachineReadable, options.GameProgress));
         builder.AddAccountProvider(new SS14AccountProvider(auth));
         builder.AddShareGame(new SS14ShareGame(state));
-        services.Find<ServerBrowserRegistry>()?.Add(new SS14ServerBrowser(game));
+        if (services.Find<ServerBrowserRegistry>() is { } browsers)
+        {
+            var browser = browsers.AddWithOwner(new SS14ServerBrowser(game));
+            builder.Attach(SS14ProductPlugin.Id, browser);
+        }
         builder.AddDoctorProbe(new SS14DoctorProbe(game));
         builder.AddDaemonHandler(
             "ss14.install",

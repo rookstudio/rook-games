@@ -112,7 +112,8 @@ public sealed class DrgModule : ILauncherModule
 
         builder.AddPlugin(DrgPlugin.Id, ecosystem);
         builder.AddGame(new DrgGameStatus(
-            game, backups, content, new DrgContentUpdateGame(mods, profiles), deployment));
+            game, backups, content, new DrgContentUpdateGame(mods, profiles), deployment),
+            DrgProductPlugin.Id);
         builder.AddDoctorProbe(new DrgDoctorProbe(game));
         builder.AddPlugin(
             DrgProductPlugin.Id,

@@ -72,10 +72,11 @@ public sealed class TerrariaModule : ILauncherModule
             var registered = netplay.Find(TerrariaNetplayGame.Id);
             if (registered is null)
             {
-                netplay.Register(new TerrariaNetplayGame(
+                var netplayRegistration = netplay.RegisterWithOwner(new TerrariaNetplayGame(
                     game.StatusAsync,
                     (edition, arguments, ct) =>
                         game.LaunchAsync(edition, allowLaunch: true, arguments, ct)));
+                builder.Attach(TerrariaProductPlugin.Id, netplayRegistration);
             }
             else if (!string.Equals(
                          registered.GetType().FullName,
@@ -98,7 +99,8 @@ public sealed class TerrariaModule : ILauncherModule
             new TerrariaContentUpdateGame(mods),
             new TerrariaSaveGame(game),
             new TerrariaDiagnosticGame(environment),
-            new TerrariaCaptureSource(game)));
+            new TerrariaCaptureSource(game)),
+            TerrariaProductPlugin.Id);
         builder.AddDoctorProbe(new TerrariaDoctorProbe(game));
         builder.AddPlugin(
             TerrariaProductPlugin.Id,
