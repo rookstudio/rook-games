@@ -6,7 +6,7 @@ using Re.Product;
 namespace Re.Module.Drg;
 
 /// <summary>Deep Rock Galactic's two generated outputs on the game-neutral deployment engine: the
-/// integration <c>mods_P.pak</c> and Rook's Mint hook. The profile document stays intent; the
+/// integration <c>mods_P.pak</c> and its optional runtime file. The profile document stays intent; the
 /// artifact is built once per profile digest and reused by the plan and apply that follow it.</summary>
 internal sealed class DrgContentDeployment(
     DrgLayout layout,
@@ -59,7 +59,7 @@ internal sealed class DrgContentDeployment(
         return Engine(request.InstanceId).IngestAsync(InstallId, request, ct);
     }
 
-    /// <summary>Applies with the product's explicit force consent for a foreign pak or hook.</summary>
+    /// <summary>Applies with the product's explicit force consent for a foreign pak or runtime.</summary>
     internal async Task<DrgApplyResult> ApplyProfileAsync(
         string profile,
         bool force,
@@ -231,8 +231,7 @@ internal sealed class DrgContentDeployment(
         var (artifact, size, sha256) = await integrator
             .BuildArtifactAsync(active, enabled, ct)
             .ConfigureAwait(false);
-        var hook = DrgMintHook.Materialize(layout);
-        var hookSha = AtomicFile.Sha256File(hook);
+        var runtime = integrator.MaterializeRuntimeFile();
         var files = new List<ContentDeploymentFile>
         {
             new(
@@ -242,98 +241,19 @@ internal sealed class DrgContentDeployment(
                 sha256,
                 size,
                 ContentDeploymentOrigins.Generated),
-            new(
-                "hook:" + hookSha,
-                new ContentFileTarget(BinRoot, "x3daudio1_7.dll"),
-                hook,
-                hookSha,
-                new FileInfo(hook).Length,
-                ContentDeploymentOrigins.Generated),
         };
-        if (layout.MintHookLog is { } log
-            && DrgHookLog.Inspect(log, true).Status == DrgCheckStatus.Fail)
+        if (runtime is not null)
         {
-            // The hook appends to this log. Applying a fresh hook is a new native attempt, so the
-            // failed outcome is reset through the same journaled deployment instead of lingering
-            // and blocking every later launch.
+            var runtimeSha = AtomicFile.Sha256File(runtime);
             files.Add(new ContentDeploymentFile(
-                "hook-log:reset",
-                new ContentFileTarget(BinRoot, "mint_hook.log"),
-                HookLogResetSource(),
-                ResetSha256,
-                0,
+                "runtime:" + runtimeSha,
+                new ContentFileTarget(BinRoot, Path.GetFileName(runtime)),
+                runtime,
+                runtimeSha,
+                new FileInfo(runtime).Length,
                 ContentDeploymentOrigins.Generated));
         }
         return files;
-    }
-
-    /// <summary>Resets a failed hook log before launch when the installed hook is the current build
-    /// and the failure predates it, so an outdated attempt cannot block play forever. A failure
-    /// newer than the installed hook is the current build's own result and is refused instead of
-    /// retried in a loop.</summary>
-    internal async Task<DrgHookLogPreparation> PrepareHookLogAsync(CancellationToken ct)
-    {
-        var logPath = layout.MintHookLog;
-        var hookPath = layout.MintHook;
-        if (logPath is null || hookPath is null || layout.ModsPak is not { } pak
-            || !File.Exists(pak))
-        {
-            return new DrgHookLogPreparation(false, null, null);
-        }
-        var state = DrgHookLog.Inspect(logPath, true);
-        if (state.Status != DrgCheckStatus.Fail)
-            return new DrgHookLogPreparation(false, null, null);
-        if (!File.Exists(hookPath) || !DrgMintHook.IsBundled(hookPath))
-        {
-            // Launch reports the missing or foreign hook with its own fix; do not overwrite the
-            // clearer refusal with a log reset.
-            return new DrgHookLogPreparation(false, null, null);
-        }
-        var profile = layout.ActiveProfileName() ?? DrgProfiles.DefaultName;
-        var document = new DrgProfiles(layout).TryRead(profile);
-        if (document is null || !document.Mods.Any(mod => mod.Enabled))
-        {
-            // A deployment with no enabled mods would remove the owned pak; a stale pak is the
-            // launch path's decision, not a reason to clear files.
-            return new DrgHookLogPreparation(false, null, null);
-        }
-        if (!DrgHookLog.IsStale(logPath, hookPath))
-        {
-            return new DrgHookLogPreparation(
-                false,
-                "The native hook failed on the installed build: " + state.Detail
-                + " That log is newer than the hook, so reinstalling the same build would repeat "
-                + "it. Inspect FSD/Binaries/Win64/mint_hook.log, then try "
-                + "rl drg mods apply --allow-write --force.",
-                state.Detail);
-        }
-        if (_isGameRunning())
-        {
-            return new DrgHookLogPreparation(
-                false,
-                "Deep Rock Galactic is running. Close it before the hook log can be reset.",
-                state.Detail);
-        }
-        await ApplyCoreAsync(profile, force: false, progress: null, ct).ConfigureAwait(false);
-        var after = DrgHookLog.Inspect(logPath, true);
-        return after.Status == DrgCheckStatus.Fail
-            ? new DrgHookLogPreparation(
-                false,
-                "The hook log still reports a failure after it was reset: " + after.Detail,
-                state.Detail)
-            : new DrgHookLogPreparation(true, null, state.Detail);
-    }
-
-    private static readonly string ResetSha256 = AtomicFile.Sha256(ReadOnlySpan<byte>.Empty);
-
-    private string HookLogResetSource()
-    {
-        var directory = Path.Combine(layout.CacheRoot, "hook");
-        Directory.CreateDirectory(directory);
-        var path = Path.Combine(directory, "mint_hook.log.reset");
-        if (!File.Exists(path) || new FileInfo(path).Length != 0)
-            AtomicFile.Write(path, ReadOnlySpan<byte>.Empty);
-        return path;
     }
 
     private void RefuseForeignTargets(string profile, ContentDeploymentState state)
@@ -353,21 +273,15 @@ internal sealed class DrgContentDeployment(
                     current.Detail + " Pass --force after reviewing the existing pak.");
             }
         }
-        var hook = layout.MintHook;
-        if (hook is not null && File.Exists(hook)
+        var runtime = layout.RuntimeFile;
+        if (runtime is not null && File.Exists(runtime)
             && !owned.Contains((BinRoot, "x3daudio1_7.dll"))
-            && !DrgMintHook.IsBundled(hook))
+            && !integrator.IsCurrentRuntimeFile(runtime))
         {
             throw new ContentCapabilityException(
                 ContentErrorCodes.NoApply,
-                "A different Mint proxy DLL is installed. Pass --force after reviewing it.");
+                "A different runtime file is installed. Pass --force after reviewing it.");
         }
     }
 }
 
-/// <summary>What a launch-time hook-log preparation did. <see cref="Refusal"/> is set when the
-/// current build's own hook failed and must be inspected instead of retried.</summary>
-internal sealed record DrgHookLogPreparation(
-    bool Reset,
-    string? Refusal,
-    string? Detail);

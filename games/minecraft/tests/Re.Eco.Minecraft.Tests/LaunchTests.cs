@@ -125,6 +125,24 @@ public sealed class LaunchTests
     }
 
     [Fact]
+    public async Task DemoIdentityAddsTheOfficialDemoFlagAndUsesTheLegacyToken()
+    {
+        await using var eco = await Ecosystem.StartAsync(new Fake());
+        var starter = new RecordingStarter();
+
+        var outcome = await eco.LaunchAsync(
+            starter,
+            new LaunchRequest(LaunchIdentity.Named("demo|Demo_Player"), Offline: true));
+
+        outcome.Successful.Should().BeTrue();
+        starter.Request!.Arguments.Should().Contain("--demo");
+        starter.Request.Arguments.Should().ContainInOrder(
+            "--username", "Demo_Player",
+            "--accessToken", "0",
+            "--userType", "legacy");
+    }
+
+    [Fact]
     public async Task QuickPlayWorldAddsTheSingleplayerFlag()
     {
         await using var eco = await Ecosystem.StartAsync(new Fake());

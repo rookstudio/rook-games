@@ -156,9 +156,8 @@ internal static class <Game>Logo
 }
 ```
 
-For the DRG page this is `DrgLogo.Art`; other shipped pages use `HytaleLogo.Art`,
-`MinecraftLogo.Art`, `RimWorldLogo.Art`, `SunriseLogo.Art`, `TerrariaLogo.Art`,
-`ValheimLogo.Art` and `RepoLogo.Art`.
+Shipped pages with art use `HytaleLogo.Art`, `RimWorldLogo.Art` and `TerrariaLogo.Art`.
+Pages without a bundled logo use the neutral placeholder.
 
 ## 6. Package, registry, tests
 

@@ -23,8 +23,7 @@ public sealed class HytaleLaunch : ILaunchable
         "Offline Play starts the stock Hytale client with a local name and UUID. This path is "
         + "unverified against current clients: some builds require an offline token, and a world "
         + "join may fail. Official servers and account-bound services reject an offline identity. "
-        + "The launcher does not patch the client or run an authentication server. For local "
-        + "testing without an account, use the separate unofficial hytale-offline module.";
+        + "The launcher does not patch the client or run an authentication server.";
 
     /// <summary>What online Play promises and what it does not.</summary>
     public const string OnlineCaveat =

@@ -33,11 +33,11 @@ public sealed class DrgBackupsTests
         await File.WriteAllBytesAsync(pak, [9, 9, 9]);
         var profiles = new DrgProfiles(layout);
         var mods = new DrgMods(
-            layout, profiles, new DrgIntegrator(layout, () => false), new HttpClient(), () => false);
+            layout, profiles, new DrgIntegrator(layout, () => false, provider: () => new TestIntegrationProvider()), new HttpClient(), () => false);
         var result = await mods.RollbackAsync(null, CancellationToken.None);
 
         result.Restored.Should().BeTrue();
         (await File.ReadAllBytesAsync(pak)).Should().Equal(bytes);
-        File.Exists(layout.MintHook).Should().BeTrue();
+        File.Exists(layout.RuntimeFile).Should().BeTrue();
     }
 }

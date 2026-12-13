@@ -68,9 +68,11 @@ public sealed record SunriseShowInput(
 [Command("re.product/sunrise.play", Summary = "Play a Sunrise instance",
     Execution = CommandExecution.ExternalHandoff,
     Description =
-        "Describe the installed game process by default; pass --allow-launch to start "
-        + "sunrise-client directly. A selected online account with a Mojang session supplies the "
-        + "session; --offline uses an offline profile without any account.",
+        "UNOFFICIAL: Rook is not affiliated with the Sunrise project. Describe the installed game "
+        + "process by default; pass --allow-launch to start sunrise-client directly. A selected "
+        + "Microsoft account that owns Minecraft: Java Edition and has a Mojang session supplies "
+        + "the session. --offline uses a local profile but still requires that same ownership "
+        + "proof; there is no account-free Play path.",
     Examples = new[]
     {
         "rl sunrise play",
@@ -91,10 +93,11 @@ public sealed record SunrisePlayInput(
         + "it would start.", Effect = ParamEffect.Process)]
     bool AllowLaunch = false,
     [property: Flag("--offline", help:
-        "Start without a Microsoft session, using an offline profile.")]
+        "Start without a Microsoft session, using a local profile. It still requires a selected "
+        + "Microsoft account that owns Minecraft: Java Edition.")]
     bool Offline = false,
     [property: Option("--username", help:
-        "The offline player name; defaults to the selected offline account or Player.")]
+        "The local player name used by --offline; defaults to Player.")]
     string? Username = null);
 
 /// <summary>Downloads and installs a Sunrise build directly from its published archive.</summary>
@@ -132,10 +135,12 @@ public sealed record SunriseInstallInput(
 [Command("re.product/sunrise.prepare", Summary = "Prepare Sunrise resources",
     Execution = CommandExecution.LongRunning,
     Description =
-        "Download an installed build's Minecraft metadata, jars, libraries and assets from Mojang, "
-        + "then run the archive's sunrise-prepare tool. No separate launcher and no owner account "
-        + "are needed. Nothing is fetched or written until --allow-network and --allow-write are "
-        + "both given.",
+        "UNOFFICIAL: Rook is not affiliated with the Sunrise project. Download an installed "
+        + "build's Minecraft metadata, jars, libraries and assets from Mojang, then run the "
+        + "archive's sunrise-prepare tool. This works only while a Microsoft account that owns "
+        + "Minecraft: Java Edition is selected; sign in with 'rl account login microsoft'. No "
+        + "separate launcher is used. Nothing is fetched or written until --allow-network and "
+        + "--allow-write are both given.",
     Examples = new[]
     {
         "rl sunrise prepare --allow-network --allow-write",
@@ -166,9 +171,11 @@ public sealed record SunrisePrepareInput(
 [Command("re.product/sunrise.setup", Summary = "Install and prepare Sunrise",
     Execution = CommandExecution.LongRunning,
     Description =
-        "Download and verify the newest published Sunrise build (or --build TAG), then prepare "
-        + "its resources from Mojang's public files. This is the shortest first-run path. Nothing "
-        + "is fetched or written until --allow-network and --allow-write are both given.",
+        "UNOFFICIAL: Rook is not affiliated with the Sunrise project. Download and verify the "
+        + "newest published Sunrise build (or --build TAG), then prepare its resources from "
+        + "Mojang's public files. This is the shortest first-run path. It requires a selected "
+        + "Microsoft account that owns Minecraft: Java Edition ('rl account login microsoft'). "
+        + "Nothing is fetched or written until --allow-network and --allow-write are both given.",
     Examples = new[]
     {
         "rl sunrise setup --allow-network --allow-write",

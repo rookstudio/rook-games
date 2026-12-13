@@ -145,8 +145,16 @@ public sealed record InstancePlanInput(
     Execution = CommandExecution.LongRunning,
     Preflight = "re.product/minecraft.instance.plan",
     Description =
-        "Download and assemble everything an instance needs to run. Network fetches are refused unless --allow-sources permits them.",
-    Examples = new[] { "rl minecraft instance install MyPack", "rl minecraft instance install MyPack --allow-sources all" })]
+        "Download and assemble everything an instance needs to run. Minecraft game files may only "
+        + "be downloaded for a selected Microsoft account that owns Minecraft: Java Edition; "
+        + "--demo permits the official account-free demo instead. Network fetches are refused "
+        + "unless --allow-sources permits them.",
+    Examples = new[]
+    {
+        "rl minecraft instance install MyPack",
+        "rl minecraft instance install MyPack --allow-sources all",
+        "rl minecraft instance install MyPack --demo --allow-sources all",
+    })]
 public sealed class InstanceInstallCommand(IInstanceOperations service)
     : ProductCommand<IInstanceOperations, InstanceInstallInput>(service, "instance.install");
 
@@ -159,9 +167,15 @@ public sealed record InstanceInstallInput(
         "Allow network downloads from these comma-separated host prefixes, or 'all'. Downloads are "
         + "refused without consent.", Effect = ParamEffect.Network)]
     string? AllowSources = null,
+    [property: Flag("--demo", help:
+        "Permit the account-free official demo when no Microsoft account that owns Minecraft: "
+        + "Java Edition is selected. The same client files are installed and launched with "
+        + "--demo.")]
+    bool Demo = false,
     [property: Flag("--background", help:
         "Run the install in the daemon so it survives this command exiting; requires a running "
-        + "daemon (rl daemon start). Without --json the command attaches a live view.")]
+        + "daemon (rl daemon start). Without --json the command attaches a live view. A demo "
+        + "install cannot run in the daemon.")]
     bool Background = false);
 
 /// <summary>Launches a named instance through the application launch pipeline.</summary>
@@ -169,8 +183,16 @@ public sealed record InstanceInstallInput(
 [Command("re.product/minecraft.instance.launch", Summary = "Launch a Minecraft instance",
     Execution = CommandExecution.LongRunning,
     Description =
-        "Launch an instance. By default this only previews the launch plan; pass --allow-launch to actually start the game.",
-    Examples = new[] { "rl minecraft instance launch MyPack", "rl minecraft instance launch MyPack --allow-launch" })]
+        "Launch an instance. By default this only previews the launch plan; pass --allow-launch to "
+        + "actually start the game. An offline account cannot start the game; --offline needs a "
+        + "selected Microsoft account that owns Minecraft: Java Edition, and --demo starts the "
+        + "official account-free demo.",
+    Examples = new[]
+    {
+        "rl minecraft instance launch MyPack",
+        "rl minecraft instance launch MyPack --allow-launch",
+        "rl minecraft instance launch MyPack --demo --allow-launch",
+    })]
 public sealed class InstanceLaunchCommand(IInstanceOperations service)
     : ProductCommand<IInstanceOperations, InstanceLaunchInput>(service, "instance.launch");
 
@@ -181,7 +203,7 @@ public sealed record InstanceLaunchInput(
     string Instance,
     [property: Option("--account", help:
         "Account to play as for this launch (id or username); defaults to the instance or global "
-        + "default."),
+        + "default. A Microsoft account that owns the game is required for --offline."),
         Completer(typeof(AccountCompleter))]
     string? Account = null,
     [property: Flag("--allow-launch", help:
@@ -189,9 +211,18 @@ public sealed record InstanceLaunchInput(
         + "starting it.", Effect = ParamEffect.Process)]
     bool AllowLaunch = false,
     [property: Flag("--offline", help:
-        "Play without an online session: an online account is used only for its name and the game "
-        + "runs under the offline identity. Does not change the account or the instance.")]
+        "Play without an online session: a licensed Microsoft account is used only for its name "
+        + "and the game runs under the offline identity. An offline account is refused. Does not "
+        + "change the account or the instance.")]
     bool Offline = false,
+    [property: Flag("--demo", help:
+        "Start the official account-free demo. No account or session is used; the game runs in "
+        + "demo mode and cannot play online.")]
+    bool Demo = false,
+    [property: Option("--demo-name", help:
+        "Local player name for --demo; 3-16 ASCII letters, digits or underscores. Defaults to "
+        + "Player.")]
+    string? DemoName = null,
     [property: Flag("--detach", help:
         "Return as soon as the process starts and keep the session durable in the daemon. "
         + "Refused when the instance declares a post-exit hook.")]
@@ -203,8 +234,15 @@ public sealed record InstanceLaunchInput(
     Execution = CommandExecution.LongRunning,
     Preflight = "re.product/minecraft.instance.plan",
     Description =
-        "Re-verify an instance and restore anything missing or corrupt. Network fetches are refused unless --allow-sources permits them.",
-    Examples = new[] { "rl minecraft instance repair MyPack --allow-sources all" })]
+        "Re-verify an instance and restore anything missing or corrupt. Minecraft game files may "
+        + "only be downloaded for a selected Microsoft account that owns Minecraft: Java Edition; "
+        + "--demo permits the official account-free demo. Network fetches are refused unless "
+        + "--allow-sources permits them.",
+    Examples = new[]
+    {
+        "rl minecraft instance repair MyPack --allow-sources all",
+        "rl minecraft instance repair MyPack --demo --allow-sources all",
+    })]
 public sealed class InstanceRepairCommand(IInstanceOperations service)
     : ProductCommand<IInstanceOperations, InstanceRepairInput>(service, "instance.repair");
 
@@ -217,9 +255,14 @@ public sealed record InstanceRepairInput(
         "Allow network downloads from these comma-separated host prefixes, or 'all'. Downloads are "
         + "refused without consent.", Effect = ParamEffect.Network)]
     string? AllowSources = null,
+    [property: Flag("--demo", help:
+        "Permit the account-free official demo when no Microsoft account that owns Minecraft: "
+        + "Java Edition is selected.")]
+    bool Demo = false,
     [property: Flag("--background", help:
         "Run the repair in the daemon so it survives this command exiting; requires a running "
-        + "daemon (rl daemon start). Without --json the command attaches a live view.")]
+        + "daemon (rl daemon start). Without --json the command attaches a live view. A demo "
+        + "repair cannot run in the daemon.")]
     bool Background = false);
 
 /// <summary>Changes the Minecraft version or loader an instance pins.</summary>

@@ -13,7 +13,7 @@ public static class DrgNext
         MissingMainPak,
         Foreign,
         Invalid,
-        MissingHook,
+        MissingRuntimeFile,
         NoMods,
         AuditErrors,
         DisableMods,
@@ -25,7 +25,9 @@ public static class DrgNext
     /// <summary>The exact next command, when the status names one a surface can dispatch without
     /// parsing prose. A running game, a missing external install and an unmanaged integration stay
     /// prose because they need a decision or an action outside the launcher.</summary>
-    public static LauncherNextCommand? TypedCommand(DrgStatus status)
+    public static LauncherNextCommand? TypedCommand(
+        DrgStatus status,
+        bool providerAvailable = true)
     {
         ArgumentNullException.ThrowIfNull(status);
         return Typed(Decide(
@@ -34,12 +36,13 @@ public static class DrgNext
             status.EnabledMods,
             status.Integration,
             status.Running,
-            status.MintHookPresent,
-            status.Audit));
+            status.RuntimeFilePresent,
+            status.Audit,
+            providerAvailable));
     }
 
     /// <summary>Plans the next step from the same facts <see cref="TypedCommand"/> reads.</summary>
-    public static string Command(DrgStatus status)
+    public static string Command(DrgStatus status, bool providerAvailable = true)
     {
         ArgumentNullException.ThrowIfNull(status);
         return Command(
@@ -48,8 +51,9 @@ public static class DrgNext
             status.EnabledMods,
             status.Integration,
             status.Running,
-            status.MintHookPresent,
-            status.Audit);
+            status.RuntimeFilePresent,
+            status.Audit,
+            providerAvailable);
     }
 
     /// <summary>Plans the next step from the same facts <see cref="TypedCommand"/> reads.</summary>
@@ -59,9 +63,11 @@ public static class DrgNext
         int enabled,
         DrgIntegrationState integration,
         bool running,
-        bool hookPresent,
-        DrgAuditReport? audit) =>
-        Prose(Decide(app, profile, enabled, integration, running, hookPresent, audit));
+        bool runtimePresent,
+        DrgAuditReport? audit,
+        bool providerAvailable = true) =>
+        Prose(Decide(
+            app, profile, enabled, integration, running, runtimePresent, audit, providerAvailable));
 
     private static Step Decide(
         DrgAppState app,
@@ -69,8 +75,9 @@ public static class DrgNext
         int enabled,
         DrgIntegrationState integration,
         bool running,
-        bool hookPresent,
-        DrgAuditReport? audit)
+        bool runtimePresent,
+        DrgAuditReport? audit,
+        bool providerAvailable)
     {
         if (running)
             return Step.Running;
@@ -82,8 +89,8 @@ public static class DrgNext
             return Step.Foreign;
         if (integration.Kind == DrgIntegrationKind.Invalid)
             return Step.Invalid;
-        if (integration.Installed && !hookPresent)
-            return Step.MissingHook;
+        if (providerAvailable && integration.Installed && !runtimePresent)
+            return Step.MissingRuntimeFile;
         if (enabled == 0 && integration.Kind == DrgIntegrationKind.None)
             return Step.NoMods;
         if (audit is { ErrorCount: > 0 })
@@ -108,8 +115,8 @@ public static class DrgNext
         Step.Foreign =>
             "Remove the other integration (or use --force), then apply the Rook profile.",
         Step.Invalid => "Run: rl drg mods apply --allow-write --force",
-        Step.MissingHook =>
-            "The integration pak is installed without its Mint hook; run: "
+        Step.MissingRuntimeFile =>
+            "The external integration is installed without its runtime file; run: "
             + "rl drg mods apply --allow-write",
         Step.NoMods =>
             "rl drg mods add <path-or-url>, then: rl drg mods apply --allow-write",
@@ -123,7 +130,7 @@ public static class DrgNext
     private static LauncherNextCommand? Typed(Step step) => step switch
     {
         Step.Invalid => new LauncherNextCommand("drg mods apply", ["--allow-write", "--force"]),
-        Step.MissingHook => new LauncherNextCommand("drg mods apply", ["--allow-write"]),
+        Step.MissingRuntimeFile => new LauncherNextCommand("drg mods apply", ["--allow-write"]),
         Step.NoMods => new LauncherNextCommand("drg mods add", ["<path-or-url>"]),
         Step.AuditErrors => new LauncherNextCommand("drg mods lint", []),
         Step.DisableMods => new LauncherNextCommand("drg mods uninstall", ["--yes"]),

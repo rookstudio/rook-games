@@ -6,8 +6,7 @@ account. It never patches `HytaleClient` and never runs a local authentication s
 
 - **Offline play** passes a local name and UUID through the client's own `--auth-mode offline`.
   This is unverified against current client builds; some builds require an offline token. Official
-  servers and account-bound services reject the identity. For local testing without an account, see
-  the separate unofficial [`hytale-offline`](../../unofficial/hytale-offline/README.md) module.
+  servers and account-bound services reject the identity.
 - **Online play** signs in through Hytale's official OAuth flow, mints a fresh game session from
   the selected account, and passes the stock client its official identity and session tokens.
   The tokens are injected at the process boundary, never in a preview, journal or log.

@@ -6,10 +6,10 @@ using UAssetAPI.UnrealTypes;
 
 namespace Re.Eco.Drg;
 
-/// <summary>Builds the single <c>mods_P.pak</c> the game mounts and installs it atomically. The
-/// writer mirrors the established external integration: first mod wins a path conflict, the base
-/// game's patched assets always win over a mod copy, mod asset registries are merged into the game
-/// registry, and the cooked integration assets are added last.</summary>
+/// <summary>Builds the single <c>mods_P.pak</c> the game mounts and installs it atomically. First
+/// mod wins a path conflict, the base game's patched assets always win over a mod copy, mod asset
+/// registries are merged into the game registry, and provider-supplied assets are added last when
+/// a provider is present.</summary>
 public sealed class DrgIntegrator
 {
     /// <summary>The integration version written into the marker.</summary>
@@ -20,50 +20,101 @@ public sealed class DrgIntegrator
         WriteIndented = true,
     };
 
-    private sealed record AssetPatch(string Path, Action<string> Apply, bool Required = false);
-
-    /// <summary>The complete cooked-asset edit plan. One entry is the source of truth for both the
-    /// mod-path exclusion set and the base-asset patch pass.</summary>
-    private static readonly AssetPatch[] Patches =
-    [
-        new("FSD/Content/Game/BP_PlayerControllerBase",
-            DrgAssetPatcher.PatchPlayerControllerBase, Required: true),
-        new("FSD/Content/Game/BP_GameInstance", DrgAssetPatcher.ReplaceModdedChecks),
-        new("FSD/Content/Game/SpaceRig/BP_PlayerController_SpaceRig",
-            DrgAssetPatcher.ReplaceModdedChecks),
-        new("FSD/Content/Game/StartMenu/Bp_StartMenu_PlayerController",
-            DrgAssetPatcher.ReplaceModdedChecks),
-        new("FSD/Content/UI/Menu_DeepDives/ITM_DeepDives_Join",
-            DrgAssetPatcher.ReplaceModdedChecks),
-        new("FSD/Content/UI/Menu_ServerList/_MENU_ServerList",
-            DrgAssetPatcher.ReplaceModdedChecks),
-        new("FSD/Content/UI/Menu_ServerList/WND_JoiningModded",
-            DrgAssetPatcher.ReplaceModdedChecks),
-        new("FSD/Content/UI/Menu_EscapeMenu/MENU_EscapeMenu",
-            DrgAssetPatcher.HideModdingTabButton),
-        new("FSD/Content/UI/Menu_EscapeMenu/Modding/MENU_Modding",
-            DrgAssetPatcher.RedirectModdingTabItem),
-        new("FSD/Content/UI/Menu_ServerList/ITM_ServerList_Entry",
-            DrgAssetPatcher.PatchServerListEntry),
-    ];
-
     private readonly DrgLayout _layout;
     private readonly Func<bool> _isGameRunning;
     private readonly Func<string?>? _baseVersion;
     private readonly IProgress<DrgBuildProgress>? _progress;
+    private readonly Func<IDrgIntegrationProvider?>? _provider;
 
-    /// <summary>Creates the integrator over one layout.</summary>
+    /// <summary>Creates the integrator over one layout. The optional <paramref name="provider"/>
+    /// resolves late, after every startup module has registered, so a separately installed
+    /// provider may supply the cooked-asset plan without the official module depending on it.</summary>
     public DrgIntegrator(
         DrgLayout layout,
         Func<bool>? isGameRunning = null,
         Func<string?>? baseVersion = null,
-        IProgress<DrgBuildProgress>? progress = null)
+        IProgress<DrgBuildProgress>? progress = null,
+        Func<IDrgIntegrationProvider?>? provider = null)
     {
         _layout = layout ?? throw new ArgumentNullException(nameof(layout));
         _isGameRunning = isGameRunning ?? DrgProcess.IsRunning;
         _baseVersion = baseVersion;
         _progress = progress;
+        _provider = provider;
     }
+
+    /// <summary>The provider, or null in the official-only composition.</summary>
+    internal IDrgIntegrationProvider? Provider => _provider?.Invoke();
+
+    /// <summary>True when a provider supplied an integration plan.</summary>
+    internal bool HasProvider => Provider is not null;
+
+    /// <summary>Plans a runtime-file write from the provider without touching the game directory.</summary>
+    internal DrgRuntimeFilePlan? PlanRuntimeFile(bool force)
+    {
+        var provider = Provider;
+        return provider is null ? null : PlanRuntimeFile(provider, force);
+    }
+
+    private DrgRuntimeFilePlan PlanRuntimeFile(IDrgIntegrationProvider provider, bool force)
+    {
+        if (provider.RuntimeFile is not { Length: > 0 } payload
+            || string.IsNullOrWhiteSpace(provider.RuntimeFileName))
+        {
+            return new DrgRuntimeFilePlan(null, false, false, []);
+        }
+        var path = _layout.RuntimeFile
+            ?? throw new InvalidOperationException("Deep Rock Galactic is not installed.");
+        if (File.Exists(path))
+        {
+            if (provider.IsCurrentRuntimeFile(path))
+                return new DrgRuntimeFilePlan(path, false, false, payload);
+            if (!force)
+            {
+                throw new InvalidOperationException(
+                    "A different runtime file is already installed at "
+                    + $"'{path}'. Pass --force to replace it.");
+            }
+            return new DrgRuntimeFilePlan(path, true, true, payload);
+        }
+        return new DrgRuntimeFilePlan(path, true, false, payload);
+    }
+
+    private DrgRuntimeFileRemoval PlanRemoveRuntimeFile(IDrgIntegrationProvider provider)
+    {
+        var path = _layout.RuntimeFile;
+        if (path is null || !File.Exists(path))
+            return new DrgRuntimeFileRemoval(null, false, false);
+        return provider.IsCurrentRuntimeFile(path)
+            ? new DrgRuntimeFileRemoval(path, true, false)
+            : new DrgRuntimeFileRemoval(path, false, true);
+    }
+
+    /// <summary>Writes the provider runtime file into the launcher cache for a deployment plan,
+    /// or null when no provider supplied one.</summary>
+    internal string? MaterializeRuntimeFile()
+    {
+        var provider = Provider;
+        if (provider?.RuntimeFile is not { Length: > 0 } payload
+            || string.IsNullOrWhiteSpace(provider.RuntimeFileName))
+        {
+            return null;
+        }
+        var directory = Path.Combine(_layout.CacheRoot, "runtime");
+        Directory.CreateDirectory(directory);
+        var path = Path.Combine(directory, provider.RuntimeFileName);
+        var expected = AtomicFile.Sha256(payload);
+        if (!File.Exists(path)
+            || !string.Equals(
+                AtomicFile.Sha256File(path), expected, StringComparison.Ordinal))
+        {
+            AtomicFile.Write(path, payload);
+        }
+        return path;
+    }
+
+    /// <summary>True only when the active provider owns the runtime file at this path.</summary>
+    internal bool IsCurrentRuntimeFile(string path) => Provider?.IsCurrentRuntimeFile(path) ?? false;
 
     /// <summary>Reads the installed pak's marker and compares it with the active profile.</summary>
     public DrgIntegrationState Inspect(string activeProfile)
@@ -91,7 +142,7 @@ public sealed class DrgIntegrator
                     0,
                     [],
                     null,
-                    "mods_P.pak has no Rook marker; Mint or another integrator owns it.");
+                    "mods_P.pak has no Rook marker; another integrator owns it.");
             }
             var marker = JsonSerializer.Deserialize<DrgIntegrationMarker>(markerBytes, Json)
                 ?? throw new InvalidDataException("The Rook marker is empty.");
@@ -175,12 +226,13 @@ public sealed class DrgIntegrator
         if ((current.Kind is DrgIntegrationKind.Foreign or DrgIntegrationKind.Invalid) && !force)
         {
             throw new InvalidOperationException(
-                current.Detail + " Pass --force to replace it, or remove it with Mint.");
+                current.Detail + " Pass --force to replace it.");
         }
+        var provider = Provider;
         var stopwatch = Stopwatch.StartNew();
         var warnings = new List<string>();
         DrgBackups.Capture(_layout, current, warnings);
-        var hook = DrgMintHook.Plan(_layout, force);
+        var runtime = provider is null ? null : PlanRuntimeFile(provider, force);
         var digest = Digest(profile, mods);
         var artifact = await BuildAsync(profile, mods, digest, warnings, ct).ConfigureAwait(false);
         try
@@ -188,8 +240,8 @@ public sealed class DrgIntegrator
             using var files = new AtomicFileSet();
             _progress?.Report(new DrgBuildProgress("Installing mods pak", "mods_P.pak", 0, 1));
             await files.CopyFromAsync(destination, artifact.Path, ct: ct).ConfigureAwait(false);
-            if (hook.Install)
-                await files.WriteAsync(hook.Path, hook.Payload, ct: ct).ConfigureAwait(false);
+            if (runtime is { Install: true })
+                await files.WriteAsync(runtime.Path!, runtime.Payload, ct: ct).ConfigureAwait(false);
             if (_isGameRunning())
             {
                 throw new DrgGameRunningException(
@@ -202,17 +254,11 @@ public sealed class DrgIntegrator
         {
             DrgConfinement.TryDeleteFile(_layout.LauncherRoot, artifact.Path);
         }
-        if (hook.Install)
+        if (runtime is { Install: true })
         {
-            warnings.Add(hook.ReplaceForeign
-                ? "Replaced a foreign Mint hook with Rook's bundled hook."
-                : "Installed Rook's bundled Mint hook.");
-        }
-        if (hook.Install)
-        {
-            // The hook appends to this log. Replacing the DLL starts a fresh native attempt, so a
-            // previous pattern-scan failure must not block the next launch forever.
-            TryDelete(_layout.MintHookLog ?? string.Empty);
+            warnings.Add(runtime.ReplaceForeign
+                ? "Replaced a different runtime file with the provider's copy."
+                : "Installed the provider's runtime file.");
         }
         return new DrgApplyResult(
             true,
@@ -225,8 +271,8 @@ public sealed class DrgIntegrator
             warnings);
     }
 
-    /// <summary>Removes the integration pak and Rook's bundled hook. A foreign pak is removed only
-    /// with <paramref name="force"/>; a foreign hook is always preserved.</summary>
+    /// <summary>Removes the integration pak and the provider's runtime file. A foreign pak is
+    /// removed only with <paramref name="force"/>; a foreign runtime file is always preserved.</summary>
     public DrgUninstallResult Uninstall(bool force)
     {
         if (_isGameRunning())
@@ -245,14 +291,20 @@ public sealed class DrgIntegrator
                     state.Detail + " Pass --force to remove it.");
             }
         }
-        var hook = DrgMintHook.PlanRemove(_layout);
+        var provider = Provider;
+        var runtime = provider is null ? null : PlanRemoveRuntimeFile(provider);
         var warnings = new List<string>();
-        if (hook.Foreign)
+        if (runtime is { Foreign: true })
         {
             warnings.Add(
-                "A foreign Mint hook remains in FSD/Binaries/Win64; Rook did not create it.");
+                "A different runtime file remains in FSD/Binaries/Win64; it was not removed.");
         }
-        if (!pakExists && !hook.Remove)
+        if (provider is null && _layout.RuntimeFile is { } existing && File.Exists(existing))
+        {
+            warnings.Add(
+                "A runtime file remains in FSD/Binaries/Win64; it was not created by this module.");
+        }
+        if (!pakExists && runtime is not { Remove: true })
         {
             return new DrgUninstallResult(
                 false,
@@ -264,15 +316,15 @@ public sealed class DrgIntegrator
         {
             if (pakExists)
                 files.Remove(path!);
-            if (hook.Remove)
-                files.Remove(hook.Path!);
+            if (runtime is { Remove: true })
+                files.Remove(runtime.Path!);
             files.Commit();
         }
-        var detail = pakExists && hook.Remove
-            ? "Removed the integration pak and Rook's bundled Mint hook."
+        var detail = pakExists && runtime is { Remove: true }
+            ? "Removed the integration pak and the provider runtime file."
             : pakExists
                 ? "Removed the integration pak."
-                : "No integration pak was installed; removed Rook's bundled Mint hook.";
+                : "No integration pak was installed; removed the provider runtime file.";
         return new DrgUninstallResult(true, path, detail, warnings);
     }
 
@@ -299,6 +351,8 @@ public sealed class DrgIntegrator
         CancellationToken ct)
     {
         DrgNative.Ensure();
+        var provider = Provider;
+        var edits = provider?.Edits ?? Array.Empty<DrgAssetEdit>();
         DrgConfinement.EnsureDirectory(_layout.LauncherRoot, "build");
         DrgConfinement.EnsureDirectory(_layout.LauncherRoot, "cache");
         var finalPath = _layout.BuildFile(profile, digest);
@@ -338,7 +392,7 @@ public sealed class DrgIntegrator
                 ?? throw new InvalidDataException("FSD/AssetRegistry.bin is missing from the game pak.");
             var registry = DrgAssetRegistry.Read(registryBytes);
             var deferred = new HashSet<string>(
-                Patches.Select(patch => patch.Path),
+                edits.Select(patch => patch.Path),
                 StringComparer.OrdinalIgnoreCase);
             var added = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var assetCounter = 0;
@@ -422,9 +476,9 @@ public sealed class DrgIntegrator
             }
 
             var baseCounter = 0;
-            for (var patchIndex = 0; patchIndex < Patches.Length; patchIndex++)
+            for (var patchIndex = 0; patchIndex < edits.Count; patchIndex++)
             {
-                var patch = Patches[patchIndex];
+                var patch = edits[patchIndex];
                 ct.ThrowIfCancellationRequested();
                 var assetPath = patch.Path;
                 var header = game.Read(assetPath + ".uasset");
@@ -456,13 +510,16 @@ public sealed class DrgIntegrator
                 writer.WriteFile(assetPath + ".uexp", File.ReadAllBytes(stem + ".uexp"));
                 _progress?.Report(new DrgBuildProgress(
                     "Patching game assets", Path.GetFileName(assetPath),
-                    patchIndex + 1, Patches.Length));
+                    patchIndex + 1, edits.Count));
             }
 
-            foreach (var (path, bytes) in DrgIntegrationAssets.ReadAll())
+            if (provider is not null)
             {
-                if (added.Add(path))
-                    writer.WriteFile(path, bytes);
+                foreach (var (path, bytes) in provider.Files)
+                {
+                    if (added.Add(path))
+                        writer.WriteFile(path, bytes);
+                }
             }
             writer.WriteFile("FSD/AssetRegistry.bin", registry.Write());
             writer.WriteFile(DrgLayout.MetaPath, DrgMeta.Build(IntegrationVersion, mods));

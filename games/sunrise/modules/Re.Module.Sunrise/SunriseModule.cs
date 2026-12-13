@@ -23,7 +23,7 @@ public sealed class SunriseModule : ILauncherModule
     /// <inheritdoc />
     public IReadOnlyList<ModuleCommandGroup> Groups =>
     [
-        new("sunrise", "Install, prepare and play the Sunrise game", 25),
+        new("sunrise", "Unofficial Sunrise builds: install, prepare and play (needs a Microsoft account that owns Minecraft: Java Edition)", 25),
     ];
 
     /// <inheritdoc />

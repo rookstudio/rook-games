@@ -104,7 +104,7 @@ public sealed class DrgModsTests
 
 
     [Fact]
-    public async Task AuditCoversTheMintLintSet()
+    public async Task AuditCoversTheExternalLintSet()
     {
         using var temp = new TempDirectory();
         var layout = DrgLayout.Create(temp.Path, null);

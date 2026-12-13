@@ -497,7 +497,7 @@ internal sealed class MinecraftLaunch : ILaunchable
             // The window and auto-join flags the launch settings contribute, through that same
             // translation, so this hand-built context applies exactly what ReLib's context builder
             // would rather than a divergent copy.
-            ExtraGameArguments = GameArguments(options, quickPlayWorld, version),
+            ExtraGameArguments = GameArguments(options, quickPlayWorld, version, identity.Demo),
 
             // A ModLauncher instance (Forge/NeoForge) launches through ForgeWrapper, which runs the
             // loader installer at launch time and needs its jar named. The mapper already injected
@@ -520,9 +520,13 @@ internal sealed class MinecraftLaunch : ILaunchable
     /// an older client has no flag to read, so a configured world is a refusal rather than a silent
     /// menu launch.</summary>
     private static IReadOnlyList<string>? GameArguments(
-        LaunchOptions options, string? quickPlayWorld, string version)
+        LaunchOptions options, string? quickPlayWorld, string version, bool demo)
     {
         var args = options.ToGameArguments().ToList();
+        // The official demo is the ordinary client started with --demo; metadata rules omit the
+        // flag for a normal launch, so the module adds it exactly for the demo identity.
+        if (demo)
+            args.Add("--demo");
         if (quickPlayWorld is null)
             return args.Count > 0 ? args : null;
         if (!MinecraftQuickPlay.Supports(version))
@@ -695,14 +699,28 @@ internal sealed class MinecraftLaunch : ILaunchable
     internal static string ElyByIdentity(string username, string profileId) =>
         $"elyby|{username}|{profileId}";
 
+    /// <summary>The identity of the official account-free demo: a local name, the legacy token and
+    /// the <c>--demo</c> flag the module adds to the command line.</summary>
+    internal static string DemoIdentity(string username) => $"demo|{username}";
+
     private sealed record MinecraftIdentity(
         string Name,
         string Uuid,
         string AccessToken,
-        string UserType)
+        string UserType,
+        bool Demo = false)
     {
         public static MinecraftIdentity From(string? value, bool offline = false)
         {
+            // Demo is checked before the offline branch: a demo launch is offline by definition but
+            // must still be told apart from a plain offline profile.
+            if (value?.Split('|') is ["demo", var demoName])
+            {
+                ValidateName(demoName);
+                return new MinecraftIdentity(
+                    demoName, OfflineUuid(demoName), "0", "legacy", Demo: true);
+            }
+
             if (offline)
                 return Offline(OfflineName(value));
 
@@ -744,7 +762,8 @@ internal sealed class MinecraftLaunch : ILaunchable
             if (value?.Split('|') is [_, var name, _]
                 && (value.StartsWith("msa|", StringComparison.Ordinal)
                     || value.StartsWith("elyby|", StringComparison.Ordinal)
-                    || value.StartsWith("offline|", StringComparison.Ordinal)))
+                    || value.StartsWith("offline|", StringComparison.Ordinal)
+                    || value.StartsWith("demo|", StringComparison.Ordinal)))
             {
                 return name;
             }

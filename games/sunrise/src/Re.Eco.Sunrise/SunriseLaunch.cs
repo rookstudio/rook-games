@@ -194,16 +194,17 @@ internal sealed class SunriseLaunch(
                 + "--allow-network --allow-write");
         }
 
-        if (!offline)
+        if (sessions is null
+            || !await sessions.CanProvideAsync(ct).ConfigureAwait(false))
         {
-            var platformSession = sessions is not null
-                && await sessions.CanProvideAsync(ct).ConfigureAwait(false);
-            if (!platformSession)
-            {
-                throw new SunriseLauncherException(
-                    "Sunrise needs an online account that owns Minecraft: Java Edition. "
-                    + "Select one with `rl account use NAME --for sunrise` or pass --offline.");
-            }
+            throw new SunriseLauncherException(
+                offline
+                    ? "Offline Sunrise Play still needs a Microsoft account that owns Minecraft: "
+                        + "Java Edition. Sign in with Microsoft, select that account for Sunrise, "
+                        + "and run Play again: " + SunrisePlugin.LicenseCommand
+                    : "Sunrise needs an online Microsoft account that owns Minecraft: Java "
+                        + "Edition. Sign in and select it with '" + SunrisePlugin.LicenseCommand
+                        + "', then 'rl account use NAME --for sunrise'.");
         }
 
         return new ResolvedSunrise(instance, _games.Locate(instance, tag));

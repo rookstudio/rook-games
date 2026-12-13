@@ -3,23 +3,6 @@
 This module bundles or links the following third-party work. Rook's own code in this module is
 MPL-2.0; the notices below cover the third-party parts only.
 
-## Mint
-
-- Project: `trumank/mint`
-- License: MIT
-- Copyright: 2023 Truman Kilen
-- Full text: [`THIRD-PARTY-MINT.txt`](THIRD-PARTY-MINT.txt)
-- Used for the cooked integration assets under
-  `src/Re.Eco.Drg/Integration/integration.zip` (`MI_SpawnMods`, `BPL_MINT`, JSON library and UI
-  widgets), the proxy hook in `src/Re.Eco.Drg/MintHook/x3daudio1_7.dll`, and as the reference for
-  the asset patches and `meta` postcard schema.
-- Hook source commit: `57aa964e7789f132481813a8f4b5781f924eccd1`.
-- Hook built with:
-  `cargo xwin build -p hook --release --target x86_64-pc-windows-msvc`.
-- Bundled hook SHA-256:
-  `796deb2fdd4d5c2acad1fb6f16721817a5dc6feb388626e2200aae666104be7d`.
-- The hook is loaded by the Windows game under Proton; it is not a Linux shared library.
-
 ## UAssetAPI
 
 - Project: https://github.com/atenfyr/UAssetAPI
@@ -39,8 +22,7 @@ MPL-2.0; the notices below cover the third-party parts only.
 
 ## MIT license text
 
-The MIT license text below applies to UAssetAPI and CityHash.Net; Mint's copy is in
-`THIRD-PARTY-MINT.txt`.
+The MIT license text below applies to UAssetAPI and CityHash.Net.
 
 ```text
 MIT License

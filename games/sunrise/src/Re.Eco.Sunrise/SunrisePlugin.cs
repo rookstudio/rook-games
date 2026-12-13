@@ -14,19 +14,24 @@ public sealed class SunrisePlugin : IPlugin
     /// <summary>This ecosystem's opaque subject kind.</summary>
     public const string Kind = "eco:sunrise/instance";
 
+    /// <summary>The account step that proves the Minecraft licence Sunrise needs.</summary>
+    public const string LicenseCommand = "rl account login microsoft";
+
     /// <summary>What the platform cannot promise about a Sunrise Play: the kernel starts the game
     /// binary itself, and the session comes from the selected rl account.</summary>
     public const string LaunchCaveat =
         "rl starts the Sunrise game binary directly. The selected online account in rl supplies "
-        + "a read-once Mojang session; no separate launcher process is involved. Play needs an "
-        + "account that owns Minecraft: Java Edition, or --offline for a local profile.";
+        + "a read-once Mojang session; no separate launcher process is involved. Play needs a "
+        + "Microsoft account that owns Minecraft: Java Edition.";
 
     /// <summary>What offline Play means: a local profile, no Microsoft session and no online
-    /// services; the game itself still starts directly.</summary>
+    /// services, but still only for a person whose selected account proves a Microsoft Minecraft
+    /// licence; the game itself starts directly.</summary>
     public const string OfflineLaunchCaveat =
         "Offline Play starts the Sunrise game binary with a local player name, without a Microsoft "
-        + "session. Single-player works; online servers and account-bound features do not. Run "
-        + "Play again without --offline to use the selected online account.";
+        + "session. It is available only after a Microsoft account that owns Minecraft: Java "
+        + "Edition signed in and was selected. Single-player works; online servers and "
+        + "account-bound features do not.";
 
     private readonly ISunriseLauncher _launcher;
     private readonly SunriseSettings _settings;

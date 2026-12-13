@@ -4,9 +4,8 @@ using Re.Steam;
 namespace Re.Eco.Drg;
 
 /// <summary>Hands a DRG launch to Steam. The game is a Windows UE4 build; there is no native Linux
-/// executable, so Proton (and Steam ownership of the process) is the only supported route. When a
-/// Rook integration is installed, the launch passes <c>-disablemodding</c> so the game's built-in
-/// mod manager does not fight the external pak.</summary>
+/// executable, so Proton (and Steam ownership of the process) is the only supported route. A
+/// separately installed provider may supply additional launch arguments.</summary>
 public sealed class DrgLaunch(
     DrgGame game,
     SteamClient? steam,
@@ -48,22 +47,25 @@ public sealed class DrgLaunch(
                 arguments,
                 status.Integration);
         }
-        if (status.Integration.Kind == DrgIntegrationKind.Foreign)
+        var provider = _game.HasIntegrationProvider;
+        var managed = status.Integration.Installed
+            && status.Integration.Kind != DrgIntegrationKind.Foreign;
+        if (provider && status.Integration.Kind == DrgIntegrationKind.Foreign)
         {
             return Refused(
-                "A mods_P.pak owned by Mint or another integrator is installed. Remove it or "
-                + "replace it with: rl drg mods apply --allow-write --force",
+                "The installed mods_P.pak is not managed by this module. Remove it or replace it "
+                + "with: rl drg mods apply --allow-write --force",
                 arguments,
                 status.Integration);
         }
-        if (status.Integration.Kind == DrgIntegrationKind.Stale)
+        if (managed && status.Integration.Kind == DrgIntegrationKind.Stale)
         {
             return Refused(
                 "The installed mod pak is stale. Run: rl drg play --allow-launch --allow-write",
                 arguments,
                 status.Integration);
         }
-        if (status.Integration.Kind == DrgIntegrationKind.Invalid)
+        if (managed && status.Integration.Kind == DrgIntegrationKind.Invalid)
         {
             return Refused(
                 status.Integration.Detail ?? "The installed mod pak cannot be read.",
@@ -78,40 +80,19 @@ public sealed class DrgLaunch(
                 arguments,
                 status.Integration);
         }
-        if (status.Integration.Installed && !status.MintHookPresent)
+        if (provider && managed && !status.RuntimeFilePresent)
         {
             return Refused(
-                "The integration pak is installed without its Mint hook. Run: "
-                + "rl drg mods apply --allow-write",
+                "The integration pak is installed without its runtime file.",
                 arguments,
                 status.Integration);
         }
-        if (status.Integration.Installed && !status.MintHookBundled)
+        if (provider && managed && !status.RuntimeFileCurrent)
         {
             return Refused(
-                "The installed Mint hook is not the build Rook ships. Run: "
-                + "rl drg mods apply --allow-write --force",
+                "The installed runtime file is not current for this integration.",
                 arguments,
                 status.Integration);
-        }
-        var staleHookLog = false;
-        if (status.Integration.Installed)
-        {
-            var hookLog = DrgHookLog.Inspect(_game.Layout.MintHookLog, true);
-            if (hookLog.Status == DrgCheckStatus.Fail)
-            {
-                if (!DrgHookLog.IsStale(_game.Layout.MintHookLog, _game.Layout.MintHook))
-                {
-                    return Refused(
-                        "The native hook failed on the installed build: " + hookLog.Detail
-                        + " Run: rl drg mods apply --allow-write --force",
-                        arguments,
-                        status.Integration);
-                }
-                // A failure older than the installed hook describes a previous attempt; the play
-                // path resets it before launch, and it must never block the current hook.
-                staleHookLog = true;
-            }
         }
         var client = _steam;
         if (client is null)
@@ -123,25 +104,26 @@ public sealed class DrgLaunch(
                 status.Integration);
         }
         var effective = new List<string>();
-        if (status.Integration.Installed)
-            effective.Add("-disablemodding");
+        if (managed && provider)
+            effective.AddRange(_game.IntegrationLaunchArguments);
         effective.AddRange(arguments);
         var spec = client.LaunchSpec(DrgSteam.AppId, effective);
         var command = Display(spec.Program, spec.Arguments);
-        var warning = status.Integration.Installed
-            ? "Steam applies your configured launch options as well; Rook never edits them. "
-                + "Keep -disablemodding in this launch request, not only in Steam's options."
-            : "No Rook integration is installed; the game launches without -disablemodding and "
-                + "the built-in mod manager remains authoritative.";
-        if (status.MintHookPresent && !status.MintHookBundled)
+        var warning = managed
+            ? provider
+                ? "Steam applies your configured launch options as well; Rook never edits them. "
+                    + "The external provider supplied additional launch arguments."
+                : "The installed mod pak is managed by Rook; no external provider supplied "
+                    + "additional launch arguments."
+            : "No managed integration is installed; the game launches with Steam's own "
+                + "launch options.";
+        if (status.Integration.Kind == DrgIntegrationKind.Foreign)
         {
-            warning += " The installed Mint hook is not the build Rook ships; replace it with "
-                + "rl drg mods apply --allow-write --force.";
+            warning += " An external mods_P.pak is present; this module does not manage it.";
         }
-        if (staleHookLog)
+        if (status.RuntimeFilePresent && !provider)
         {
-            warning += " A previous hook attempt failed before the current hook was installed; "
-                + "that log must be reset before the next native attempt.";
+            warning += " A runtime file is present in FSD/Binaries/Win64; this module does not manage it.";
         }
         if (!allowLaunch)
         {

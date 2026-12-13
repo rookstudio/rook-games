@@ -3,6 +3,7 @@
   <Folder Name="/games/drg/" />
   <Folder Name="/games/drg/modules/">
     <Project Path="games/drg/modules/Re.Module.Drg/Re.Module.Drg.csproj" />
+    <Project Path="games/drg/modules/Re.Module.DrgMint/Re.Module.DrgMint.csproj" />
   </Folder>
   <Folder Name="/games/drg/src/">
     <Project Path="games/drg/src/Re.Eco.Drg/Re.Eco.Drg.csproj" />
@@ -10,6 +11,7 @@
   <Folder Name="/games/drg/tests/">
     <Project Path="games/drg/tests/Re.Eco.Drg.Tests/Re.Eco.Drg.Tests.csproj" />
     <Project Path="games/drg/tests/Re.Module.Drg.Tests/Re.Module.Drg.Tests.csproj" />
+    <Project Path="games/drg/tests/Re.Module.DrgMint.Tests/Re.Module.DrgMint.Tests.csproj" />
   </Folder>
   <Folder Name="/games/genshin/" />
   <Folder Name="/games/genshin/modules/">
@@ -110,14 +112,6 @@
   </Folder>
   <Folder Name="/games/zzz/tests/">
     <Project Path="games/zzz/tests/Re.Module.Zzz.Tests/Re.Module.Zzz.Tests.csproj" />
-  </Folder>
-  <Folder Name="/unofficial/" />
-  <Folder Name="/unofficial/hytale-offline/" />
-  <Folder Name="/unofficial/hytale-offline/modules/">
-    <Project Path="unofficial/hytale-offline/modules/Re.Module.HytaleOffline/Re.Module.HytaleOffline.csproj" />
-  </Folder>
-  <Folder Name="/unofficial/hytale-offline/tests/">
-    <Project Path="unofficial/hytale-offline/tests/Re.Module.HytaleOffline.Tests/Re.Module.HytaleOffline.Tests.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Re.Module.Packaging.Tests/Re.Module.Packaging.Tests.csproj" />

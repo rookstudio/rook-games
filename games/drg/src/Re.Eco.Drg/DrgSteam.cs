@@ -21,15 +21,11 @@ public static class DrgSteam
     /// <summary>The main content pak relative to the install directory.</summary>
     public const string MainPak = "FSD/Content/Paks/FSD-WindowsNoEditor.pak";
 
-    /// <summary>The patch pak the integrator writes next to the main pak.</summary>
+    /// <summary>The external patch pak, when one is installed next to the main pak.</summary>
     public const string ModsPak = "FSD/Content/Paks/mods_P.pak";
 
-    /// <summary>The proxy DLL Mint installs. Rook installs its bundled build here, replaces a
-    /// foreign copy only with <c>--force</c>, and removes only a byte-identical copy.</summary>
-    public const string MintHookDll = "FSD/Binaries/Win64/x3daudio1_7.dll";
-
-    /// <summary>The hook's log, written next to the proxy DLL by the native integration.</summary>
-    public const string MintHookLog = "FSD/Binaries/Win64/mint_hook.log";
+    /// <summary>The external runtime file, when one is installed next to the executable.</summary>
+    public const string RuntimeFileDll = "FSD/Binaries/Win64/x3daudio1_7.dll";
 
     /// <summary>The game's own local-mod testing folder; it is deliberately not used by Rook.</summary>
     public const string LocalMods = "FSD/Mods";

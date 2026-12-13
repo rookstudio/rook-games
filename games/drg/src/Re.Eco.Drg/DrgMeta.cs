@@ -2,9 +2,8 @@ using System.Text;
 
 namespace Re.Eco.Drg;
 
-/// <summary>Writes the small postcard blob Mint's runtime hook reads. The schema is kept
-/// byte-compatible with Mint's <c>Meta</c> type so the bundled hook and a leftover Mint installation
-/// both understand the pak.</summary>
+/// <summary>Writes the small postcard blob that an external runtime reads. The schema stays
+/// byte-compatible with the existing integration format.</summary>
 internal static class DrgMeta
 {
     /// <summary>Builds the metadata blob for the enabled profile entries.</summary>

@@ -60,7 +60,7 @@ public sealed class DrgRegistryTests
     }
 
     [Fact]
-    public async Task FailedBuildDoesNotInstallTheHook()
+    public async Task FailedBuildDoesNotInstallTheRuntimeFile()
     {
         using var temp = new TempDirectory();
         var game = Path.Combine(temp.Path, "game");
@@ -70,7 +70,8 @@ public sealed class DrgRegistryTests
         var mainPak = layout.MainPak!;
         Directory.CreateDirectory(Path.GetDirectoryName(mainPak)!);
         await File.WriteAllBytesAsync(mainPak, [1, 2, 3]);
-        var integrator = new DrgIntegrator(layout, () => false);
+        var integrator = new DrgIntegrator(
+            layout, () => false, provider: () => new TestIntegrationProvider(withRuntime: false));
 
         Func<Task> apply = () => integrator.ApplyAsync(
             DrgProfiles.DefaultName,
@@ -79,7 +80,39 @@ public sealed class DrgRegistryTests
             CancellationToken.None);
 
         await apply.Should().ThrowAsync<DrgPakException>();
-        File.Exists(layout.MintHook).Should().BeFalse();
+        File.Exists(layout.RuntimeFile).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task ApplyWithoutProviderBuildsAPlainPak()
+    {
+        using var temp = new TempDirectory();
+        var game = Path.Combine(temp.Path, "game");
+        var layout = DrgLayout.Create(Path.Combine(temp.Path, "state"), game);
+        var profiles = new DrgProfiles(layout);
+        profiles.Create(DrgProfiles.DefaultName);
+        var mainPak = layout.MainPak!;
+        Directory.CreateDirectory(Path.GetDirectoryName(mainPak)!);
+        using (var stream = File.Create(mainPak))
+        {
+            var writer = new PakBuilder()
+                .Compression([PakCompression.Zlib])
+                .Writer(stream, PakVersion.V11, "../../../");
+            writer.WriteFile("FSD/AssetRegistry.bin", MinimalRegistry());
+            writer.WriteIndex();
+        }
+        var integrator = new DrgIntegrator(layout, () => false);
+
+        var result = await integrator.ApplyAsync(
+            DrgProfiles.DefaultName, [], force: false, CancellationToken.None);
+
+        result.Installed.Should().BeTrue();
+        File.Exists(result.PakPath).Should().BeTrue();
+        File.Exists(layout.RuntimeFile).Should().BeFalse(
+            "a plain pak needs no external runtime file");
+        using var pak = DrgPak.Open(result.PakPath);
+        pak.Read(DrgLayout.MarkerPath).Should().NotBeNull();
+        pak.Read(DrgLayout.MetaPath).Should().NotBeNull();
     }
 
     private static byte[] MinimalRegistry()

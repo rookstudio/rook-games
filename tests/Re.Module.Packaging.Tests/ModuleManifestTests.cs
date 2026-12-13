@@ -214,6 +214,16 @@ public sealed class ModuleManifestTests
                 var manifestPath = Path.Combine(moduleDirectory, "module.json");
                 if (File.Exists(manifestPath))
                 {
+                    using var manifest = JsonDocument.Parse(File.ReadAllText(manifestPath));
+                    if (!string.Equals(
+                            manifest.RootElement.TryGetProperty("kind", out var kind)
+                                ? kind.GetString()
+                                : null,
+                            "game",
+                            StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
                     discovered.Add(new DiscoveredModule(
                         Path.GetFileName(gameDirectory)!, moduleDirectory, manifestPath));
                 }

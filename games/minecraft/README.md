@@ -1,8 +1,30 @@
 # Minecraft, as a first-party game module
 
+> Unofficial module. **NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH
+> MOJANG OR MICROSOFT.** Minecraft is a trademark of Mojang Synergies AB.
+
 This directory owns the Minecraft Java ecosystem and its startup module. The module is packaged
 separately from `rl`; installing it adds the `rl minecraft` command group without changing the
 launcher.
+
+## Accounts and licensing
+
+- A download of Minecraft game files (`instance install`, `instance repair`, and a guided `play`
+  that must install) works only while a Microsoft account that owns Minecraft: Java Edition is
+  selected for the instance or for the `minecraft` consumer. The Microsoft provider stores an
+  account only after Minecraft Services returns that player's Minecraft profile, so the stored
+  account is the durable ownership proof.
+- `rl minecraft play` never creates an offline account. An offline account and an Ely.by login are
+  identities, not proof of a Minecraft licence, and neither can download game files or start the
+  game.
+- `--offline` is available only after the licensed Microsoft account signed in and is the account
+  the launch resolves. It uses that account's name and UUID with no online session.
+- `--demo` downloads and starts the official Minecraft demo with no account at all. The demo is the
+  ordinary client in demo mode; it cannot play online and cannot use a licensed session.
+- Ely.by can still be selected as an online launch account, but it is never the default for
+  Minecraft and does not satisfy the ownership gate.
+- The module carries no official game logo. The status page and JSON carry the required
+  non-affiliation notice.
 
 ## What the module owns
 
@@ -86,9 +108,9 @@ rl minecraft instance note set INSTANCE TEXT
 rl minecraft instance note clear INSTANCE
 rl minecraft instance configure INSTANCE [--group GROUP] [--notes TEXT] [--quick-play-world WORLD] [launch settings]
 rl minecraft instance plan INSTANCE
-rl minecraft instance install INSTANCE [--allow-sources all]
-rl minecraft instance launch INSTANCE [--allow-launch] [--offline] [--detach] [--account ACCOUNT]
-rl minecraft instance repair INSTANCE
+rl minecraft instance install INSTANCE [--allow-sources all] [--demo]
+rl minecraft instance launch INSTANCE [--allow-launch] [--offline] [--demo] [--demo-name NAME] [--detach] [--account ACCOUNT]
+rl minecraft instance repair INSTANCE [--allow-sources all] [--demo]
 rl minecraft instance rename INSTANCE NAME
 rl minecraft instance delete INSTANCE --yes
 rl minecraft version list [--loader fabric|quilt|forge|neoforge|liteloader] [--minecraft VERSION] [--unsupported]
@@ -145,7 +167,7 @@ rl saves delete SNAPSHOT --game eco:minecraft --instance INSTANCE --yes
 # not ping, connect or launch.
 rl servers --game eco:minecraft [--search TEXT] [--limit N]
 rl minecraft store collect [--yes]
-rl minecraft play [NAME] [--offline] --yes
+rl minecraft play [NAME] [--demo] [--offline] --yes
 
 # Screenshots through the shared capture index: newest first, metadata only.
 rl captures list --game eco:minecraft [--instance INSTANCE]
@@ -180,7 +202,9 @@ metadata, planning, launch assembly, archives, mods and packs; the module suite 
 surface and daemon registrations through the real host, with fake external I/O. `--allow-launch` is
 the explicit consent boundary for starting a game process; without it the command describes the
 process and stops. Networked installs, mod writes, Modrinth pack search/install/update and Java
-installs also require `--allow-sources`. Run `rl minecraft <command> --help` for the full option set.
+installs also require `--allow-sources`. The Microsoft ownership gate sits before every game-file
+download and before any offline launch; `--demo` is the only account-free download and launch.
+Run `rl minecraft <command> --help` for the full option set.
 
 ## Package
 
@@ -198,6 +222,9 @@ load.
 
 ## Known limits
 
+- Game-file downloads and offline play require a selected Microsoft account that owns Minecraft:
+  Java Edition. The module deliberately has no offline-account bootstrap; a machine with no
+  licensed account can only run the official demo (`--demo`).
 - Live client and modpack behavior is verified only by the opt-in checks in
   [`docs/live.md`](docs/live.md); the hermetic gate uses fake metadata and Java.
 - CurseForge search needs `RELIB_CURSEFORGE_API_KEY`; without it, use Modrinth or a direct pack.

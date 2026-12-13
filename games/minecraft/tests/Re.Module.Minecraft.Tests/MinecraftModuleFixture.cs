@@ -106,6 +106,44 @@ internal sealed class MinecraftModuleFixture : IAsyncDisposable
         return fixture;
     }
 
+    /// <summary>Seeds and selects a Microsoft account whose stored Minecraft profile is the
+    /// ownership proof the module requires for downloads and offline play.</summary>
+    public async Task<Account> SelectMicrosoftAccountAsync(string username = "Alex")
+    {
+        var profileId = Guid.NewGuid().ToString();
+        var account = new Account
+        {
+            Id = $"microsoft:{username.ToLowerInvariant()}",
+            Provider = AccountProviders.Microsoft,
+            Username = username,
+            ProfileId = profileId,
+            Profiles = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["minecraft:java"] = profileId,
+            },
+        };
+        await Accounts.Repository.SaveAsync(account);
+        await Accounts.Repository.SelectAsync(account.Id, "minecraft");
+        return account;
+    }
+
+    /// <summary>Seeds and selects an Ely.by account: an explicit online-launch identity that is
+    /// not Minecraft ownership proof.</summary>
+    public async Task<Account> SelectElyByAccountAsync(string username = "ElyPlayer")
+    {
+        var profileId = Guid.NewGuid().ToString();
+        var account = new Account
+        {
+            Id = $"elyby:{username.ToLowerInvariant()}",
+            Provider = AccountProviders.ElyBy,
+            Username = username,
+            ProfileId = profileId,
+        };
+        await Accounts.Repository.SaveAsync(account);
+        await Accounts.Repository.SelectAsync(account.Id, "minecraft");
+        return account;
+    }
+
     /// <summary>Runs one command line and requires it to succeed.</summary>
     public async Task<ModuleRun> Ok(params string[] args)
     {

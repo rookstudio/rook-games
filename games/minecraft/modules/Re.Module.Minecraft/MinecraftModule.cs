@@ -33,7 +33,7 @@ public sealed class MinecraftModule : ILauncherModule
     /// <inheritdoc />
     public IReadOnlyList<ModuleCommandGroup> Groups =>
     [
-        new("minecraft", "Set up, install and play Minecraft; manage instances, mods and runtimes", 20),
+        new("minecraft", "Unofficial Minecraft: Java Edition module; set up, install and play, manage instances, mods and runtimes", 20),
     ];
 
     /// <inheritdoc />
@@ -55,7 +55,6 @@ public sealed class MinecraftModule : ILauncherModule
 
         var accounts = services.Require<IAccountDirectory>();
         var accountSessions = services.Require<IAccountSessionBroker>();
-        var offlineIdentities = services.Find<IOfflineIdentities>();
         var metadataCache = Path.Combine(paths.Cache, "eco.minecraft", "meta");
         var minecraft = new MinecraftPlugin(
             http,
@@ -140,7 +139,6 @@ public sealed class MinecraftModule : ILauncherModule
             machineReadable: options.MachineReadable,
             promptBridge: options.PromptBridge,
             deleteStorage: DeleteStorage,
-            offlineIdentities: offlineIdentities,
             versionCatalog: minecraft.CreateVersionCatalog,
             launchGate: services.Find<IGameLaunchGate>(),
             updateGate: services.Find<IContentUpdateGate>(),
@@ -219,7 +217,7 @@ public sealed class MinecraftModule : ILauncherModule
 
         Func<DaemonRequest, CancellationToken, Task<SubmitResolution>> submit =
             (request, ct) => SubmitAsync(
-                request, minecraft, () => minecraft.ActiveStore, reconciliation, jobs,
+                request, minecraft, () => minecraft.ActiveStore, accounts, reconciliation, jobs,
                 options.Progress, deployment, ct);
         builder.AddDaemonHandler("install", submit);
         builder.AddDaemonHandler("repair", submit);
@@ -236,6 +234,7 @@ public sealed class MinecraftModule : ILauncherModule
         DaemonRequest request,
         MinecraftPlugin minecraft,
         Func<IStore> storeAccessor,
+        IAccountDirectory accounts,
         ReconciliationWorkflow reconciliation,
         IJobs jobs,
         IProgress<OperationProgress>? progress,
@@ -258,6 +257,18 @@ public sealed class MinecraftModule : ILauncherModule
         var subject = await instances.GetAsync(request.Target, token).ConfigureAwait(false);
         if (subject is null)
             return SubmitResolution.Refuse($"no instance '{request.Target}'");
+
+        if ((install || repair)
+            && !MinecraftLicense.Owns(
+                await MinecraftLicense.AccountForAsync(accounts, subject, token)
+                    .ConfigureAwait(false)))
+        {
+            return SubmitResolution.Refuse(
+                "Minecraft game files can only be downloaded for a Microsoft account that owns "
+                + "Minecraft: Java Edition. Run 'rl account login microsoft' and select the "
+                + "account for Minecraft, then submit again. The account-free demo cannot run in "
+                + "the daemon.");
+        }
 
         var applyRequest = new ReconciliationApplyRequest(
             new ReconciliationTarget(subject.Id, MinecraftPlugin.Kind),
@@ -374,14 +385,21 @@ public sealed class MinecraftModule : ILauncherModule
         if (instance is null)
             return SubmitResolution.Refuse($"no instance '{request.Target}'");
 
-        var account = await ResolveLaunchAccountAsync(instance.SelectedAccountId, accounts, token)
+        var account = await MinecraftLicense.AccountForAsync(accounts, instance, token)
             .ConfigureAwait(false);
         if (account is null)
         {
             return SubmitResolution.Refuse(
-                $"no Minecraft account is selected for '{instance.Id}'; select one with "
-                + "'rl account select ID', or create an offline account with "
-                + "'rl account login offline --name NAME'");
+                $"no Microsoft account that owns Minecraft: Java Edition is selected for "
+                + $"'{instance.Id}'; run 'rl account login microsoft' and select that account, or "
+                + "use the explicit demo route via 'rl minecraft play --demo'");
+        }
+        if (account.IsOffline)
+        {
+            return SubmitResolution.Refuse(
+                $"offline account '{account.Username}' cannot start Minecraft; sign in with a "
+                + "Microsoft account that owns Minecraft: Java Edition, or use the explicit demo "
+                + "route via 'rl minecraft play --demo'");
         }
 
         // A fresh id per submit lets a completed launch run again; reusing the instance id would
@@ -435,20 +453,6 @@ public sealed class MinecraftModule : ILauncherModule
             projection.Reference,
             MinecraftLaunch.AccessToken,
             session.ExpiryUtc);
-    }
-
-    private static async Task<Account?> ResolveLaunchAccountAsync(
-        string? instanceAccountId,
-        IAccountDirectory accounts,
-        CancellationToken token)
-    {
-        if (!string.IsNullOrWhiteSpace(instanceAccountId)
-            && await accounts.GetAsync(instanceAccountId, token).ConfigureAwait(false) is { } bound)
-        {
-            return bound;
-        }
-        return await accounts.GetSelectedAsync("minecraft", token).ConfigureAwait(false)
-            ?? await accounts.GetSelectedAsync("default", token).ConfigureAwait(false);
     }
 
     // An offline launch carries the UUID stored for this consumer, or the bare username that makes

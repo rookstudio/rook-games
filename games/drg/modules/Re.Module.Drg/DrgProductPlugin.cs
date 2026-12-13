@@ -105,8 +105,6 @@ internal sealed class DrgOperations(
         var status = await game.StatusAsync(ct).ConfigureAwait(false);
         var app = status.App;
         var integration = status.Integration;
-        var hookLog = DrgHookLog.Inspect(
-            game.Layout.MintHookLog, status.Integration.Installed);
         var fields = new List<ResultField>
         {
             new("Steam", status.SteamFound ? status.SteamRoot ?? "found" : "not found"),
@@ -128,19 +126,13 @@ internal sealed class DrgOperations(
             new("Integration", Integration(integration)),
             new("Pak profile", integration.Profile ?? "—"),
             new("Running", status.Running ? "yes" : "no"),
-            new("Mint hook", status.MintHookBundled
-                ? "present (Rook)"
-                : status.MintHookPresent ? "present (foreign)" : "absent"),
+            new("Runtime file", status.RuntimeFileCurrent
+                ? "current"
+                : status.RuntimeFilePresent ? "present" : "absent"),
             new("Audit", status.Audit is null
                 ? "no profile"
                 : $"{status.Audit.ErrorCount} error(s), {status.Audit.WarningCount} warning(s)"),
             new("Conflicts", status.Audit?.Conflicts.Count.ToString(CultureInfo.InvariantCulture) ?? "—"),
-            new("Hook log", hookLog.Status switch
-            {
-                DrgCheckStatus.Pass => "ok",
-                DrgCheckStatus.Warning => "not run yet",
-                _ => "failed",
-            }),
             new("Next", status.Next),
         };
         foreach (var warning in status.Warnings)
@@ -171,11 +163,7 @@ internal sealed class DrgOperations(
                         string.IsNullOrWhiteSpace(status.Launch?.LaunchOptions)
                             ? "none"
                             : status.Launch!.LaunchOptions,
-                        status.Integration.Installed
-                            && !(status.Launch?.LaunchOptions ?? string.Empty)
-                                .Contains("-disablemodding", StringComparison.OrdinalIgnoreCase)
-                            ? Emphasis.Warning
-                            : Emphasis.Muted),
+                        Emphasis.Muted),
                 ]),
             new(
                 "Deep Rock Galactic",
@@ -277,28 +265,13 @@ internal sealed class DrgOperations(
                         }),
                     ProductPresentation.Fact(
                         FetchIcon.Warning,
-                        "Mint hook",
-                        status.MintHookBundled
-                            ? "present (Rook)"
-                            : status.MintHookPresent ? "present (foreign)" : "absent",
-                        status.MintHookBundled
+                        "Runtime file",
+                        status.RuntimeFileCurrent
+                            ? "current"
+                            : status.RuntimeFilePresent ? "present" : "absent",
+                        status.RuntimeFileCurrent
                             ? Emphasis.Positive
-                            : status.MintHookPresent ? Emphasis.Warning : Emphasis.Muted),
-                    ProductPresentation.Fact(
-                        FetchIcon.Shield,
-                        "Hook log",
-                        hookLog.Status switch
-                        {
-                            DrgCheckStatus.Pass => "ok",
-                            DrgCheckStatus.Warning => "not run yet",
-                            _ => "failed",
-                        },
-                        hookLog.Status switch
-                        {
-                            DrgCheckStatus.Pass => Emphasis.Positive,
-                            DrgCheckStatus.Warning => Emphasis.Warning,
-                            _ => Emphasis.Negative,
-                        }),
+                            : status.RuntimeFilePresent ? Emphasis.Warning : Emphasis.Muted),
                 ]),
         };
         var persona = status.SteamSession.PersonaName is { Length: > 0 } name
@@ -311,8 +284,7 @@ internal sealed class DrgOperations(
                 persona is { Length: > 0 } ? $"{persona} @ Deep Rock Galactic" : "Deep Rock Galactic",
                 new FetchEmblem("Deep Rock Galactic", "drg"),
                 sections,
-                status.Next,
-                DrgLogo.Art),
+                status.Next),
             new DrgStatusView(status, status.Warnings));
     }
 
@@ -428,32 +400,6 @@ internal sealed class DrgOperations(
                     "drg.deployment-recovery-failed",
                     exception.Message,
                     Next: "rl content status --game eco:drg --instance " + profile));
-            }
-        }
-        if (deployment is not null && input.AllowLaunch)
-        {
-            DrgHookLogPreparation preparation;
-            try
-            {
-                preparation = await deployment.PrepareHookLogAsync(ct).ConfigureAwait(false);
-            }
-            catch (Exception exception) when (exception is not OperationCanceledException)
-            {
-                return ProductCommandResult.Failed(new ProductError(
-                    "drg.hook-log-failed",
-                    exception.Message,
-                    Next: "rl drg doctor"));
-            }
-            if (preparation.Refusal is { } refusal)
-            {
-                return ProductCommandResult.Failed(new ProductError(
-                    "drg.hook-log-failed", refusal, Next: "rl drg doctor"));
-            }
-            if (preparation.Reset)
-            {
-                warnings.Add(
-                    "The previous hook log predated the installed hook and was reset before "
-                    + "launch.");
             }
         }
         status ??= await game.StatusAsync(ct).ConfigureAwait(false);
@@ -1225,7 +1171,7 @@ internal sealed class DrgOperations(
         DrgIntegrationKind.None => "not installed",
         DrgIntegrationKind.Current => "installed · current",
         DrgIntegrationKind.Stale => "installed · stale",
-        DrgIntegrationKind.Foreign => "foreign (Mint or another integrator)",
+        DrgIntegrationKind.Foreign => "foreign (another integrator)",
         DrgIntegrationKind.Invalid => "invalid",
         _ => state.Kind.ToString(),
     };

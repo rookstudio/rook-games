@@ -33,7 +33,7 @@ internal sealed class SunriseGameStatus(
     public string Id => EcosystemId;
 
     /// <inheritdoc />
-    public string DisplayName => "Sunrise";
+    public string DisplayName => "Sunrise (unofficial)";
 
     /// <inheritdoc />
     public string GameId => Id;
@@ -163,24 +163,29 @@ internal sealed class SunriseGameStatus(
         var status = await launcher.StatusAsync(ct).ConfigureAwait(false);
         var tag = InstalledTag(status);
         var prepared = IsPrepared(status, tag);
-        var ready = tag is not null && prepared;
-        var online = await sessions.CanProvideAsync(ct).ConfigureAwait(false);
+        var licensed = await sessions.CanProvideAsync(ct).ConfigureAwait(false);
+        var ready = licensed && tag is not null && prepared;
         IReadOnlyList<ReadinessStep> steps =
         [
+            new("Microsoft account", licensed,
+                licensed ? null : SunriseNotices.LicenseCommand),
             new("Build installed", tag is not null,
                 tag is null ? SetupCommand : null),
             new("Resources prepared", prepared,
                 prepared ? null : tag is null ? SetupCommand : PrepareCommand(tag)),
             new("Ready to play", ready,
-                ready ? null : tag is null ? SetupCommand : PrepareCommand(tag)),
+                ready ? null : !licensed ? SunriseNotices.LicenseCommand
+                    : tag is null ? SetupCommand : PrepareCommand(tag)),
         ];
-        var summary = ready
-            ? "Ready to play"
-            : tag is null
-                ? "No build installed"
-                : "Build installed but not prepared";
+        var summary = !licensed
+            ? "No Microsoft account that owns Minecraft: Java Edition"
+            : ready
+                ? "Ready to play"
+                : tag is null
+                    ? "No build installed"
+                    : "Build installed but not prepared";
         var account = await sessions.SelectedAccountAsync(ct).ConfigureAwait(false);
-        var next = NextCommand(status, online);
+        var next = NextCommand(status, licensed);
         var targets = status.Instances.Select(instance =>
         {
             var mods = SunriseMods.Read(instance.Home).Count;
@@ -223,6 +228,10 @@ internal sealed class SunriseGameStatus(
                     LauncherIdentityKinds.Account, account.Id, account.Username),
             NextCommand = next,
             Capabilities = Capabilities,
+            Facts = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["notice"] = SunriseNotices.Unofficial,
+            },
             InstallState = tag is null
                 ? LauncherGameInstallState.NotInstalled
                 : LauncherGameInstallState.Installed,
@@ -326,11 +335,13 @@ internal sealed class SunriseGameStatus(
         bool onlineSession)
     {
         ArgumentNullException.ThrowIfNull(status);
+        if (!onlineSession)
+            return new LauncherNextCommand("account login", ["microsoft"]);
         var tag = InstalledTag(status);
         if (tag is null)
             return SetupTyped();
         return IsPrepared(status, tag)
-            ? PlayTyped(onlineSession)
+            ? PlayTyped(onlineSession: true)
             : PrepareTyped(tag);
     }
 

@@ -43,13 +43,39 @@ public sealed class DrgNextTests
         var status = Status(
             enabled: 1,
             kind: DrgIntegrationKind.Stale,
-            hook: true,
+            runtime: true,
             profile: Profile());
 
         var typed = DrgNext.TypedCommand(status);
         typed.Should().NotBeNull();
         typed!.ToCommandLine().Should().Be("rl drg mods apply --allow-write");
         DrgNext.Command(status).Should().Be("rl drg mods apply --allow-write");
+    }
+
+    [Fact]
+    public void PlainModsPointAtApplyWithoutAProvider()
+    {
+        var status = Status(enabled: 1, profile: Profile());
+
+        var typed = DrgNext.TypedCommand(status, providerAvailable: false);
+        typed.Should().NotBeNull();
+        typed!.ToCommandLine().Should().Be("rl drg mods apply --allow-write");
+        DrgNext.Command(status, providerAvailable: false)
+            .Should().Be("rl drg mods apply --allow-write");
+    }
+
+    [Fact]
+    public void CurrentPlainIntegrationCanLaunchWithoutAProvider()
+    {
+        var status = Status(
+            enabled: 1,
+            kind: DrgIntegrationKind.Current,
+            runtime: false,
+            profile: Profile());
+
+        var typed = DrgNext.TypedCommand(status, providerAvailable: false);
+        typed.Should().NotBeNull();
+        typed!.ToCommandLine().Should().Be("rl drg play --allow-launch");
     }
 
     private static DrgStatus Status(
@@ -59,7 +85,7 @@ public sealed class DrgNextTests
         int enabled = 0,
         bool running = false,
         DrgIntegrationKind kind = DrgIntegrationKind.None,
-        bool hook = false,
+        bool runtime = false,
         DrgProfileSummary? profile = null)
     {
         var app = new DrgAppState(
@@ -86,7 +112,7 @@ public sealed class DrgNextTests
             enabled,
             running,
             integration,
-            hook,
+            runtime,
             false,
             string.Empty,
             []);

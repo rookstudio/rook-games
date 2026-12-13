@@ -33,15 +33,10 @@ public sealed record DrgLayout(string LauncherRoot, string? GameDirectory)
         ? null
         : Path.Combine(GameDirectory, DrgSteam.Executable);
 
-    /// <summary>Mint's proxy DLL, normally Rook's bundled hook, or a foreign copy.</summary>
-    public string? MintHook => GameDirectory is null
+    /// <summary>The external runtime file, when one is present.</summary>
+    public string? RuntimeFile => GameDirectory is null
         ? null
-        : Path.Combine(GameDirectory, DrgSteam.MintHookDll);
-
-    /// <summary>The Mint hook log next to the proxy DLL, or null when the game is absent.</summary>
-    public string? MintHookLog => GameDirectory is null
-        ? null
-        : Path.Combine(GameDirectory, DrgSteam.MintHookLog);
+        : Path.Combine(GameDirectory, DrgSteam.RuntimeFileDll);
 
     /// <summary>The game's development local-mod folder.</summary>
     public string? LocalModsDirectory => GameDirectory is null
@@ -71,7 +66,7 @@ public sealed record DrgLayout(string LauncherRoot, string? GameDirectory)
     /// <summary>The integration marker stored inside a Rook-built <c>mods_P.pak</c>.</summary>
     public const string MarkerPath = "Rook/integration.json";
 
-    /// <summary>The Mint-compatible metadata blob, present for a leftover Mint hook.</summary>
+    /// <summary>The metadata blob next to an external runtime file.</summary>
     public const string MetaPath = "meta";
 
     /// <summary>The directory one profile owns.</summary>

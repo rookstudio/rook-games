@@ -25,10 +25,4 @@
     <PackageReference Include="UAssetAPI" />
     <PackageReference Include="CityHash.Net" />
   </ItemGroup>
-  <ItemGroup>
-    <EmbeddedResource Include="Integration/integration.zip"
-                      LogicalName="Re.Eco.Drg.integration.zip" />
-    <EmbeddedResource Include="MintHook/x3daudio1_7.dll"
-                      LogicalName="Re.Eco.Drg.x3daudio1_7.dll" />
-  </ItemGroup>
 </Project>

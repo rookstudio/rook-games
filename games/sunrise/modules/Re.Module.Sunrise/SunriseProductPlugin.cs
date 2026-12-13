@@ -101,9 +101,10 @@ internal sealed class SunriseOperationsAdapter(
         var selected = status.SelectedInstance;
         var tag = status.Versions.Selected;
         var playSession = platformSession
-            ? "online account with a Mojang session selected"
-            : "offline only; no compatible online account selected";
+            ? "online Microsoft account with a Mojang session selected"
+            : "no Microsoft account that owns Minecraft: Java Edition; sign in to prepare and play";
         var next = SunriseGameStatus.ProseNextCommand(status, platformSession);
+        var notice = SunriseNotices.Unofficial;
         var fields = new List<ResultField>
         {
             new("Installation", status.LauncherPath),
@@ -114,6 +115,7 @@ internal sealed class SunriseOperationsAdapter(
                 ? "none"
                 : $"{selected.Name} ({selected.Id})"),
             new("Play session", playSession),
+            new("Notice", notice),
         };
         fields.Add(new ResultField("Next", next));
         var sections = new List<FetchSection>
@@ -147,17 +149,18 @@ internal sealed class SunriseOperationsAdapter(
                         playSession,
                         platformSession ? Emphasis.Positive : Emphasis.Warning),
                     ProductPresentation.Fact(FetchIcon.Data, "Installation", status.LauncherPath),
+                    ProductPresentation.Fact(
+                        FetchIcon.Warning, "Notice", notice, Emphasis.Warning),
                 ]),
         };
         return new FetchProductResult(
             true,
             fields,
             ProductPresentation.Fetch(
-                selected?.Name ?? "Sunrise",
+                selected?.Name ?? "Sunrise (unofficial)",
                 new FetchEmblem("Sunrise", "sunrise"),
                 sections,
-                next,
-                SunriseLogo.Art),
+                next),
             new SunriseStatusView(
                 status.LauncherPath,
                 status.LauncherVersion,
@@ -216,6 +219,8 @@ internal sealed class SunriseOperationsAdapter(
         SunrisePlayInput input,
         CancellationToken ct)
     {
+        if (!await LicensedAsync(ct).ConfigureAwait(false))
+            return Unlicensed();
         if (!input.Offline && !string.IsNullOrWhiteSpace(input.Username))
         {
             return ProductCommandResult.Failure(
@@ -320,6 +325,8 @@ internal sealed class SunriseOperationsAdapter(
         SunrisePrepareInput input,
         CancellationToken ct)
     {
+        if (!await LicensedAsync(ct).ConfigureAwait(false))
+            return Unlicensed();
         if (preparation is null)
             return ProductCommandResult.Failure("This build has no Sunrise preparation pipeline.");
         if (!input.AllowNetwork || !input.AllowWrite)
@@ -370,6 +377,8 @@ internal sealed class SunriseOperationsAdapter(
         SunriseSetupInput input,
         CancellationToken ct)
     {
+        if (!await LicensedAsync(ct).ConfigureAwait(false))
+            return Unlicensed();
         if (installer is null || preparation is null)
             return ProductCommandResult.Failure(
                 "This build has no Sunrise installer. Reinstall rl with the shipping Sunrise "
@@ -429,9 +438,36 @@ internal sealed class SunriseOperationsAdapter(
     }
 
     private async Task<string> PlayHintAsync(CancellationToken ct) =>
-        sessions is not null && await sessions.CanProvideAsync(ct)
+        await LicensedAsync(ct).ConfigureAwait(false)
             ? SunriseGameStatus.PlayCommand
-            : SunriseGameStatus.OfflinePlayCommand;
+            : SunriseNotices.LicenseCommand;
+
+    /// <summary>Whether the selected account proves a Minecraft: Java Edition licence via the
+    /// Microsoft provider's Java session capability.</summary>
+    private async Task<bool> LicensedAsync(CancellationToken ct) =>
+        sessions is not null && await sessions.CanProvideAsync(ct).ConfigureAwait(false);
+
+    /// <summary>The refusal every licence-gated Sunrise step returns. Sunrise itself and its
+    /// preparation consume Minecraft: Java Edition files, so the upstream ownership rule applies
+    /// to this launcher too.</summary>
+    private static ProductCommandResult Unlicensed()
+    {
+        var error = new ProductError(
+            "sunrise.license-required",
+            "Preparing or playing Sunrise needs a Minecraft: Java Edition licence. Sign in with a "
+            + "Microsoft account that owns the game, then select it for Sunrise.",
+            SunriseNotices.LicenseCommand);
+        return new ProductCommandResult(false,
+        [
+            new ResultField("Error code", error.Code),
+            new ResultField("Refusal", error.Message),
+            new ResultField("Next", SunriseNotices.LicenseCommand),
+            new ResultField("Then", "rl account use NAME --for sunrise"),
+        ])
+        {
+            Error = error,
+        };
+    }
 
     /// <summary>What to run next after a refused or unapproved Play: the first missing setup step,
     /// or the same Play with the consent flag. A status read failure never hides the refusal.</summary>
@@ -591,9 +627,9 @@ internal sealed class SunriseOperationsAdapter(
     {
         var platform = sessions is not null && await sessions.CanProvideAsync(ct);
         var message = platform
-            ? "selected online account with a Mojang session; ready for Play"
-            : "no compatible online account is selected in rl; Play can use --offline or: "
-                + "rl account login microsoft";
+            ? "selected Microsoft account with a Mojang session; ready for Play"
+            : "no Microsoft account that owns Minecraft: Java Edition is selected in rl; "
+                + "prepare and Play are unavailable until: " + SunriseNotices.LicenseCommand;
         // The adapter reads the platform session's availability, not the account record, so it has
         // no account id to name here; resolving one would acquire a token this read-only command
         // must not need. A surface reads the id from the account commands instead.

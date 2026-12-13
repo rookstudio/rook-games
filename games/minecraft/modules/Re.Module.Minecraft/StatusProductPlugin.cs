@@ -89,6 +89,9 @@ public sealed record StatusView(
     bool Installed,
     string Next) : IFetchPresentable
 {
+    /// <summary>The required unofficial notice, carried by both JSON and the fetch page.</summary>
+    public string Notice => MinecraftLicense.Notice;
+
     /// <inheritdoc />
     public FetchView Fetch()
     {
@@ -144,9 +147,17 @@ public sealed record StatusView(
         }
 
         sections.Add(new FetchSection(title, facts));
+        sections.Add(new FetchSection(
+            "Notice",
+            [
+                ProductPresentation.Fact(
+                    FetchIcon.Warning, "Minecraft",
+                    MinecraftLicense.Notice,
+                    Emphasis.Warning),
+            ]));
 
         return ProductPresentation.Fetch(
-            heading, new FetchEmblem("Minecraft", "minecraft"), sections, Next, MinecraftLogo.Art);
+            heading, new FetchEmblem("Minecraft", "minecraft"), sections, Next);
     }
 }
 

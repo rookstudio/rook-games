@@ -1,5 +1,9 @@
 # Sunrise, as a second module
 
+> **UNOFFICIAL.** Rook is not affiliated with or endorsed by the Sunrise project. Sunrise is a
+> separate product and is not bundled with Rook. This module carries no Sunrise logo: the upstream
+> licence forbids using it.
+
 Sunrise is Minecraft: Java Edition 26.3 rewritten in Rust. It ships its own game archive, its own
 `.smod` content and mod system, and its own prepared resources. It has no JVM and its Java mod
 compatibility comes from carrying data and assets into Sunrise content mods.
@@ -10,15 +14,30 @@ Sunrise launcher is not installed and is not invoked. The commands live in the i
 `Re.Module.Sunrise` module and are mounted under `rl sunrise`; the launcher core does not reference
 Sunrise.
 
+## Minecraft ownership
+
+Sunrise and its preparation consume Minecraft: Java Edition files, so the upstream ownership rule
+applies to this module:
+
+- `rl sunrise prepare`, `rl sunrise setup` and `rl sunrise play` (online or `--offline`) work only
+  while a Microsoft account that owns Minecraft: Java Edition is selected. Sign in first:
+  `rl account login microsoft`; select it for Sunrise with
+  `rl account use NAME --for sunrise`. A `minecraft` or launcher-wide Microsoft selection is used
+  as a fallback when no Sunrise-specific binding exists.
+- There is no account-free prepare or Play path, and an offline account or an Ely.by login does not
+  satisfy the gate. `rl sunrise install` fetches only the published Sunrise archive and is the one
+  setup step that does not download Mojang files.
+- Offline Play still requires the licensed Microsoft account; it only drops the online session.
+
 ## What rl owns
 
 | Step | Behaviour |
 |---|---|
 | Install | `rl sunrise install --allow-network --allow-write` downloads the public `sunrise-linux-x86_64.tar.gz` (or the platform's archive) from the published release, verifies its SHA-256 against `SHA256SUMS`, extracts it under the product data folder and marks the build installed. It discovers the newest game build from GitHub's public release Atom feed, avoiding the rate-limited API; an explicit `--build TAG` uses its public download URL directly. Nothing is fetched or written without both consent flags. |
-| Prepare | `rl sunrise prepare --allow-network --allow-write` reads the build's `research-lock.json`, downloads the matching Minecraft version JSON, client/server jars, libraries and asset objects from Mojang, then runs the `sunrise-prepare` tool shipped in the game archive. It downloads a Java runtime if no Java 25+ is available. An unsafe library or asset path in the remote metadata is refused before it can leave the cache. |
-| Setup | `rl sunrise setup --allow-network --allow-write` runs install and prepare back to back with live progress. It is the shortest first-run path; the separate commands remain available for retries and explicit builds. |
+| Prepare | `rl sunrise prepare --allow-network --allow-write` reads the build's `research-lock.json`, downloads the matching Minecraft version JSON, client/server jars, libraries and asset objects from Mojang, then runs the `sunrise-prepare` tool shipped in the game archive. It requires a selected Microsoft account that owns Minecraft: Java Edition. It downloads a Java runtime if no Java 25+ is available. An unsafe library or asset path in the remote metadata is refused before it can leave the cache. |
+| Setup | `rl sunrise setup --allow-network --allow-write` runs install and prepare back to back with live progress. It requires the same Microsoft ownership proof as prepare. It is the shortest first-run path; the separate commands remain available for retries and explicit builds. |
 | Instances | The default `sunrise` instance and named instances live in `rl`'s own state. `rl sunrise create`, `select` and `remove` manage them; their game folders hold saves, options and local content. |
-| Session | A selected online account with the `minecraft:java-session` capability supplies a read-once Minecraft session file. Without one, `--offline` starts the game with an offline player name and no session. |
+| Session | A selected Microsoft account with the `minecraft:java-session` capability supplies a read-once Minecraft session file. `--offline` starts the game with a local player name and no session, but it still requires that same licensed Microsoft account. |
 | Play | The kernel starts `<data>/sunrise/versions/<tag>/sunrise-client --resources <prepared>`, with `SUNRISE_HOME` and either `SUNRISE_SESSION_FILE` or `SUNRISE_PLAYER_NAME`. There is no inner launch. |
 | Inspect | `present` reads local instance settings; `contain` describes the instance's game folder and seals user data; `mods` lists installed content and native mods with their `sunrise-mod.toml` id, version, dependencies and real on/off state. |
 | Content | `rl content list --game eco:sunrise` reads every instance's `sunrise-mods/` and `sunrise-native-mods/` entries. A `.smod` is a zip with a root `sunrise-mod.toml`; a mod may also be a folder holding that manifest. `rl content enable/disable` writes `mod.<id>:true|false` in `sunrise-mods.txt` and preserves every other line. Listing and switching are local; the signed registry catalog is not wired. |
@@ -102,10 +121,11 @@ record. A new instance with no sessions shows zero.
 - Network access for install/prepare; preparation downloads roughly 1.2 GB and the archive is about
   78 MB.
 - A Vulkan-capable Linux system for the game.
-- Online Play needs an online account with `minecraft:java-session` that owns Minecraft: Java
-  Edition, selected through `rl account use NAME --for sunrise`. Microsoft currently supplies that
-  capability; Ely.by's session flavor is Minecraft-only. Offline Play needs no account and is
-  single-player only.
+- Online Play needs a Microsoft account with `minecraft:java-session` that owns Minecraft: Java
+  Edition, selected through `rl account use NAME --for sunrise`. Microsoft is the only provider
+  that supplies that capability; Ely.by's session flavor is Minecraft-only and is neither a
+  Sunrise session nor ownership proof. Offline Play still needs that licensed Microsoft account
+  and is single-player only.
 - Ported instances are full copies: `sunrise import` copies a source game folder into
   `instances/<id>` and records `port` or `pack`; the source launcher's data is never linked or
   modified. A non-empty target, duplicate id/name, reparse point or a source inside the launcher root
@@ -129,7 +149,8 @@ record. A new instance with no sessions shows zero.
 
 Sunrise's own launcher remains a different product. `rl` does not read its account store, its
 instances or its JSON contract. A person who already has a Sunrise launcher installation can keep
-using it; `rl` uses its own `rook/sunrise` tree.
+using it; `rl` uses its own `rook/sunrise` tree. This module does not display or redistribute the
+Sunrise logo, and every status surface marks the integration unofficial.
 
 ## Verification
 

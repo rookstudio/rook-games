@@ -176,7 +176,10 @@ public sealed class SunrisePluginTests
             var launcher = new FakeLauncher();
             launcher.Instances[1] = launcher.Instances[1] with { Home = home };
             launcher.Accounts = launcher.Accounts with { Owner = false };
-            var launch = new SunriseLaunch(launcher, new FakeGames(), new FakeSessions(null));
+            var launch = new SunriseLaunch(
+                launcher,
+                new FakeGames(),
+                new FakeSessions(new SunriseSession("Alex", "uuid-alex", "token")));
             var subject = new EntityRef(SunrisePlugin.Kind, "demo");
             var request = new LaunchRequest(
                 Identity: LaunchIdentity.Named("OfflineAlex"), Offline: true);
@@ -197,6 +200,21 @@ public sealed class SunrisePluginTests
         {
             Directory.Delete(home, recursive: true);
         }
+    }
+
+    [Fact]
+    public async Task RefusesOfflinePlayWithoutALicensedMicrosoftAccount()
+    {
+        var launcher = new FakeLauncher();
+        var launch = new SunriseLaunch(launcher, new FakeGames(), new FakeSessions(null));
+        var subject = new EntityRef(SunrisePlugin.Kind, "demo");
+        var request = new LaunchRequest(
+            Identity: LaunchIdentity.Named("OfflineAlex"), Offline: true);
+
+        var describe = () => launch.DescribeAsync(subject, request, CancellationToken.None);
+
+        await describe.Should().ThrowAsync<SunriseLauncherException>()
+            .WithMessage("*Microsoft account that owns Minecraft*");
     }
 
     [Fact]

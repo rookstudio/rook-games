@@ -23,6 +23,13 @@ public sealed class DrgGame(
     /// <summary>The discovered Steam environment, or null when Steam is absent.</summary>
     public SteamEnvironment? Environment { get; } = environment;
 
+    /// <summary>True when a separately installed provider supplied the external integration plan.</summary>
+    internal bool HasIntegrationProvider => integrator.HasProvider;
+
+    /// <summary>Additional Steam arguments supplied by the external provider.</summary>
+    internal IReadOnlyList<string> IntegrationLaunchArguments =>
+        integrator.Provider?.LaunchArguments ?? [];
+
     /// <summary>What Steam discovery searched, including when no root was found.</summary>
     public SteamDiscoveryReport? Discovery { get; } = discovery;
 
@@ -59,34 +66,22 @@ public sealed class DrgGame(
             warnings.Add(
                 $"The active profile has {audit.WarningCount} warning(s); run: rl drg mods lint");
         }
-        var hookPath = Layout.MintHook;
-        var hookPresent = hookPath is { } && File.Exists(hookPath);
-        var hookBundled = hookPresent && DrgMintHook.IsBundled(hookPath!);
-        if (hookPresent && !hookBundled)
+        var runtimePath = Layout.RuntimeFile;
+        var runtimePresent = runtimePath is { } && File.Exists(runtimePath);
+        var runtimeCurrent = runtimePresent && integrator.IsCurrentRuntimeFile(runtimePath!);
+        if (runtimePresent && !runtimeCurrent)
         {
-            warnings.Add("A foreign Mint hook is present in the game's Win64 folder.");
+            warnings.Add("A runtime file is present in the game's Win64 folder that this module does not own.");
         }
-        if (integration.Installed && !hookPresent)
+        if (integrator.HasProvider && integration.Installed && !runtimePresent)
         {
-            warnings.Add(
-                "The integration pak is installed without its Mint hook; run: "
-                + "rl drg mods apply --allow-write");
-        }
-        if (integration.Installed && launch is not null
-            && !(launch.LaunchOptions ?? string.Empty)
-                .Contains("-disablemodding", StringComparison.OrdinalIgnoreCase))
-        {
-            warnings.Add(
-                "Steam's own launch options do not include -disablemodding; launching DRG "
-                + "directly from Steam opens the built-in modding UI. Launch through: "
-                + "rl drg play --allow-launch");
+            warnings.Add("The integration pak is installed without its runtime file.");
         }
         if (Layout.LocalModsDirectory is { } local && Directory.Exists(local)
             && Directory.EnumerateFileSystemEntries(local).Any())
         {
             warnings.Add(
-                "FSD/Mods contains local test mods. They are ignored while the integration "
-                + "disables the built-in mod manager.");
+                "FSD/Mods contains local test mods. The module does not manage that directory.");
         }
         if (integration.Kind == DrgIntegrationKind.Foreign)
             warnings.Add(integration.Detail ?? "The installed pak is not managed by Rook.");
@@ -97,7 +92,8 @@ public sealed class DrgGame(
         else if (integration.Kind == DrgIntegrationKind.Invalid)
             warnings.Add(integration.Detail ?? "The installed pak cannot be inspected.");
         var next = DrgNext.Command(
-            app, summary, enabled, integration, running, hookPresent, audit);
+            app, summary, enabled, integration, running, runtimePresent, audit,
+            providerAvailable: integrator.HasProvider);
         return Task.FromResult(new DrgStatus(
             Environment is not null,
             Environment?.Root,
@@ -110,8 +106,8 @@ public sealed class DrgGame(
             enabled,
             running,
             integration,
-            hookPresent,
-            hookBundled,
+            runtimePresent,
+            runtimeCurrent,
             next,
             warnings,
             audit,

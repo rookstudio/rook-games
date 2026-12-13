@@ -3,6 +3,7 @@ using System.Text.Json;
 using FluentAssertions;
 using Re.Abi;
 using Re.Eco.Minecraft;
+using Re.Eco.Minecraft.Instances;
 using Re.Module.Sdk;
 using Re.Module.Testing;
 using Re.Product;
@@ -62,7 +63,8 @@ public sealed class MinecraftModuleTests
         payload.GetProperty("instanceCount").GetInt32().Should().Be(0);
         payload.GetProperty("accountCount").GetInt32().Should().Be(0);
         payload.GetProperty("installed").GetBoolean().Should().BeFalse();
-        payload.GetProperty("next").GetString().Should().Be("rl minecraft play");
+        payload.GetProperty("next").GetString().Should().Be("rl account login microsoft");
+        payload.GetProperty("notice").GetString().Should().Contain("NOT AN OFFICIAL MINECRAFT PRODUCT");
         fixture.Http.Requests.Should().BeEmpty();
     }
 
@@ -70,13 +72,13 @@ public sealed class MinecraftModuleTests
     public async Task StatusReadsTheSelectedInstanceAndAccount()
     {
         await using var fixture = await MinecraftModuleFixture.StartAsync();
-        await fixture.Offline.EnsureAsync("Steve", null, "minecraft");
+        await fixture.SelectMicrosoftAccountAsync("Steve");
         await fixture.CreateInstanceAsync("Demo", group: "testing", notes: "hand built");
 
         var run = await fixture.Ok("--json", "minecraft", "status");
 
         var payload = MinecraftModuleFixture.Payload(run.StandardOutput);
-        payload.GetProperty("account").GetString().Should().Be("Steve (offline)");
+        payload.GetProperty("account").GetString().Should().Be("Steve (microsoft)");
         payload.GetProperty("accountCount").GetInt32().Should().Be(1);
         payload.GetProperty("instanceCount").GetInt32().Should().Be(1);
         payload.GetProperty("instance").GetProperty("name").GetString().Should().Be("Demo");
@@ -95,10 +97,10 @@ public sealed class MinecraftModuleTests
 
         var before = await game.InspectAsync();
         before.SelectedIdentity.Should().BeNull();
-        before.Next.Should().Be("rl minecraft play");
+        before.Next.Should().Be("rl account login microsoft");
         before.NextCommand.Should().NotBeNull();
-        before.NextCommand!.Route.Should().Be("minecraft play");
-        before.NextCommand.Arguments.Should().BeEmpty();
+        before.NextCommand!.Route.Should().Be("account login");
+        before.NextCommand.Arguments.Should().Equal("microsoft");
 
         await fixture.Offline.EnsureAsync("Steve", null, "minecraft");
         await fixture.CreateInstanceAsync("Demo");
@@ -116,9 +118,17 @@ public sealed class MinecraftModuleTests
         after.Targets.Single().HasCapability(GameTargetCapabilities.Backup).Should().BeTrue();
         after.Targets.Single().HasCapability(GameTargetCapabilities.Share).Should().BeTrue();
         after.SelectedIdentity.DisplayName.Should().Be("Steve");
-        after.Next.Should().Be("rl minecraft play");
-        after.NextCommand!.Route.Should().Be("minecraft play");
-        after.NextCommand.Arguments.Should().BeEmpty();
+        after.Next.Should().Be("rl account login microsoft",
+            "an offline account is not proof of a Minecraft licence");
+        after.NextCommand!.Route.Should().Be("account login");
+        after.NextCommand.Arguments.Should().Equal("microsoft");
+
+        var microsoft = await fixture.SelectMicrosoftAccountAsync("Alex");
+        var licensed = await game.InspectAsync();
+        licensed.SelectedIdentity!.Id.Should().Be(microsoft.Id);
+        licensed.Next.Should().Be("rl minecraft play");
+        licensed.NextCommand!.Route.Should().Be("minecraft play");
+        licensed.NextCommand.Arguments.Should().BeEmpty();
     }
 
     [Fact]
@@ -294,7 +304,7 @@ public sealed class MinecraftModuleTests
     }
 
     [Fact]
-    public async Task PlayCreatesAnOfflineAccountAndInstanceThenRefusesUnconsentedDownloads()
+    public async Task PlayWithoutAnAccountRefusesAndNeverCreatesAnOfflineIdentity()
     {
         await using var fixture = await MinecraftModuleFixture.StartAsync();
 
@@ -304,22 +314,124 @@ public sealed class MinecraftModuleTests
             "--offline-name", "Steve");
 
         run.Succeeded.Should().BeFalse();
+        run.StandardOutput.Should().Contain("Microsoft account");
+        run.StandardOutput.Should().Contain("rl account login microsoft");
+        run.StandardOutput.Should().Contain("rl minecraft play --demo");
+
+        var list = await fixture.Ok("--json", "minecraft", "instance", "list");
+        var payload = MinecraftModuleFixture.Payload(list.StandardOutput);
+        payload.GetProperty("instances").GetArrayLength().Should().Be(0);
+        (await fixture.Accounts.Repository.ListAsync()).Should().BeEmpty();
+
+        var status = await fixture.Ok("--json", "minecraft", "status");
+        var statusPayload = MinecraftModuleFixture.Payload(status.StandardOutput);
+        statusPayload.GetProperty("account").ValueKind.Should().Be(JsonValueKind.Null);
+        statusPayload.GetProperty("next").GetString()
+            .Should().Be("rl account login microsoft");
+        fixture.Http.Requests.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task DemoPlayCreatesAnAccountFreeInstanceThenRefusesUnconsentedDownloads()
+    {
+        await using var fixture = await MinecraftModuleFixture.StartAsync();
+
+        var run = await fixture.Host.RunAsync(
+            "minecraft", "play", "Main",
+            "--game-version", "1.20.1",
+            "--demo");
+
+        run.Succeeded.Should().BeFalse();
         run.StandardOutput.Should().Contain("Downloads need consent");
-        run.StandardOutput.Should().Contain("--allow-sources all");
+        run.StandardOutput.Should().Contain("--demo --allow-sources all");
 
         var list = await fixture.Ok("--json", "minecraft", "instance", "list");
         var payload = MinecraftModuleFixture.Payload(list.StandardOutput);
         payload.GetProperty("instances").GetArrayLength().Should().Be(1);
         payload.GetProperty("instances")[0].GetProperty("name").GetString().Should().Be("Main");
-        payload.GetProperty("instances")[0].GetProperty("accountId").GetString()
-            .Should().Be("offline:steve");
-        payload.GetProperty("selectedInstanceId").GetString().Should().Be("main");
+        payload.GetProperty("instances")[0].GetProperty("accountId").ValueKind
+            .Should().Be(JsonValueKind.Null);
+        (await fixture.Accounts.Repository.ListAsync()).Should().BeEmpty();
+        fixture.Http.Requests.Should().BeEmpty(
+            "the demo still needs download consent before any fetch");
+    }
+
+    [Fact]
+    public async Task InstallRefusesWithoutAMicrosoftAccountThatOwnsTheGame()
+    {
+        await using var fixture = await MinecraftModuleFixture.StartAsync();
+        await fixture.CreateInstanceAsync("Demo");
+
+        var run = await fixture.Host.RunAsync(
+            "minecraft", "instance", "install", "Demo", "--allow-sources", "all");
+
+        run.Succeeded.Should().BeFalse();
+        run.StandardOutput.Should().Contain("minecraft.license-required");
+        run.StandardOutput.Should().Contain("Minecraft: Java Edition");
+        run.StandardOutput.Should().Contain("--demo");
+        fixture.Http.Requests.Should().BeEmpty(
+            "no version or game file may be requested before ownership is proven");
+    }
+
+    [Fact]
+    public async Task OfflineLaunchRefusesOfflineAccounts()
+    {
+        await using var fixture = await MinecraftModuleFixture.StartAsync();
+        await fixture.CreateInstanceAsync("Shared");
+        await fixture.Offline.EnsureAsync("Steve", null, "minecraft");
+
+        var offlineAccount = await fixture.Host.RunAsync(
+            "minecraft", "instance", "launch", "Shared", "--allow-launch");
+        offlineAccount.Succeeded.Should().BeFalse();
+        offlineAccount.StandardOutput.Should().Contain("An offline account cannot start Minecraft");
+
+        var offlineMode = await fixture.Host.RunAsync(
+            "minecraft", "instance", "launch", "Shared", "--offline", "--allow-launch");
+        offlineMode.Succeeded.Should().BeFalse();
+        offlineMode.StandardOutput.Should().Contain(
+            "Offline play is available only after a Microsoft account");
+        fixture.Http.Requests.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task AnInstalledInstanceIsPlayableWithExplicitElyByButNotDownloadable()
+    {
+        await using var fixture = await MinecraftModuleFixture.StartAsync();
+        var instanceId = await fixture.CreateInstanceAsync("Shared");
+        var entity = new EntityRef(MinecraftInstance.ComponentId, instanceId);
+        var stored = await fixture.Host.ModuleStore.GetAsync<MinecraftInstance>(entity);
+        await fixture.Host.ModuleStore.SetAsync(
+            entity,
+            stored! with { Install = new MinecraftInstallState("sealed") });
+        await fixture.SelectElyByAccountAsync("Alex");
+
+        var game = fixture.Host.Games.Single();
+        var status = await game.InspectAsync();
+
+        status.Ready.Should().BeTrue(
+            "an explicit Ely.by account can launch an already installed instance online");
+        status.NextCommand!.Route.Should().Be("minecraft instance launch");
+        status.NextCommand.Arguments.Should().Equal(instanceId, "--allow-launch");
+        status.Steps.Single(step => step.Label == "Microsoft account").Done.Should().BeFalse();
+
+        var install = await fixture.Host.RunAsync(
+            "minecraft", "instance", "install", "Shared", "--allow-sources", "all");
+        install.Succeeded.Should().BeFalse();
+        install.StandardOutput.Should().Contain("minecraft.license-required");
+        fixture.Http.Requests.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ASelectedLicensedAccountIsTheReadinessNextStep()
+    {
+        await using var fixture = await MinecraftModuleFixture.StartAsync();
+        await fixture.SelectMicrosoftAccountAsync("Alex");
 
         var status = await fixture.Ok("--json", "minecraft", "status");
-        var statusPayload = MinecraftModuleFixture.Payload(status.StandardOutput);
-        statusPayload.GetProperty("account").GetString().Should().Be("Steve (offline)");
-        fixture.Http.Requests.Should().BeEmpty(
-            "the guided run must not fetch a version or game file before consent");
+
+        var payload = MinecraftModuleFixture.Payload(status.StandardOutput);
+        payload.GetProperty("account").GetString().Should().Be("Alex (microsoft)");
+        payload.GetProperty("next").GetString().Should().Be("rl minecraft play");
     }
 
     [Fact]
@@ -333,7 +445,7 @@ public sealed class MinecraftModuleTests
 
         run.Succeeded.Should().BeFalse();
         (run.StandardOutput + run.StandardError)
-            .Should().Contain("No Minecraft account is selected");
+            .Should().Contain("No Microsoft account that owns Minecraft: Java Edition");
         fixture.Http.Requests.Should().BeEmpty();
     }
 

@@ -105,18 +105,20 @@ public sealed class SunriseModuleTests
         payload.GetProperty("prepared").GetBoolean().Should().BeFalse();
         payload.GetProperty("selectedInstanceId").GetString().Should().Be("sunrise");
         payload.GetProperty("next").GetString().Should()
-            .Be("rl sunrise setup --allow-network --allow-write");
+            .Be("rl account login microsoft");
+        payload.GetProperty("notice").GetString().Should().Contain("UNOFFICIAL");
         payload.GetProperty("instances").GetArrayLength().Should().Be(1);
         fixture.Http.Requests.Should().BeEmpty("status reads local state only");
 
         var game = fixture.Host.Games.Single();
         var initial = await game.InspectAsync();
         initial.Ready.Should().BeFalse();
-        initial.Summary.Should().Be("No build installed");
-        initial.Steps.Should().HaveCount(3);
-        initial.Next.Should().Be("rl sunrise setup --allow-network --allow-write");
-        initial.NextCommand!.Route.Should().Be("sunrise setup");
-        initial.NextCommand.Arguments.Should().Equal("--allow-network", "--allow-write");
+        initial.Summary.Should().Be("No Microsoft account that owns Minecraft: Java Edition");
+        initial.Steps.Should().HaveCount(4);
+        initial.Steps[0].Done.Should().BeFalse();
+        initial.Next.Should().Be("rl account login microsoft");
+        initial.NextCommand!.Route.Should().Be("account login");
+        initial.NextCommand.Arguments.Should().Equal("microsoft");
         initial.SelectedIdentity.Should().BeNull();
         initial.InstallState.Should().Be(LauncherGameInstallState.NotInstalled);
     }
@@ -144,6 +146,7 @@ public sealed class SunriseModuleTests
     public async Task GameStatusTracksAnInstalledButUnpreparedBuild()
     {
         await using var fixture = await SunriseModuleFixture.StartAsync();
+        await fixture.SelectOnlineAccountAsync();
         fixture.WriteFakeBuild(prepared: false);
 
         var game = fixture.Host.Games.Single();
@@ -161,9 +164,10 @@ public sealed class SunriseModuleTests
         installed.NextCommand!.Route.Should().Be("sunrise prepare");
         installed.NextCommand.Arguments.Should().Equal(
             "--build", SunriseModuleFixture.Tag, "--allow-network", "--allow-write");
-        installed.SelectedIdentity.Should().BeNull();
+        installed.SelectedIdentity.Should().NotBeNull();
         installed.Steps[0].Done.Should().BeTrue();
-        installed.Steps[1].Done.Should().BeFalse();
+        installed.Steps[1].Done.Should().BeTrue();
+        installed.Steps[2].Done.Should().BeFalse();
 
         var versionDir = Path.Combine(
             fixture.VersionsRoot, SunriseModuleFixture.Tag, ".local", "sunrise-client", "26.3");
@@ -173,10 +177,9 @@ public sealed class SunriseModuleTests
         var ready = await game.InspectAsync();
         ready.Ready.Should().BeTrue();
         ready.Summary.Should().Be("Ready to play");
-        ready.Next.Should().Be("rl sunrise play --offline --username NAME --allow-launch");
+        ready.Next.Should().Be("rl sunrise play --allow-launch");
         ready.NextCommand!.Route.Should().Be("sunrise play");
-        ready.NextCommand.Arguments.Should().Equal(
-            "--offline", "--username", "NAME", "--allow-launch");
+        ready.NextCommand.Arguments.Should().Equal("--allow-launch");
     }
 
     [Fact]
@@ -284,6 +287,7 @@ public sealed class SunriseModuleTests
     public async Task PrepareRefusesBeforeNetworkOrAMissingBuild()
     {
         await using var fixture = await SunriseModuleFixture.StartAsync();
+        await fixture.SelectOnlineAccountAsync();
 
         var noBuild = await fixture.Fails(
             "--json", "sunrise", "prepare", "--allow-network", "--allow-write");
@@ -304,6 +308,7 @@ public sealed class SunriseModuleTests
     public async Task PrepareDownloadsMojangFilesAndRunsTheShippedTool()
     {
         await using var fixture = await SunriseModuleFixture.StartAsync();
+        await fixture.SelectOnlineAccountAsync();
         var manifest = ServeMinecraft(fixture);
         fixture.ServeInstall(acceptedManifestSha1: manifest);
         await fixture.Ok("sunrise", "install", "--build", SunriseModuleFixture.Tag,
@@ -322,7 +327,7 @@ public sealed class SunriseModuleTests
             .Be(Path.Combine(fixture.VersionsRoot, SunriseModuleFixture.Tag,
                 ".local", "sunrise-client", "26.3"));
         payload.GetProperty("next").GetString()
-            .Should().Be("rl sunrise play --offline --username NAME --allow-launch");
+            .Should().Be("rl sunrise play --allow-launch");
 
         var status = await fixture.Ok("--json", "sunrise", "status");
         var statusPayload = SunriseModuleFixture.Payload(status.StandardOutput);
@@ -334,6 +339,7 @@ public sealed class SunriseModuleTests
     public async Task PrepareRejectsAnUnsafeLibraryPath()
     {
         await using var fixture = await SunriseModuleFixture.StartAsync();
+        await fixture.SelectOnlineAccountAsync();
         var manifest = ServeMinecraft(fixture, unsafeLibrary: true);
         fixture.ServeInstall(acceptedManifestSha1: manifest);
         await fixture.Ok("sunrise", "install", "--build", SunriseModuleFixture.Tag,
@@ -357,6 +363,7 @@ public sealed class SunriseModuleTests
     public async Task SetupInstallsAndPreparesInOneStep()
     {
         await using var fixture = await SunriseModuleFixture.StartAsync();
+        await fixture.SelectOnlineAccountAsync();
         var manifest = ServeMinecraft(fixture);
         fixture.ServeInstall(acceptedManifestSha1: manifest);
 
@@ -544,6 +551,7 @@ public sealed class SunriseModuleTests
     public async Task PlayRefusesWithoutABuildOrPreparedResources()
     {
         await using var fixture = await SunriseModuleFixture.StartAsync();
+        await fixture.SelectOnlineAccountAsync();
 
         var noBuild = await fixture.Fails("--json", "sunrise", "play", "--offline");
         SunriseModuleFixture.Field(noBuild.StandardOutput, "Refusal code")
@@ -565,6 +573,7 @@ public sealed class SunriseModuleTests
     public async Task PlayWithoutConsentPreviewsTheSelectedInstance()
     {
         await using var fixture = await SunriseModuleFixture.StartAsync();
+        await fixture.SelectOnlineAccountAsync();
         await fixture.Ok("sunrise", "create", "Demo");
         fixture.WriteFakeBuild();
         await fixture.Ok("sunrise", "select", "Demo");
@@ -588,12 +597,12 @@ public sealed class SunriseModuleTests
         var run = await fixture.Fails(
             "--json", "sunrise", "play", "--allow-launch");
 
-        SunriseModuleFixture.Field(run.StandardOutput, "Refusal code")
-            .Should().Be("launch.undescribable");
-        SunriseModuleFixture.Field(run.StandardOutput, "Refusal detail")
-            .Should().Contain("online account");
+        SunriseModuleFixture.ErrorCode(run.StandardOutput)
+            .Should().Be("sunrise.license-required");
+        SunriseModuleFixture.Field(run.StandardOutput, "Refusal")
+            .Should().Contain("Minecraft: Java Edition licence");
         SunriseModuleFixture.Field(run.StandardOutput, "Next")
-            .Should().Contain("--offline");
+            .Should().Be("rl account login microsoft");
         File.Exists(Path.Combine(fixture.SunriseRoot, "game", "launched"))
             .Should().BeFalse();
     }
@@ -605,6 +614,7 @@ public sealed class SunriseModuleTests
             return; // The shipping Sunrise game and its archive are Linux-only.
 
         await using var fixture = await SunriseModuleFixture.StartAsync();
+        await fixture.SelectOnlineAccountAsync();
         fixture.WriteFakeBuild(clientScript: """
             #!/bin/sh
             printf started > "$SUNRISE_HOME/launched"
@@ -633,7 +643,10 @@ public sealed class SunriseModuleTests
         payload.GetProperty("onlineReady").GetBoolean().Should().BeFalse();
         payload.GetProperty("accountId").ValueKind
             .Should().Be(System.Text.Json.JsonValueKind.Null);
-        payload.GetProperty("message").GetString().Should().Contain("offline");
+        payload.GetProperty("message").GetString()
+            .Should().Contain("Microsoft account that owns Minecraft: Java Edition");
+        payload.GetProperty("message").GetString()
+            .Should().Contain("rl account login microsoft");
     }
 
     /// <summary>Serves one pinned Minecraft version JSON and every file it names. Returns the

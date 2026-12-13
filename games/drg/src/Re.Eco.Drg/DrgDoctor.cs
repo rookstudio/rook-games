@@ -43,7 +43,7 @@ public sealed record DrgDoctorReport(
 }
 
 /// <summary>Checks every local seam a DRG launch depends on: Steam discovery, the install, the
-/// active profile, pak readability, the bundled hook, the hook's log, and Steam's own launch
+/// active profile, pak readability, the external runtime file, and Steam's own launch
 /// options. It never downloads, installs, or launches anything.</summary>
 public static class DrgDoctor
 {
@@ -132,15 +132,14 @@ public static class DrgDoctor
                     + "Re-add a corrupt mod from its source to replace the blob.",
             "rl drg mods verify"));
         checks.Add(IntegrationCheck(status));
-        checks.Add(HookCheck(status));
-        checks.Add(HookLogCheck(status, game.Layout));
+        checks.Add(RuntimeFileCheck(status, game.HasIntegrationProvider));
 
         var launch = status.Launch
             ?? (status.SteamRoot is { Length: > 0 } root
                 ? SteamLaunchConfigurationProbe.Inspect(
                     root, DrgSteam.AppId, game.Environment?.Libraries)
                 : null);
-        checks.Add(LaunchOptionCheck(status, launch));
+        checks.Add(LaunchOptionCheck(launch));
         checks.Add(new DrgCheck(
             "drg.game-running",
             "Game process",
@@ -187,51 +186,40 @@ public static class DrgDoctor
             "rl drg mods apply --allow-write --force"),
     };
 
-    private static DrgCheck HookCheck(DrgStatus status)
+    private static DrgCheck RuntimeFileCheck(DrgStatus status, bool providerAvailable)
     {
-        if (!status.Integration.Installed && !status.MintHookPresent)
-            return new("drg.hook", "Mint hook", DrgCheckStatus.Pass, "Not needed; no integration is installed.");
-        if (!status.MintHookPresent)
-            return new(
-                "drg.hook", "Mint hook", DrgCheckStatus.Fail,
-                "The integration pak is installed without its hook.",
-                "rl drg mods apply --allow-write");
-        return status.MintHookBundled
-            ? new("drg.hook", "Mint hook", DrgCheckStatus.Pass, "Rook's bundled Mint hook is present.")
-            : new(
-                "drg.hook", "Mint hook", DrgCheckStatus.Warning,
-                "A foreign Mint hook is present in FSD/Binaries/Win64.",
-                "rl drg mods apply --allow-write --force");
-    }
-
-    private static DrgCheck HookLogCheck(DrgStatus status, DrgLayout layout)
-    {
-        var log = DrgHookLog.Inspect(layout.MintHookLog, status.Integration.Installed);
-        return new DrgCheck(
-            "drg.hook-log", "Hook log", log.Status, log.Detail, log.Fix);
-    }
-
-    private static DrgCheck LaunchOptionCheck(
-        DrgStatus status,
-        SteamLaunchConfiguration? launch)
-    {
-        if (!status.Integration.Installed)
-            return new(
-                "drg.launch-options", "Steam launch options", DrgCheckStatus.Pass,
-                launch?.Detail ?? "No integration is installed.");
-        var options = launch?.LaunchOptions ?? string.Empty;
-        if (options.Contains("-disablemodding", StringComparison.OrdinalIgnoreCase))
+        if (!providerAvailable)
         {
-            return new(
-                "drg.launch-options", "Steam launch options", DrgCheckStatus.Pass,
-                "Steam carries -disablemodding.");
+            return status.RuntimeFilePresent
+                ? new(
+                    "drg.runtime-file", "Runtime file", DrgCheckStatus.Warning,
+                    "A runtime file is present in FSD/Binaries/Win64; this module does not manage it.",
+                    "Review or remove the file outside Rook.")
+                : new(
+                    "drg.runtime-file", "Runtime file", DrgCheckStatus.Pass,
+                    "Not needed; this module does not install a runtime file.");
         }
-        return new(
-            "drg.launch-options", "Steam launch options", DrgCheckStatus.Warning,
-            "Steam does not carry -disablemodding; launching from Steam directly will open the "
-            + "built-in modding UI. Launch through: rl drg play --allow-launch",
-            "Use rl drg play, or add -disablemodding in Steam's launch options yourself.");
+        if (!status.Integration.Installed && !status.RuntimeFilePresent)
+            return new("drg.runtime-file", "Runtime file", DrgCheckStatus.Pass, "Not needed; no integration is installed.");
+        if (!status.RuntimeFilePresent)
+            return new(
+                "drg.runtime-file", "Runtime file", DrgCheckStatus.Fail,
+                "The integration pak is installed without its runtime file.",
+                "rl drg mods apply --allow-write");
+        return status.RuntimeFileCurrent
+            ? new("drg.runtime-file", "Runtime file", DrgCheckStatus.Pass, "The installed runtime file is current.")
+            : new(
+                "drg.runtime-file", "Runtime file", DrgCheckStatus.Warning,
+                "A different runtime file is present in FSD/Binaries/Win64.",
+                "Review or remove the file outside Rook.");
     }
+
+    private static DrgCheck LaunchOptionCheck(SteamLaunchConfiguration? launch) =>
+        new(
+            "drg.launch-options",
+            "Steam launch options",
+            DrgCheckStatus.Pass,
+            launch?.Detail ?? "Steam uses its own launch options.");
 
     private static string Trim(string value) =>
         value.Length <= 160 ? value : value[..157] + "…";

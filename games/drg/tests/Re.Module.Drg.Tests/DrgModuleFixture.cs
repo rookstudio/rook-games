@@ -66,21 +66,17 @@ internal sealed class DrgModuleFixture : IAsyncDisposable
         ? null
         : Path.Combine(_gameDirectory, DrgSteam.ModsPak);
 
-    /// <summary>The installed Mint proxy DLL path in the fake install.</summary>
-    public string? MintHook => _gameDirectory is null
+    /// <summary>The installed runtime file path in the fake install.</summary>
+    public string? RuntimeFile => _gameDirectory is null
         ? null
-        : Path.Combine(_gameDirectory, DrgSteam.MintHookDll);
-
-    /// <summary>The hook log path in the fake install.</summary>
-    public string? MintHookLog => _gameDirectory is null
-        ? null
-        : Path.Combine(_gameDirectory, DrgSteam.MintHookLog);
+        : Path.Combine(_gameDirectory, DrgSteam.RuntimeFileDll);
 
     public static async Task<DrgModuleFixture> StartAsync(
         bool steam = true,
         bool appInstalled = true,
         bool mainPak = true,
-        IGameLaunchGate? launchGate = null)
+        IGameLaunchGate? launchGate = null,
+        bool withProvider = true)
     {
         var root = Path.Combine(
             Path.GetTempPath(), "re-drg-module-tests", Guid.NewGuid().ToString("n"));
@@ -105,6 +101,8 @@ internal sealed class DrgModuleFixture : IAsyncDisposable
             ["RELIB_STEAM_ROOT"] = steamRoot,
         };
         services.Provide(new ModuleOptions(false, null, configuration).WithSettings(SettingNames));
+        if (withProvider)
+            services.Provide<IDrgIntegrationProvider>(new TestIntegrationProvider());
         if (launchGate is not null)
             services.Provide<IGameLaunchGate>(launchGate);
 
@@ -171,7 +169,7 @@ internal sealed class DrgModuleFixture : IAsyncDisposable
     }
 
     /// <summary>Plants a deployment the launch path accepts as current: the build artifact the
-    /// digest names, the same bytes as the installed pak, and Rook's bundled hook. The real asset
+    /// digest names, the same bytes as the installed pak, and the test runtime file. The real asset
     /// patcher needs a full game pak, so tests that are about deployment state use this instead.</summary>
     public void SeedCurrentIntegration()
     {
@@ -205,9 +203,9 @@ internal sealed class DrgModuleFixture : IAsyncDisposable
         var installed = ModsPak!;
         Directory.CreateDirectory(Path.GetDirectoryName(installed)!);
         File.Copy(artifact, installed, overwrite: true);
-        var hook = MintHook!;
-        Directory.CreateDirectory(Path.GetDirectoryName(hook)!);
-        File.WriteAllBytes(hook, DrgMintHook.ReadAll());
+        var runtime = RuntimeFile!;
+        Directory.CreateDirectory(Path.GetDirectoryName(runtime)!);
+        File.WriteAllBytes(runtime, TestIntegrationProvider.Runtime);
     }
 
     private static void WriteIntegrationPak(string path, DrgIntegrationMarker marker)

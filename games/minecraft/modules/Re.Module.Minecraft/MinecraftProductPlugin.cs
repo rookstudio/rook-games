@@ -28,7 +28,6 @@ internal sealed class MinecraftProductPlugin(
     bool machineReadable = false,
     bool promptBridge = false,
     Func<MinecraftInstance, CancellationToken, Task>? deleteStorage = null,
-    IOfflineIdentities? offlineIdentities = null,
     Func<IMinecraftVersionCatalog>? versionCatalog = null,
     IGameLaunchGate? launchGate = null,
     IContentUpdateGate? updateGate = null,
@@ -99,7 +98,6 @@ internal sealed class MinecraftProductPlugin(
             machineReadable,
             promptBridge,
             deleteStorage,
-            offlineIdentities,
             versionCatalog,
             _store,
             progress,
@@ -430,7 +428,6 @@ internal sealed class InstanceOperationsAdapter(
     bool machineReadable = false,
     bool promptBridge = false,
     Func<MinecraftInstance, CancellationToken, Task>? deleteStorage = null,
-    IOfflineIdentities? offlineIdentities = null,
     Func<IMinecraftVersionCatalog>? versionCatalog = null,
     IStore? store = null,
     IProgress<OperationProgress>? progress = null,
@@ -485,15 +482,17 @@ internal sealed class InstanceOperationsAdapter(
                 ("instance.plan", InstancePlanInput value) when reconciliation is not null =>
                     await PlanAsync(value, ct),
                 ("instance.install", InstanceInstallInput { Background: true } value) =>
-                    await BackgroundAsync(value.Instance, value.AllowSources, repair: false, ct),
+                    await BackgroundAsync(
+                        value.Instance, value.AllowSources, repair: false, value.Demo, ct),
                 ("instance.repair", InstanceRepairInput { Background: true } value) =>
-                    await BackgroundAsync(value.Instance, value.AllowSources, repair: true, ct),
+                    await BackgroundAsync(
+                        value.Instance, value.AllowSources, repair: true, value.Demo, ct),
                 ("instance.install", InstanceInstallInput value)
                     when reconciliationOperations is not null =>
-                    await ApplyAsync(value.Instance, value.AllowSources, repair: false, ct),
+                    await ApplyAsync(value.Instance, value.AllowSources, repair: false, value.Demo, ct),
                 ("instance.repair", InstanceRepairInput value)
                     when reconciliationOperations is not null =>
-                    await ApplyAsync(value.Instance, value.AllowSources, repair: true, ct),
+                    await ApplyAsync(value.Instance, value.AllowSources, repair: true, value.Demo, ct),
                 ("instance.launch.join", InstanceJoinLaunchInput value)
                     when launchOperations is not null =>
                     await LaunchAsync(
@@ -596,24 +595,75 @@ internal sealed class InstanceOperationsAdapter(
             };
         }
 
-        Account? account = null;
-        if (input.Account is null && instance.SelectedAccountId is null)
+        if (input.Demo && input.Account is not null)
         {
-            account = await accounts.GetSelectedAsync("minecraft", ct);
-            if (account is null)
+            return ProductCommandResult.Failure(
+                "--demo starts the account-free official demo and does not take --account. "
+                + "Choose a licensed Microsoft account or the demo, not both.");
+        }
+
+        Account? account = null;
+        if (input.Demo)
+        {
+            if (input.Detach)
             {
-                return new ProductCommandResult(false,
-                [
-                    .. warnings.Select(warning => new ResultField("Warning", warning)),
-                    new ResultField("Error", "No Minecraft account is selected."),
-                    new ResultField("Next", "rl account login offline --name Player"),
-                    new ResultField("Or", "rl minecraft play"),
-                ]);
+                return ProductCommandResult.Failure(
+                    "A demo launch cannot be detached; run it in the foreground or use a "
+                    + "licensed Microsoft account.");
             }
         }
-        account ??= await LaunchAccountAsync(input.Account, instance.SelectedAccountId, ct);
+        else
+        {
+            if (input.Account is null && instance.SelectedAccountId is null)
+            {
+                account = await MinecraftLicense.AccountForAsync(accounts, instance, ct);
+                if (account is null)
+                {
+                    return new ProductCommandResult(false,
+                    [
+                        .. warnings.Select(warning => new ResultField("Warning", warning)),
+                        new ResultField(
+                            "Error", "No Microsoft account that owns Minecraft: Java Edition is "
+                            + "selected."),
+                        new ResultField("Next", MinecraftLicense.LoginCommand),
+                        new ResultField("Or", "rl minecraft instance launch " + instance.Id
+                            + " --demo --allow-launch"),
+                    ]);
+                }
+            }
+            account ??= await LaunchAccountAsync(input.Account, instance.SelectedAccountId, ct);
+
+            // An offline account has never proved a licence, so it cannot start the game even
+            // without --offline. --offline additionally requires the resolved account itself to
+            // carry the durable Microsoft ownership proof.
+            if (input.Offline && !MinecraftLicense.Owns(account))
+                return WithWarnings(MinecraftLicense.OfflineRefusal(), warnings);
+            if (!input.Offline && account.IsOffline)
+            {
+                var offlineRefusal = new ProductError(
+                    "minecraft.license-required",
+                    "An offline account cannot start Minecraft. Sign in with a Microsoft account "
+                    + "that owns Minecraft: Java Edition, use --offline with that licensed account, "
+                    + "or start the official demo with --demo.",
+                    MinecraftLicense.LoginCommand);
+                return WithWarnings(
+                    new ProductCommandResult(false,
+                    [
+                        new ResultField("Error code", offlineRefusal.Code),
+                        new ResultField("Refusal", offlineRefusal.Message),
+                        new ResultField("Next", MinecraftLicense.LoginCommand),
+                        new ResultField("Or", "rl minecraft instance launch " + instance.Id
+                            + " --demo --allow-launch"),
+                    ])
+                    {
+                        Error = offlineRefusal,
+                    },
+                    warnings);
+            }
+        }
+
         AccountSession? session = null;
-        if (!account.IsOffline && input.AllowLaunch && !input.Offline)
+        if (account is { IsOffline: false } && input.AllowLaunch && !input.Offline)
         {
             try
             {
@@ -628,20 +678,23 @@ internal sealed class InstanceOperationsAdapter(
             }
         }
 
+        var identity = input.Demo
+            ? MinecraftLaunch.DemoIdentity(DemoName(input))
+            : IdentityValue(account!);
         var request = new ApplicationLaunchRequest(
             new LaunchTarget(instance.Id, MinecraftPlugin.Kind),
-            LaunchIdentity.Named(IdentityValue(account)),
+            LaunchIdentity.Named(identity),
             Executable: instance.Java.Mode == MinecraftJavaMode.Explicit
                 ? instance.Java.Target
                 : null,
             AllowLaunch: input.AllowLaunch,
-            Offline: input.Offline,
+            Offline: input.Offline || input.Demo,
             ServerAddress: serverAddress,
             ServerPort: serverPort,
             Detach: input.Detach);
         var operationId = StableOperationId("launch", instance.Id);
         OperationResult<ApplicationLaunchResult> operationResult;
-        if (account.IsOffline || !input.AllowLaunch || input.Offline)
+        if (account is null || account.IsOffline || !input.AllowLaunch || input.Offline)
         {
             operationResult = await launchOperations!.LaunchAsync(operationId, request, ct);
         }
@@ -671,12 +724,14 @@ internal sealed class InstanceOperationsAdapter(
             new ResultField("Operation", operationResult.OperationId),
             new ResultField("Status", operationResult.Status.ToString()),
             new ResultField("Instance", result.Subject.Id),
-            new ResultField("Account", account.Id),
+            new ResultField("Account", account?.Id ?? "demo"),
             new ResultField(
                 "Mode",
-                input.Offline
-                    ? "offline identity"
-                    : account.IsOffline ? "offline account" : "online session"),
+                input.Demo
+                    ? "official demo"
+                    : input.Offline
+                        ? "offline identity"
+                        : account!.IsOffline ? "offline account" : "online session"),
             new ResultField("Approval", result.Approved ? "approved" : "not approved"),
             new ResultField("Process", result.Started
                 ? result.Successful ? "completed successfully" : "failed"
@@ -709,8 +764,14 @@ internal sealed class InstanceOperationsAdapter(
         else if (!result.Approved)
             fields.Add(new ResultField(
                 "Next",
-                $"rl minecraft instance launch {instance.Id} --allow-launch "
-                + $"--account {account.Id}"));
+                input.Demo
+                    ? $"rl minecraft instance launch {instance.Id} --demo"
+                        + (string.IsNullOrWhiteSpace(input.DemoName)
+                            ? string.Empty
+                            : $" --demo-name {input.DemoName}")
+                        + " --allow-launch"
+                    : $"rl minecraft instance launch {instance.Id} --allow-launch "
+                        + $"--account {account!.Id}"));
         if (result.ExitCode is not null)
             fields.Add(new ResultField("Exit code", result.ExitCode.Value.ToString()));
         if (result.Error is not null)
@@ -730,7 +791,7 @@ internal sealed class InstanceOperationsAdapter(
                 operationResult.OperationId,
                 operationResult.Status.ToString(),
                 result.Subject.Id,
-                account.Id,
+                account?.Id ?? "demo",
                 result.Approved,
                 result.Started,
                 result.Successful,
@@ -758,11 +819,11 @@ internal sealed class InstanceOperationsAdapter(
             return await RequiredAccountAsync(explicitAccount, "explicit launch", ct);
         if (instanceAccount is not null)
             return await RequiredAccountAsync(instanceAccount, "instance-selected", ct);
-        return await accounts.GetSelectedAsync("minecraft", ct)
+        return await MinecraftLicense.AccountForAsync(accounts, instance: null, ct)
             ?? throw new InvalidOperationException(
-                "No Minecraft account is selected. Run 'rl account login offline --name Player' "
-                + "and select it, or pass --account NAME. 'rl minecraft play' creates a local "
-                + "account and an instance for you.");
+                "No Microsoft account that owns Minecraft: Java Edition is selected. Run "
+                + "'rl account login microsoft' and select it, or start the official demo with "
+                + "'rl minecraft play --demo'.");
     }
 
     private async Task<Account?> OptionalAccountAsync(
@@ -842,9 +903,10 @@ internal sealed class InstanceOperationsAdapter(
         return Result(instance, instance.Id == alreadySelected.Id);
     }
 
-    /// <summary>The guided first run: resolve or create an offline account, resolve or create the
-    /// instance, install what is missing under explicit consent, then launch under explicit
-    /// consent. Every intermediate refusal names the exact command that continues.</summary>
+    /// <summary>The guided first run: resolve a Microsoft account that owns Minecraft: Java
+    /// Edition (or the account-free demo), resolve or create the instance, install what is missing
+    /// under explicit consent, then launch under explicit consent. It never creates an offline
+    /// account. Every intermediate refusal names the exact command that continues.</summary>
     private async Task<ProductCommandResult> PlayAsync(
         PlayInput input,
         IExecutionContext context,
@@ -863,7 +925,8 @@ internal sealed class InstanceOperationsAdapter(
         if (account is null)
             return new ProductCommandResult(false, fields);
 
-        var instance = await ResolvePlayInstanceAsync(input, account, context, fields, ct)
+        var instance = await ResolvePlayInstanceAsync(
+                input, input.Demo ? null : account.Id, context, fields, ct)
             .ConfigureAwait(false);
         if (instance is null)
             return new ProductCommandResult(false, fields);
@@ -882,12 +945,18 @@ internal sealed class InstanceOperationsAdapter(
             || instance.Install.PendingSeal is not null;
         if (needsInstall)
         {
+            if (!input.Demo && !MinecraftLicense.Owns(account))
+            {
+                var refusal = MinecraftLicense.Refusal(allowDemo: true);
+                return refusal with { Fields = [.. fields, .. refusal.Fields] };
+            }
+
             var sources = await ResolvePlaySourceConsentAsync(input, instance, context, fields, ct)
                 .ConfigureAwait(false);
             if (sources is null)
                 return new ProductCommandResult(false, fields);
 
-            var install = await ApplyAsync(instance.Id, sources, repair: false, ct)
+            var install = await ApplyAsync(instance.Id, sources, repair: false, input.Demo, ct)
                 .ConfigureAwait(false);
             fields.Add(new ResultField("Install", install.Succeeded ? "installed" : "failed"));
             play = play with { Install = install.Succeeded ? "installed" : "failed" };
@@ -903,6 +972,14 @@ internal sealed class InstanceOperationsAdapter(
             play = play with { Install = "already-installed" };
         }
 
+        var demoFlags = input.Demo
+            ? "--demo"
+                + (string.IsNullOrWhiteSpace(input.OfflineName)
+                    ? string.Empty
+                    : $" --offline-name {input.OfflineName}")
+                + " "
+            : string.Empty;
+        var consentFlags = demoFlags + "--allow-launch";
         var launchConsent = input.AllowLaunch || input.Yes;
         if (!launchConsent)
         {
@@ -913,10 +990,10 @@ internal sealed class InstanceOperationsAdapter(
                 fields.Add(new ResultField(
                     "Error", "Starting the game needs consent; this run cannot ask."));
                 fields.Add(new ResultField(
-                    "Next", PlayCommandFor(instance, "--allow-launch")));
+                    "Next", PlayCommandFor(instance, consentFlags)));
                 return new ProductCommandResult(
                     false, fields,
-                    play with { Next = PlayCommandFor(instance, "--allow-launch") });
+                    play with { Next = PlayCommandFor(instance, consentFlags) });
             }
             launchConsent = asked == true;
         }
@@ -924,15 +1001,17 @@ internal sealed class InstanceOperationsAdapter(
         if (!launchConsent)
         {
             fields.Add(new ResultField("Launch", "not started"));
-            fields.Add(new ResultField("Next", PlayCommandFor(instance, "--allow-launch")));
+            fields.Add(new ResultField("Next", PlayCommandFor(instance, consentFlags)));
             return new ProductCommandResult(
                 true, fields,
-                play with { Next = PlayCommandFor(instance, "--allow-launch") });
+                play with { Next = PlayCommandFor(instance, consentFlags) });
         }
 
         var launch = await LaunchAsync(
             new InstanceLaunchInput(
-                instance.Id, account.Id, AllowLaunch: true, Offline: input.Offline), ct)
+                instance.Id, input.Demo ? null : account.Id,
+                AllowLaunch: true, Offline: input.Offline, Demo: input.Demo,
+                DemoName: input.OfflineName), ct)
             .ConfigureAwait(false);
         fields.Add(new ResultField("Launch", launch.Succeeded ? "started" : "failed"));
         var launchData = launch.Payload as LauncherLaunchResult;
@@ -955,15 +1034,51 @@ internal sealed class InstanceOperationsAdapter(
             true, fields, ProductPresentation.Panel("Minecraft ready", fields), play);
     }
 
-    /// <summary>Resolves the account the guided run uses. An explicit --account must already exist;
-    /// the selected account is reused; otherwise a local offline identity is created with the
-    /// requested or default name. No online account is ever created here.</summary>
+    /// <summary>Resolves the account the guided run uses. An explicit --account must already
+    /// exist, and the selected account is reused. With --demo the run uses a synthetic local demo
+    /// identity, never a stored account. With neither and no selected account the run refuses and
+    /// names the Microsoft login: it never creates an offline account.</summary>
     private async Task<Account?> ResolvePlayAccountAsync(
         PlayInput input,
         IExecutionContext context,
         List<ResultField> fields,
         CancellationToken ct)
     {
+        if (input.Demo)
+        {
+            if (input.Account is not null)
+            {
+                fields.Add(new ResultField(
+                    "Error", "--demo starts the account-free official demo and does not take "
+                    + "--account."));
+                return null;
+            }
+            var name = input.OfflineName;
+            if (name is null)
+            {
+                var answer = await TryAskAsync(context, "Demo player name", "Player", ct)
+                    .ConfigureAwait(false);
+                name = string.IsNullOrWhiteSpace(answer) ? "Player" : answer.Trim();
+            }
+            if (!IsValidOfflineName(name))
+            {
+                fields.Add(new ResultField(
+                    "Error",
+                    $"Demo player name '{name}' is invalid. Use 3-16 ASCII letters, digits or "
+                    + "underscores."));
+                return null;
+            }
+            var demo = new Account
+            {
+                Id = "demo",
+                Provider = "demo",
+                Username = name,
+            };
+            AddAccountFields(fields, demo);
+            fields.Add(new ResultField("License", "official demo; no Microsoft account required"));
+            return demo;
+        }
+
         if (input.Account is { } reference)
         {
             var resolved = await accounts.ResolveAsync(reference, ct).ConfigureAwait(false);
@@ -971,81 +1086,27 @@ internal sealed class InstanceOperationsAdapter(
             {
                 fields.Add(new ResultField(
                     "Error", $"Account '{reference}' does not exist."));
-                fields.Add(new ResultField("Next", MinecraftSetup.AccountCommand));
+                fields.Add(new ResultField("Next", MinecraftLicense.LoginCommand));
+                fields.Add(new ResultField("Or", MinecraftLicense.DemoCommand));
                 return null;
             }
             AddAccountFields(fields, resolved);
             return resolved;
         }
 
-        if (await accounts.GetSelectedAsync("minecraft", ct).ConfigureAwait(false)
-            is { } selected)
+        var selected = await MinecraftLicense.AccountForAsync(accounts, instance: null, ct)
+            .ConfigureAwait(false);
+        if (selected is not null)
         {
             AddAccountFields(fields, selected);
             return selected;
         }
 
-        if (offlineIdentities is null)
-        {
-            fields.Add(new ResultField(
-                "Error", "Local account creation is not available in this build."));
-            fields.Add(new ResultField("Next", MinecraftSetup.AccountCommand));
-            return null;
-        }
-
-        var requested = input.OfflineName;
-        if (requested is null)
-        {
-            var fallback = DefaultOfflineName();
-            var answer = await TryAskAsync(
-                context, "Offline player name", fallback, ct).ConfigureAwait(false);
-            requested = string.IsNullOrWhiteSpace(answer) ? fallback : answer.Trim();
-        }
-        if (!IsValidOfflineName(requested))
-        {
-            fields.Add(new ResultField(
-                "Error",
-                $"Offline name '{requested}' is invalid. Use 3-16 ASCII letters, digits or "
-                + "underscores."));
-            fields.Add(new ResultField(
-                "Next", "rl minecraft play --offline-name Player"));
-            return null;
-        }
-
-        try
-        {
-            // The identity keeps the Minecraft UUID under this consumer's profile, so the same
-            // player keeps the same UUID across renames instead of a game re-deriving it. The
-            // UUID is the name-derived one the launch still falls back to for a legacy account.
-            var identity = await offlineIdentities.EnsureAsync(
-                requested,
-                MinecraftLaunch.OfflineUuid(requested),
-                MinecraftOfflineIdentity.ConsumerId,
-                ct)
-                .ConfigureAwait(false);
-            var created = await accounts.GetAsync(identity.AccountId, ct).ConfigureAwait(false)
-                ?? new Account
-                {
-                    Id = identity.AccountId,
-                    Provider = AccountProviders.Offline,
-                    Username = identity.Name,
-                    Profiles = string.IsNullOrWhiteSpace(identity.Uuid)
-                        ? null
-                        : new Dictionary<string, string>(StringComparer.Ordinal)
-                        {
-                            [identity.ConsumerId] = identity.Uuid,
-                        },
-                };
-            AddAccountFields(fields, created);
-            return created;
-        }
-        catch (AccountProviderException exception)
-        {
-            fields.Add(new ResultField("Error", exception.Message));
-            fields.Add(new ResultField(
-                "Next", "rl minecraft play --offline-name Player"));
-            return null;
-        }
+        fields.Add(new ResultField(
+            "Error", "No Microsoft account that owns Minecraft: Java Edition is selected."));
+        fields.Add(new ResultField("Next", MinecraftLicense.LoginCommand));
+        fields.Add(new ResultField("Or", MinecraftLicense.DemoCommand));
+        return null;
     }
 
     private static void AddAccountFields(List<ResultField> fields, Account account)
@@ -1055,9 +1116,6 @@ internal sealed class InstanceOperationsAdapter(
         fields.Add(new ResultField("Provider", account.Provider));
     }
 
-    private static string DefaultOfflineName() =>
-        IsValidOfflineName(Environment.UserName) ? Environment.UserName : "Player";
-
     /// <summary>An offline display name is 3-16 ASCII letters, digits or underscores.</summary>
     private static bool IsValidOfflineName(string name) =>
         name is { Length: >= 3 and <= 16 }
@@ -1066,13 +1124,25 @@ internal sealed class InstanceOperationsAdapter(
             or >= '0' and <= '9'
             or '_');
 
+    /// <summary>The local demo profile name, refusing an invalid one before a process is described.</summary>
+    private static string DemoName(InstanceLaunchInput input)
+    {
+        var name = string.IsNullOrWhiteSpace(input.DemoName) ? "Player" : input.DemoName.Trim();
+        if (!IsValidOfflineName(name))
+        {
+            throw new InvalidOperationException(
+                "The demo player name must be 3-16 ASCII letters, digits or underscores.");
+        }
+        return name;
+    }
+
     /// <summary>Resolves the instance the guided run installs and launches: a named instance, the
     /// selected one, the first existing one without a selection, or a newly created Main. A new
     /// instance takes an explicit --game-version or the catalog's recommended release; resolution
     /// failure names --game-version rather than inventing a version.</summary>
     private async Task<MinecraftInstance?> ResolvePlayInstanceAsync(
         PlayInput input,
-        Account account,
+        string? accountId,
         IExecutionContext context,
         List<ResultField> fields,
         CancellationToken ct)
@@ -1154,7 +1224,7 @@ internal sealed class InstanceOperationsAdapter(
                 displayName,
                 version,
                 loader,
-                account.Id),
+                accountId),
             ct).ConfigureAwait(false);
         if (await instances.SelectedAsync(ct).ConfigureAwait(false) is null)
             await instances.SelectAsync(created.Id, ct).ConfigureAwait(false);
@@ -1287,12 +1357,20 @@ internal sealed class InstanceOperationsAdapter(
             return input.AllowSources;
         if (input.Yes)
             return "all";
+        var demoFlags = input.Demo
+            ? "--demo"
+                + (string.IsNullOrWhiteSpace(input.OfflineName)
+                    ? string.Empty
+                    : $" --offline-name {input.OfflineName}")
+                + " "
+            : string.Empty;
+        var rerunFlags = demoFlags + "--allow-sources all --allow-launch";
         if (!CanPrompt(context))
         {
             fields.Add(new ResultField(
                 "Error", "Downloads need consent; pass --allow-sources or --yes."));
             fields.Add(new ResultField(
-                "Next", PlayCommandFor(instance, "--allow-sources all --allow-launch")));
+                "Next", PlayCommandFor(instance, rerunFlags)));
             return null;
         }
 
@@ -1315,7 +1393,7 @@ internal sealed class InstanceOperationsAdapter(
             fields.Add(new ResultField(
                 "Error", $"The install plan could not be read: {exception.Message}"));
             fields.Add(new ResultField(
-                "Next", PlayCommandFor(instance, "--allow-sources all --allow-launch")));
+                "Next", PlayCommandFor(instance, rerunFlags)));
             return null;
         }
 
@@ -1336,7 +1414,7 @@ internal sealed class InstanceOperationsAdapter(
 
         fields.Add(new ResultField("Error", "Downloads were not approved."));
         fields.Add(new ResultField(
-            "Next", PlayCommandFor(instance, "--allow-sources all --allow-launch")));
+            "Next", PlayCommandFor(instance, rerunFlags)));
         return null;
     }
 
@@ -2090,6 +2168,7 @@ internal sealed class InstanceOperationsAdapter(
         string instance,
         string? allowedSources,
         bool repair,
+        bool demo,
         CancellationToken ct)
     {
         // Resolve first so install/repair on a mistyped name fails as a missing instance rather than
@@ -2097,6 +2176,12 @@ internal sealed class InstanceOperationsAdapter(
         var subject = await instances.GetAsync(instance, ct)
             ?? throw new MinecraftInstanceNotFoundException(instance);
         instance = subject.Id;
+        if (!demo
+            && !MinecraftLicense.Owns(
+                await MinecraftLicense.AccountForAsync(accounts, subject, ct).ConfigureAwait(false)))
+        {
+            return MinecraftLicense.Refusal(allowDemo: true);
+        }
         if (store is not null)
             await MinecraftInstallSeal.BeginAsync(store, instance, ct).ConfigureAwait(false);
         var request = new ReconciliationApplyRequest(
@@ -2186,8 +2271,15 @@ internal sealed class InstanceOperationsAdapter(
         string instance,
         string? allowedSources,
         bool repair,
+        bool demo,
         CancellationToken ct)
     {
+        if (demo)
+        {
+            return ProductCommandResult.Failure(
+                "A demo install cannot run in the daemon because the demo mode is a launch-time "
+                + "choice. Run the same command without --background.");
+        }
         if (await DaemonBackground.UnavailableAsync(daemon, ct).ConfigureAwait(false) is { } unavailable)
             return unavailable;
 
@@ -2195,6 +2287,11 @@ internal sealed class InstanceOperationsAdapter(
         // operation id names the resolved instance id.
         var subject = await instances.GetAsync(instance, ct).ConfigureAwait(false)
             ?? throw new MinecraftInstanceNotFoundException(instance);
+        if (!MinecraftLicense.Owns(
+                await MinecraftLicense.AccountForAsync(accounts, subject, ct).ConfigureAwait(false)))
+        {
+            return MinecraftLicense.Refusal(allowDemo: true);
+        }
         var request = new DaemonRequest(
             DaemonProtocol.Submit,
             Kind: repair ? "repair" : "install",
@@ -2206,6 +2303,21 @@ internal sealed class InstanceOperationsAdapter(
 
     private static string StableOperationId(string operation, string instance) =>
         $"instance:{operation}:{instance}";
+
+    /// <summary>Keeps the launch gate's warnings on a refusal that a policy check produced.</summary>
+    private static ProductCommandResult WithWarnings(
+        ProductCommandResult result,
+        IReadOnlyList<string> warnings) =>
+        warnings.Count == 0
+            ? result
+            : result with
+            {
+                Fields =
+                [
+                    .. warnings.Select(warning => new ResultField("Warning", warning)),
+                    .. result.Fields,
+                ],
+            };
 
     private static ProductCommandResult OperationFailure<T>(OperationResult<T> result)
     {

@@ -806,7 +806,7 @@ public sealed class DrgMods
     /// <summary>Lists retained integration backups newest first.</summary>
     public IReadOnlyList<DrgBackup> Backups() => DrgBackups.List(_layout);
 
-    /// <summary>Restores the newest backup, or the one named by id, with Rook's bundled hook.</summary>
+    /// <summary>Restores the newest backup, or the one named by id, with the provider runtime file.</summary>
     public async Task<DrgRollbackResult> RollbackAsync(string? id, CancellationToken ct)
     {
         if (_isGameRunning())
@@ -823,12 +823,12 @@ public sealed class DrgMods
         var actual = AtomicFile.Sha256File(backup.Path);
         if (!string.Equals(actual, backup.Sha256, StringComparison.Ordinal))
             throw new InvalidDataException($"Backup '{backup.Id}' is corrupt.");
-        var hook = DrgMintHook.Plan(_layout, force: false);
+        var runtime = _integrator.PlanRuntimeFile(force: false);
         using (var files = new AtomicFileSet())
         {
             await files.CopyFromAsync(destination, backup.Path, ct: ct).ConfigureAwait(false);
-            if (hook.Install)
-                await files.WriteAsync(hook.Path, hook.Payload, ct: ct).ConfigureAwait(false);
+            if (runtime is { Install: true })
+                await files.WriteAsync(runtime.Path!, runtime.Payload, ct: ct).ConfigureAwait(false);
             files.Commit();
         }
         var active = _profiles.ActiveName ?? DrgProfiles.DefaultName;

@@ -37,7 +37,7 @@ public enum DrgIntegrationKind
     /// <summary>A Rook-built pak exists but the active profile or its mods changed.</summary>
     Stale,
 
-    /// <summary>A pak exists without a Rook marker; Mint or another integrator owns it.</summary>
+    /// <summary>A pak exists without a Rook marker; another integrator owns it.</summary>
     Foreign,
 
     /// <summary>A Rook marker exists but the pak cannot be read.</summary>
@@ -286,8 +286,8 @@ public sealed record DrgStatus(
     int EnabledMods,
     bool Running,
     DrgIntegrationState Integration,
-    bool MintHookPresent,
-    bool MintHookBundled,
+    bool RuntimeFilePresent,
+    bool RuntimeFileCurrent,
     string Next,
     IReadOnlyList<string> Warnings,
     DrgAuditReport? Audit = null,

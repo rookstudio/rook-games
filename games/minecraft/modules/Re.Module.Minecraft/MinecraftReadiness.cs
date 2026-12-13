@@ -14,18 +14,34 @@ internal sealed record MinecraftSetup(
     MinecraftInstance? Selected,
     IReadOnlyList<MinecraftInstance> Instances)
 {
+    /// <summary>Whether the selected account proves a Minecraft: Java Edition licence. An offline
+    /// account and an Ely.by account are identities, not ownership proof.</summary>
+    public bool Licensed => MinecraftLicense.Owns(Account);
+
+    /// <summary>Whether an installed instance can start online with this identity. Microsoft
+    /// proves ownership; Ely.by is an explicit online-launch account and is never the default. An
+    /// offline account is not playable.</summary>
+    public bool Playable => Licensed
+        || Account is { IsOffline: false }
+            && string.Equals(Account.Provider, AccountProviders.ElyBy, StringComparison.Ordinal);
+
     /// <summary>The selected instance is installed when an install has activated a seal. A dry-run
     /// or preview never writes one, so this is exactly "the game files are present".</summary>
     public bool Installed => Selected?.Install.ActiveSeal is not null;
 
-    /// <summary>Ready means a launch has both an identity and an installed selected instance.</summary>
-    public bool Ready => Account is not null && Installed;
+    /// <summary>Ready means an installed selected instance and an identity that can start it.
+    /// A download still needs the Microsoft licence; Ely.by can only launch files that are already
+    /// installed.</summary>
+    public bool Ready => Playable && Installed;
 
     /// <summary>The exact command that completes the account step.</summary>
-    public const string AccountCommand = "rl account login offline --name Player";
+    public const string AccountCommand = MinecraftLicense.LoginCommand;
 
     /// <summary>The guided command that carries a newcomer from zero to a launched game.</summary>
     public const string PlayCommand = "rl minecraft play";
+
+    /// <summary>The account-free official demo, for a machine with no licensed account.</summary>
+    public const string DemoCommand = MinecraftLicense.DemoCommand;
 
     /// <summary>The exact command for the instance step, which may be to create it or to select an
     /// existing one.</summary>
@@ -44,15 +60,20 @@ internal sealed record MinecraftSetup(
         ? PlayCommand
         : $"rl minecraft instance launch {Selected.Id} --allow-launch";
 
-    /// <summary>The one command a person should run next, as prose for a terminal.</summary>
-    public string Next => Ready ? LaunchCommand : PlayCommand;
+    /// <summary>The one command a person should run next, as prose for a terminal. Ownership comes
+    /// before every download or offline launch, so a missing licence names the Microsoft login.</summary>
+    public string Next => Ready
+        ? LaunchCommand
+        : !Licensed ? AccountCommand : PlayCommand;
 
     /// <summary>The same next step as a typed route a surface can dispatch without parsing prose.
     /// The launch route carries the selected instance; the guided route needs no arguments.</summary>
     public LauncherNextCommand NextCommand => Ready && Selected is not null
         ? new LauncherNextCommand(
             "minecraft instance launch", [Selected.Id, "--allow-launch"])
-        : new LauncherNextCommand("minecraft play", []);
+        : !Licensed
+            ? new LauncherNextCommand("account login", ["microsoft"])
+            : new LauncherNextCommand("minecraft play", []);
 }
 
 /// <summary>Reads first-run facts from durable local state only.</summary>
@@ -63,8 +84,9 @@ internal static class MinecraftSetupReader
         MinecraftInstanceRegistry instances,
         CancellationToken ct)
     {
-        var account = await accounts.GetSelectedAsync("minecraft", ct).ConfigureAwait(false);
         var selected = await instances.SelectedAsync(ct).ConfigureAwait(false);
+        var account = await MinecraftLicense.AccountForAsync(accounts, selected, ct)
+            .ConfigureAwait(false);
         var all = await instances.ListAsync(ct).ConfigureAwait(false);
         return new MinecraftSetup(account, selected, all);
     }
@@ -146,8 +168,8 @@ internal sealed class MinecraftReadiness(
             .ConfigureAwait(false);
         var steps = new List<ReadinessStep>(4)
         {
-            new("Account", setup.Account is not null,
-                setup.Account is null ? MinecraftSetup.AccountCommand : null),
+            new("Microsoft account", setup.Licensed,
+                setup.Licensed ? null : MinecraftSetup.AccountCommand),
             new("Instance", setup.Selected is not null,
                 setup.Selected is null ? setup.InstanceCommand : null),
             new("Installed", setup.Installed,
@@ -158,10 +180,12 @@ internal sealed class MinecraftReadiness(
         var summary = setup.Ready
             ? $"Ready to play {setup.Selected!.DisplayName} as {setup.Account!.Username}"
             : setup.Account is null
-                ? "No account"
-                : setup.Selected is null
-                    ? "No instance"
-                    : "Selected instance is not installed";
+                ? "No Microsoft account; sign in or use the official demo"
+                : !setup.Licensed
+                    ? "Selected account does not prove a Minecraft: Java Edition licence"
+                    : setup.Selected is null
+                        ? "No instance"
+                        : "Selected instance is not installed";
         var instances = setup.Instances
             .Select(instance => MinecraftLauncherView.Instance(
                 instance, instance.Id == setup.Selected?.Id))
@@ -184,6 +208,11 @@ internal sealed class MinecraftReadiness(
                 : null,
             NextCommand = setup.NextCommand,
             Capabilities = Capabilities,
+            Facts = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["notice"] = MinecraftLicense.Notice,
+                ["ownership"] = setup.Licensed ? "verified" : "not-verified",
+            },
             InstallState = setup.Installed
                 ? LauncherGameInstallState.Installed
                 : LauncherGameInstallState.NotInstalled,

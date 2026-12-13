@@ -33,7 +33,11 @@ public sealed record SunriseStatusView(
     string? SelectedInstanceId,
     string PlaySession,
     string? Next,
-    IReadOnlyList<SunriseInstanceView> Instances);
+    IReadOnlyList<SunriseInstanceView> Instances)
+{
+    /// <summary>The required unofficial mark, serialized with the rest of the status.</summary>
+    public string Notice { get; init; } = SunriseNotices.Unofficial;
+}
 
 /// <summary>One Sunrise release and how it relates to this installation.</summary>
 public sealed record SunriseVersionView(

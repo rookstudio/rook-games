@@ -87,7 +87,7 @@ public sealed record DrgAuditReport(
 
 /// <summary>Reads the active profile and its paks without modifying anything. The fast pass uses
 /// only pak indexes; the deep pass also hashes library files and compares mod assets with the game
-/// pak. The checks mirror Mint's lint set and add path-case, base-pak, and library-integrity
+/// pak. The checks cover the external integration's lint set plus path-case, base-pak and library-integrity
 /// checks that matter to an offline manager.</summary>
 public static class DrgAudit
 {

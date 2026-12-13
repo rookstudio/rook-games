@@ -12,24 +12,40 @@ internal sealed class SunrisePlatformSessions(
 {
     private const string Capability = "minecraft:java-session";
 
+    /// <summary>The account Sunrise acts on: an explicit Sunrise selection wins; otherwise the
+    /// first capable selection among the shared Minecraft and launcher-wide bindings, so a person
+    /// who signed in once for Minecraft does not have to select the same account twice.</summary>
+    private async Task<Account?> SelectedAsync(CancellationToken ct)
+    {
+        var explicitSelection = await accounts.GetSelectedAsync("sunrise", ct)
+            .ConfigureAwait(false);
+        if (explicitSelection is not null)
+            return explicitSelection;
+
+        var minecraft = await accounts.GetSelectedAsync("minecraft", ct).ConfigureAwait(false);
+        var fallback = await accounts.GetSelectedAsync("default", ct).ConfigureAwait(false);
+        return Capable(minecraft) ? minecraft
+            : Capable(fallback) ? fallback
+            : minecraft ?? fallback;
+    }
+
+    private bool Capable(Account? account) =>
+        account is { IsOffline: false } && sessions.Supports(account, Capability);
+
     public async Task<SunriseSharedAccount?> SelectedAccountAsync(CancellationToken ct)
     {
-        var account = await accounts.GetSelectedAsync("sunrise", ct).ConfigureAwait(false);
+        var account = await SelectedAsync(ct).ConfigureAwait(false);
         return account is null || account.IsOffline
             ? null
             : new SunriseSharedAccount(account.Id, account.Username);
     }
 
-    public async Task<bool> CanProvideAsync(CancellationToken ct)
-    {
-        var account = await accounts.GetSelectedAsync("sunrise", ct).ConfigureAwait(false);
-        return account is { IsOffline: false }
-            && sessions.Supports(account, Capability);
-    }
+    public async Task<bool> CanProvideAsync(CancellationToken ct) =>
+        Capable(await SelectedAsync(ct).ConfigureAwait(false));
 
     public async Task<SunriseSession?> GetAsync(CancellationToken ct)
     {
-        var account = await accounts.GetSelectedAsync("sunrise", ct).ConfigureAwait(false);
+        var account = await SelectedAsync(ct).ConfigureAwait(false);
         if (account is null || account.IsOffline)
             return null;
 

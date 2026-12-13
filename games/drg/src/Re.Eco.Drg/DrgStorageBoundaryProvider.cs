@@ -5,7 +5,7 @@ namespace Re.Eco.Drg;
 
 /// <summary>Declares the three trees DRG writes: launcher-owned profile state, the game's
 /// <c>FSD/Content/Paks</c> directory for the integration pak, and <c>FSD/Binaries/Win64</c> for the
-/// proxy hook. The game executable, main pak and <c>FSD/Saved</c> are sealed; Steam owns the rest of
+/// runtime file. The game executable, main pak and <c>FSD/Saved</c> are sealed; Steam owns the rest of
 /// the install.</summary>
 public sealed class DrgStorageBoundaryProvider : IStorageBoundaryProvider
 {

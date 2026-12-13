@@ -526,6 +526,22 @@ public sealed class DrgModuleHostTests
     }
 
     [Fact]
+    public async Task ModsApplyWithoutProviderBuildsAPlainPak()
+    {
+        await using var fixture = await DrgModuleFixture.StartAsync(withProvider: false);
+        var pak = fixture.CreatePak();
+        await fixture.Ok("--json", "drg", "mods", "add", pak, "--allow-write");
+
+        var run = await fixture.Ok("--json", "drg", "mods", "apply", "--allow-write");
+
+        var apply = DrgModuleFixture.Payload(run).GetProperty("apply");
+        apply.GetProperty("installed").GetBoolean().Should().BeTrue();
+        File.Exists(fixture.ModsPak).Should().BeTrue();
+        File.Exists(fixture.RuntimeFile).Should().BeFalse(
+            "the official build must not install a runtime file without a provider");
+    }
+
+    [Fact]
     public async Task ModsUninstallNeedsConfirmationAndReportsNoIntegration()
     {
         await using var fixture = await DrgModuleFixture.StartAsync(steam: false);
@@ -759,49 +775,6 @@ public sealed class DrgModuleHostTests
         payload.GetProperty("warning").GetString().Should()
             .Contain("interrupted deployment was completed");
         gate.Calls.Should().Be(1);
-    }
-
-    [Fact]
-    public async Task PlayResetsAStaleHookLogBeforeLaunch()
-    {
-        await using var fixture = await DrgModuleFixture.StartAsync();
-        await fixture.Ok(
-            "--json", "drg", "mods", "add", fixture.CreatePak(), "--allow-write");
-        fixture.SeedCurrentIntegration();
-        var hook = fixture.MintHook!;
-        var log = fixture.MintHookLog!;
-        Directory.CreateDirectory(Path.GetDirectoryName(log)!);
-        File.WriteAllText(log, "ERROR failed to resolve pattern\n");
-        File.SetLastWriteTimeUtc(log, File.GetLastWriteTimeUtc(hook).AddMinutes(-5));
-
-        var run = await fixture.Ok("--json", "drg", "play", "--allow-launch");
-
-        DrgModuleFixture.Payload(run).GetProperty("accepted").GetBoolean().Should().BeTrue();
-        File.ReadAllText(log).Should().NotContain("ERROR");
-        DrgModuleFixture.Payload(run).GetProperty("warning").GetString().Should()
-            .Contain("was reset before launch");
-    }
-
-    [Fact]
-    public async Task PlayRefusesAHookFailureNewerThanTheInstalledHook()
-    {
-        await using var fixture = await DrgModuleFixture.StartAsync();
-        await fixture.Ok(
-            "--json", "drg", "mods", "add", fixture.CreatePak(), "--allow-write");
-        fixture.SeedCurrentIntegration();
-        var hook = fixture.MintHook!;
-        var log = fixture.MintHookLog!;
-        Directory.CreateDirectory(Path.GetDirectoryName(log)!);
-        File.WriteAllText(log, "ERROR failed to resolve pattern\n");
-        File.SetLastWriteTimeUtc(log, File.GetLastWriteTimeUtc(hook).AddMinutes(5));
-
-        var run = await fixture.Host.RunAsync("--json", "drg", "play", "--allow-launch");
-
-        run.Succeeded.Should().BeFalse();
-        DrgModuleFixture.ErrorCode(run).Should().Be("drg.hook-log-failed");
-        DrgModuleFixture.Data(run).GetProperty("error").GetProperty("message").GetString()
-            .Should().Contain("newer than the hook");
-        File.ReadAllText(log).Should().Contain("ERROR", "a current failure must not be reset");
     }
 
     private sealed class ScriptedLaunchGate(LaunchGateDecision decision) : IGameLaunchGate

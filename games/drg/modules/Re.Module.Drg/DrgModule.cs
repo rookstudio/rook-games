@@ -67,7 +67,8 @@ public sealed class DrgModule : ILauncherModule
             layout,
             running,
             () => environment?.FindApp(DrgSteam.AppId)?.BuildId,
-            build);
+            build,
+            () => services.Find<IDrgIntegrationProvider>());
         var deployment = new DrgContentDeployment(layout, integrator, running);
         var transfer = options.GameProgress is null
             ? null

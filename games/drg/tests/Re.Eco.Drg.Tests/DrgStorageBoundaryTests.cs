@@ -26,7 +26,7 @@ public sealed class DrgStorageBoundaryTests
         boundary.SealedSubtrees.Select(subtree => subtree.Reason).Should().BeEquivalentTo(
             ["drg-user-saves", "drg-game-pak", "drg-game-executable"]);
         boundary.WritableRoots.Select(root => root.Target)
-            .Should().Contain(Path.GetDirectoryName(layout.MintHook!));
+            .Should().Contain(Path.GetDirectoryName(layout.RuntimeFile!));
         boundary.SealedSubtrees.Should().Contain(subtree =>
             subtree.Prefix == layout.Executable && subtree.Reason == "drg-game-executable");
     }

@@ -15,7 +15,7 @@ internal static class DrgTestHost
         var layout = DrgLayout.Create(Path.Combine(root, "state"), null);
         var profiles = new DrgProfiles(layout);
         profiles.EnsureDefaultActive();
-        var integrator = new DrgIntegrator(layout, running);
+        var integrator = new DrgIntegrator(layout, running, provider: () => new TestIntegrationProvider());
         var mods = new DrgMods(layout, profiles, integrator, new HttpClient(), running);
         var game = new DrgGame(layout, null, null, profiles, integrator, running);
         var launch = new DrgLaunch(game, null, running);

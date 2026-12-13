@@ -4,7 +4,7 @@ using Re.Eco.Drg;
 namespace Re.Module.Drg;
 
 /// <summary>Projects the DRG-local doctor into the launcher-wide health report. The probe is
-/// read-only: it reads Steam, the profile, paks and the hook log, and never installs or launches.</summary>
+/// read-only: it reads Steam, the profile and paks, and never installs or launches.</summary>
 internal sealed class DrgDoctorProbe(DrgGame game) : IDoctorProbe
 {
     /// <summary>The stable probe id.</summary>

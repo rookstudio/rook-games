@@ -16,7 +16,7 @@ public sealed class DrgStatusCommand(IDrgOperations service)
 /// <summary>Input for the status read.</summary>
 public sealed record DrgStatusInput();
 
-/// <summary>Checks Steam, the install, the profile, the hook and its log without changing anything.</summary>
+/// <summary>Checks Steam, the install, the profile and the runtime state without changing anything.</summary>
 [Payload(typeof(DrgDoctorView))]
 [Command("re.product/drg.doctor", Summary = "Diagnose Deep Rock Galactic readiness",
     Execution = CommandExecution.ReadOnly,
@@ -139,15 +139,14 @@ public sealed record DrgInstallInput(
         Effect = ParamEffect.Process)]
     bool AllowLaunch = false);
 
-/// <summary>Asks Steam to launch DRG, with the external integration disabled when present.</summary>
+/// <summary>Asks Steam to launch DRG; a separately installed provider may add launch arguments.</summary>
 [Payload(typeof(DrgPlayView))]
 [Command("re.product/drg.play", Summary = "Play Deep Rock Galactic through Steam",
     Execution = CommandExecution.ExternalHandoff,
     Description =
-        "Asks the running Steam client to launch app 548430. When a Rook integration is "
-        + "installed, the request carries -disablemodding so the built-in mod manager does not "
-        + "fight the external pak. Steam owns the process and its Proton mapping. A stale profile "
-        + "is rebuilt before the handoff when --allow-write is passed.",
+        "Asks the running Steam client to launch app 548430. Steam owns the process and its "
+        + "Proton mapping. A stale profile is rebuilt before the handoff when --allow-write is "
+        + "passed.",
     Examples = new[]
     {
         "rl drg play",

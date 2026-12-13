@@ -4,27 +4,33 @@ using Re.Product;
 
 namespace Re.Module.Minecraft;
 
-/// <summary>One guided command from an empty launcher to a running game: it resolves or creates an
-/// offline account, resolves or creates the selected instance, installs it when needed and launches
-/// it when consented to.</summary>
+/// <summary>One guided command from an installed instance to a running game: it resolves a
+/// Microsoft account that owns Minecraft: Java Edition, resolves or creates the selected instance,
+/// installs it when needed and launches it when consented to. Without that proof the only
+/// account-free path is the official demo behind <c>--demo</c>; a guided run never creates an
+/// offline account.</summary>
 [Payload(typeof(LauncherPlayView))]
 [Command("re.product/minecraft.play", Summary = "Set up and launch Minecraft in one step",
     Execution = CommandExecution.ExternalHandoff,
     Description =
-        "A guided first run. It uses the selected account, or creates a local offline account when "
-        + "none is selected; it uses the selected instance, or creates one named Main (or the given "
-        + "NAME). On a terminal, creating an instance asks for the Minecraft version and mod loader "
-        + "(and the loader version when one is chosen); flags answer the same questions without a "
-        + "prompt, and --yes takes the catalog's recommended release and vanilla. It then installs "
-        + "what is missing and launches the game when --allow-launch or --yes consents. "
-        + "Download consent is never assumed: without --allow-sources or --yes the declared hosts "
-        + "and planned bytes are shown and confirmed interactively, and a non-interactive run fails "
-        + "with the exact command to re-run.",
+        "A guided first run. It uses the selected account, which must be a Microsoft account that "
+        + "owns Minecraft: Java Edition, or the account --account names; an offline account and an "
+        + "Ely.by login are not proof of ownership. Without that proof it refuses and names "
+        + "'rl account login microsoft' and the account-free official demo "
+        + "('rl minecraft play --demo'). It uses the selected instance, or creates one named Main "
+        + "(or the given NAME). On a terminal, creating an instance asks for the Minecraft version "
+        + "and mod loader (and the loader version when one is chosen); flags answer the same "
+        + "questions without a prompt, and --yes takes the catalog's recommended release and "
+        + "vanilla. It then installs what is missing and launches the game when --allow-launch or "
+        + "--yes consents. Download consent is never assumed: without --allow-sources or --yes the "
+        + "declared hosts and planned bytes are shown and confirmed interactively, and a "
+        + "non-interactive run fails with the exact command to re-run.",
     Examples = new[]
     {
         "rl minecraft play",
         "rl minecraft play --yes",
-        "rl minecraft play Survival --game-version 1.20.1 --offline-name Steve --yes",
+        "rl minecraft play --demo",
+        "rl minecraft play Survival --game-version 1.20.1 --yes",
         "rl minecraft play Fabric120 --game-version 1.20.1 --loader fabric --loader-version VERSION --yes",
     })]
 public sealed class PlayCommand(IInstanceOperations service)
@@ -49,10 +55,12 @@ public sealed record PlayInput(
         "Loader version for a created instance; required whenever --loader is given.")]
     string? LoaderVersion = null,
     [property: Option("--offline-name", help:
-        "Display name for the local offline account created when no account is selected.")]
+        "Local player name for the account-free official demo; only used with --demo. Defaults to "
+        + "Player.")]
     string? OfflineName = null,
     [property: Option("--account", help:
-        "Existing account to play as (id or username). No account is created from this value."),
+        "Existing account to play as (id or username). It must be a Microsoft account that owns "
+        + "Minecraft: Java Edition when a download or an offline launch is involved."),
         Completer(typeof(AccountCompleter))]
     string? Account = null,
     [property: Option("--allow-sources", help:
@@ -65,9 +73,14 @@ public sealed record PlayInput(
         + "non-interactive run fails with the exact command.", Effect = ParamEffect.Process)]
     bool AllowLaunch = false,
     [property: Flag("--offline", help:
-        "Launch under the offline identity even when an online account is selected. The account "
-        + "selection itself is unchanged.")]
+        "Launch under the offline identity even when an online account is selected. The selected "
+        + "account must still prove a Microsoft Minecraft: Java Edition licence; an offline "
+        + "account alone is refused.")]
     bool Offline = false,
+    [property: Flag("--demo", help:
+        "Download and start the official Minecraft demo without any account. The demo is the "
+        + "ordinary client in demo mode; it needs no Microsoft sign-in and cannot play online.")]
+    bool Demo = false,
     [property: Flag("--yes", help:
         "Consent to every declared download source and to starting the game. Never prompts.",
         Effect = ParamEffect.Network | ParamEffect.Process)]
