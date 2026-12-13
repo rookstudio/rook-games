@@ -9,3 +9,5 @@
 - `gate.sh` is the authority on green for this repository. Do not report a game as working unless
   its build, tests and package/registry generation pass.
 - Generated `registry.json` and `packages/` are release artifacts; never commit them.
+- Game READMEs describe install, commands, content and limits. The support matrix owns verification
+  claims; link it instead of repeating counts or status blocks.
