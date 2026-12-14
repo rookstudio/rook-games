@@ -5,8 +5,10 @@ This module installs the stock Hytale client without the official launcher, adds
 account. It never patches `HytaleClient` and never runs a local authentication server.
 
 - **Offline play** passes a local name and UUID through the client's own `--auth-mode offline`.
-  This is unverified against current client builds; some builds require an offline token. Official
-  servers and account-bound services reject the identity.
+  This is unverified against current client builds; some builds require an offline token. Hermetic
+  tests assert the offline invocation carries no token arguments or secrets and that a client which
+  exits for a missing offline token is reported as a failed launch, but no test proves a live client
+  accepts the path. Official servers and account-bound services reject the identity.
 - **Online play** signs in through Hytale's official OAuth flow, mints a fresh game session from
   the selected account, and passes the stock client its official identity and session tokens.
   The tokens are injected at the process boundary, never in a preview, journal or log.
@@ -524,7 +526,9 @@ Check the output and the instance tree, not only the exit code:
   access is refused by Hytale.
 - Offline play is unverified against the current client. It passes a local name and UUID and never
   patches the client or runs a local auth server; current clients are reported to require an offline
-  token, so the path may refuse. `FR-0035` tracks the contract.
+  token, so the path may refuse. Hermetic tests cover the no-token invocation, the rendered caveat
+  and a fake client's offline-token refusal; none of that is live evidence. `FR-0035` tracks the
+  contract.
 - No public mirror is bundled. HyPrism also ships none: its official source needs an account and
   third-party mirrors are user-added. `mirror add` is the user-controlled equivalent; Rook does
   not vouch for a descriptor or its operator.

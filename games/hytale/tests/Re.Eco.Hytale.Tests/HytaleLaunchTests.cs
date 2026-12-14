@@ -118,6 +118,68 @@ public sealed class HytaleLaunchTests
     }
 
     [Fact]
+    public async Task DescribesOfflineWithoutTokenArgumentsOrSecrets()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var (_, launch, instance, profile) = await PrepareAsync(root);
+            var description = await launch.DescribeAsync(
+                new EntityRef(HytalePlugin.Kind, instance.Id),
+                new LaunchRequest(LaunchIdentity.Named(profile.Id), Offline: true),
+                CancellationToken.None);
+
+            description.Arguments.Should().ContainInOrder("--auth-mode", "offline");
+            description.Arguments.Should().NotContain("--identity-token");
+            description.Arguments.Should().NotContain("--session-token");
+            description.Arguments.Should().NotContain(HytaleLaunch.IdentityTokenPlaceholder);
+            description.Arguments.Should().NotContain(HytaleLaunch.SessionTokenPlaceholder);
+            description.Secrets.Should().BeEmpty("offline play passes no game-session material");
+            description.Environment.Keys.Should().NotContain(
+                key => key.Contains("TOKEN", StringComparison.OrdinalIgnoreCase));
+            description.Caveat.Should().Be(HytaleLaunch.OfflineCaveat);
+            description.Caveat.Should().Contain("require an offline token");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ReportsAFakeOfflineTokenRefusalAsAFailedLaunch()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var (_, launch, instance, profile) = await PrepareAsync(root);
+            var subject = new EntityRef(HytalePlugin.Kind, instance.Id);
+            var request = new LaunchRequest(LaunchIdentity.Named(profile.Id), Offline: true);
+            var description = await launch.DescribeAsync(
+                subject, request, CancellationToken.None);
+            var starter = new RefusingOfflineTokenStarter();
+
+            var outcome = await launch.StartAsync(
+                subject, request, description, starter, CancellationToken.None);
+
+            starter.Spec.Should().NotBeNull();
+            starter.Spec!.Secrets.Should().BeEmpty(
+                "an offline start must not carry token references");
+            starter.Spec!.Arguments.Should().NotContain(HytaleLaunch.IdentityTokenPlaceholder);
+            starter.Spec!.Arguments.Should().NotContain(HytaleLaunch.SessionTokenPlaceholder);
+            outcome.Started.Should().BeTrue();
+            outcome.Successful.Should().BeFalse(
+                "a client that exits for a missing offline token is a refusal, not a success");
+            outcome.ExitCode.Should().Be(3);
+            outcome.StandardError.Should().Contain("offline token");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task StartsTheApprovedProcessThroughTheStarter()
     {
         if (OperatingSystem.IsWindows())
@@ -314,6 +376,24 @@ public sealed class HytaleLaunchTests
             Spec = spec;
             return Task.FromResult(new ProcessOutcome(
                 true, true, 0, string.Empty, string.Empty, null, TimeSpan.Zero));
+        }
+    }
+
+    private sealed class RefusingOfflineTokenStarter : IProcessStarter
+    {
+        public ProcessSpec? Spec { get; private set; }
+
+        public Task<ProcessOutcome> StartAsync(ProcessSpec spec, CancellationToken ct)
+        {
+            Spec = spec;
+            return Task.FromResult(new ProcessOutcome(
+                Started: true,
+                Successful: false,
+                ExitCode: 3,
+                StandardOutput: string.Empty,
+                StandardError: "Hytale client refused: an offline token is required.",
+                Error: "process exited with code 3",
+                Duration: TimeSpan.FromSeconds(1)));
         }
     }
 }

@@ -94,6 +94,14 @@ public sealed class HytaleModuleTests
             preview.StandardOutput.Should().Contain("--auth-mode");
             preview.StandardOutput.Should().Contain("offline");
             preview.StandardOutput.Should().Contain("Player");
+            var previewText = string.Join(
+                ' ',
+                preview.StandardOutput.Split(
+                    (char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+            previewText.Should().Contain("Caveat");
+            previewText.Should().Contain("require an offline token");
+            preview.StandardOutput.Should().NotContain("--identity-token");
+            preview.StandardOutput.Should().NotContain("--session-token");
         }
         finally
         {
@@ -172,6 +180,54 @@ public sealed class HytaleModuleTests
             var payload = Payload(run.StandardOutput);
             payload.GetProperty("started").GetBoolean().Should().BeTrue();
             payload.GetProperty("exitCode").GetInt32().Should().Be(0);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task AFakeClientOfflineTokenRefusalIsReportedAsAFailedPlay()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+        var root = TestTree.NewRoot();
+        try
+        {
+            var game = Path.Combine(root, "game");
+            TestTree.Client(game);
+            var client = HytaleLayout.ClientExecutable(game);
+            File.WriteAllText(
+                client,
+                "#!/bin/sh\necho 'Hytale client refused: an offline token is required.' 1>&2\nexit 3\n");
+            File.SetUnixFileMode(
+                client,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            var javaHome = Path.Combine(root, "jre");
+            TestTree.Java(javaHome);
+            await using var host = await StartAsync(root, game);
+            await host.RunAsync(
+                "hytale", "setup", "--name", "Player", "--java", HytaleLayout.JavaIn(javaHome));
+
+            var run = await host.RunAsync("--json", "hytale", "play", "--allow-launch");
+
+            run.Succeeded.Should().BeFalse(
+                "a client that refuses the offline identity must not read as a successful launch");
+            run.ExitCode.Should().NotBe(0);
+            run.StandardError.Should().StartWith("rl: error:")
+                .And.Contain("process exited with code 3");
+            using var document = JsonDocument.Parse(run.StandardOutput.Trim());
+            document.RootElement.GetProperty("status").GetString().Should().Be("Failure");
+            var data = document.RootElement.GetProperty("data");
+            data.GetProperty("fields").EnumerateArray().Should().Contain(field =>
+                field.GetProperty("label").GetString() == "Diagnostics"
+                && field.GetProperty("value").GetString()!.Contains(
+                    "offline token", StringComparison.OrdinalIgnoreCase));
+            var payload = data.GetProperty("payload");
+            payload.GetProperty("started").GetBoolean().Should().BeTrue();
+            payload.GetProperty("exitCode").GetInt32().Should().Be(3);
+            payload.GetProperty("online").GetBoolean().Should().BeFalse();
         }
         finally
         {
