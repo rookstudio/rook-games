@@ -44,6 +44,9 @@ EOF
   esac
 done
 
+echo "» release custody"
+./scripts/check-release-custody.sh
+
 check_registry_builder() {
   # The publisher and the release registry must sign the same canonical bytes. The workspace
   # keeps one builder; compare it when the sibling registry checkout is present.

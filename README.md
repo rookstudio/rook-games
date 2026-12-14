@@ -69,6 +69,11 @@ process are owned by [`rook-registry/docs/registry.md`](https://github.com/rooks
 and [`rook-registry/RELEASING.md`](https://github.com/rookstudio/rook-registry/blob/main/RELEASING.md).
 A local or community index works with `--registry <index.json|URL>` or `RL_REGISTRY`.
 
+Official game modules are published from a `games-v*` tag by `.github/workflows/release.yml`. The
+release job runs in the protected `production` environment, checks `MODULE_SIGNING_KEY` against the
+embedded module anchor fingerprint before packaging, and `scripts/check-release-custody.sh` runs as
+part of `./gate.sh`.
+
 ## License
 
 [MPL-2.0](LICENSE) for modules and registries, CC-BY-4.0 for documentation. See
