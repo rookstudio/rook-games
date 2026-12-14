@@ -688,11 +688,15 @@ internal sealed class PackOperationsAdapter(
         {
             try
             {
+                var plan = await deployment.PlanAsync(
+                        instance, ContentDeploymentMethods.Copy, ct)
+                    .ConfigureAwait(false);
                 await deployment.ApplyAsync(
                     new ContentDeploymentRequest(
                         instance,
                         Confirmed: true,
-                        Method: ContentDeploymentMethods.Copy),
+                        Method: ContentDeploymentMethods.Copy,
+                        ExpectedPlanHash: plan.PlanHash),
                     progress: null,
                     ct).ConfigureAwait(false);
             }

@@ -165,8 +165,13 @@ public sealed class MinecraftContentInstallerTests : IDisposable
 
         // The pack/mod desired set does not name the installed file. It persists because the
         // installer recorded it as adopted external bytes rather than content it owns.
+        var deploymentPlan = await deployment.PlanAsync(
+            InstanceId, ContentDeploymentMethods.Copy);
         await deployment.ApplyAsync(new ContentDeploymentRequest(
-            InstanceId, Confirmed: true, Method: ContentDeploymentMethods.Copy));
+            InstanceId,
+            Confirmed: true,
+            Method: ContentDeploymentMethods.Copy,
+            ExpectedPlanHash: deploymentPlan.PlanHash));
 
         File.ReadAllText(installed).Should().Be("jar");
     }

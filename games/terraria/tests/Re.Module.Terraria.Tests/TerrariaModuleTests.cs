@@ -184,6 +184,22 @@ public sealed class TerrariaModuleTests
     }
 
     [Fact]
+    public async Task InjectedLayoutWinsOverADiscoveredSteamBetaBranch()
+    {
+        await using var fixture = await TerrariaModuleFixture.StartAsync(
+            tmodLoaderBetaKey: "preview-v2026.1");
+
+        fixture.Layout.TModLoaderRoot.Should().Be(
+            Path.Combine(fixture.Layout.DataRoot, "tModLoader"));
+        fixture.Layout.BetaKey.Should().BeNull();
+        var run = await fixture.Ok("--json", "terraria", "status");
+        var layout = TerrariaModuleFixture.Payload(run.StandardOutput)
+            .GetProperty("layout");
+        layout.GetProperty("tModLoaderRoot").GetString().Should().Be(
+            fixture.Layout.TModLoaderRoot);
+    }
+
+    [Fact]
     public async Task StatusAndDoctorReportAPendingFirstLaunchBootstrap()
     {
         await using var fixture = await TerrariaModuleFixture.StartAsync();
@@ -399,6 +415,33 @@ public sealed class TerrariaModuleTests
 
         run.StandardError.Should().Contain("tModLoader is running");
         File.Exists(fixture.Layout.EnabledFile).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task ModSetEditsRefuseWhileManagedTModLoaderIsRunning()
+    {
+        await using var fixture = await TerrariaModuleFixture.StartAsync(withSteam: false);
+        fixture.WriteLocalMod("CalamityMod");
+        fixture.Processes.SetCommandLine("dotnet", ["/opt/tModLoader/tModLoader.dll"], 772);
+
+        var run = await fixture.Fails(
+            "--json", "terraria", "mods", "enable", "CalamityMod");
+
+        run.StandardError.Should().Contain("tModLoader is running");
+        File.Exists(fixture.Layout.EnabledFile).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task UnrelatedManagedRuntimeDoesNotRefuseModSetEdits()
+    {
+        await using var fixture = await TerrariaModuleFixture.StartAsync(withSteam: false);
+        fixture.WriteLocalMod("CalamityMod");
+        fixture.Processes.SetCommandLine("dotnet", ["/opt/tools/Other.dll"], 773);
+
+        await fixture.Ok("terraria", "mods", "enable", "CalamityMod");
+
+        (await File.ReadAllBytesAsync(fixture.Layout.EnabledFile))
+            .Should().Equal(TerrariaEnabledFile.Render(["CalamityMod"]));
     }
 
     [Fact]

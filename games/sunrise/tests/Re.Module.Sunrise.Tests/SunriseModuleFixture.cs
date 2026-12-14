@@ -4,6 +4,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using FluentAssertions;
+using Org.BouncyCastle.Crypto.Parameters;
+using Org.BouncyCastle.Crypto.Signers;
 using Re.Accounts;
 using Re.Eco.Sunrise;
 using Re.Module.Sdk;
@@ -21,6 +23,25 @@ namespace Re.Module.Sunrise.Tests;
 internal sealed class SunriseModuleFixture : IAsyncDisposable
 {
     public const string Tag = "v-test.1";
+
+    private static readonly byte[] TestPrivateKeySeed = Convert.FromHexString(
+        "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60");
+
+    internal static readonly string TestPublicKey = Convert.ToBase64String(
+        new Ed25519PrivateKeyParameters(TestPrivateKeySeed, 0)
+            .GeneratePublicKey()
+            .GetEncoded());
+
+    internal static string SignSums(string identity, string sums)
+    {
+        var message = Re.GameKit.SignedManifestVerifier.Message(
+            "horizon release", identity, Encoding.UTF8.GetBytes(sums));
+        var signer = new Ed25519Signer();
+        signer.Init(true, new Ed25519PrivateKeyParameters(TestPrivateKeySeed, 0));
+        signer.BlockUpdate(message, 0, message.Length);
+        return Convert.ToBase64String(signer.GenerateSignature()) + "\n";
+    }
+
     public const string AccountId = "microsoft:sunrise";
     public const string AccountName = "Alex";
 
@@ -52,6 +73,7 @@ internal sealed class SunriseModuleFixture : IAsyncDisposable
 
     public static async Task<SunriseModuleFixture> StartAsync(IPlayStats? stats = null)
     {
+        SunriseInstaller.ReleaseKeys = [TestPublicKey];
         var root = Path.Combine(
             Path.GetTempPath(), "re-sunrise-module-tests", Guid.NewGuid().ToString("n"));
         Directory.CreateDirectory(root);
@@ -195,7 +217,8 @@ internal sealed class SunriseModuleFixture : IAsyncDisposable
         string minecraft = "26.3",
         string? acceptedManifestSha1 = null,
         string? prepareScript = null,
-        string? sumsOverride = null)
+        string? sumsOverride = null,
+        bool withSignature = true)
     {
         var archive = FakeArchive(tag, minecraft, acceptedManifestSha1, prepareScript);
         var asset = SunriseInstaller.GameAsset();
@@ -207,6 +230,13 @@ internal sealed class SunriseModuleFixture : IAsyncDisposable
         Http.Map(
             request => request.RequestUri == new Uri($"{baseUrl}/SHA256SUMS"),
             _ => Text(sums));
+        if (withSignature)
+        {
+            var signature = SignSums(tag, sums);
+            Http.Map(
+                request => request.RequestUri == new Uri($"{baseUrl}/SHA256SUMS.sig"),
+                _ => Text(signature));
+        }
         Http.Map(
             request => request.RequestUri == new Uri($"{baseUrl}/{asset}"),
             _ => Bytes(archive));

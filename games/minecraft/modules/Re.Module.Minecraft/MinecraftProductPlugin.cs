@@ -2229,11 +2229,15 @@ internal sealed class InstanceOperationsAdapter(
         {
             try
             {
+                var plan = await deployment.PlanAsync(
+                        result.Subject.Id, ContentDeploymentMethods.Copy, ct)
+                    .ConfigureAwait(false);
                 await deployment.ApplyAsync(
                     new ContentDeploymentRequest(
                         result.Subject.Id,
                         Confirmed: true,
-                        Method: ContentDeploymentMethods.Copy),
+                        Method: ContentDeploymentMethods.Copy,
+                        ExpectedPlanHash: plan.PlanHash),
                     progress: null,
                     ct).ConfigureAwait(false);
             }

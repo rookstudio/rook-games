@@ -307,11 +307,15 @@ public sealed class MinecraftModule : ILauncherModule
             {
                 try
                 {
+                    var plan = await deployment.PlanAsync(
+                            subject.Id, ContentDeploymentMethods.Copy, runToken)
+                        .ConfigureAwait(false);
                     await deployment.ApplyAsync(
                         new ContentDeploymentRequest(
                             subject.Id,
                             Confirmed: true,
-                            Method: ContentDeploymentMethods.Copy),
+                            Method: ContentDeploymentMethods.Copy,
+                            ExpectedPlanHash: plan.PlanHash),
                         progress: null,
                         runToken).ConfigureAwait(false);
                 }

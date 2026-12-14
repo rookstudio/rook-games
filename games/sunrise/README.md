@@ -136,9 +136,9 @@ record. A new instance with no sessions shows zero.
   this scan is a conservative file listing, not a pack or profile model.
 - `sunrise server command` previews the selected build's `sunrise-server` path and refuses when no
   build or entrypoint exists; it does not start a server.
-- The installer verifies the archive's published SHA-256 against `SHA256SUMS`. The same channel also
-  publishes `SHA256SUMS.sig`/`SHA256SUMS.v2.sig`, but the platform has no signed-manifest verifier,
-  so the module checks the digest and does not claim an authenticated release.
+- The installer verifies `SHA256SUMS.sig` (or `SHA256SUMS.v2.sig` for an exact build) against the
+  pinned Sunrise release key before trusting `SHA256SUMS`, then verifies the archive's published
+  SHA-256 against that authenticated list. A missing or invalid signature refuses the install.
 - Mojang files are verified against their SHA-1 hashes from the version JSON and asset index.
 - `rl` claims local snapshots, the instance `saves` root, captures, diagnostics, local content
   listing/switching, local pack archives, server command preview and ported copies; it does not

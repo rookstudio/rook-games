@@ -417,9 +417,15 @@ internal sealed class ModOperationsAdapter(
         {
             try
             {
+                var plan = await deployment.PlanAsync(
+                        instance, ContentDeploymentMethods.Copy, ct)
+                    .ConfigureAwait(false);
                 var deployed = await deployment.ApplyAsync(
                     new ContentDeploymentRequest(
-                        instance, Confirmed: true, Method: ContentDeploymentMethods.Copy),
+                        instance,
+                        Confirmed: true,
+                        Method: ContentDeploymentMethods.Copy,
+                        ExpectedPlanHash: plan.PlanHash),
                     progress: null,
                     ct).ConfigureAwait(false);
                 if (!deployed.Applied)

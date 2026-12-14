@@ -439,11 +439,15 @@ internal sealed class MinecraftShareGame(
 
                 if (deployment is not null)
                 {
+                    var plan = await deployment.PlanAsync(
+                            instance.Id, ContentDeploymentMethods.Copy, ct)
+                        .ConfigureAwait(false);
                     await deployment.ApplyAsync(
                         new ContentDeploymentRequest(
                             instance.Id,
                             Confirmed: true,
-                            Method: ContentDeploymentMethods.Copy),
+                            Method: ContentDeploymentMethods.Copy,
+                            ExpectedPlanHash: plan.PlanHash),
                         progress: null,
                         ct).ConfigureAwait(false);
                 }

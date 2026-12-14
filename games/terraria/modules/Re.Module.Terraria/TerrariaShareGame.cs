@@ -3,7 +3,6 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Re.Eco.Terraria;
-using Re.GameKit;
 using Re.Platform;
 using Re.Product.Sharing;
 
@@ -106,9 +105,7 @@ public sealed class TerrariaShareGame(
         EnsureLocalTarget(request.LocalTargetId);
         var payload = ReadPayload(request.Profile);
         var local = await mods.ListWithIssuesAsync(ct).ConfigureAwait(false);
-        var running = processes is null
-            ? TerrariaProcess.IsRunning()
-            : ProcessProbe.IsRunning(processes, TerrariaProcess.Names);
+        var running = TerrariaProcess.IsRunning(processes);
         var installedIds = local.Mods
             .Where(mod => mod.WorkshopId is not null)
             .Select(mod => mod.WorkshopId!.Value)

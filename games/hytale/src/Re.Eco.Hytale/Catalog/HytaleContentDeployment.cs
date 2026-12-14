@@ -102,8 +102,22 @@ public sealed class HytaleContentDeployment(HytaleGame game) : IContentDeploymen
     {
         var desired = await DesiredAsync(instance, document, ct).ConfigureAwait(false);
         var engine = Engine(instance);
-        var confirmed = request ?? new ContentDeploymentRequest(
-            instance.Id, Confirmed: true, Method: ContentDeploymentMethods.Copy);
+        ContentDeploymentRequest confirmed;
+        if (request is null)
+        {
+            const string method = ContentDeploymentMethods.Copy;
+            var plan = await engine.PlanAsync(instance.Id, desired, method, ct)
+                .ConfigureAwait(false);
+            confirmed = new ContentDeploymentRequest(
+                instance.Id,
+                Confirmed: true,
+                Method: method,
+                ExpectedPlanHash: plan.PlanHash);
+        }
+        else
+        {
+            confirmed = request with { InstanceId = instance.Id };
+        }
         return await engine.ApplyAsync(instance.Id, desired, confirmed, progress, ct)
             .ConfigureAwait(false);
     }
@@ -123,8 +137,7 @@ public sealed class HytaleContentDeployment(HytaleGame game) : IContentDeploymen
         await ApplyDocumentAsync(
                 instance,
                 document,
-                new ContentDeploymentRequest(
-                    instance.Id, Confirmed: true, Method: ContentDeploymentMethods.Copy),
+                request: null,
                 progress: null,
                 ct)
             .ConfigureAwait(false);

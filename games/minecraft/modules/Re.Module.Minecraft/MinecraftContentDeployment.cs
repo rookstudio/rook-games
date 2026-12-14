@@ -103,12 +103,19 @@ internal sealed class MinecraftContentDeployment(
             }
         }
 
-        var applied = await Engine(instance, allowsArchiveInstallRoots: true)
-            .ApplyAsync(
+        var deploymentFiles = merged.Values.ToArray();
+        var engine = Engine(instance, allowsArchiveInstallRoots: true);
+        var plan = await engine.PlanAsync(
+                instance.Id, deploymentFiles, ContentDeploymentMethods.Copy, ct)
+            .ConfigureAwait(false);
+        var applied = await engine.ApplyAsync(
                 instance.Id,
-                [.. merged.Values],
+                deploymentFiles,
                 new ContentDeploymentRequest(
-                    instance.Id, Confirmed: true, Method: ContentDeploymentMethods.Copy),
+                    instance.Id,
+                    Confirmed: true,
+                    Method: ContentDeploymentMethods.Copy,
+                    ExpectedPlanHash: plan.PlanHash),
                 progress,
                 ct)
             .ConfigureAwait(false);

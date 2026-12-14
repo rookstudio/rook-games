@@ -242,7 +242,27 @@ public sealed class SunriseModuleTests
         File.Exists(Path.Combine(versionDir, "sunrise-prepare")).Should().BeTrue();
         File.ReadAllText(Path.Combine(fixture.VersionsRoot, "selected"))
             .Should().Be(SunriseModuleFixture.Tag);
-        fixture.Http.Requests.Should().HaveCount(2);
+        fixture.Http.Requests.Should().HaveCount(3);
+    }
+
+    [Fact]
+    public async Task InstallRefusesAMissingChecksumSignatureBeforeDownloadingTheArchive()
+    {
+        await using var fixture = await SunriseModuleFixture.StartAsync();
+        fixture.ServeInstall(withSignature: false);
+
+        var run = await fixture.Fails(
+            "--json", "sunrise", "install", "--build", SunriseModuleFixture.Tag,
+            "--allow-network", "--allow-write");
+
+        SunriseModuleFixture.ErrorCode(run.StandardOutput).Should().Be("sunrise.install-failed");
+        var error = SunriseModuleFixture.Data(run.StandardOutput).GetProperty("error");
+        error.GetProperty("message").GetString().Should().Contain("SHA256SUMS.sig");
+        fixture.Http.Requests.Select(request => request.RequestUri!.ToString())
+            .Should().NotContain(uri => uri.EndsWith(
+                "/" + SunriseInstaller.GameAsset(), StringComparison.Ordinal));
+        Directory.Exists(Path.Combine(fixture.VersionsRoot, SunriseModuleFixture.Tag))
+            .Should().BeFalse();
     }
 
     [Fact]

@@ -1,5 +1,5 @@
-using System.Globalization;
 using Re.GameKit;
+using System.Globalization;
 using Re.Platform;
 using Re.Steam;
 
@@ -22,9 +22,7 @@ public sealed class TerrariaMods(
 {
     private readonly TimeSpan _downloadTimeout = downloadTimeout ?? TimeSpan.FromMinutes(3);
     private readonly Func<bool> _isGameRunning = isGameRunning
-        ?? (processes is null
-            ? TerrariaProcess.IsRunning
-            : () => ProcessProbe.IsRunning(processes, TerrariaProcess.Names));
+        ?? (() => TerrariaProcess.IsRunning(processes));
     private readonly Func<string?> _installedVersion = installedTModLoaderVersion
         ?? (() => environment?.FindApp(TerrariaSteam.TModLoaderAppId) is { } app
             ? TerrariaInstallProbe.InstalledBuild(app.InstallDirectory)

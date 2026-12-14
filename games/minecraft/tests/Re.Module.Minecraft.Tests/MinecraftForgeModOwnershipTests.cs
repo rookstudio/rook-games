@@ -182,8 +182,15 @@ public sealed class MinecraftForgeModOwnershipTests : IDisposable
             });
     }
 
-    private Task<ContentDeploymentResult> ApplyAsync() => _deployment.ApplyAsync(
-        new ContentDeploymentRequest("main", Confirmed: true, ContentDeploymentMethods.Copy));
+    private async Task<ContentDeploymentResult> ApplyAsync()
+    {
+        var plan = await _deployment.PlanAsync("main", ContentDeploymentMethods.Copy);
+        return await _deployment.ApplyAsync(new ContentDeploymentRequest(
+            "main",
+            Confirmed: true,
+            Method: ContentDeploymentMethods.Copy,
+            ExpectedPlanHash: plan.PlanHash));
+    }
 
     private string InstanceRoot => Path.Combine(_workspace.World, Storage);
 

@@ -11,8 +11,8 @@ internal sealed class DrgGameStatus(
     IContentGame? content = null,
     IContentUpdate? updates = null,
     DrgContentDeployment? deployment = null)
-    : IGameStatus, IBackupGame, IContentGame, IContentApply, IContentUpdate, IGameTargetSwitch,
-        IGameTargetLifecycle, IContentDeployment, IContentDeploymentIngest
+    : IGameStatus, IBackupGame, IExternalStoreGame, IContentGame, IContentApply, IContentUpdate,
+        IGameTargetSwitch, IGameTargetLifecycle, IContentDeployment, IContentDeploymentIngest
 {
     internal const string EcosystemId = "eco:drg";
 
@@ -132,6 +132,9 @@ internal sealed class DrgGameStatus(
 
     /// <inheritdoc />
     public string DisplayName => DrgSteam.DisplayName;
+
+    /// <inheritdoc />
+    public string ExternalStore => Capabilities.ExternalStore!;
 
     /// <summary>Steam owns the install and the process; the external loader owns mod content.</summary>
     internal static readonly GameCapabilities Capabilities = new()

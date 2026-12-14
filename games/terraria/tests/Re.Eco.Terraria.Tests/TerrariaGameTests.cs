@@ -1,5 +1,6 @@
 using System.Text.Json;
 using FluentAssertions;
+using Re.Platform;
 using Re.Steam;
 
 namespace Re.Eco.Terraria.Tests;
@@ -53,6 +54,23 @@ public sealed class TerrariaGameTests : IDisposable
             tmodLoader: true,
             terraria: true,
             isGameRunning: () => true);
+
+        var result = await game.LaunchAsync(
+            TerrariaEdition.TModLoader, allowLaunch: true, null, default);
+
+        result.Accepted.Should().BeFalse();
+        result.LaunchOutcome.Should().Be(TerrariaLaunchOutcome.Refused);
+        result.Error.Should().Contain("already running");
+        runner.Requests.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task LaunchRefusesAManagedTModLoaderSession()
+    {
+        var (game, runner) = GameWithRunner(
+            tmodLoader: true,
+            terraria: true,
+            processes: new ManagedRuntimeQuery());
 
         var result = await game.LaunchAsync(
             TerrariaEdition.TModLoader, allowLaunch: true, null, default);
@@ -241,7 +259,8 @@ public sealed class TerrariaGameTests : IDisposable
         bool tmodLoader,
         bool terraria,
         RecordingRunner? runner = null,
-        Func<bool>? isGameRunning = null)
+        Func<bool>? isGameRunning = null,
+        IProcessQuery? processes = null)
     {
         var root = Path.Combine(_root, "steam");
         Directory.CreateDirectory(Path.Combine(root, "steamapps"));
@@ -263,8 +282,25 @@ public sealed class TerrariaGameTests : IDisposable
                 environment,
                 new SteamClient(environment, runner),
                 mods,
-                isGameRunning: isGameRunning),
+                isGameRunning: isGameRunning,
+                processes: processes),
             runner);
+    }
+
+    private sealed class ManagedRuntimeQuery : IProcessQuery
+    {
+        public ProcessQueryResult Find(string processName) =>
+            Find(new ProcessQuerySpec([processName]));
+
+        public ProcessQueryResult Find(ProcessQuerySpec query)
+        {
+            var running = query.CommandLines?.Any(clause =>
+                clause.ProcessNames.Contains("dotnet")
+                && clause.Arguments.Contains("tModLoader.dll")) == true;
+            return running
+                ? new ProcessQueryResult(true, [88])
+                : new ProcessQueryResult(false, []);
+        }
     }
 
     private static void WriteApp(string root, uint id, string name)

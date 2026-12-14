@@ -1,5 +1,4 @@
 using System.Runtime.InteropServices;
-using Re.GameKit;
 using Re.Platform;
 using Re.Steam;
 
@@ -18,9 +17,7 @@ public sealed class TerrariaGame(
     IProcessQuery? processes = null)
 {
     private readonly Func<bool> _isGameRunning = isGameRunning
-        ?? (processes is null
-            ? TerrariaProcess.IsRunning
-            : () => ProcessProbe.IsRunning(processes, TerrariaProcess.Names));
+        ?? (() => TerrariaProcess.IsRunning(processes));
     /// <summary>The save/mod layout this game reads.</summary>
     public TerrariaLayout Layout { get; } = layout;
 

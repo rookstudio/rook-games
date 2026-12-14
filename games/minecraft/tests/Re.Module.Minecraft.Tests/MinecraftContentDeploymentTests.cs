@@ -25,6 +25,58 @@ public sealed class MinecraftContentDeploymentTests : IDisposable
             () => _store, _workspace, Path.Combine(_root, "deployment"));
     }
 
+    private async Task<ContentDeploymentRequest> ConfirmedAsync(
+        string instanceId = "main",
+        string method = ContentDeploymentMethods.Copy)
+    {
+        var plan = await _deployment.PlanAsync(instanceId, method);
+        return new ContentDeploymentRequest(
+            instanceId,
+            Confirmed: true,
+            Method: method,
+            ExpectedPlanHash: plan.PlanHash);
+    }
+
+    [Fact]
+    public async Task ApplyRefusesMissingAndMismatchedPlanHashesBeforeAnyEffect()
+    {
+        var bytes = "pack-value"u8.ToArray();
+        var sha = Convert.ToHexStringLower(SHA256.HashData(bytes));
+        Store(bytes);
+        await SeedAsync(
+            new PlannedPackOverride(
+                "defaultconfigs/example.cfg",
+                "defaultconfigs/example.cfg",
+                "sha256:" + sha,
+                bytes.Length,
+                PackOverrideCustody.PublisherOwned,
+                ReplaceExisting: false));
+
+        var missing = () => _deployment.ApplyAsync(new ContentDeploymentRequest(
+            "main", Confirmed: true, Method: ContentDeploymentMethods.Copy));
+        await missing.Should().ThrowAsync<ContentCapabilityException>()
+            .Where(exception => exception.Code == ContentDeploymentErrorCodes.PlanMismatch);
+        File.Exists(Target("defaultconfigs/example.cfg")).Should().BeFalse();
+
+        var plan = await _deployment.PlanAsync("main", ContentDeploymentMethods.Copy);
+        var wrong = () => _deployment.ApplyAsync(new ContentDeploymentRequest(
+            "main",
+            Confirmed: true,
+            Method: ContentDeploymentMethods.Copy,
+            ExpectedPlanHash: new string('0', plan.PlanHash.Length)));
+        await wrong.Should().ThrowAsync<ContentCapabilityException>()
+            .Where(exception => exception.Code == ContentDeploymentErrorCodes.PlanMismatch);
+        File.Exists(Target("defaultconfigs/example.cfg")).Should().BeFalse();
+
+        var applied = await _deployment.ApplyAsync(new ContentDeploymentRequest(
+            "main",
+            Confirmed: true,
+            Method: ContentDeploymentMethods.Copy,
+            ExpectedPlanHash: plan.PlanHash));
+        applied.Applied.Should().BeTrue();
+        File.ReadAllText(Target("defaultconfigs/example.cfg")).Should().Be("pack-value");
+    }
+
     [Fact]
     public async Task PublisherOverridesOutsideOtherWritersBecomeEngineOwned()
     {
@@ -47,8 +99,7 @@ public sealed class MinecraftContentDeploymentTests : IDisposable
                 PackOverrideCustody.PublisherOwned,
                 ReplaceExisting: false));
 
-        var applied = await _deployment.ApplyAsync(
-            new ContentDeploymentRequest("main", Confirmed: true, ContentDeploymentMethods.Copy));
+        var applied = await _deployment.ApplyAsync(await ConfirmedAsync());
         applied.Applied.Should().BeTrue();
         File.ReadAllText(Target("defaultconfigs/example.cfg")).Should().Be("pack-value");
         File.Exists(Target("mods/example.jar")).Should().BeFalse();
@@ -72,8 +123,7 @@ public sealed class MinecraftContentDeploymentTests : IDisposable
                 bytes.Length,
                 PackOverrideCustody.PublisherOwned,
                 ReplaceExisting: false));
-        await _deployment.ApplyAsync(
-            new ContentDeploymentRequest("main", Confirmed: true, ContentDeploymentMethods.Copy));
+        await _deployment.ApplyAsync(await ConfirmedAsync());
         var local = Target("defaultconfigs/local.cfg");
         Directory.CreateDirectory(Path.GetDirectoryName(local)!);
         File.WriteAllText(local, "mine");
@@ -100,13 +150,15 @@ public sealed class MinecraftContentDeploymentTests : IDisposable
                 bytes.Length,
                 PackOverrideCustody.PublisherOwned,
                 ReplaceExisting: false));
-        await _deployment.ApplyAsync(
-            new ContentDeploymentRequest("main", Confirmed: true, ContentDeploymentMethods.Copy));
+        await _deployment.ApplyAsync(await ConfirmedAsync());
         await _store.DeleteAsync<MinecraftPackDesiredState>(
             new EntityRef(MinecraftPackDesiredState.ComponentId, "main"));
 
-        var act = () => _deployment.ApplyAsync(
-            new ContentDeploymentRequest("main", Confirmed: true, ContentDeploymentMethods.Copy));
+        var act = () => _deployment.ApplyAsync(new ContentDeploymentRequest(
+            "main",
+            Confirmed: true,
+            Method: ContentDeploymentMethods.Copy,
+            ExpectedPlanHash: new string('a', 64)));
 
         await act.Should().ThrowAsync<ContentCapabilityException>()
             .Where(exception => exception.Code == ContentDeploymentErrorCodes.LockfileInvalid);

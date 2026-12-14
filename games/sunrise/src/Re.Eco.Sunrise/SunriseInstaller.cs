@@ -1,7 +1,10 @@
 using Re.GameKit;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Xml.Linq;
+
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Re.Module.Sunrise.Tests")]
 
 namespace Re.Eco.Sunrise;
 
@@ -19,16 +22,55 @@ public sealed record SunriseRelease(
 /// <summary>A download or extraction step for the terminal/JSON surface.</summary>
 public sealed record SunriseInstallProgress(string Message, double Fraction);
 
-/// <summary>Downloads Sunrise's published game archive directly, verifies its published SHA-256 and
-/// installs the archive's version folder. Sunrise's launcher is not involved.</summary>
-public sealed class SunriseInstaller(SunriseLayout layout, HttpClient http)
+/// <summary>Downloads Sunrise's published game archive directly, authenticates its published
+/// SHA-256 sums with Sunrise's pinned Ed25519 release key and installs the archive's version folder.
+/// Sunrise's launcher is not involved.</summary>
+public sealed class SunriseInstaller
 {
-    private readonly ContentFetcher _content = new(http);
+    private readonly SunriseLayout _layout;
+    private readonly HttpClient _http;
+    private readonly ContentFetcher _content;
+    private readonly SignedManifestVerifier _signatures;
+
+    /// <summary>Sunrise's official release signing key(s), from upstream
+    /// <c>crates/sunrise-release-sign/release-keys.txt</c> (docs/security.md, "Signed updates").
+    /// The installer trusts only these pinned keys; no key is fetched from the channel beside the
+    /// checksums.</summary>
+    internal static readonly IReadOnlyList<string> OfficialReleaseKeys =
+    [
+        "r53xb3cuafGxZSicLz06KC+xXp9NJdPH8snNmXo5pAc=",
+    ];
+
+    /// <summary>Pinned keys for this process. Tests replace this with a throwaway key so the
+    /// module fixture can sign its canned release without holding Sunrise's private key.</summary>
+    internal static IReadOnlyList<string> ReleaseKeys { get; set; } = OfficialReleaseKeys;
+
     private const string ReleasesFeed =
         "https://github.com/sunrise-org/sunrise/releases.atom";
     private const string DownloadBase =
         "https://github.com/sunrise-org/sunrise/releases/download";
+    private const string SignatureDomain = "horizon release";
+    private const string ChannelSignature = "SHA256SUMS.sig";
+    private const string BuildSignature = "SHA256SUMS.v2.sig";
     private static readonly XNamespace Feed = "http://www.w3.org/2005/Atom";
+
+    /// <summary>Creates an installer that verifies Sunrise's checksums with the official pinned
+    /// release key(s).</summary>
+    public SunriseInstaller(SunriseLayout layout, HttpClient http)
+        : this(layout, http, null)
+    {
+    }
+
+    internal SunriseInstaller(
+        SunriseLayout layout,
+        HttpClient http,
+        IReadOnlyList<string>? trustedKeys)
+    {
+        _layout = layout ?? throw new ArgumentNullException(nameof(layout));
+        _http = http ?? throw new ArgumentNullException(nameof(http));
+        _content = new ContentFetcher(_http);
+        _signatures = new SignedManifestVerifier(trustedKeys ?? ReleaseKeys);
+    }
 
     /// <summary>Every published game build, newest first. The public Atom feed is used instead of
     /// GitHub's rate-limited API, so a first install does not fail because an IP shared its quota.</summary>
@@ -36,7 +78,7 @@ public sealed class SunriseInstaller(SunriseLayout layout, HttpClient http)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, ReleasesFeed);
         request.Headers.UserAgent.ParseAdd("rl/1.0 (Sunrise installer)");
-        using var response = await http.SendAsync(request, ct).ConfigureAwait(false);
+        using var response = await _http.SendAsync(request, ct).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
         {
             throw new SunriseGameException(
@@ -109,6 +151,11 @@ public sealed class SunriseInstaller(SunriseLayout layout, HttpClient http)
         System.Text.RegularExpressions.RegexOptions.Compiled
         | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
+    private static readonly System.Text.RegularExpressions.Regex NightlyDateTag = new(
+        @"^nightly-\d{4}-\d{2}-\d{2}$",
+        System.Text.RegularExpressions.RegexOptions.Compiled
+        | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
     private static readonly System.Text.RegularExpressions.Regex StableTag = new(
         @"^\d+(?:\.\d+)+-\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$",
         System.Text.RegularExpressions.RegexOptions.Compiled
@@ -169,19 +216,18 @@ public sealed class SunriseInstaller(SunriseLayout layout, HttpClient http)
         // A feed-supplied tag is remote input too; it names the folder the build lands in.
         release = release with { Tag = ValidateTag(release.Tag) };
 
-        Directory.CreateDirectory(layout.Root);
-        var archive = Path.Combine(layout.Root, $".download-{Guid.NewGuid():n}");
-        var unpacked = Path.Combine(layout.Root, $".unpack-{Guid.NewGuid():n}");
+        Directory.CreateDirectory(_layout.Root);
+        var archive = Path.Combine(_layout.Root, $".download-{Guid.NewGuid():n}");
+        var unpacked = Path.Combine(_layout.Root, $".unpack-{Guid.NewGuid():n}");
         try
         {
             progress?.Report(new("Fetching published checksums", 0.01));
-            var sums = await ReadSumsAsync(release, ct).ConfigureAwait(false);
-            var expected = ParseSums(sums, release.AssetName!);
+            var expected = await ReadVerifiedDigestAsync(release, ct).ConfigureAwait(false);
             progress?.Report(new($"Downloading {release.AssetName}", 0.03));
             await _content.DownloadToAsync(
                 new ContentRequest(
                     new Uri(release.AssetUrl!),
-                    layout.Root,
+                    _layout.Root,
                     expected,
                     "sha256",
                     release.AssetSize > 0 ? release.AssetSize : null),
@@ -206,8 +252,8 @@ public sealed class SunriseInstaller(SunriseLayout layout, HttpClient http)
             if (!File.Exists(Path.Combine(top, "research-lock.json")))
                 throw new SunriseGameException("Sunrise's archive has no research-lock.json.");
 
-            var target = Path.Combine(layout.Versions, release.Tag);
-            Directory.CreateDirectory(layout.Versions);
+            var target = Path.Combine(_layout.Versions, release.Tag);
+            Directory.CreateDirectory(_layout.Versions);
             var previous = target + $".old-{Guid.NewGuid():n}";
             if (Directory.Exists(target))
                 Directory.Move(target, previous);
@@ -249,7 +295,7 @@ public sealed class SunriseInstaller(SunriseLayout layout, HttpClient http)
 
             var lockFile = ReadLock(target);
             await AtomicFile.WriteAsync(
-                Path.Combine(layout.Versions, "selected"),
+                Path.Combine(_layout.Versions, "selected"),
                 Encoding.UTF8.GetBytes(release.Tag),
                 ct: ct).ConfigureAwait(false);
             progress?.Report(new($"Installed Sunrise {release.Tag}", 1.0));
@@ -295,20 +341,111 @@ public sealed class SunriseInstaller(SunriseLayout layout, HttpClient http)
             minecraft.TryGetProperty("java_major", out var java) ? java.GetInt32() : 0);
     }
 
-    private async Task<string> ReadSumsAsync(SunriseRelease release, CancellationToken ct)
+    private async Task<string> ReadVerifiedDigestAsync(
+        SunriseRelease release,
+        CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(release.SumsUrl))
             throw new SunriseGameException(
                 $"Sunrise {release.Tag} publishes no SHA256SUMS, so its archive cannot be verified.");
-        using var response = await http.GetAsync(release.SumsUrl, ct).ConfigureAwait(false);
-        if (!response.IsSuccessStatusCode)
+        var target = await ResolveSignatureAsync(release, ct).ConfigureAwait(false);
+        using var sumsResponse = await _http.GetAsync(release.SumsUrl, ct).ConfigureAwait(false);
+        if (!sumsResponse.IsSuccessStatusCode)
         {
             throw new SunriseGameException(
                 $"Sunrise {release.Tag} has no published SHA256SUMS (HTTP "
-                + $"{(int)response.StatusCode}). Check the tag with: "
+                + $"{(int)sumsResponse.StatusCode}). Check the tag with: "
                 + "rl sunrise versions --available --allow-network");
         }
-        return await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        var sums = await sumsResponse.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+        var signatureUrl = BesideSums(release.SumsUrl, target.FileName);
+        using var signatureResponse = await _http.GetAsync(signatureUrl, ct).ConfigureAwait(false);
+        if (!signatureResponse.IsSuccessStatusCode)
+        {
+            throw new SunriseGameException(
+                $"Sunrise {release.Tag} has no published {target.FileName} (HTTP "
+                + $"{(int)signatureResponse.StatusCode}); refusing to install a checksum list "
+                + "that is not signed by Sunrise's release key.");
+        }
+        var signature = await signatureResponse.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        if (!_signatures.Verify(sums, SignatureDomain, target.Identity, signature))
+        {
+            throw new SunriseGameException(
+                $"Sunrise {release.Tag}'s {target.FileName} is malformed or does not match "
+                + $"Sunrise's pinned release key for '{target.Identity}'; refusing to install.");
+        }
+        string text;
+        try
+        {
+            text = new UTF8Encoding(false, throwOnInvalidBytes: true).GetString(sums);
+        }
+        catch (DecoderFallbackException exception)
+        {
+            throw new SunriseGameException(
+                "Sunrise's signed SHA256SUMS is not valid UTF-8: " + exception.Message);
+        }
+        return ParseSums(text, release.AssetName!);
+    }
+
+    /// <summary>Picks the signature file and the identity its message names. Stable releases sign
+    /// <c>SHA256SUMS.sig</c> for their tag; Dev builds and full Nightly tags sign
+    /// <c>SHA256SUMS.v2.sig</c> for their exact build version; the moving <c>nightly</c> tag and a
+    /// dated Nightly resolve their exact version from the release title. No key comes from the feed.</summary>
+    private async Task<SignatureTarget> ResolveSignatureAsync(
+        SunriseRelease release,
+        CancellationToken ct)
+    {
+        var tag = release.Tag;
+        if (DevTag.IsMatch(tag) || IsFullNightlyTag(tag))
+            return new(BuildSignature, tag);
+        if (!string.Equals(tag, "nightly", StringComparison.Ordinal) && !NightlyDateTag.IsMatch(tag))
+            return new(ChannelSignature, tag);
+        var title = release.Name;
+        if (string.Equals(title, tag, StringComparison.Ordinal))
+        {
+            var releases = await ReleasesAsync(ct).ConfigureAwait(false);
+            title = releases.FirstOrDefault(item =>
+                string.Equals(item.Tag, tag, StringComparison.Ordinal))?.Name ?? tag;
+        }
+        var version = NightlyBuildVersion(title);
+        if (version is null
+            || (!string.Equals(tag, "nightly", StringComparison.Ordinal)
+                && !version.StartsWith(tag + "-", StringComparison.Ordinal)))
+        {
+            throw new SunriseGameException(
+                $"Sunrise {tag}'s release title does not name its exact Nightly build, so its "
+                + "signed checksums cannot be verified; refusing to install.");
+        }
+        return new(BuildSignature, version);
+    }
+
+    private static bool IsFullNightlyTag(string tag) =>
+        NightlyTag.IsMatch(tag) && tag.Length > "nightly-0000-00-00".Length;
+
+    private static string? NightlyBuildVersion(string? title)
+    {
+        const string prefix = "Nightly ";
+        if (title is null || !title.StartsWith(prefix, StringComparison.Ordinal))
+            return null;
+        var rest = title[prefix.Length..];
+        var separator = rest.IndexOf(" · ", StringComparison.Ordinal);
+        if (separator < 0)
+            return null;
+        var date = rest[..separator];
+        var commit = rest[(separator + 3)..];
+        if (!DateOnly.TryParseExact(
+                date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _))
+            return null;
+        if (commit.Length is < 7 or > 40
+            || !commit.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f'))
+            return null;
+        return $"nightly-{date}-{commit}";
+    }
+
+    private static string BesideSums(string sumsUrl, string fileName)
+    {
+        var slash = sumsUrl.LastIndexOf('/');
+        return slash < 0 ? fileName : sumsUrl[..(slash + 1)] + fileName;
     }
 
     private static void Extract(string archive, string name, string directory)
@@ -357,6 +494,8 @@ public sealed class SunriseInstaller(SunriseLayout layout, HttpClient http)
             $"Sunrise's SHA256SUMS does not name {asset}; refusing to install an unverified archive.");
     }
 
+
+    private readonly record struct SignatureTarget(string FileName, string Identity);
 
     private sealed class InstallProgress(
         IProgress<SunriseInstallProgress>? progress,

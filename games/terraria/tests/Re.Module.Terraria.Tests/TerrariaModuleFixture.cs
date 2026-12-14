@@ -61,7 +61,8 @@ internal sealed class TerrariaModuleFixture : IAsyncDisposable
         bool withSteam = true,
         bool appsInstalled = true,
         bool bootstrapReady = false,
-        bool catalogAvailable = true)
+        bool catalogAvailable = true,
+        string? tmodLoaderBetaKey = null)
     {
         var root = Path.Combine(
             Path.GetTempPath(), "re-terraria-module-tests", Guid.NewGuid().ToString("n"));
@@ -83,7 +84,7 @@ internal sealed class TerrariaModuleFixture : IAsyncDisposable
 
         var steamRoot = Path.Combine(root, "steam");
         if (withSteam)
-            WriteSteamClient(steamRoot, appsInstalled, bootstrapReady);
+            WriteSteamClient(steamRoot, appsInstalled, bootstrapReady, tmodLoaderBetaKey);
 
         var configuration = new Dictionary<string, string>(StringComparer.Ordinal)
         {
@@ -208,7 +209,11 @@ internal sealed class TerrariaModuleFixture : IAsyncDisposable
         return stream.ToArray();
     }
 
-    private static void WriteSteamClient(string root, bool appsInstalled, bool bootstrapReady)
+    private static void WriteSteamClient(
+        string root,
+        bool appsInstalled,
+        bool bootstrapReady,
+        string? tmodLoaderBetaKey)
     {
         var steamApps = Directory.CreateDirectory(Path.Combine(root, "steamapps")).FullName;
         var wrapper = Path.Combine(root, OperatingSystem.IsWindows() ? "steam.exe" : "steam.sh");
@@ -236,7 +241,8 @@ internal sealed class TerrariaModuleFixture : IAsyncDisposable
             return;
 
         WriteManifest(steamApps, 105600, "Terraria", "Terraria");
-        var tmodLoader = WriteManifest(steamApps, 1281930, "tModLoader", "tModLoader");
+        var tmodLoader = WriteManifest(
+            steamApps, 1281930, "tModLoader", "tModLoader", tmodLoaderBetaKey);
         if (!bootstrapReady)
             return;
 
@@ -246,10 +252,19 @@ internal sealed class TerrariaModuleFixture : IAsyncDisposable
     }
 
     private static string WriteManifest(
-        string steamApps, uint appId, string name, string installDir)
+        string steamApps,
+        uint appId,
+        string name,
+        string installDir,
+        string? betaKey = null)
     {
         var install = Directory.CreateDirectory(
             Path.Combine(steamApps, "common", installDir)).FullName;
+        var userConfig = betaKey is null
+            ? string.Empty
+            : "\t\"UserConfig\"\n\t{\n"
+                + "\t\t\"BetaKey\"\t\t\"" + betaKey + "\"\n"
+                + "\t}\n";
         File.WriteAllText(
             Path.Combine(steamApps, $"appmanifest_{appId}.acf"),
             "\"AppState\"\n{\n"
@@ -259,6 +274,7 @@ internal sealed class TerrariaModuleFixture : IAsyncDisposable
             + "\t\"StateFlags\"\t\t\"4\"\n"
             + "\t\"buildid\"\t\t\"999\"\n"
             + "\t\"LastUpdated\"\t\t\"1700000000\"\n"
+            + userConfig
             + "}\n");
         return install;
     }

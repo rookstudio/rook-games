@@ -46,7 +46,7 @@ internal sealed class DrgContentDeployment(
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        return await ApplyCoreAsync(request.InstanceId, force: false, progress, ct)
+        return await ApplyCoreAsync(request.InstanceId, force: false, request, progress, ct)
             .ConfigureAwait(false);
     }
 
@@ -69,7 +69,7 @@ internal sealed class DrgContentDeployment(
         var stopwatch = Stopwatch.StartNew();
         var warnings = new List<string>();
         DrgBackups.Capture(layout, integrator.Inspect(profile), warnings);
-        await ApplyCoreAsync(profile, force, progress, ct).ConfigureAwait(false);
+        await ApplyCoreAsync(profile, force, request: null, progress, ct).ConfigureAwait(false);
         var state = integrator.Inspect(profile);
         return new DrgApplyResult(
             true,
@@ -85,6 +85,7 @@ internal sealed class DrgContentDeployment(
     private async Task<ContentDeploymentResult> ApplyCoreAsync(
         string profile,
         bool force,
+        ContentDeploymentRequest? request,
         IProgress<ContentApplyProgress>? progress,
         CancellationToken ct)
     {
@@ -99,12 +100,22 @@ internal sealed class DrgContentDeployment(
         var state = await engine.InspectAsync(InstallId, deep: false, ct).ConfigureAwait(false);
         if (!force)
             RefuseForeignTargets(profile, state);
-        return await engine.ApplyAsync(
+        if (request is null)
+        {
+            var method = ContentDeploymentMethods.Copy;
+            var plan = await engine.PlanAsync(InstallId, desired, method, ct)
+                .ConfigureAwait(false);
+            request = new ContentDeploymentRequest(
                 InstallId,
-                desired,
-                new ContentDeploymentRequest(InstallId, Confirmed: true, ContentDeploymentMethods.Copy),
-                progress,
-                ct)
+                Confirmed: true,
+                Method: method,
+                ExpectedPlanHash: plan.PlanHash);
+        }
+        else
+        {
+            request = request with { InstanceId = InstallId };
+        }
+        return await engine.ApplyAsync(InstallId, desired, request, progress, ct)
             .ConfigureAwait(false);
     }
 
