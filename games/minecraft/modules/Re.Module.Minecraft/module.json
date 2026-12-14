@@ -3,7 +3,7 @@
   "kind": "game",
   "contributes": {
     "games": [
-      { "id": "eco:minecraft", "name": "Minecraft" }
+      { "id": "eco:minecraft", "name": "Minecraft", "roots": ["minecraft"] }
     ]
   },
   "distribution": "registry",

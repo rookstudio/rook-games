@@ -3,7 +3,7 @@
   "kind": "game",
   "contributes": {
     "games": [
-      { "id": "eco:terraria", "name": "Terraria" }
+      { "id": "eco:terraria", "name": "Terraria", "roots": ["terraria"] }
     ]
   },
   "distribution": "registry",

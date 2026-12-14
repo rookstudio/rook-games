@@ -3,7 +3,7 @@
   "kind": "game",
   "contributes": {
     "games": [
-      { "id": "eco:hytale", "name": "Hytale" }
+      { "id": "eco:hytale", "name": "Hytale", "roots": ["hytale"] }
     ]
   },
   "distribution": "registry",

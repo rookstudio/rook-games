@@ -3,7 +3,7 @@
   "kind": "game",
   "contributes": {
     "games": [
-      { "id": "eco:zzz", "name": "Zenless Zone Zero" }
+      { "id": "eco:zzz", "name": "Zenless Zone Zero", "roots": ["zzz"] }
     ]
   },
   "distribution": "registry",

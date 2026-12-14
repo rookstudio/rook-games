@@ -3,7 +3,7 @@
   "kind": "game",
   "contributes": {
     "games": [
-      { "id": "eco:drg", "name": "Deep Rock Galactic" }
+      { "id": "eco:drg", "name": "Deep Rock Galactic", "roots": ["drg"] }
     ]
   },
   "distribution": "registry",

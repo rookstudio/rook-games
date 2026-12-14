@@ -3,7 +3,7 @@
   "kind": "game",
   "contributes": {
     "games": [
-      { "id": "eco:honkai", "name": "Honkai Impact 3rd" }
+      { "id": "eco:honkai", "name": "Honkai Impact 3rd", "roots": ["honkai"] }
     ]
   },
   "distribution": "registry",

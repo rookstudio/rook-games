@@ -3,7 +3,7 @@
   "kind": "game",
   "contributes": {
     "games": [
-      { "id": "eco:sunrise", "name": "Sunrise" }
+      { "id": "eco:sunrise", "name": "Sunrise", "roots": ["sunrise"] }
     ]
   },
   "distribution": "registry",

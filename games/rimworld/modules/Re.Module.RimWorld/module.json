@@ -5,7 +5,8 @@
     "games": [
       {
         "id": "eco:rimworld",
-        "name": "RimWorld"
+        "name": "RimWorld",
+        "roots": ["rimworld"]
       }
     ]
   },

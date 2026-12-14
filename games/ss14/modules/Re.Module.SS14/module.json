@@ -3,7 +3,7 @@
   "kind": "game",
   "contributes": {
     "games": [
-      { "id": "eco:ss14", "name": "Space Station 14" }
+      { "id": "eco:ss14", "name": "Space Station 14", "roots": ["ss14"] }
     ]
   },
   "distribution": "registry",
