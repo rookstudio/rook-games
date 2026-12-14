@@ -211,6 +211,7 @@ public sealed class DrgIntegrator
                 var digest = Digest(activeProfile, snapshot);
                 cacheKey = string.Create(
                     System.Globalization.CultureInfo.InvariantCulture,
+                    $"{length}:{File.GetLastWriteTimeUtc(path).Ticks}:{digest}:{snapshot.Provider?.Id}:{snapshot.Provider?.Version}:{snapshot.CacheKey}");
                 cachePath = Path.Combine(_layout.LauncherRoot, ".integration-state.json");
                 if (TryReadIntegrationCache(cachePath, cacheKey, path, out var cached))
                     return cached!;
