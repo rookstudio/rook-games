@@ -62,7 +62,7 @@ The module project must:
   "id": "<id>",
   "assembly": "Re.Module.<Game>.dll",
   "entry": "Re.Module.<Game>.<Game>Module",
-  "minHostApi": 3,
+  "minHostApi": 4,
   "settings": [],
   "capabilities": [],
   "contributes": {
@@ -177,7 +177,7 @@ Pages without a bundled logo use the neutral placeholder.
 ## Release checklist
 
 - [ ] Every module, ecosystem and test project is listed in `rook-games.slnx`.
-- [ ] `module.json` is `kind: "game"`, `schemaVersion: 3`, `minHostApi: 3`, declares
+- [ ] `module.json` is `kind: "game"`, `schemaVersion: 3`, `minHostApi: 4`, declares
       `contributes.games`, and matches the registry version.
 - [ ] `builder.AddGame(...)` is present and the game card is read-only.
 - [ ] `rl <id> status` returns fields plus a `FetchView`.

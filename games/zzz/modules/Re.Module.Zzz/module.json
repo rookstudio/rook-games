@@ -4,14 +4,15 @@
   "contributes": {
     "games": [
       { "id": "eco:zzz", "name": "Zenless Zone Zero", "roots": ["zzz"] }
-    ]
+    ],
+    "commandRoots": ["library"]
   },
   "distribution": "registry",
   "version": "0.1.0-pre",
   "id": "zzz",
   "assembly": "Re.Module.Zzz.dll",
   "entry": "Re.Module.Zzz.ZzzModule",
-  "minHostApi": 3,
+  "minHostApi": 4,
   "settings": [
     "RL_ZZZ_DIR",
     "RL_HOYOPLAY_DIR"
@@ -21,7 +22,6 @@
     "zzz:update",
     "zzz:verify",
     "zzz:play",
-    "zzz:launcher",
-    "command:library"
+    "zzz:launcher"
   ]
 }

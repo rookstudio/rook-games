@@ -4,14 +4,15 @@
   "contributes": {
     "games": [
       { "id": "eco:minecraft", "name": "Minecraft", "roots": ["minecraft"] }
-    ]
+    ],
+    "commandRoots": ["library"]
   },
   "distribution": "registry",
   "version": "0.1.0-pre",
   "id": "minecraft",
   "assembly": "Re.Module.Minecraft.dll",
   "entry": "Re.Module.Minecraft.MinecraftModule",
-  "minHostApi": 3,
+  "minHostApi": 4,
   "after": [
     "accounts"
   ],
@@ -28,7 +29,6 @@
     "minecraft:worlds",
     "minecraft:diagnostics",
     "minecraft:copy",
-    "minecraft:backups",
-    "command:library"
+    "minecraft:backups"
   ]
 }

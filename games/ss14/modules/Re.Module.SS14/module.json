@@ -4,14 +4,15 @@
   "contributes": {
     "games": [
       { "id": "eco:ss14", "name": "Space Station 14", "roots": ["ss14"] }
-    ]
+    ],
+    "commandRoots": ["library"]
   },
   "distribution": "registry",
   "version": "0.1.0-pre",
   "id": "ss14",
   "assembly": "Re.Module.SS14.dll",
   "entry": "Re.Module.SS14.SS14Module",
-  "minHostApi": 3,
+  "minHostApi": 4,
   "after": [
     "accounts"
   ],
@@ -40,7 +41,6 @@
     "ss14:repair",
     "ss14:diagnostics",
     "ss14:verify",
-    "ss14:backups",
-    "command:library"
+    "ss14:backups"
   ]
 }

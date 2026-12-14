@@ -57,7 +57,7 @@ Prerequisites: sibling `rook`, `rook-core`, `Respect.CommandLine` and ReLib chec
 Packages land in `games/<game>/artifacts/modules/` and are copied into
 `games/<game>/registries/`. Registry JSON and archives are release artifacts and are ignored by Git.
 
-Every module builds against host contract 3 (`minHostApi: 3`). An older-contract binary is refused
+Every module builds against host contract 4 (`minHostApi: 4`). An older-contract binary is refused
 before load; rebuilding is part of a host contract bump. The version rules are in
 [`rook-core/docs/versioning.md`](https://github.com/rookstudio/rook-core/blob/main/docs/versioning.md).
 

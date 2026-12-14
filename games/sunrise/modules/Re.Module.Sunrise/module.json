@@ -4,14 +4,15 @@
   "contributes": {
     "games": [
       { "id": "eco:sunrise", "name": "Sunrise", "roots": ["sunrise"] }
-    ]
+    ],
+    "commandRoots": ["library"]
   },
   "distribution": "registry",
   "version": "0.1.0-pre",
   "id": "sunrise",
   "assembly": "Re.Module.Sunrise.dll",
   "entry": "Re.Module.Sunrise.SunriseModule",
-  "minHostApi": 3,
+  "minHostApi": 4,
   "after": [
     "accounts"
   ],
@@ -20,7 +21,6 @@
     "sunrise:install",
     "sunrise:mods",
     "sunrise:launch",
-    "sunrise:backups",
-    "command:library"
+    "sunrise:backups"
   ]
 }

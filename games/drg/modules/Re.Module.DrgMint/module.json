@@ -6,13 +6,14 @@
   "id": "drg-mint",
   "assembly": "Re.Module.DrgMint.dll",
   "entry": "Re.Module.DrgMint.DrgMintModule",
-  "minHostApi": 3,
+  "minHostApi": 4,
   "afterOptional": [
     "drg"
   ],
   "capabilities": [
-    "drg-mint:integration",
-    "command:drg",
-    "command:library"
-  ]
+    "drg-mint:integration"
+  ],
+  "contributes": {
+    "commandRoots": ["drg", "library"]
+  }
 }

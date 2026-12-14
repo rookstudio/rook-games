@@ -4,14 +4,15 @@
   "contributes": {
     "games": [
       { "id": "eco:terraria", "name": "Terraria", "roots": ["terraria"] }
-    ]
+    ],
+    "commandRoots": ["library"]
   },
   "distribution": "registry",
   "version": "0.1.0-pre",
   "id": "terraria",
   "assembly": "Re.Module.Terraria.dll",
   "entry": "Re.Module.Terraria.TerrariaModule",
-  "minHostApi": 3,
+  "minHostApi": 4,
   "settings": [
     "RELIB_STEAM_ROOT",
     "RL_STEAM_ROOT"
@@ -20,7 +21,6 @@
     "terraria:install",
     "terraria:workshop",
     "terraria:launch",
-    "terraria:backups",
-    "command:library"
+    "terraria:backups"
   ]
 }

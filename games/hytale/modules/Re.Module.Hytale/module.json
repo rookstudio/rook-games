@@ -4,14 +4,15 @@
   "contributes": {
     "games": [
       { "id": "eco:hytale", "name": "Hytale", "roots": ["hytale"] }
-    ]
+    ],
+    "commandRoots": ["library"]
   },
   "distribution": "registry",
   "version": "0.1.0-pre",
   "id": "hytale",
   "assembly": "Re.Module.Hytale.dll",
   "entry": "Re.Module.Hytale.HytaleModule",
-  "minHostApi": 3,
+  "minHostApi": 4,
   "settings": [
     "RL_HYTALE_ROOT",
     "RL_HYTALE_GAME_DIR",
@@ -38,8 +39,7 @@
     "hytale:mirrors",
     "hytale:backups",
     "accounts:provider",
-    "hytale:game-session",
-    "command:library"
+    "hytale:game-session"
   ],
   "afterOptional": [
     "accounts"
