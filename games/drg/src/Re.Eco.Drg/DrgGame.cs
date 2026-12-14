@@ -70,7 +70,7 @@ public sealed class DrgGame(
         var document = profiles.TryRead(activeName);
         var summary = profiles.List().FirstOrDefault(profile => string.Equals(
             profile.Name, activeName, StringComparison.Ordinal));
-        var integration = integrator.Inspect(activeName, providerSnapshot);
+        var integration = integrator.Inspect(activeName, providerSnapshot, includeDigest: false);
         var launch = Environment?.Root is { Length: > 0 } root
             ? SteamLaunchConfigurationProbe.Inspect(root, DrgSteam.AppId, Environment.Libraries)
             : null;

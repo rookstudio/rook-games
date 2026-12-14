@@ -186,9 +186,12 @@ public sealed class DrgIntegrator
     public DrgIntegrationState Inspect(string activeProfile) =>
         Inspect(activeProfile, Snapshot());
 
-    /// <summary>Reads the marker against one provider snapshot from the caller.</summary>
+    /// <summary>Reads the marker against one provider snapshot from the caller. A read-only status
+    /// surface can skip the pak digest: the Current/Stale decision compares the marker's input
+    /// digest, never the artifact bytes, and the digest of a 300 MB pak is the dominant cost of a
+    /// status probe. Write paths still request it for their result and backup records.</summary>
     internal DrgIntegrationState Inspect(
-        string activeProfile, DrgIntegrationSnapshot snapshot)
+        string activeProfile, DrgIntegrationSnapshot snapshot, bool includeDigest = true)
     {
         var path = _layout.ModsPak;
         if (path is null || !File.Exists(path))
@@ -197,7 +200,26 @@ public sealed class DrgIntegrator
                 DrgIntegrationKind.None, path, null, null, null, 0, [], null,
                 "No integration pak is installed.");
         }
+        string? PakDigest() => includeDigest ? AtomicFile.Sha256File(path) : null;
         var length = FileLength(path);
+        string? cacheKey = null;
+        string? cachePath = null;
+        if (!includeDigest)
+        {
+            try
+            {
+                var digest = Digest(activeProfile, snapshot);
+                cacheKey = string.Create(
+                    System.Globalization.CultureInfo.InvariantCulture,
+                cachePath = Path.Combine(_layout.LauncherRoot, ".integration-state.json");
+                if (TryReadIntegrationCache(cachePath, cacheKey, path, out var cached))
+                    return cached!;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                cacheKey = null;
+            }
+        }
         try
         {
             using var pak = DrgPak.Open(path);
@@ -208,7 +230,7 @@ public sealed class DrgIntegrator
                     DrgIntegrationKind.Foreign,
                     path,
                     length,
-                    AtomicFile.Sha256File(path),
+                    PakDigest(),
                     null,
                     0,
                     [],
@@ -225,7 +247,7 @@ public sealed class DrgIntegrator
                     DrgIntegrationKind.Foreign,
                     path,
                     length,
-                    AtomicFile.Sha256File(path),
+                    PakDigest(),
                     marker.Profile,
                     marker.Mods.Count,
                     marker.Mods.Select(mod => mod.Name).ToArray(),
@@ -240,11 +262,11 @@ public sealed class DrgIntegrator
                 && string.Equals(marker.InputSha256, current, StringComparison.Ordinal)
                     ? DrgIntegrationKind.Current
                     : DrgIntegrationKind.Stale;
-            return new DrgIntegrationState(
+            var state = new DrgIntegrationState(
                 kind,
                 path,
                 length,
-                AtomicFile.Sha256File(path),
+                PakDigest(),
                 marker.Profile,
                 marker.Mods.Count,
                 marker.Mods.Select(mod => mod.Name).ToArray(),
@@ -252,6 +274,8 @@ public sealed class DrgIntegrator
                 kind == DrgIntegrationKind.Current
                     ? "The installed pak matches the active profile and game build."
                     : "The installed pak was built for a different profile, mod set, or game build.");
+            WriteIntegrationCache(cachePath, cacheKey, state);
+            return state;
         }
         catch (Exception exception) when (exception is DrgPakException
             or IOException
@@ -658,6 +682,51 @@ public sealed class DrgIntegrator
         {
             // Best effort; the scratch tree is outside launcher state.
         }
+    }
+
+    private static bool TryReadIntegrationCache(
+        string path, string key, string currentPakPath, out DrgIntegrationState? state)
+    {
+        state = null;
+        try
+        {
+            if (!File.Exists(path))
+                return false;
+            var document = AtomicFile.ReadJson<DrgIntegrationStateCache>(
+                path, DrgAuditJsonContext.Default.Options);
+            if (document is not { Schema: 1 }
+                || !string.Equals(document.Key, key, StringComparison.Ordinal))
+            {
+                return false;
+            }
+            state = document.State with { Path = currentPakPath };
+            return true;
+        }
+        catch (Exception exception) when (exception is IOException
+            or UnauthorizedAccessException
+            or JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static DrgIntegrationState WriteIntegrationCache(
+        string? path, string? key, DrgIntegrationState state)
+    {
+        if (path is null || key is null)
+            return state;
+        try
+        {
+            AtomicFile.WriteJson(
+                path,
+                new DrgIntegrationStateCache(1, key, state),
+                DrgAuditJsonContext.Default.Options);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // A status cache miss only costs the next pak read.
+        }
+        return state;
     }
 
     internal string Digest(string profile) => Digest(profile, Snapshot());

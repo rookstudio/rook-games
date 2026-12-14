@@ -1,4 +1,6 @@
 using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using Re.GameKit;
 
 namespace Re.Eco.Drg;
@@ -108,7 +110,10 @@ public static class DrgAudit
     };
 
     /// <summary>Audits one profile. With <paramref name="deep"/> false, no file content is read
-    /// beyond pak indexes; with true, library hashes and base-asset equality are checked.</summary>
+    /// beyond pak indexes; with true, library hashes and base-asset equality are checked. A shallow
+    /// report is cached against the profile's mod order and every library file's size/timestamp:
+    /// the pak indexes are still parsed after any change, but a status surface that runs on every
+    /// command does not reopen 18 unchanged paks each time. Deep verification never uses the cache.</summary>
     public static DrgAuditReport Analyze(
         DrgLayout layout,
         DrgProfileDocument document,
@@ -118,6 +123,27 @@ public static class DrgAudit
     {
         ArgumentNullException.ThrowIfNull(layout);
         ArgumentNullException.ThrowIfNull(document);
+        var cachePath = deep
+            ? null
+            : AuditCachePath(layout, document, includeBase);
+        if (cachePath is not null && TryReadAuditCache(cachePath, document.Name, out var cached))
+            return cached!;
+
+        var report = AnalyzeCore(layout, document, includeBase, deep, ct);
+        if (cachePath is not null)
+            WriteAuditCache(cachePath, report);
+        return report;
+    }
+
+    private static readonly JsonSerializerOptions AuditCacheJson = DrgAuditJsonContext.Default.Options;
+
+    private static DrgAuditReport AnalyzeCore(
+        DrgLayout layout,
+        DrgProfileDocument document,
+        bool includeBase,
+        bool deep,
+        CancellationToken ct)
+    {
         var issues = new List<DrgIssue>();
         var mods = new List<DrgModAudit>();
         var enabled = document.Mods.Where(mod => mod.Enabled).ToArray();
@@ -482,6 +508,106 @@ public static class DrgAudit
         finally
         {
             basePak?.Dispose();
+        }
+    }
+
+    private static string AuditCachePath(
+        DrgLayout layout, DrgProfileDocument document, bool includeBase)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        AppendAuditValue(hash, "drg-audit-v1");
+        AppendAuditValue(hash, includeBase ? "base" : "profile");
+        AppendAuditValue(hash, document.Name);
+        foreach (var mod in document.Mods)
+        {
+            AppendAuditValue(hash, mod.Name);
+            AppendAuditValue(hash, mod.Enabled ? "1" : "0");
+            AppendAuditValue(hash, mod.Sha256);
+            AppendAuditValue(hash, mod.Size.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            AppendAuditValue(hash, mod.PakVersion);
+            AppendAuditValue(hash, mod.MountPoint);
+            AppendAuditFile(hash, layout.LibraryFile(mod.Sha256));
+        }
+        if (includeBase)
+            AppendAuditFile(hash, layout.MainPak);
+        var fingerprint = Convert.ToHexStringLower(hash.GetHashAndReset());
+        return Path.Combine(layout.LauncherRoot, ".audit", document.Name + "-" + fingerprint + ".json");
+    }
+
+    private static void AppendAuditFile(IncrementalHash hash, string? path)
+    {
+        if (path is null || !File.Exists(path))
+        {
+            AppendAuditValue(hash, "missing");
+            return;
+        }
+        var info = new FileInfo(path);
+        AppendAuditValue(hash, info.Length.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        AppendAuditValue(hash, info.LastWriteTimeUtc.Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture));
+    }
+
+    private static void AppendAuditValue(IncrementalHash hash, string value)
+    {
+        hash.AppendData(Encoding.UTF8.GetBytes(value));
+        hash.AppendData([0]);
+    }
+
+    private static bool TryReadAuditCache(
+        string path, string profile, out DrgAuditReport? report)
+    {
+        report = null;
+        try
+        {
+            if (!File.Exists(path))
+                return false;
+            var cached = AtomicFile.ReadJson<DrgAuditReport>(path, AuditCacheJson);
+            if (cached is null
+                || !string.Equals(cached.Profile, profile, StringComparison.Ordinal))
+            {
+                return false;
+            }
+            report = cached;
+            return true;
+        }
+        catch (Exception exception) when (exception is IOException
+            or UnauthorizedAccessException
+            or JsonException)
+        {
+            TryDeleteAuditFile(path);
+            return false;
+        }
+    }
+
+    private static void WriteAuditCache(string path, DrgAuditReport report)
+    {
+        try
+        {
+            var directory = Path.GetDirectoryName(path)!;
+            Directory.CreateDirectory(directory);
+            AtomicFile.WriteJson(path, report, AuditCacheJson);
+            var stale = Directory.EnumerateFiles(directory, report.Profile + "-*.json")
+                .Select(file => new FileInfo(file))
+                .OrderByDescending(file => file.LastWriteTimeUtc)
+                .Skip(4)
+                .ToArray();
+            foreach (var file in stale)
+                TryDeleteAuditFile(file.FullName);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // A cache miss only costs the next audit, never the command.
+        }
+    }
+
+    private static void TryDeleteAuditFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+                File.Delete(path);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
         }
     }
 

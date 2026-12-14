@@ -63,6 +63,13 @@ public sealed record DrgIntegrationState(
     public bool IsCurrent => Kind is DrgIntegrationKind.Current;
 }
 
+/// <summary>The read-only integration state keyed by the pak timestamp, active profile digest and
+/// provider identity. Status reads reuse it; write paths never do.</summary>
+internal sealed record DrgIntegrationStateCache(
+    int Schema,
+    string Key,
+    DrgIntegrationState State);
+
 /// <summary>One installed profile entry.</summary>
 public sealed record DrgProfileMod(
     string Name,
