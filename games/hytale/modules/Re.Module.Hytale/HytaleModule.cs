@@ -45,6 +45,7 @@ public sealed class HytaleModule : ILauncherModule
         var launch = services.Find<LaunchWorkflow>();
         var processes = services.Find<IProcessQuery>();
         var playStats = services.Find<IPlayStats>();
+        var launchOutputs = services.Find<ILaunchSessionOutputs>();
         var daemon = services.Find<DaemonGateway>();
 
         var discovery = new HytaleDiscovery(new HytaleDiscoveryOptions(
@@ -79,7 +80,7 @@ public sealed class HytaleModule : ILauncherModule
         var clientVerify = new HytaleClientVerify(game, installer, mirrors);
         var clientVersions = new HytaleClientVersions(game, installer, mirrors);
         var saves = new HytaleSaveGame(game);
-        var diagnostics = new HytaleDiagnosticGame(game);
+        var diagnostics = new HytaleDiagnosticGame(game, launchOutputs);
         var runtime = new HytaleRuntimeProvisioner(
             game,
             http,
@@ -91,18 +92,17 @@ public sealed class HytaleModule : ILauncherModule
         var ecosystem = new HytalePlugin(game, accounts: accounts, stats: playStats);
 
         builder.AddGame(new HytaleGameStatus(
-            game,
-            playStats,
-            content,
-            saves,
-            diagnostics,
-            accounts,
-            updates,
-            clientUpdate,
-            clientVerify,
-            clientVersions,
-            content,
-            captures),
+            game: game,
+            content: content,
+            saves: saves,
+            diagnostics: diagnostics,
+            accounts: accounts,
+            updates: updates,
+            gameUpdate: clientUpdate,
+            gameVerify: clientVerify,
+            gameVersions: clientVersions,
+            edits: content,
+            captures: captures),
             HytaleProductPlugin.Id);
         builder.AddShareGame(share);
         builder.AddPlugin(HytalePlugin.Id, ecosystem);

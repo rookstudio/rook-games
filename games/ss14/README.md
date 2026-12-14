@@ -57,9 +57,9 @@ rl ss14 repair [--shallow] --yes
 rl ss14 doctor
 rl ss14 settings [--extra-args "..."] [--clear]
 
-rl game verify eco:ss14 [--instance local]
+rl game verify eco:ss14 [--instance install]
 rl game repair eco:ss14 --yes [--allow-download]
-rl diagnose --game eco:ss14 --instance local [--source session-log|launcher-log|content-db]
+rl diagnose --game eco:ss14 --instance install [--source session-log|launcher-log|content-db]
 ```
 
 `--json` returns the typed payload named on each command: `SS14ServerList`, `SS14PlayView`,
@@ -183,7 +183,7 @@ reported and the archive is left untouched. A damaged content version is removed
 content store's existing repair path for a same-version re-download on the next play. Without
 `--allow-download`, repair changes nothing and says so.
 
-`rl diagnose --game eco:ss14 --instance local` reads the newest client session log, the launcher
+`rl diagnose --game eco:ss14 --instance install` reads the newest client session log, the launcher
 failure journal (`logs/launcher.log`) and the content database. It reports stable codes for a native
 library load failure, a missing or expired auth token, an engine/module/content download failure, an
 unreachable server and a content integrity failure; every finding carries bounded, redacted evidence

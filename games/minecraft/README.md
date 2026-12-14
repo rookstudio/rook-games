@@ -53,7 +53,10 @@ launcher.
   archive. `pack install` records the Modrinth project/version identity; `pack update` resolves a
   newer compatible version from it and preserves user data. A local archive import records its
   format and digest but has no provider project to resolve. Importing into an existing instance
-  refuses a Minecraft/loader mismatch instead of silently producing a crashing instance.
+  refuses a Minecraft/loader mismatch instead of silently producing a crashing instance. The
+  pack lifecycle keeps ordered generation history with active/previous pointers, pins a pack
+  against automatic moves, lists generations, checks a remote Modrinth candidate read-only, and
+  rolls back to the previous or a named generation while preserving user data.
 - Full instance export/import as a Prism/MultiMC-compatible zip (`instance export` /
   `instance import`), including launch settings and user data, with launcher-managed trees omitted.
 - The component graph contract, resolution rules, local-jar lifecycle and archive extension are
@@ -109,7 +112,7 @@ rl minecraft instance note clear INSTANCE
 rl minecraft instance configure INSTANCE [--group GROUP] [--notes TEXT] [--quick-play-world WORLD] [launch settings]
 rl minecraft instance plan INSTANCE
 rl minecraft instance install INSTANCE [--allow-sources all] [--demo]
-rl minecraft instance launch INSTANCE [--allow-launch] [--offline] [--demo] [--demo-name NAME] [--detach] [--account ACCOUNT]
+rl minecraft instance launch INSTANCE [--allow-launch] [--offline] [--demo] [--demo-name NAME] [--detach] [--account ACCOUNT] [--server ADDRESS] [--port N]
 rl minecraft instance repair INSTANCE [--allow-sources all] [--demo]
 rl minecraft instance rename INSTANCE NAME
 rl minecraft instance delete INSTANCE --yes
@@ -164,7 +167,8 @@ rl saves restore SNAPSHOT --game eco:minecraft --instance INSTANCE --yes
 rl saves delete SNAPSHOT --game eco:minecraft --instance INSTANCE --yes
 
 # Saved servers across every instance through the neutral browser. Reads servers.dat only; it does
-# not ping, connect or launch.
+# not ping or connect. A selected saved row resolves to `minecraft instance launch ... --server
+# ADDRESS --port PORT --allow-launch`, which keeps the override per launch.
 rl servers --game eco:minecraft [--search TEXT] [--limit N]
 rl minecraft store collect [--yes]
 rl minecraft play [NAME] [--demo] [--offline] --yes
@@ -236,9 +240,13 @@ load.
   intermediary mapping and Quilt's hashed component are reported and re-derived. A local component
   is exported with this launcher's `localJar` extension (Prism ignores the extra fields) so the
   jar and its main-class/tweaker/JVM contributions survive a round trip.
-- The neutral server browser is read-only and reports saved `servers.dat` rows. It does not ping a
-  server, show player counts or join it; `server add/remove` remains the edit surface and a launch
-  still needs the normal instance route.
+- The neutral server browser reports saved `servers.dat` rows and resolves a saved row to the
+  normal instance launch command with a per-launch `--server`/`--port` override. It does not ping a
+  server or show player counts; `server add/remove` remains the edit surface and the launch still
+  needs the normal account and `--allow-launch` consents.
+- Shared Minecraft profiles keep a game-owned payload (the mrpack attachment identity) and carry
+  per-file content as a normalized manifest; consumers compare manifest entries rather than
+  reading references out of the payload JSON.
 - Resource packs can be selected, unselected and reordered; shader packs can be selected or
   disabled only when a recognized Iris (`config/iris.properties`) or OptiFine
   (`optionsshaders.txt`) file already exists. The launcher never creates a guessed shader options

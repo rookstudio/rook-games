@@ -18,7 +18,12 @@ public sealed record SS14LocalStatus(
     Account? Account,
     bool AccountsAvailable,
     bool Running,
-    string Next);
+    string Next)
+{
+    /// <summary>Shared broker health for the selected account and the SS14 capability, or null
+    /// when no account is selected or the broker is unavailable.</summary>
+    public AccountHealth? AccountHealth { get; init; }
+}
 
 /// <summary>The SS14 domain services over one module root. It owns hub aggregation, environment
 /// resolution and the local status; the launch class owns the exact process.</summary>
@@ -413,12 +418,15 @@ public sealed class SS14Game
         var engines = Engines.ListInstalled();
         var versions = await Content.ListVersionsAsync(ct).ConfigureAwait(false);
         Account? account = null;
+        AccountHealth? accountHealth = null;
         var accountsAvailable = Accounts is not null;
         if (Accounts is not null)
         {
             try
             {
                 account = await Accounts.SelectedAsync(ct).ConfigureAwait(false);
+                if (account is not null)
+                    accountHealth = Accounts.Health(account);
             }
             catch (Exception exception) when (exception is AccountProviderException)
             {
@@ -431,7 +439,10 @@ public sealed class SS14Game
             account,
             accountsAvailable,
             _isRunning(),
-            string.Empty);
+            string.Empty)
+        {
+            AccountHealth = accountHealth,
+        };
         return snapshot with { Next = SS14Next.Command(snapshot) };
     }
 

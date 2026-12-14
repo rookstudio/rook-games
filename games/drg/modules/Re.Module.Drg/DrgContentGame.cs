@@ -19,6 +19,17 @@ internal sealed class DrgContentGame(
 
     internal const string Provider = "modio";
     internal const string ProviderPrefix = Provider + ":";
+    internal const string ConflictDuplicate = "duplicate";
+    internal const string ConflictMissing = "missing";
+
+    /// <summary>The explicit map from this adapter's conflict codes to the platform's stable
+    /// neutral kinds. Every code the resolver emits is listed; conformance requires the map.</summary>
+    internal static readonly ContentConflictKindMap ConflictKindMap = new(
+        new KeyValuePair<string, string>[]
+        {
+            new(ConflictDuplicate, ContentSortConflictKinds.Duplicate),
+            new(ConflictMissing, ContentSortConflictKinds.Missing),
+        });
 
     private static readonly ContentPolicy Policy = new(
         Install: ContentVersionPolicies.LatestCompatible,
@@ -116,16 +127,17 @@ internal sealed class DrgContentGame(
             var resolution = item.Resolution;
             if (!seen.Add(resolution.Main.ModId))
             {
-                conflicts.Add(new ContentConflict(
+                conflicts.Add(ConflictKindMap.Conflict(
                     Key(resolution.Main),
-                    "duplicate",
+                    ConflictDuplicate,
                     $"mod.io mod '{resolution.Main.Name}' is selected more than once."));
                 continue;
             }
 
             AddClosure(resolution, packages);
             foreach (var warning in resolution.Warnings)
-                conflicts.Add(new ContentConflict(Key(resolution.Main), "missing", warning));
+                conflicts.Add(ConflictKindMap.Conflict(
+                    Key(resolution.Main), ConflictMissing, warning));
         }
 
         var installed = profiles.TryRead(profile.Name)?.Mods

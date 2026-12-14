@@ -29,6 +29,20 @@ internal sealed class TerrariaContentGame(
             "Steam Workshop content downloaded by the Steam client"),
     ];
 
+    internal const string ConflictIncompatible = "incompatible";
+    internal const string ConflictVersion = "version";
+    internal const string ConflictUnverifiable = "unverifiable";
+
+    /// <summary>The explicit map from this adapter's conflict codes to the platform's stable
+    /// neutral kinds. Every code this adapter emits is listed; conformance requires the map.</summary>
+    internal static readonly ContentConflictKindMap ConflictKindMap = new(
+        new KeyValuePair<string, string>[]
+        {
+            new(ConflictIncompatible, ContentSortConflictKinds.Incompatible),
+            new(ConflictVersion, ContentSortConflictKinds.Incompatible),
+            new(ConflictUnverifiable, ContentSortConflictKinds.Other),
+        });
+
     /// <inheritdoc />
     public string GameId => TerrariaGameStatus.EcosystemId;
 
@@ -115,9 +129,9 @@ internal sealed class TerrariaContentGame(
                 return;
             if (!TerrariaModCatalog.IsCompatible(mod, installedVersion))
             {
-                conflicts.Add(new ContentConflict(
+                conflicts.Add(ConflictKindMap.Conflict(
                     id,
-                    "incompatible",
+                    ConflictIncompatible,
                     $"{mod.DisplayName} targets tModLoader "
                     + $"{string.Join(", ", mod.Versions.Select(version => version.TModLoaderVersion).Distinct())}, "
                     + $"not {installedVersion}."));
@@ -456,9 +470,9 @@ internal sealed class TerrariaContentGame(
         if (string.IsNullOrWhiteSpace(currentVersion)
             || string.Equals(currentVersion, "unknown", StringComparison.OrdinalIgnoreCase))
         {
-            conflicts.Add(new ContentConflict(
+            conflicts.Add(ConflictKindMap.Conflict(
                 selection.PackageId,
-                "unverifiable",
+                ConflictUnverifiable,
                 $"The catalog has no current version for '{selection.PackageId}', so the pin "
                 + $"'{selection.Version}' cannot be verified. Steam can only install the current item."));
             return;
@@ -468,9 +482,9 @@ internal sealed class TerrariaContentGame(
                 currentVersion,
                 StringComparison.OrdinalIgnoreCase))
         {
-            conflicts.Add(new ContentConflict(
+            conflicts.Add(ConflictKindMap.Conflict(
                 selection.PackageId,
-                "version",
+                ConflictVersion,
                 $"The pinned version '{selection.Version}' is not the current Workshop version "
                 + $"'{currentVersion}'. Steam can only install the current item."));
         }

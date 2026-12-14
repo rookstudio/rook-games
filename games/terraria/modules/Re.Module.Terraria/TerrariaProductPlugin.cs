@@ -17,14 +17,15 @@ internal sealed class TerrariaProductPlugin(
     TerrariaGame game,
     TerrariaMods mods,
     TerrariaModCatalog catalog,
-    IProgress<OperationProgress>? operationProgress) : IPlugin
+    IProgress<OperationProgress>? operationProgress,
+    IExternalPlaySessions? externalPlays = null) : IPlugin
 {
     internal static readonly PluginId Id = new("re.product.terraria");
 
     public void Configure(IPluginBuilder builder)
     {
         builder.Export<ITerrariaOperations>(_ => new TerrariaOperations(
-            game, mods, catalog, operationProgress));
+            game, mods, catalog, operationProgress, externalPlays));
         builder.AddCommandsFromAssembly(
             typeof(TerrariaProductPlugin).Assembly, typeof(ITerrariaOperations));
     }
@@ -40,7 +41,8 @@ internal sealed class TerrariaOperations(
     TerrariaGame game,
     TerrariaMods mods,
     TerrariaModCatalog catalog,
-    IProgress<OperationProgress>? operationProgress) : ITerrariaOperations
+    IProgress<OperationProgress>? operationProgress,
+    IExternalPlaySessions? externalPlays = null) : ITerrariaOperations
 {
     public async Task<ProductCommandResult> ExecuteAsync(
         string operation,
@@ -256,6 +258,10 @@ internal sealed class TerrariaOperations(
                 ProductPresentation.Panel("Terraria launch refused", fields),
                 result);
         }
+        var sessionWarning = await TerrariaExternalPlays.RecordAsync(
+            game, externalPlays, edition, result, ct).ConfigureAwait(false);
+        if (sessionWarning is not null)
+            fields.Add(new ResultField("Play session", sessionWarning));
         fields.Add(new ResultField("Process", "Steam owns the game process and its exit."));
         fields.Add(new ResultField(
             "Caveat", "Steam applies updates and this command returns when Steam accepts the "
@@ -760,5 +766,49 @@ internal sealed class TerrariaOperations(
     private sealed class CallbackProgress<T>(Action<T> callback) : IProgress<T>
     {
         public void Report(T value) => callback(value);
+    }
+}
+
+
+/// <summary>Starts the external play watch after Steam accepts a launch handoff. Steam owns the
+/// process, so the watcher only observes the known edition process and never claims supervision.</summary>
+internal static class TerrariaExternalPlays
+{
+    public static async Task<string?> RecordAsync(
+        TerrariaGame game,
+        IExternalPlaySessions? sessions,
+        TerrariaEdition edition,
+        TerrariaActionResult result,
+        CancellationToken ct)
+    {
+        if (sessions is null
+            || !result.Accepted
+            || result.LaunchOutcome != TerrariaLaunchOutcome.ExternalHandoff)
+        {
+            return null;
+        }
+
+        var start = new PlaySessionStart(
+            GameId: TerrariaGameStatus.EcosystemId,
+            GameName: "Terraria",
+            InstanceId: ContentInstanceIds.Single,
+            InstanceName: TerrariaSteam.DisplayName(edition),
+            Version: edition == TerrariaEdition.TModLoader
+                ? game.InstalledTModLoaderVersion
+                : null,
+            Loader: edition == TerrariaEdition.TModLoader ? "tModLoader" : null,
+            Source: PlaySessionSources.External,
+            Tracking: PlayTrackingModes.External);
+        var watch = new ExternalPlayWatch(start, TerrariaProcess.QueryFor(edition));
+        try
+        {
+            await sessions.BeginAsync(watch, ct).ConfigureAwait(false);
+            return null;
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            return "The hand-off started, but the external play session was not recorded: "
+                + exception.Message;
+        }
     }
 }

@@ -14,7 +14,8 @@ internal sealed record HytalePatchStep(
     Uri Pwr,
     Uri? PwrHead,
     Uri? Sig,
-    string? VersionName)
+    string? VersionName,
+    IReadOnlyDictionary<string, string>? Headers = null)
 {
     /// <summary>The file name a cached patch uses; it never contains a URL or a token.</summary>
     internal string CacheName => $"{From}-to-{To}";
@@ -212,7 +213,10 @@ internal sealed class HytalePatches
                 CacheDirectory,
                 MaxPatchBytes,
                 CacheExtension: ".pwr",
-                AllowFileUri: false),
+                AllowFileUri: false)
+            {
+                Options = new ContentFetchOptions { Headers = step.Headers },
+            },
             progress is null ? null : new Progress(progress),
             ct).ConfigureAwait(false);
         return result;
@@ -234,7 +238,10 @@ internal sealed class HytalePatches
                 CacheDirectory,
                 MaxSignatureBytes,
                 CacheExtension: ".sig",
-                AllowFileUri: false),
+                AllowFileUri: false)
+            {
+                Options = new ContentFetchOptions { Headers = step.Headers },
+            },
             ct: ct).ConfigureAwait(false);
         return result.Path;
     }

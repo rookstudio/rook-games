@@ -18,6 +18,8 @@ public sealed class SS14ShareTests
             await sourceState.AddFavoriteAsync("ss14://play.example:1212", "Play");
             await sourceState.AddHubAsync("Community", "https://hub.example/api/");
             var source = new SS14ShareGame(sourceState);
+            source.PayloadContract.NormalizedReferences.Should().BeFalse();
+            source.PayloadContract.AcceptedGap.Should().Contain("game-owned");
             var targets = await source.ListTargetsAsync();
             var target = targets.Should().ContainSingle().Subject;
             var capture = await source.CaptureAsync(new ShareCaptureRequest(

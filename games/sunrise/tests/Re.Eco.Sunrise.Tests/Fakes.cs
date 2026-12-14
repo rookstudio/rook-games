@@ -115,9 +115,19 @@ internal sealed class FakeSessions(SunriseSession? session) : ISunriseSessionSou
         Task.FromResult(session);
 }
 
-internal sealed class TestPlatformEnvironment : IPlatformEnvironment
+internal sealed class TestPlatformEnvironment(bool? isWindows = null, bool? isLinux = null)
+    : IPlatformEnvironment
 {
     private readonly Dictionary<string, string> _variables = new(StringComparer.Ordinal);
+
+    public TestPlatformEnvironment SetVariable(string name, string? value)
+    {
+        if (value is null)
+            _variables.Remove(name);
+        else
+            _variables[name] = value;
+        return this;
+    }
 
     public string? GetEnvironmentVariable(string name) =>
         _variables.GetValueOrDefault(name);
@@ -128,13 +138,15 @@ internal sealed class TestPlatformEnvironment : IPlatformEnvironment
 
     public string UserName => "test";
 
-    public bool IsWindows => OperatingSystem.IsWindows();
+    public bool IsWindows => isWindows ?? OperatingSystem.IsWindows();
 
-    public bool IsLinux => OperatingSystem.IsLinux();
+    public bool IsLinux => isLinux ?? OperatingSystem.IsLinux();
 }
 
 internal sealed class TestJavaProbe : IJavaRuntimeProbe
 {
+    public List<(string Executable, int MinimumMajor)> Calls { get; } = [];
+
     public Func<string, int, JavaRuntimeInfo> OnInspect { get; set; } =
         (executable, _) => new JavaRuntimeInfo(
             executable, false, false, null, "Java executable was not found.");
@@ -145,6 +157,7 @@ internal sealed class TestJavaProbe : IJavaRuntimeProbe
         CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
+        Calls.Add((executable, minimumMajor));
         return Task.FromResult(OnInspect(executable, minimumMajor));
     }
 }

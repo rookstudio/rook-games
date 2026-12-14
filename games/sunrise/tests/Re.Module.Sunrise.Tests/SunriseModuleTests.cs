@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Text;
 using FluentAssertions;
 using Re.Abi;
+using Re.Accounts;
 using Re.Eco.Sunrise;
 using Re.Module.Sdk;
 using Re.Module.Testing;
@@ -121,6 +122,64 @@ public sealed class SunriseModuleTests
         initial.NextCommand.Arguments.Should().Equal("microsoft");
         initial.SelectedIdentity.Should().BeNull();
         initial.InstallState.Should().Be(LauncherGameInstallState.NotInstalled);
+        initial.Capabilities.CanLaunch.Should().BeTrue();
+        initial.Capabilities.SupervisesProcess.Should().BeTrue();
+        initial.Capabilities.ExternalStores.Should().BeEmpty();
+        initial.OwningStore.Should().BeNull();
+        initial.Source.Should().Be(GameCardSources.Module);
+        initial.Kind.Should().Be("game");
+        initial.Facts.Should().NotContainKey("accountHealth");
+    }
+
+    [Fact]
+    public async Task FreshAccountHealthFactsCarryStateExpiryAndRefreshability()
+    {
+        var expiry = new DateTimeOffset(2027, 1, 2, 3, 4, 5, TimeSpan.Zero);
+        await using var fixture = await SunriseModuleFixture.StartAsync();
+        await fixture.SelectOnlineAccountAsync("vault:fresh", expiry);
+
+        var status = await fixture.Host.Games.Single().InspectAsync();
+
+        status.Facts["accountHealth"].Should().Be(AccountHealthStates.Fresh);
+        status.Facts["accountExpiry"].Should().Be(expiry.ToString("O"));
+        status.Facts["accountRefreshable"].Should().Be("yes");
+        status.Facts.Should().NotContainKey("accountNext");
+    }
+
+    [Fact]
+    public async Task ExpiredAccountHealthFactsCarryTheBrokerNextAction()
+    {
+        var expiry = DateTimeOffset.FromUnixTimeSeconds(1_700_000_000);
+        await using var fixture = await SunriseModuleFixture.StartAsync(
+            wrapBroker: inner => new FixedHealthBroker(
+                inner,
+                new AccountHealth(
+                    AccountHealthStates.Expired,
+                    expiry,
+                    CanRefresh: true,
+                    Next: "rl account refresh Alex")));
+        await fixture.SelectOnlineAccountAsync("vault:stale", expiry);
+
+        var status = await fixture.Host.Games.Single().InspectAsync();
+
+        status.Facts["accountHealth"].Should().Be(AccountHealthStates.Expired);
+        status.Facts["accountExpiry"].Should().Be(expiry.ToString("O"));
+        status.Facts["accountRefreshable"].Should().Be("yes");
+        status.Facts["accountNext"].Should().Be("rl account refresh Alex");
+    }
+
+    [Fact]
+    public async Task NeedsSignInAccountHealthFactsNameTheLoginCommand()
+    {
+        await using var fixture = await SunriseModuleFixture.StartAsync();
+        await fixture.SelectOnlineAccountAsync();
+
+        var status = await fixture.Host.Games.Single().InspectAsync();
+
+        status.Facts["accountHealth"].Should().Be(AccountHealthStates.NeedsSignIn);
+        status.Facts["accountExpiry"].Should().BeEmpty();
+        status.Facts["accountRefreshable"].Should().Be("no");
+        status.Facts["accountNext"].Should().Be("rl account login microsoft");
     }
 
     [Fact]
@@ -667,6 +726,34 @@ public sealed class SunriseModuleTests
             .Should().Contain("Microsoft account that owns Minecraft: Java Edition");
         payload.GetProperty("message").GetString()
             .Should().Contain("rl account login microsoft");
+    }
+
+    private sealed class FixedHealthBroker(
+        IAccountSessionBroker inner,
+        AccountHealth health) : IAccountSessionBroker
+    {
+        public Task<AccountSession> AcquireAsync(
+            Account account,
+            IReadOnlyCollection<string> capabilities,
+            CancellationToken ct = default) =>
+            inner.AcquireAsync(account, capabilities, ct);
+
+        public bool Supports(Account account, string capability) =>
+            inner.Supports(account, capability);
+
+        public Task<string> ReadAccessTokenAsync(
+            AccountSession session,
+            CancellationToken ct = default) =>
+            inner.ReadAccessTokenAsync(session, ct);
+
+        public Task<AccountSessionLease> AcquireMaterialAsync(
+            Account account,
+            string capability,
+            IReadOnlyDictionary<string, string>? parameters = null,
+            CancellationToken ct = default) =>
+            inner.AcquireMaterialAsync(account, capability, parameters, ct);
+
+        public AccountHealth GetHealth(Account account, string? capability = null) => health;
     }
 
     /// <summary>Serves one pinned Minecraft version JSON and every file it names. Returns the

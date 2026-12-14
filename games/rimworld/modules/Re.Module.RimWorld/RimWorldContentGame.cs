@@ -22,6 +22,9 @@ internal sealed class RimWorldContentGame(RimWorldWorkspace workspace)
     private static readonly LauncherNextCommand PlayCommand =
         new("rimworld play", ["--allow-launch"]);
 
+    /// <summary>The explicit conflict-code to neutral-kind map for every code this adapter emits.</summary>
+    internal static readonly ContentConflictKindMap ConflictKindMap = RimWorldConflictKinds.Map;
+
     /// <inheritdoc />
     public string GameId => RimWorldGameStatus.EcosystemId;
 
@@ -359,9 +362,9 @@ internal sealed class RimWorldContentGame(RimWorldWorkspace workspace)
         status.SortDiagnostics
             .Where(diagnostic =>
                 string.Equals(diagnostic.Severity, "error", StringComparison.Ordinal))
-            .Select(diagnostic => new ContentConflict(
+            .Select(diagnostic => RimWorldConflictKinds.Conflict(
                 diagnostic.PackageId ?? string.Empty,
-                NeutralKind(diagnostic.Code),
+                diagnostic.Code,
                 diagnostic.Message))
             .ToArray();
 
@@ -372,18 +375,6 @@ internal sealed class RimWorldContentGame(RimWorldWorkspace workspace)
             .Select(diagnostic => diagnostic.Message)
             .Distinct(StringComparer.Ordinal)
             .ToArray();
-
-    /// <summary>Maps RimWorld's stable findings onto the neutral sort vocabulary. A code with no
-    /// neutral equivalent stays as-is, so a surface still sees the game's own token.</summary>
-    private static string NeutralKind(string code) => code switch
-    {
-        RimWorldDiagnosticCodes.MissingDependency
-            or RimWorldDiagnosticCodes.MissingActiveMod => ContentSortConflictKinds.MissingMaster,
-        RimWorldDiagnosticCodes.MissingReference => ContentSortConflictKinds.MissingReference,
-        RimWorldDiagnosticCodes.DuplicatePackageId => ContentSortConflictKinds.Duplicate,
-        RimWorldDiagnosticCodes.Cycle => ContentSortConflictKinds.Cycle,
-        _ => code,
-    };
 
     private ContentPlan Plan(IReadOnlyList<ContentSelection> selections)
     {
@@ -422,9 +413,9 @@ internal sealed class RimWorldContentGame(RimWorldWorkspace workspace)
 
             if (!byId.TryGetValue(selection.PackageId, out var mod))
             {
-                conflicts.Add(new ContentConflict(
+                conflicts.Add(RimWorldConflictKinds.Conflict(
                     selection.PackageId,
-                    "missing",
+                    RimWorldConflictKinds.MissingCode,
                     $"No installed RimWorld mod has package id '{selection.PackageId}'."));
                 continue;
             }
@@ -456,9 +447,9 @@ internal sealed class RimWorldContentGame(RimWorldWorkspace workspace)
                     ?? dependency.AllPackageIds.FirstOrDefault(byId.ContainsKey);
                 if (satisfied is null)
                 {
-                    conflicts.Add(new ContentConflict(
+                    conflicts.Add(RimWorldConflictKinds.Conflict(
                         dependency.PackageId,
-                        "missing-dependency",
+                        RimWorldDiagnosticCodes.MissingDependency,
                         $"'{dependent.PackageId}' requires '{dependency.PackageId}', which is not "
                         + "installed."
                         + (dependency.WorkshopId is { } workshop
@@ -484,9 +475,9 @@ internal sealed class RimWorldContentGame(RimWorldWorkspace workspace)
             .Where(id => !installed.Contains(id))
             .Order(StringComparer.OrdinalIgnoreCase))
         {
-            conflicts.Add(new ContentConflict(
+            conflicts.Add(RimWorldConflictKinds.Conflict(
                 id,
-                "missing",
+                RimWorldConflictKinds.MissingCode,
                 $"Active mod '{id}' is not installed under the game's Data or Mods folders."));
         }
 
@@ -510,9 +501,9 @@ internal sealed class RimWorldContentGame(RimWorldWorkspace workspace)
         {
             if (diagnostic.Severity == "error")
             {
-                conflicts.Add(new ContentConflict(
+                conflicts.Add(RimWorldConflictKinds.Conflict(
                     diagnostic.PackageId ?? string.Empty,
-                    NeutralKind(diagnostic.Code),
+                    diagnostic.Code,
                     diagnostic.Message));
             }
             else

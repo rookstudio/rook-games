@@ -71,7 +71,9 @@ internal sealed class SunriseModuleFixture : IAsyncDisposable
 
     public string VersionsRoot => Path.Combine(SunriseRoot, "versions");
 
-    public static async Task<SunriseModuleFixture> StartAsync(IPlayStats? stats = null)
+    public static async Task<SunriseModuleFixture> StartAsync(
+        IPlayStats? stats = null,
+        Func<IAccountSessionBroker, IAccountSessionBroker>? wrapBroker = null)
     {
         SunriseInstaller.ReleaseKeys = [TestPublicKey];
         var root = Path.Combine(
@@ -91,6 +93,8 @@ internal sealed class SunriseModuleFixture : IAsyncDisposable
 
         var accounts = new TestAccounts();
         accounts.ProvideTo(services);
+        if (wrapBroker is not null)
+            services.Provide<IAccountSessionBroker>(wrapBroker(accounts.Service));
 
         var environment = new TestPlatformEnvironment()
             .SetFolder(Environment.SpecialFolder.UserProfile, Path.Combine(root, "home"))
@@ -171,7 +175,9 @@ internal sealed class SunriseModuleFixture : IAsyncDisposable
 
     /// <summary>Seeds a selected online account whose provider advertises the Minecraft Java
     /// session capability, without acquiring a token.</summary>
-    public async Task SelectOnlineAccountAsync()
+    public async Task SelectOnlineAccountAsync(
+        string? credentialHandle = null,
+        DateTimeOffset? expiryUtc = null)
     {
         if (Accounts.Providers.Find("microsoft") is null)
             Accounts.Providers.Register(new SunriseAccountProvider());
@@ -180,6 +186,8 @@ internal sealed class SunriseModuleFixture : IAsyncDisposable
             Id = AccountId,
             Provider = "microsoft",
             Username = AccountName,
+            CredentialHandle = credentialHandle,
+            ExpiryUtc = expiryUtc,
         });
         await Accounts.Repository.SelectAsync(AccountId, "sunrise");
     }

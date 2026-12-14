@@ -216,8 +216,10 @@ timestamped backup in `<launcher data>/rimworld/backups`, and is refused while R
   unused framework mods, tier rules that a hard edge overrode, and dangling `loadAfter`/`loadBefore`
   targets. A soft dangling target is a warning; a dangling `forceLoadAfter`/`forceLoadBefore` edge
   blocks an ordinary write until it is enabled or removed. The content plan maps these findings onto
-  the neutral conflict kinds (`missing-master`, `missing-reference`, `duplicate`, `cycle`) while a
-  soft dangling warning stays a warning.
+  the neutral conflict kinds (`missing-master`, `missing-reference`, `duplicate`, `cycle`,
+  `incompatible`, `missing`, `other`) through the validated conflict-kind map while a soft dangling
+  warning stays a warning. The same entry set is exposed through the module's content-sort provider
+  so the platform planner computes the same deterministic order.
   Status reports `Load order: needs sort` and points at `rl rimworld mods sort --apply` until the
   active list matches the computed order.
 

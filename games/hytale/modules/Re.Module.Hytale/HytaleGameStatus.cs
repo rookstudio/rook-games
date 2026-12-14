@@ -1,5 +1,6 @@
 using System.Globalization;
 using Re.Eco.Hytale;
+using Re.Module.Sdk;
 using Re.Product;
 using Re.Vocab.Core;
 
@@ -10,7 +11,6 @@ namespace Re.Module.Hytale;
 /// diagnostic capabilities so the platform sees one identity and one lifecycle.</summary>
 internal sealed class HytaleGameStatus(
     HytaleGame game,
-    IPlayStats? stats = null,
     IContentGame? content = null,
     ISaveGame? saves = null,
     IDiagnostics? diagnostics = null,
@@ -21,8 +21,8 @@ internal sealed class HytaleGameStatus(
     IGameVersions? gameVersions = null,
     IContentEdit? edits = null,
     ICaptureSource? captures = null)
-    : IGameStatus, IBackupGame, IContentGame, IContentApply, IContentDeployment,
-        IContentDeploymentIngest, ISaveGame,
+    : IGameStatus, IExternalStoreGame, IBackupGame, IContentGame, IContentApply,
+        IContentDeployment, IContentDeploymentIngest, IContentConflictKindSource, ISaveGame,
         IDiagnostics, IContentUpdate, IGameTargetSwitch, IGameTargetLifecycle, IGameUpdate,
         IGameVerify, IGameVersions, IContentEdit, ICaptureSource
 {
@@ -40,9 +40,16 @@ internal sealed class HytaleGameStatus(
         UsesAccounts = true,
         HasMods = true,
         ManagesInstall = true,
-        ManagesLaunch = true,
-        ExternalStore = "hytale",
+        CanLaunch = true,
+        SupervisesProcess = true,
+        ExternalStores = ["hytale"],
     };
+
+    /// <inheritdoc />
+    public IReadOnlyList<string> ExternalStores => DeclaredCapabilities.ExternalStores;
+
+    /// <inheritdoc />
+    public ContentConflictKindMap ConflictKindMap => HytaleContentGame.ConflictKindMap;
 
     private static readonly string[] TargetCapabilities =
     [
@@ -292,25 +299,36 @@ internal sealed class HytaleGameStatus(
             }
         }
         var snapshot = Snapshot(status, account, accounts?.Available == true);
-        Re.Product.GameStats? play = null;
-        if (stats is not null)
+        Re.Accounts.AccountHealth? health = null;
+        if (account is not null && accounts is not null)
         {
             try
             {
-                play = await stats.GetGameAsync(EcosystemId, ct).ConfigureAwait(false);
+                health = accounts.Health(account);
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
-                // Play-time is display evidence; a broken ledger must not hide the game.
+                // Account health is display evidence; a broken broker must not hide the game.
             }
+        }
+        var facts = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (health is not null)
+        {
+            facts["accountHealth"] = health.State;
+            if (health.ExpiryUtc is { } expiry)
+            {
+                facts["accountExpiry"] = expiry.ToString("O", CultureInfo.InvariantCulture);
+            }
+
+            facts["accountRefreshable"] = health.CanRefresh ? "true" : "false";
+            if (!string.IsNullOrWhiteSpace(health.Next))
+                facts["accountNext"] = health.Next;
         }
         var instances = status.Instances
             .Select((instance, order) => Instance(
                 instance,
                 status,
                 account,
-                play?.Instances.FirstOrDefault(item =>
-                    string.Equals(item.InstanceId, instance.Id, StringComparison.Ordinal)),
                 status.SessionFor(instance.Id),
                 order))
             .ToArray();
@@ -340,6 +358,10 @@ internal sealed class HytaleGameStatus(
                     : null,
             NextCommand = HytaleNext.TypedCommand(status),
             Capabilities = DeclaredCapabilities,
+            OwningStore = "hytale",
+            Source = GameCardSources.Module,
+            Kind = ModuleKinds.Game,
+            Facts = facts,
             InstallState = status.ClientInstalled
                 ? LauncherGameInstallState.Installed
                 : LauncherGameInstallState.NotInstalled,
@@ -354,7 +376,7 @@ internal sealed class HytaleGameStatus(
     {
         var instance = await game.State.SelectInstanceAsync(targetId, ct).ConfigureAwait(false);
         var status = await game.StatusAsync(ct).ConfigureAwait(false);
-        var view = Instance(instance, status, account: null, stats: null);
+        var view = Instance(instance, status, account: null);
         return GameTargetProjection.FromInstance(
             view,
             DisplayName,
@@ -379,7 +401,7 @@ internal sealed class HytaleGameStatus(
             ct).ConfigureAwait(false);
         var status = await game.StatusAsync(ct).ConfigureAwait(false);
         return GameTargetProjection.FromInstance(
-            Instance(instance, status, account: null, stats: null),
+            Instance(instance, status, account: null),
             DisplayName,
             TargetCapabilities,
             TargetRules);
@@ -409,7 +431,6 @@ internal sealed class HytaleGameStatus(
         HytaleInstance instance,
         HytaleStatus status,
         Re.Accounts.Account? account,
-        PlayInstanceStats? stats,
         PlaySession? session = null,
         int order = 0)
     {
@@ -451,8 +472,8 @@ internal sealed class HytaleGameStatus(
                 session is not null,
                 session?.SessionId,
                 session?.StartedAt,
-                stats?.TotalSeconds ?? instance.PlayedSeconds,
-                stats?.LastPlayedAt ?? instance.LastPlayed),
+                instance.PlayedSeconds,
+                instance.LastPlayed),
             Metadata = new LauncherInstanceMetadata(
                 instance.Description,
                 order,

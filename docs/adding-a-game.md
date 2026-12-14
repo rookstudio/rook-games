@@ -1,5 +1,7 @@
 # Adding an official game
 
+Status: current · Owner: rook-games · Read next: [../README.md](../README.md)
+
 Before creating a directory here, check whether the game is a typical Steam + BepInEx 5 +
 Thunderstore game. Those are **generated data packs** in the `recipes` module, not compiled
 modules and not hand-written manifests: `rook-modules/tools/Re.Tool.EcosystemSync` emits

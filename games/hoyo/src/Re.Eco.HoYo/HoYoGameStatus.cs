@@ -1,3 +1,4 @@
+using System.Globalization;
 using Re.Product;
 
 namespace Re.Eco.HoYo;
@@ -14,7 +15,8 @@ public sealed class HoYoGameStatus(
     IHoYoPlatform platform,
     HoYoDiagnostics diagnostics,
     HoYoCaptureSource captures)
-    : IGameStatus, IGameUpdate, IGameVerify, IDiagnostics, ICaptureSource
+    : IGameStatus, IGameUpdate, IGameVerify, IDiagnostics, ICaptureSource,
+        IExternalStoreGame
 {
     private readonly HoYoGameDescriptor _game =
         game ?? throw new ArgumentNullException(nameof(game));
@@ -31,14 +33,20 @@ public sealed class HoYoGameStatus(
     private readonly HoYoCaptureSource _captures =
         captures ?? throw new ArgumentNullException(nameof(captures));
 
-    private static readonly GameCapabilities Capabilities = new()
+    private readonly GameCapabilities _capabilities = new()
     {
         // Play hands the launch to HoYoPlay or Steam; Rook never sees the game process, its exit
         // code or its runtime, so it must not promise supervision.
-        ManagesLaunch = false,
+        CanLaunch = true,
+        SupervisesProcess = false,
         RequiresCurrentVersion = true,
-        ExternalStore = "hoyoplay",
+        ExternalStores = game.SteamAppId is not null
+            ? ["hoyoplay", "steam"]
+            : ["hoyoplay"],
     };
+
+    /// <inheritdoc />
+    public IReadOnlyList<string> ExternalStores => _capabilities.ExternalStores;
 
     /// <inheritdoc />
     public string Id => _game.EcosystemId;
@@ -113,6 +121,7 @@ public sealed class HoYoGameStatus(
                 usable ? null : install is null ? _game.SetupCommand : _game.VerifyCommand),
         ];
 
+        var steamAppId = _game.SteamAppId;
         return new GameStatus(
             _game.EcosystemId,
             name,
@@ -121,7 +130,19 @@ public sealed class HoYoGameStatus(
             steps,
             next)
         {
-            Capabilities = Capabilities,
+            Capabilities = _capabilities,
+            OwningStore = install is null
+                ? null
+                : install.IsSteam
+                    ? "steam"
+                    : "hoyoplay",
+            Source = GameCardSources.Module,
+            Kind = "game",
+            ExternalIdentity = steamAppId is null
+                ? null
+                : new GameExternalIdentity(
+                    GameExternalIdentityKinds.SteamApp,
+                    steamAppId.ToString(CultureInfo.InvariantCulture)),
             InstallState = install is null
                 ? LauncherGameInstallState.NotInstalled
                 : install.IsSteam

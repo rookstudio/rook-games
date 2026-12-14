@@ -1,21 +1,25 @@
-using System.Net;
-using System.Net.Http.Headers;
-using System.Security.Cryptography;
 using Re.GameKit;
 
 namespace Re.Eco.Drg;
 
-/// <summary>Acquires mod sources: local paks, direct URLs and mod.io catalogue links. The fetcher
-/// owns download scratch files, cache reuse, MD5 verification and transfer progress; profile
-/// mutation and library indexing stay in <see cref="DrgMods"/>.</summary>
+/// <summary>Acquires mod sources: local paks, direct URLs and mod.io catalogue links. Verified
+/// and observed downloads, retry, resume and transfer progress are delegated to the shared
+/// <see cref="ContentFetcher"/>; this type maps them into DRG's cache, materialization and
+/// progress shapes. Profile mutation and library indexing stay in <see cref="DrgMods"/>.</summary>
 internal sealed class DrgModFetcher
 {
     /// <summary>The largest single download or pak this fetcher accepts.</summary>
     public const long MaxSourceBytes = 2L * 1024 * 1024 * 1024;
 
+    private static readonly IReadOnlyDictionary<string, string> Headers =
+        new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["User-Agent"] = "Rook/1.0",
+        };
+
     private readonly DrgLayout _layout;
     private readonly DrgModIoClient _modIo;
-    private readonly HttpClient _http;
+    private readonly ContentFetcher _content;
     private readonly IProgress<DrgTransferProgress>? _progress;
 
     public DrgModFetcher(
@@ -26,7 +30,8 @@ internal sealed class DrgModFetcher
     {
         _layout = layout ?? throw new ArgumentNullException(nameof(layout));
         _modIo = modIo ?? throw new ArgumentNullException(nameof(modIo));
-        _http = http ?? throw new ArgumentNullException(nameof(http));
+        ArgumentNullException.ThrowIfNull(http);
+        _content = new ContentFetcher(http);
         _progress = progress;
     }
 
@@ -144,7 +149,6 @@ internal sealed class DrgModFetcher
         if (file.Size > MaxSourceBytes)
             throw new InvalidOperationException($"'{file.ProfileName}' is larger than 2 GiB.");
         DrgConfinement.EnsureDirectory(_layout.LauncherRoot, "cache");
-        var temporary = Path.Combine(_layout.CacheRoot, "download-" + Guid.NewGuid().ToString("n"));
         var warnings = new List<string>(extraWarnings);
         var cache = DrgModIoCache.Load(
             Path.Combine(_layout.CacheRoot, "modio-files.json"), _layout.LauncherRoot);
@@ -165,52 +169,87 @@ internal sealed class DrgModFetcher
                     ownsPath: false);
             }
         }
+
+        if (!Uri.TryCreate(file.DownloadUrl, UriKind.Absolute, out var uri)
+            || uri.Scheme is not ("http" or "https"))
+        {
+            throw new InvalidOperationException(
+                $"'{file.DownloadUrl}' is not a usable download URL.");
+        }
+        VerifiedContent downloaded;
         try
         {
-            await DownloadAsync(
-                new Uri(file.DownloadUrl), temporary, file.ProfileName, ct).ConfigureAwait(false);
-            if (!string.IsNullOrWhiteSpace(file.Md5))
-            {
-                await using var stream = new FileStream(
-                    temporary, FileMode.Open, FileAccess.Read, FileShare.Read,
-                    81920, FileOptions.Asynchronous | FileOptions.SequentialScan);
-                var actual = Convert.ToHexString(
-                    await MD5.HashDataAsync(stream, ct).ConfigureAwait(false)).ToLowerInvariant();
-                if (!string.Equals(actual, file.Md5, StringComparison.OrdinalIgnoreCase))
-                {
-                    throw new InvalidDataException(
-                        $"mod.io file '{file.FileName}' failed its MD5 check "
-                        + $"(expected {file.Md5}, got {actual}).");
-                }
-            }
-            var materialized = await MaterializeAsync(
-                temporary,
-                file.PageUrl,
-                ct,
-                file.FileName,
-                warnings,
-                requestedName ?? file.ProfileName,
-                isDependency,
-                file,
-                dependencies).ConfigureAwait(false);
-            try
-            {
-                var info = DrgPak.Inspect(materialized.PakPath);
-                cache.Record(file, info.Sha256, info.Size);
-            }
-            catch (Exception exception) when (exception is DrgPakException
-                or IOException
-                or UnauthorizedAccessException
-                or InvalidDataException)
-            {
-                // Add/update inspects the same pak and reports the failure with its own context.
-            }
-            return materialized;
+            downloaded = string.IsNullOrWhiteSpace(file.Md5)
+                ? await FetchObservedAsync(uri, file.ProfileName, file.Size, ct).ConfigureAwait(false)
+                : await _content.FetchAsync(
+                    new ContentRequest(
+                        uri,
+                        _layout.CacheRoot,
+                        file.Md5.Trim(),
+                        Algorithm: ContentHashAlgorithms.Md5,
+                        ExpectedBytes: file.Size > 0 ? file.Size : null,
+                        AllowFileUri: false)
+                    {
+                        Options = new ContentFetchOptions { Headers = Headers },
+                    },
+                    ProgressFor(file.ProfileName),
+                    ct).ConfigureAwait(false);
         }
-        finally
+        catch (ContentException exception)
         {
-            DrgConfinement.TryDeleteFile(_layout.LauncherRoot, temporary);
+            if (exception.Code == "content.checksum-mismatch"
+                && !string.IsNullOrWhiteSpace(file.Md5))
+            {
+                var actual = ActualHash(exception.Message);
+                throw new InvalidDataException(
+                    $"mod.io file '{file.FileName}' failed its MD5 check "
+                    + $"(expected {file.Md5}, got {actual}).",
+                    exception);
+            }
+            if (exception.Code == "content.invalid-hash"
+                && !string.IsNullOrWhiteSpace(file.Md5))
+            {
+                throw new InvalidDataException(
+                    $"mod.io file '{file.FileName}' failed its MD5 check: {exception.Message}",
+                    exception);
+            }
+            if (exception.Code == "content.too-large")
+            {
+                throw new InvalidOperationException(
+                    $"'{file.ProfileName}' is larger than 2 GiB.", exception);
+            }
+            if (exception.Code == "content.size-mismatch")
+            {
+                throw new InvalidDataException(
+                    $"mod.io file '{file.FileName}' failed its size check: {exception.Message}",
+                    exception);
+            }
+            throw;
         }
+
+        var materialized = await MaterializeAsync(
+            downloaded.Path,
+            file.PageUrl,
+            ct,
+            file.FileName,
+            warnings,
+            requestedName ?? file.ProfileName,
+            isDependency,
+            file,
+            dependencies).ConfigureAwait(false);
+        try
+        {
+            var info = DrgPak.Inspect(materialized.PakPath);
+            cache.Record(file, info.Sha256, info.Size);
+        }
+        catch (Exception exception) when (exception is DrgPakException
+            or IOException
+            or UnauthorizedAccessException
+            or InvalidDataException)
+        {
+            // Add/update inspects the same pak and reports the failure with its own context.
+        }
+        return materialized;
     }
 
     private async Task<DrgFetchedSource> FetchUrlAsync(
@@ -221,83 +260,107 @@ internal sealed class DrgModFetcher
         if (!allowNetwork)
             throw new InvalidOperationException("Downloading a mod requires --allow-network.");
         DrgConfinement.EnsureDirectory(_layout.LauncherRoot, "cache");
-        var temporary = Path.Combine(_layout.CacheRoot, "download-" + Guid.NewGuid().ToString("n"));
         var warnings = new List<string>();
+        VerifiedContent downloaded;
         try
         {
-            await DownloadAsync(uri, temporary, Path.GetFileName(uri.LocalPath), ct)
-                .ConfigureAwait(false);
-            return await MaterializeAsync(
-                temporary,
-                uri.ToString(),
-                ct,
-                Path.GetFileName(uri.LocalPath),
-                warnings).ConfigureAwait(false);
+            downloaded = await FetchObservedAsync(
+                uri, Path.GetFileName(uri.LocalPath), 0, ct).ConfigureAwait(false);
         }
-        finally
+        catch (ContentException exception) when (exception.Code == "content.too-large")
         {
-            DrgConfinement.TryDeleteFile(_layout.LauncherRoot, temporary);
+            throw new InvalidOperationException(
+                $"'{uri}' is larger than 2 GiB.", exception);
         }
+        return await MaterializeAsync(
+            downloaded.Path,
+            uri.ToString(),
+            ct,
+            Path.GetFileName(uri.LocalPath),
+            warnings).ConfigureAwait(false);
     }
 
-    private async Task DownloadAsync(
+    private async Task<VerifiedContent> FetchObservedAsync(
         Uri uri,
-        string destination,
         string item,
+        long declaredSize,
         CancellationToken ct)
     {
+        var request = new ObservedContentRequest(
+            uri,
+            _layout.CacheRoot,
+            MaxBytes: MaxSourceBytes,
+            ExpectedBytes: declaredSize > 0 ? declaredSize : null,
+            Algorithm: ContentHashAlgorithms.Sha256,
+            AllowFileUri: false)
+        {
+            Options = new ContentFetchOptions { Headers = Headers },
+        };
         for (var attempt = 0; ; attempt++)
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, uri);
-            request.Headers.UserAgent.Add(new ProductInfoHeaderValue("Rook", "1.0"));
-            var response = await _http.SendAsync(
-                request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-            if (DrgHttpRetry.ShouldRetry(response, attempt))
+            try
             {
-                var delay = DrgHttpRetry.Delay(response, attempt);
-                response.Dispose();
-                await Task.Delay(delay, ct).ConfigureAwait(false);
-                continue;
-            }
-            using (response)
-            {
-                await WriteDownloadAsync(response, uri, destination, item, ct)
+                return await _content
+                    .FetchObservedAsync(request, ProgressFor(item), ct)
                     .ConfigureAwait(false);
             }
-            return;
+            catch (Exception exception) when (
+                attempt < 2 && ShouldRetryObserved(exception))
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(200 * (attempt + 1)), ct)
+                    .ConfigureAwait(false);
+            }
         }
     }
 
-    private async Task WriteDownloadAsync(
-        HttpResponseMessage response,
-        Uri uri,
-        string destination,
-        string item,
-        CancellationToken ct)
+    private static bool ShouldRetryObserved(Exception exception) => exception switch
     {
-        if (!response.IsSuccessStatusCode)
+        ContentException { Code: "content.timeout" } => true,
+        ContentException { Code: "content.http-status" } status => RetryableStatus(status.Message),
+        HttpRequestException => true,
+        IOException => true,
+        _ => false,
+    };
+
+    private static bool RetryableStatus(string message)
+    {
+        const string marker = "HTTP ";
+        var index = message.IndexOf(marker, StringComparison.Ordinal);
+        if (index < 0)
+            return false;
+        var code = 0;
+        var digits = 0;
+        foreach (var character in message.AsSpan(index + marker.Length))
         {
-            throw new HttpRequestException(
-                $"HTTP {(int)response.StatusCode} {response.ReasonPhrase} from {uri}.");
+            if (!char.IsAsciiDigit(character))
+                break;
+            code = code * 10 + (character - '0');
+            if (++digits == 3)
+                break;
         }
-        if (response.Content.Headers.ContentLength is > MaxSourceBytes)
-            throw new InvalidOperationException($"'{uri}' is larger than 2 GiB.");
-        var expected = response.Content.Headers.ContentLength ?? 0;
-        _progress?.Report(new DrgTransferProgress("drg.mod.download", item, 0, expected));
-        var relative = DrgConfinement.Relative(_layout.LauncherRoot, destination);
-        using var set = DrgConfinement.Files(_layout.LauncherRoot);
-        await using var input = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-        await using var limited = new DownloadReadStream(
-            input, uri, item, expected, MaxSourceBytes, _progress);
-        await set.WriteAsync(
-            relative,
-            limited,
-            DrgConfinement.DefaultMode,
-            replace: true,
-            ct: ct).ConfigureAwait(false);
-        await set.CommitAsync(ct).ConfigureAwait(false);
-        _progress?.Report(new DrgTransferProgress(
-            "drg.mod.download", item, limited.Total, expected));
+        return digits == 3 && (code == 408 || code == 429 || code >= 500);
+    }
+
+    private IProgress<ContentProgress>? ProgressFor(string item) =>
+        _progress is null ? null : new TransferProgress(_progress, item);
+
+    private static string ActualHash(string message)
+    {
+        const string marker = ", expected ";
+        var end = message.IndexOf(marker, StringComparison.Ordinal);
+        var start = message.IndexOf(" is ", StringComparison.Ordinal);
+        return start >= 0 && end > start
+            ? message[(start + 4)..end].Trim()
+            : "unknown";
+    }
+
+    private sealed class TransferProgress(
+        IProgress<DrgTransferProgress> progress,
+        string item) : IProgress<ContentProgress>
+    {
+        public void Report(ContentProgress value) =>
+            progress.Report(new DrgTransferProgress(
+                "drg.mod.download", item, value.Bytes, value.Total ?? 0));
     }
 
     private async Task<DrgFetchedSource> MaterializeAsync(
@@ -421,77 +484,6 @@ internal sealed class DrgModFetcher
         DrgConfinement.CopyTimestamp(source, destination);
     }
 
-    private sealed class DownloadReadStream(
-        Stream inner,
-        Uri uri,
-        string item,
-        long expected,
-        long max,
-        IProgress<DrgTransferProgress>? progress) : Stream
-    {
-        private long _reported;
-
-        public long Total { get; private set; }
-
-        public override bool CanRead => true;
-
-        public override bool CanSeek => false;
-
-        public override bool CanWrite => false;
-
-        public override long Length => throw new NotSupportedException();
-
-        public override long Position
-        {
-            get => throw new NotSupportedException();
-            set => throw new NotSupportedException();
-        }
-
-        public override int Read(byte[] buffer, int offset, int count) =>
-            Advance(inner.Read(buffer, offset, count));
-
-        public override int Read(Span<byte> buffer) => Advance(inner.Read(buffer));
-
-        public override Task<int> ReadAsync(
-            byte[] buffer,
-            int offset,
-            int count,
-            CancellationToken cancellationToken) =>
-            ReadCoreAsync(() => inner.ReadAsync(buffer, offset, count, cancellationToken));
-
-        public override async ValueTask<int> ReadAsync(
-            Memory<byte> buffer,
-            CancellationToken cancellationToken = default) =>
-            Advance(await inner.ReadAsync(buffer, cancellationToken).ConfigureAwait(false));
-
-        public override void Flush() => throw new NotSupportedException();
-
-        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-
-        public override void SetLength(long value) => throw new NotSupportedException();
-
-        public override void Write(byte[] buffer, int offset, int count) =>
-            throw new NotSupportedException();
-
-        private async Task<int> ReadCoreAsync(Func<Task<int>> read) =>
-            Advance(await read().ConfigureAwait(false));
-
-        private int Advance(int read)
-        {
-            if (read <= 0)
-                return read;
-            Total += read;
-            if (Total > max)
-                throw new InvalidOperationException($"'{uri}' is larger than 2 GiB.");
-            if (progress is not null
-                && (Total - _reported >= 1024 * 1024 || (expected > 0 && Total >= expected)))
-            {
-                progress.Report(new DrgTransferProgress("drg.mod.download", item, Total, expected));
-                _reported = Total;
-            }
-            return read;
-        }
-    }
 }
 
 internal sealed class DrgFetchedSource(

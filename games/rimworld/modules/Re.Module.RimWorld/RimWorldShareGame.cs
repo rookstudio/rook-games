@@ -14,14 +14,46 @@ internal sealed record RimWorldSharePayload(
     string? GameVersion,
     IReadOnlyList<string> ActiveMods);
 
+/// <summary>One active mod in the v2 shared load order, with the catalog metadata a receiver
+/// needs to install and compare it.</summary>
+internal sealed record RimWorldShareMod(
+    string PackageId,
+    string? Name,
+    string? Version,
+    string? Source,
+    ulong? PublishedFileId);
+
+/// <summary>The v2 portable RimWorld load order. It carries the active list in order plus each
+/// mod's known identity, while normalized <see cref="ShareGamePayload.References"/> carry the
+/// install hints.</summary>
+internal sealed record RimWorldSharePayloadV2(
+    string Profile,
+    string? GameVersion,
+    IReadOnlyList<RimWorldShareMod> Mods);
+
+/// <summary>The normalized view of a v1 or v2 shared load order used by preview and apply.</summary>
+internal sealed record RimWorldLoadedPayload(
+    string Profile,
+    string? GameVersion,
+    IReadOnlyList<string> ActiveMods,
+    IReadOnlyList<RimWorldShareMod> Mods,
+    IReadOnlyList<ShareContentEntry> References);
+
 /// <summary>RimWorld's contribution to shared profiles. A target is one saved load-order profile,
 /// plus the live <c>ModsConfig.xml</c> order as <c>active</c>. Capturing writes nothing; applying
 /// stores the profile in the launcher's profile directory and then lets the existing workspace
 /// writer replace only <c>activeMods</c>.</summary>
-internal sealed class RimWorldShareGame(RimWorldWorkspace workspace) : IShareGame
+internal sealed class RimWorldShareGame(RimWorldWorkspace workspace)
+    : IShareGame, IShareGamePayloadContract
 {
+    /// <summary>The legacy payload schema name, still readable for records written by earlier builds.</summary>
+    internal const string PayloadKindV1 = "rimworld/loadorder-v1";
+
+    /// <summary>The adapter's current payload schema name.</summary>
+    internal const string PayloadKindV2 = "rimworld/loadorder-v2";
+
     /// <summary>The adapter's payload schema name; a new format is a new string.</summary>
-    internal const string PayloadKind = "rimworld/loadorder-v1";
+    internal const string PayloadKind = PayloadKindV2;
 
     /// <summary>The id of the live load order when no saved profile already uses it.</summary>
     internal const string ActiveTargetId = "active";
@@ -35,6 +67,9 @@ internal sealed class RimWorldShareGame(RimWorldWorkspace workspace) : IShareGam
 
     /// <inheritdoc />
     public string DisplayName => "RimWorld";
+
+    /// <inheritdoc />
+    public SharePayloadContract PayloadContract => SharePayloadContract.Normalized;
 
     /// <inheritdoc />
     public Task<IReadOnlyList<ShareLocalTarget>> ListTargetsAsync(
@@ -120,12 +155,20 @@ internal sealed class RimWorldShareGame(RimWorldWorkspace workspace) : IShareGam
                 + "profiles list");
         }
 
+        var installed = InstalledMods();
+        var mods = activeMods
+            .Select(id => ShareMod(id, installed))
+            .ToArray();
         var payload = JsonSerializer.Serialize(
-            new RimWorldSharePayload(profileName, gameVersion, activeMods),
+            new RimWorldSharePayloadV2(profileName, gameVersion, mods),
             Json);
+        var references = mods.Select(Reference).ToArray();
         var warning = MissingWarning(activeMods);
         return Task.FromResult(new ShareCapture(
-            new ShareGamePayload(PayloadKind, payload),
+            new ShareGamePayload(PayloadKindV2, payload)
+            {
+                References = references,
+            },
             Attachments: [],
             Sources: [],
             ApproximateBytes: 0,
@@ -199,9 +242,16 @@ internal sealed class RimWorldShareGame(RimWorldWorkspace workspace) : IShareGam
                 payload.GameVersion,
                 DateTimeOffset.UtcNow,
                 payload.ActiveMods);
+            var hints = InstallHints(payload);
             foreach (var finding in workspace.CheckProfile(candidate))
             {
                 var line = $"[{finding.Code}] {finding.Message}";
+                if (finding.Code == RimWorldDiagnosticCodes.ProfileMissingMod
+                    && finding.PackageId is { } id
+                    && hints.TryGetValue(id, out var hint))
+                {
+                    line += $" Install it with: {hint}";
+                }
                 if (string.Equals(finding.Severity, "error", StringComparison.Ordinal))
                     conflicts.Add(line);
                 else
@@ -445,33 +495,84 @@ internal sealed class RimWorldShareGame(RimWorldWorkspace workspace) : IShareGam
 
     private static bool TryReadPayload(
         ShareGamePayload gamePayload,
-        out RimWorldSharePayload payload,
+        out RimWorldLoadedPayload payload,
         out string? error)
     {
         payload = null!;
         error = null;
-        if (!string.Equals(gamePayload.Kind, PayloadKind, StringComparison.Ordinal))
+        if (string.Equals(gamePayload.Kind, PayloadKindV1, StringComparison.Ordinal))
         {
-            error = $"This profile uses '{gamePayload.Kind}', which this RimWorld adapter "
-                + $"does not understand (expected '{PayloadKind}').";
-            return false;
-        }
-        try
-        {
-            var parsed = JsonSerializer.Deserialize<RimWorldSharePayload>(
-                gamePayload.Json, Json);
-            if (parsed is null || parsed.ActiveMods is null)
+            try
             {
-                error = "The shared RimWorld load order has no active mod list.";
-                return false;
-            }
-            payload = parsed with
-            {
-                ActiveMods = parsed.ActiveMods
+                var parsed = JsonSerializer.Deserialize<RimWorldSharePayload>(
+                    gamePayload.Json, Json);
+                if (parsed is null || parsed.ActiveMods is null)
+                {
+                    error = "The shared RimWorld load order has no active mod list.";
+                    return false;
+                }
+                var activeMods = parsed.ActiveMods
                     .Where(id => !string.IsNullOrWhiteSpace(id))
                     .Select(id => id.Trim())
-                    .ToArray(),
-            };
+                    .ToArray();
+                var mods = activeMods
+                    .Select(id => new RimWorldShareMod(id, null, null, null, null))
+                    .ToArray();
+                payload = new RimWorldLoadedPayload(
+                    parsed.Profile,
+                    parsed.GameVersion,
+                    activeMods,
+                    mods,
+                    gamePayload.References ?? []);
+                return true;
+            }
+            catch (JsonException exception)
+            {
+                error = $"The shared RimWorld load order is not valid JSON: {exception.Message}";
+                return false;
+            }
+        }
+
+        if (!string.Equals(gamePayload.Kind, PayloadKindV2, StringComparison.Ordinal))
+        {
+            error = $"This profile uses '{gamePayload.Kind}', which this RimWorld adapter "
+                + $"does not understand (expected '{PayloadKindV2}' or '{PayloadKindV1}').";
+            return false;
+        }
+
+        try
+        {
+            var parsed = JsonSerializer.Deserialize<RimWorldSharePayloadV2>(
+                gamePayload.Json, Json);
+            if (parsed is null || parsed.Mods is null)
+            {
+                error = "The shared RimWorld load order has no mod list.";
+                return false;
+            }
+            var mods = new List<RimWorldShareMod>(parsed.Mods.Count);
+            foreach (var mod in parsed.Mods)
+            {
+                if (mod is null || string.IsNullOrWhiteSpace(mod.PackageId))
+                {
+                    error = "A mod in the shared RimWorld load order has no package id.";
+                    return false;
+                }
+                mods.Add(mod with
+                {
+                    PackageId = mod.PackageId.Trim(),
+                    Name = string.IsNullOrWhiteSpace(mod.Name) ? null : mod.Name.Trim(),
+                    Version = string.IsNullOrWhiteSpace(mod.Version) ? null : mod.Version.Trim(),
+                    Source = string.IsNullOrWhiteSpace(mod.Source) ? null : mod.Source.Trim(),
+                });
+            }
+            var references = gamePayload.References
+                ?? mods.Select(Reference).ToArray();
+            payload = new RimWorldLoadedPayload(
+                parsed.Profile,
+                parsed.GameVersion,
+                mods.Select(mod => mod.PackageId).ToArray(),
+                mods,
+                references);
             return true;
         }
         catch (JsonException exception)
@@ -480,6 +581,90 @@ internal sealed class RimWorldShareGame(RimWorldWorkspace workspace) : IShareGam
             return false;
         }
     }
+
+    private static RimWorldShareMod ShareMod(
+        string packageId,
+        IReadOnlyDictionary<string, RimWorldMod> installed)
+    {
+        if (!installed.TryGetValue(packageId, out var mod))
+            return new RimWorldShareMod(packageId, null, null, null, null);
+        return new RimWorldShareMod(
+            packageId,
+            string.IsNullOrWhiteSpace(mod.Name) ? null : mod.Name,
+            string.IsNullOrWhiteSpace(mod.ModVersion) ? null : mod.ModVersion,
+            SourceToken(mod.Source),
+            mod.PublishedFileId);
+    }
+
+    private IReadOnlyDictionary<string, RimWorldMod> InstalledMods()
+    {
+        var mods = new Dictionary<string, RimWorldMod>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            foreach (var mod in workspace.ListMods(includeInactive: true).Mods)
+                mods.TryAdd(mod.PackageId, mod);
+        }
+        catch (Exception exception) when (exception is IOException
+            or UnauthorizedAccessException
+            or InvalidOperationException)
+        {
+            // Capture of a stored profile remains possible without an installed game; only the
+            // package ids travel then.
+        }
+        return mods;
+    }
+
+    private static ShareContentEntry Reference(RimWorldShareMod mod)
+    {
+        var publishedFileId = mod.PublishedFileId?.ToString(CultureInfo.InvariantCulture);
+        return new ShareContentEntry(
+            mod.PackageId,
+            string.IsNullOrWhiteSpace(mod.Name) ? mod.PackageId : mod.Name!,
+            ShareContentKinds.Mod,
+            Version: string.IsNullOrWhiteSpace(mod.Version) ? null : mod.Version,
+            Provider: mod.Source,
+            ProjectId: mod.PackageId,
+            FileId: publishedFileId,
+            Sha256: null,
+            Size: 0,
+            Side: null,
+            Required: true)
+        {
+            InstallHint = publishedFileId is null
+                ? null
+                : $"rl rimworld mods install {publishedFileId}",
+        };
+    }
+
+    private static IReadOnlyDictionary<string, string> InstallHints(
+        RimWorldLoadedPayload payload)
+    {
+        var hints = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var mod in payload.Mods)
+        {
+            if (mod.PublishedFileId is not { } id)
+                continue;
+            hints[mod.PackageId] =
+                $"rl rimworld mods install {id.ToString(CultureInfo.InvariantCulture)}";
+        }
+        foreach (var reference in payload.References)
+        {
+            if (string.IsNullOrWhiteSpace(reference.InstallHint))
+                continue;
+            if (!string.IsNullOrWhiteSpace(reference.Id))
+                hints[reference.Id] = reference.InstallHint;
+            if (!string.IsNullOrWhiteSpace(reference.ProjectId))
+                hints[reference.ProjectId] = reference.InstallHint;
+        }
+        return hints;
+    }
+
+    private static string SourceToken(RimWorldModSource source) => source switch
+    {
+        RimWorldModSource.Official => "official",
+        RimWorldModSource.Workshop => "workshop",
+        _ => "local",
+    };
 
     private static string Slug(string? name)
     {

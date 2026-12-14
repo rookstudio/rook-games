@@ -194,8 +194,13 @@ public sealed class MinecraftContentDeploymentTests : IDisposable
             {
                 Revision = 1,
                 ActiveGeneration = "g1",
-                Provenance = new PackProvenance("mrpack", "project", "1.0", "digest"),
-                Active = recipe,
+                Generations =
+                [
+                    new PackGenerationEntry(
+                        "g1",
+                        new PackProvenance("mrpack", "project", "1.0", "digest"),
+                        recipe),
+                ],
             });
     }
 

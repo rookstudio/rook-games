@@ -148,6 +148,16 @@ public sealed class SS14Accounts(
         return true;
     }
 
+    /// <summary>Reads the shared broker's conservative health for one account and the SS14
+    /// capability. The broker owns expiry and refresh policy; this adapter never invents a rule.
+    /// Returns null when no account or broker is available.</summary>
+    public AccountHealth? Health(Account? account)
+    {
+        if (account is null || sessions is null)
+            return null;
+        return sessions.GetHealth(account, SS14AuthClient.Capability);
+    }
+
     /// <summary>Acquires one launch session, refreshing an expiring token first.</summary>
     public Task<AccountSession> AcquireAsync(Account account, CancellationToken ct = default) =>
         sessions is null

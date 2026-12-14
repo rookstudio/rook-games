@@ -65,6 +65,8 @@ public sealed class MinecraftModule : ILauncherModule
         var icons = options.MachineReadable
             ? null
             : new InstanceIconStore(Path.Combine(paths.Cache, "instances", "icons"));
+        var packBrowser = new Re.Eco.Minecraft.Packs.ModrinthPackBrowser(http);
+        var packCache = Path.Combine(paths.Cache, "eco.minecraft", "packs");
 
         builder.AddPlugin(MinecraftPlugin.Id, minecraft);
         builder.AddPlugin(VersionProductPlugin.Id, new VersionProductPlugin(minecraft));
@@ -74,6 +76,15 @@ public sealed class MinecraftModule : ILauncherModule
             () => minecraft.ActiveStore,
             workspace,
             Path.Combine(paths.Data, "minecraft", "deployment"));
+        var packLifecycle = new MinecraftPackLifecycle(
+            () => minecraft.ActiveStore,
+            minecraft,
+            workspace,
+            reconciliation,
+            deployment,
+            packBrowser,
+            packCache,
+            icons);
         var mods = new ModProductPlugin(
             minecraft, reconciliation, options.Progress, daemon, options.MachineReadable,
             deployment);
@@ -99,7 +110,9 @@ public sealed class MinecraftModule : ILauncherModule
         var readiness = new MinecraftReadiness(
             accounts, () => minecraft.ActiveStore, content, saves, diagnostics, captures, updates,
             backups, deployment, installer, DeleteStorage,
-            new MinecraftGameVersions(() => minecraft.ActiveStore, minecraft.CreateVersionCatalog));
+            new MinecraftGameVersions(() => minecraft.ActiveStore, minecraft.CreateVersionCatalog),
+            accountSessions,
+            packLifecycle);
         builder.AddGame(readiness, MinecraftProductPlugin.Id);
         var browsers = services.Find<ServerBrowserRegistry>();
         if (browsers is not null)
@@ -174,10 +187,11 @@ public sealed class MinecraftModule : ILauncherModule
             new PackProductPlugin(
                 minecraft, reconciliation, workspace, options.Progress, icons, daemon,
                 options.MachineReadable,
-                new Re.Eco.Minecraft.Packs.ModrinthPackBrowser(http),
-                Path.Combine(paths.Cache, "eco.minecraft", "packs"),
+                packBrowser,
+                packCache,
                 deployment,
-                minecraft.CreateCurseForgePackBrowser()));
+                minecraft.CreateCurseForgePackBrowser(),
+                packLifecycle));
         builder.AddPlugin(
             SnapshotProductPlugin.Id,
             new SnapshotProductPlugin(minecraft, saves, workspace));

@@ -12,6 +12,22 @@ internal sealed class HytaleContentGame(
     HytaleModsService mods,
     HytaleCatalogClient catalog) : IContentGame, IContentApply, IContentEdit
 {
+    internal const string ConflictCycle = "cycle";
+    internal const string ConflictConflict = "conflict";
+    internal const string ConflictMissing = "missing";
+    internal const string ConflictIncompatible = "incompatible";
+
+    /// <summary>The explicit map from this adapter's conflict codes to the platform's stable
+    /// neutral kinds. Every code the resolver emits is listed; conformance requires the map.</summary>
+    internal static readonly ContentConflictKindMap ConflictKindMap = new(
+        new KeyValuePair<string, string>[]
+        {
+            new(ConflictCycle, ContentSortConflictKinds.Cycle),
+            new(ConflictConflict, ContentSortConflictKinds.Incompatible),
+            new(ConflictMissing, ContentSortConflictKinds.Missing),
+            new(ConflictIncompatible, ContentSortConflictKinds.Incompatible),
+        });
+
     private static readonly ContentPolicy Policy = new(
         Install: ContentVersionPolicies.LatestCompatible,
         Pack: ContentVersionPolicies.Exact,
@@ -259,7 +275,7 @@ internal sealed class HytaleContentGame(
                 : "rl hytale mods install --select <selection> --allow-download --yes")
         {
             Conflicts = plan.Conflicts
-                .Select(conflict => new ContentConflict(
+                .Select(conflict => ConflictKindMap.Conflict(
                     conflict.PackageId, conflict.Kind, conflict.Message))
                 .ToArray(),
             Warnings = plan.Warnings,

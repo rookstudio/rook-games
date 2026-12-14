@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Re.Abi;
 using Re.Accounts;
 using Re.Application.Operations;
+using Re.Eco.Minecraft;
 using Re.Eco.Minecraft.Instances;
 using Re.Kernel;
 using Re.Module.Sdk;
@@ -57,7 +58,8 @@ internal sealed class MinecraftModuleFixture : IAsyncDisposable
 
     public static async Task<MinecraftModuleFixture> StartAsync(
         IContentReferences? contentReferences = null,
-        IReadOnlyDictionary<string, string>? configuration = null)
+        IReadOnlyDictionary<string, string>? configuration = null,
+        Func<Account, string?, AccountHealth>? accountHealth = null)
     {
         var root = Path.Combine(
             Path.GetTempPath(), "re-minecraft-module-tests", Guid.NewGuid().ToString("n"));
@@ -76,7 +78,13 @@ internal sealed class MinecraftModuleFixture : IAsyncDisposable
         services.Provide(http.CreateClient());
 
         var accounts = new TestAccounts();
+        accounts.Providers.Register(new TestAccountProvider(
+            AccountProviders.Microsoft,
+            [MinecraftLaunch.JavaSessionCapability, MinecraftLaunch.ElyBySessionCapability]));
         accounts.ProvideTo(services);
+        if (accountHealth is not null)
+            services.Provide<IAccountSessionBroker>(
+                new HealthBroker(accounts.Service, accountHealth));
         var offline = new OfflineIdentities(accounts.Repository, accounts.Store);
         services.Provide<IOfflineIdentities>(offline);
 
@@ -228,6 +236,60 @@ internal sealed class MinecraftModuleFixture : IAsyncDisposable
     private sealed class UnlaunchedDaemon : IDaemonLauncher
     {
         public Task<int?> StartAsync(CancellationToken ct) => Task.FromResult<int?>(null);
+    }
+
+    private sealed class TestAccountProvider(
+        string id,
+        IReadOnlyCollection<string> capabilities) : IAccountProvider
+    {
+        public string Id { get; } = id;
+
+        public string DisplayName => Id;
+
+        public IReadOnlyCollection<string> Capabilities { get; } = capabilities;
+
+        public Task<AccountLoginResult> LoginAsync(
+            AccountLoginRequest request,
+            CancellationToken ct = default) =>
+            throw new NotSupportedException();
+
+        public Task<AccountLoginResult> RefreshAsync(
+            Account account,
+            AccountCredential current,
+            CancellationToken ct = default) =>
+            throw new NotSupportedException();
+    }
+
+    private sealed class HealthBroker(
+        AccountService inner,
+        Func<Account, string?, AccountHealth> health) : IAccountSessionBroker
+    {
+        public Task<AccountSession> AcquireAsync(
+            Account account,
+            IReadOnlyCollection<string> capabilities,
+            CancellationToken ct = default) => inner.AcquireAsync(account, capabilities, ct);
+
+        public Task<AccountSession> AcquireAsync(
+            Account account,
+            string capability,
+            CancellationToken ct = default) => inner.AcquireAsync(account, capability, ct);
+
+        public bool Supports(Account account, string capability) =>
+            inner.Supports(account, capability);
+
+        public Task<string> ReadAccessTokenAsync(
+            AccountSession session,
+            CancellationToken ct = default) => inner.ReadAccessTokenAsync(session, ct);
+
+        public Task<AccountSessionLease> AcquireMaterialAsync(
+            Account account,
+            string capability,
+            IReadOnlyDictionary<string, string>? parameters = null,
+            CancellationToken ct = default) =>
+            inner.AcquireMaterialAsync(account, capability, parameters, ct);
+
+        public AccountHealth GetHealth(Account account, string? capability = null) =>
+            health(account, capability);
     }
 
     private sealed class TestContext(IPrompt prompt) : IExecutionContext

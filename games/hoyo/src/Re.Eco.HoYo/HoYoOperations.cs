@@ -1,5 +1,6 @@
 using Re.Abi;
 using Re.Contracts.Commands;
+using Re.Platform;
 using Re.Product;
 using Re.Vocab.Core;
 
@@ -97,7 +98,8 @@ public sealed class HoYoOperations(
     HoYoLauncherFinder launcher,
     IHoYoPlatform platform,
     IGameUpdateGate? updateGate,
-    IGameLaunchGate? launchGate) : IHoYoOperations
+    IGameLaunchGate? launchGate,
+    IExternalPlaySessions? externalPlays = null) : IHoYoOperations
 {
     private readonly HoYoGameDescriptor _game =
         game ?? throw new ArgumentNullException(nameof(game));
@@ -111,6 +113,7 @@ public sealed class HoYoOperations(
         platform ?? throw new ArgumentNullException(nameof(platform));
     private readonly IGameUpdateGate? _updateGate = updateGate;
     private readonly IGameLaunchGate? _launchGate = launchGate;
+    private readonly IExternalPlaySessions? _externalPlays = externalPlays;
 
     /// <inheritdoc />
     public async Task<ProductCommandResult> ExecuteAsync(
@@ -372,6 +375,8 @@ public sealed class HoYoOperations(
                 NextCommand(result)));
         }
 
+        var sessionWarning = await RecordExternalSessionAsync(
+            install, target, input.Direct, ct).ConfigureAwait(false);
         var fields = new List<ResultField>
         {
             new("Action", "external-handoff"),
@@ -379,6 +384,8 @@ public sealed class HoYoOperations(
             new("Started", "yes"),
             new("Version", install.Version ?? "unknown"),
         };
+        if (sessionWarning is not null)
+            fields.Add(new ResultField("Play session", sessionWarning));
         if (target.Steam)
         {
             fields.Add(new ResultField(
@@ -415,7 +422,7 @@ public sealed class HoYoOperations(
     private async Task<ProductCommandResult> OpenAsync(CancellationToken ct)
     {
         var result = await _discovery.DiscoverAsync(ct).ConfigureAwait(false);
-        if (result.Install?.IsSteam == true)
+        if (result.Install is { IsSteam: true } install)
         {
             if (_game.SteamRunUrl is not { } steamUrl)
             {
@@ -425,26 +432,37 @@ public sealed class HoYoOperations(
             }
 
             var start = _platform.Start(new HoYoProcessRequest(steamUrl, ShellExecute: true));
-            return start.Started
-                ? new ProductCommandResult(
-                    true,
-                    [
-                        new ResultField("Action", "external-handoff"),
-                        new ResultField("Command", steamUrl),
-                        new ResultField("Started", "yes"),
-                        new ResultField(
-                            "Detail",
-                            "Steam owns this install and will apply its own update before launch."),
-                    ],
-                    new HoYoOpenView(
-                        "external-handoff",
-                        steamUrl,
-                        Started: true,
-                        "Steam owns this install and will apply its own update before launch."))
-                : ProductCommandResult.Failed(new ProductError(
+            if (!start.Started)
+            {
+                return ProductCommandResult.Failed(new ProductError(
                     $"{_game.ModuleId}.launch-failed",
                     start.Error ?? "The host did not open the Steam client.",
                     _game.UpdateCommand));
+            }
+
+            var steamTarget = new LaunchTarget(
+                steamUrl, null, true, Steam: true, null);
+            var sessionWarning = await RecordExternalSessionAsync(
+                install, steamTarget, direct: false, ct).ConfigureAwait(false);
+            var fields = new List<ResultField>
+            {
+                new("Action", "external-handoff"),
+                new("Command", steamUrl),
+                new("Started", "yes"),
+                new(
+                    "Detail",
+                    "Steam owns this install and will apply its own update before launch."),
+            };
+            if (sessionWarning is not null)
+                fields.Add(new ResultField("Play session", sessionWarning));
+            return new ProductCommandResult(
+                true,
+                fields,
+                new HoYoOpenView(
+                    "external-handoff",
+                    steamUrl,
+                    Started: true,
+                    "Steam owns this install and will apply its own update before launch."));
         }
 
         var found = _launcher.Find();
@@ -543,6 +561,54 @@ public sealed class HoYoOperations(
         }
 
         return (null, warnings);
+    }
+
+    private async Task<string?> RecordExternalSessionAsync(
+        HoYoInstall install,
+        LaunchTarget target,
+        bool direct,
+        CancellationToken ct)
+    {
+        if (_externalPlays is null)
+            return null;
+
+        var start = new PlaySessionStart(
+            GameId: _game.EcosystemId,
+            GameName: _game.DisplayName,
+            InstanceId: _game.InstanceId,
+            Version: install.Version,
+            Source: PlaySessionSources.External,
+            Tracking: PlayTrackingModes.External);
+        var watch = new ExternalPlayWatch(start, ProcessEvidence(target, direct));
+        try
+        {
+            await _externalPlays.BeginAsync(watch, ct).ConfigureAwait(false);
+            return null;
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            return "The hand-off started, but the external play session was not recorded: "
+                + exception.Message;
+        }
+    }
+
+    /// <summary>The process identity the watcher can verify. A Steam URL itself starts the game
+    /// through Steam, so only the known game executable is evidence. A direct start runs that same
+    /// executable. The HoYoPlay launcher hand-off names the launcher that was started and the game
+    /// executable it launches.</summary>
+    private ProcessQuerySpec ProcessEvidence(LaunchTarget target, bool direct)
+    {
+        var names = new List<string>();
+        if (!target.Steam && !direct && !string.IsNullOrWhiteSpace(target.Command))
+        {
+            var launcherName = Path.GetFileName(target.Command);
+            if (!string.IsNullOrWhiteSpace(launcherName))
+                names.Add(launcherName);
+        }
+
+        if (!names.Contains(_game.ExecutableName, StringComparer.OrdinalIgnoreCase))
+            names.Add(_game.ExecutableName);
+        return new ProcessQuerySpec(names);
     }
 
     private LaunchTarget PreviewTarget(HoYoInstall install, bool direct)

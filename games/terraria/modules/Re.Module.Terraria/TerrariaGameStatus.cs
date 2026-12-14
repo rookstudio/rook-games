@@ -1,4 +1,6 @@
+using System.Globalization;
 using Re.Eco.Terraria;
+using Re.Module.Sdk;
 using Re.Product;
 
 namespace Re.Module.Terraria;
@@ -12,8 +14,8 @@ internal sealed class TerrariaGameStatus(
     ISaveGame? saves = null,
     IDiagnostics? diagnostics = null,
     ICaptureSource? captures = null)
-    : IGameStatus, IBackupGame, IContentGame, IContentApply, IContentEdit, IContentUpdate,
-        ISaveGame, IDiagnostics, ICaptureSource
+    : IGameStatus, IExternalStoreGame, IBackupGame, IContentGame, IContentApply, IContentEdit,
+        IContentUpdate, IContentConflictKindSource, ISaveGame, IDiagnostics, ICaptureSource
 {
     internal const string EcosystemId = "eco:terraria";
 
@@ -27,6 +29,12 @@ internal sealed class TerrariaGameStatus(
 
     /// <inheritdoc />
     public string GameId => EcosystemId;
+
+    /// <inheritdoc />
+    public IReadOnlyList<string> ExternalStores { get; } = ["steam"];
+
+    /// <inheritdoc />
+    public ContentConflictKindMap ConflictKindMap => TerrariaContentGame.ConflictKindMap;
 
     /// <inheritdoc />
     public Task<IReadOnlyList<ContentProfile>> ListProfilesAsync(CancellationToken ct = default) =>
@@ -166,7 +174,9 @@ internal sealed class TerrariaGameStatus(
     internal static readonly GameCapabilities Capabilities = new()
     {
         HasMods = true,
-        ExternalStore = "steam",
+        CanLaunch = true,
+        SupervisesProcess = false,
+        ExternalStores = ["steam"],
     };
 
     /// <inheritdoc />
@@ -237,6 +247,12 @@ internal sealed class TerrariaGameStatus(
                 },
             ],
             Capabilities = Capabilities,
+            OwningStore = "steam",
+            Source = GameCardSources.Module,
+            Kind = ModuleKinds.Game,
+            ExternalIdentity = new GameExternalIdentity(
+                GameExternalIdentityKinds.SteamApp,
+                TerrariaSteam.VanillaAppId.ToString(CultureInfo.InvariantCulture)),
             InstallState = install.State,
             InstallDetail = install.Detail,
             InstallEvidence = install.Evidence,

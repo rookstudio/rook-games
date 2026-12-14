@@ -223,6 +223,13 @@ public sealed record InstanceLaunchInput(
         "Local player name for --demo; 3-16 ASCII letters, digits or underscores. Defaults to "
         + "Player.")]
     string? DemoName = null,
+    [property: Option("--server", help:
+        "Server address to join for this launch only; never changes the instance's saved launch "
+        + "settings.")]
+    string? Server = null,
+    [property: Option("--port", help:
+        "Port paired with --server (default 25565) for this launch only.")]
+    int? Port = null,
     [property: Flag("--detach", help:
         "Return as soon as the process starts and keep the session durable in the daemon. "
         + "Refused when the instance declares a post-exit hook.")]

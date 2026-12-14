@@ -104,6 +104,63 @@ public sealed class MinecraftServerBrowserTests
         result.Next.Should().Contain(broken);
     }
 
+    [Fact]
+    public async Task SavedRowResolvesToTheInstanceLaunchJoinCommand()
+    {
+        await using var fixture = await MinecraftModuleFixture.StartAsync();
+        var instance = await fixture.CreateInstanceAsync("Demo");
+        MinecraftServers.Add(fixture.StorageRoot(instance), "Survival", "play.example.com");
+        var browser = Browser(fixture);
+        var rows = await browser.ListAsync(new ServerBrowserQuery());
+        var row = rows.Servers.Should().ContainSingle().Subject;
+        row.CanJoin.Should().BeTrue();
+
+        var join = browser.Should().BeAssignableTo<IServerBrowserJoin>().Subject;
+        var resolved = await join.ResolveJoinAsync(
+            new ServerBrowserJoinRequest(MinecraftPlugin.EcosystemId, row.Id));
+
+        resolved.GameId.Should().Be(MinecraftPlugin.EcosystemId);
+        resolved.ServerId.Should().Be(row.Id);
+        resolved.SubjectKind.Should().Be(MinecraftPlugin.Kind);
+        resolved.SubjectId.Should().Be(instance);
+        resolved.Command.Route.Should().Be("minecraft instance launch");
+        resolved.Command.Arguments.Should().Equal(
+            instance, "--server", "play.example.com", "--port", "25565", "--allow-launch");
+        resolved.Summary.Should().Contain("Survival");
+    }
+
+    [Fact]
+    public async Task JoinResolvesByParsedAddressAndRefusesUnknownOrMalformedRequests()
+    {
+        await using var fixture = await MinecraftModuleFixture.StartAsync();
+        var instance = await fixture.CreateInstanceAsync("Demo");
+        MinecraftServers.Add(fixture.StorageRoot(instance), "V6", "[::1]:25566");
+        var join = Browser(fixture).Should().BeAssignableTo<IServerBrowserJoin>().Subject;
+
+        var byAddress = await join.ResolveJoinAsync(new ServerBrowserJoinRequest(
+            MinecraftPlugin.EcosystemId,
+            ServerId: string.Empty,
+            Address: "[::1]:25566"));
+        byAddress.SubjectId.Should().Be(instance);
+        byAddress.Command.Arguments.Should().Equal(
+            instance, "--server", "::1", "--port", "25566", "--allow-launch");
+
+        var unknown = () => join.ResolveJoinAsync(new ServerBrowserJoinRequest(
+            MinecraftPlugin.EcosystemId, "demo:missing"));
+        var unknownFailure = await unknown.Should().ThrowAsync<InvalidOperationException>();
+        unknownFailure.Which.Message.Should().Contain(ServerBrowserErrorCodes.JoinUnknown);
+
+        var wrongGame = () => join.ResolveJoinAsync(new ServerBrowserJoinRequest(
+            "eco:other", "demo:V6"));
+        var wrongFailure = await wrongGame.Should().ThrowAsync<InvalidOperationException>();
+        wrongFailure.Which.Message.Should().Contain(ServerBrowserErrorCodes.JoinUnavailable);
+
+        var malformed = () => join.ResolveJoinAsync(new ServerBrowserJoinRequest(
+            MinecraftPlugin.EcosystemId, "demo:V6", Address: "not a server"));
+        var malformedFailure = await malformed.Should().ThrowAsync<InvalidOperationException>();
+        malformedFailure.Which.Message.Should().Contain(ServerBrowserErrorCodes.JoinRefused);
+    }
+
     private static IServerBrowser Browser(MinecraftModuleFixture fixture) =>
         fixture.Host.Services.Find<ServerBrowserRegistry>()!.List()
             .Single(browser => browser.GameId == MinecraftPlugin.EcosystemId);

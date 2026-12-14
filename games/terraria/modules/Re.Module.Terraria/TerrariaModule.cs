@@ -6,6 +6,7 @@ using Re.Module.Sdk;
 using Re.Platform.Local;
 using Re.Product.Sharing;
 using Re.Platform;
+using Re.Product;
 using Re.Steam;
 
 [assembly: LauncherModuleContract(ModuleContract.Version)]
@@ -37,6 +38,7 @@ public sealed class TerrariaModule : ILauncherModule
         var store = services.Require<IStore>();
         var reconciliation = services.Require<ReconciliationWorkflow>();
         var processes = services.Find<IProcessQuery>();
+        var externalPlays = services.Find<IExternalPlaySessions>();
 
         var steamRoot = options.Setting("RELIB_STEAM_ROOT")
             ?? options.Setting("RL_STEAM_ROOT");
@@ -76,8 +78,14 @@ public sealed class TerrariaModule : ILauncherModule
             {
                 var netplayRegistration = netplay.RegisterWithOwner(new TerrariaNetplayGame(
                     game.StatusAsync,
-                    (edition, arguments, ct) =>
-                        game.LaunchAsync(edition, allowLaunch: true, arguments, ct)));
+                    async (edition, arguments, ct) =>
+                    {
+                        var result = await game.LaunchAsync(
+                            edition, allowLaunch: true, arguments, ct).ConfigureAwait(false);
+                        await TerrariaExternalPlays.RecordAsync(
+                            game, externalPlays, edition, result, ct).ConfigureAwait(false);
+                        return result;
+                    }));
                 builder.Attach(TerrariaProductPlugin.Id, netplayRegistration);
             }
             else if (!string.Equals(
@@ -106,6 +114,6 @@ public sealed class TerrariaModule : ILauncherModule
         builder.AddDoctorProbe(new TerrariaDoctorProbe(game));
         builder.AddPlugin(
             TerrariaProductPlugin.Id,
-            new TerrariaProductPlugin(game, mods, catalog, options.Progress));
+            new TerrariaProductPlugin(game, mods, catalog, options.Progress, externalPlays));
     }
 }

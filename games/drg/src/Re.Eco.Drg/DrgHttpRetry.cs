@@ -2,8 +2,8 @@ using System.Net;
 
 namespace Re.Eco.Drg;
 
-/// <summary>The retry policy shared by mod.io catalogue requests and file transfers: two retries
-/// on a rate-limited or server error, honouring <c>Retry-After</c> and capping the wait.</summary>
+/// <summary>The retry policy for mod.io catalogue JSON requests: two retries on a rate-limited or
+/// server error, honouring <c>Retry-After</c> and capping the wait.</summary>
 internal static class DrgHttpRetry
 {
     private const int MaxRetries = 2;

@@ -177,8 +177,13 @@ public sealed class MinecraftForgeModOwnershipTests : IDisposable
             {
                 Revision = ++_revision,
                 ActiveGeneration = generation,
-                Provenance = new PackProvenance("mrpack", "project", "1.0", "digest"),
-                Active = recipe,
+                Generations =
+                [
+                    new PackGenerationEntry(
+                        generation,
+                        new PackProvenance("mrpack", "project", "1.0", "digest"),
+                        recipe),
+                ],
             });
     }
 

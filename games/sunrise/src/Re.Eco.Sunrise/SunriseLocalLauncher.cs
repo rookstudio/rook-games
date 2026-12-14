@@ -8,8 +8,7 @@ using Re.Product;
 public sealed class SunriseLocalLauncher(
     SunriseLayout layout,
     SunriseState state,
-    SunriseInstaller installer,
-    IPlayStats? stats = null) : ISunriseLauncher
+    SunriseInstaller installer) : ISunriseLauncher
 {
     /// <inheritdoc />
     public string Executable => layout.Root;
@@ -28,28 +27,22 @@ public sealed class SunriseLocalLauncher(
     public async Task<IReadOnlyList<SunriseInstance>> InstancesAsync(CancellationToken ct)
     {
         var local = await state.ListAsync(ct).ConfigureAwait(false);
-        var play = await PlayStatsAsync(ct).ConfigureAwait(false);
         return local
-            .Select(item =>
+            .Select(item => new SunriseInstance(
+                item.Id,
+                item.Name,
+                "own",
+                item.Home,
+                null,
+                null,
+                item.Selected,
+                null,
+                null,
+                null,
+                0,
+                null)
             {
-                var instanceStats = play?.Instances.FirstOrDefault(entry =>
-                    string.Equals(entry.InstanceId, item.Id, StringComparison.Ordinal));
-                return new SunriseInstance(
-                    item.Id,
-                    item.Name,
-                    "own",
-                    item.Home,
-                    null,
-                    null,
-                    item.Selected,
-                    null,
-                    null,
-                    null,
-                    instanceStats?.TotalSeconds ?? 0,
-                    instanceStats?.LastPlayedAt?.ToUnixTimeMilliseconds())
-                {
-                    Kind = item.Kind,
-                };
+                Kind = item.Kind,
             })
             .ToArray();
     }
@@ -122,22 +115,6 @@ public sealed class SunriseLocalLauncher(
                 null,
                 ContentKinds.Mod))
             .ToArray();
-    }
-
-    /// <summary>Reads the durable play ledger for this game. A broken ledger is display evidence
-    /// only; it must never hide the instances or block a launch.</summary>
-    private async Task<GameStats?> PlayStatsAsync(CancellationToken ct)
-    {
-        if (stats is null)
-            return null;
-        try
-        {
-            return await stats.GetGameAsync(SunriseIds.Ecosystem, ct).ConfigureAwait(false);
-        }
-        catch (Exception exception) when (exception is not OperationCanceledException)
-        {
-            return null;
-        }
     }
 
     private bool Prepared(string? tag)

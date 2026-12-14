@@ -1,9 +1,9 @@
 using System.Diagnostics;
-using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Re.GameKit;
 using Re.Platform;
+using Re.Vocab.Core;
 
 namespace Re.Eco.Sunrise;
 
@@ -28,7 +28,22 @@ public sealed class SunrisePreparation
     private readonly SunriseLayout _layout;
     private readonly HttpClient _http;
     private readonly ContentFetcher _content;
-    private readonly JavaDiscovery _java;
+    private readonly IJavaRuntimeProbe _probe;
+    private readonly JavaRuntimeProvisioner _java;
+
+    /// <summary>Network prefixes a host declaration must allow for managed Java.</summary>
+    public static IReadOnlyList<SourceDeclaration> Sources { get; } =
+    [
+        new(
+            "net",
+            JavaRuntimeProvisioner.AdoptiumApiPrefix,
+            "Adoptium's catalog of Eclipse Temurin JDKs, when Sunrise preparation installs a "
+            + "managed runtime"),
+        new(
+            "net",
+            JavaRuntimeProvisioner.AdoptiumBinariesPrefix,
+            "the Temurin JDK archive Adoptium publishes for the managed preparation runtime"),
+    ];
 
     /// <summary>Creates preparation over the launcher's Sunrise layout, HTTP client, host
     /// environment and Java runtime probe.</summary>
@@ -37,17 +52,16 @@ public sealed class SunrisePreparation
         HttpClient http,
         IPlatformEnvironment environment,
         IJavaRuntimeProbe probe)
-        : this(layout, http, JavaDiscovery.ForLayout(layout, environment, probe))
     {
-    }
-
-    /// <summary>Creates preparation over explicit Java sources; tests pass fake install roots.</summary>
-    internal SunrisePreparation(SunriseLayout layout, HttpClient http, JavaDiscovery java)
-    {
+        ArgumentNullException.ThrowIfNull(layout);
+        ArgumentNullException.ThrowIfNull(http);
+        ArgumentNullException.ThrowIfNull(environment);
+        ArgumentNullException.ThrowIfNull(probe);
         _layout = layout;
         _http = http;
         _content = new ContentFetcher(http);
-        _java = java;
+        _probe = probe;
+        _java = new JavaRuntimeProvisioner(http, probe, environment);
     }
 
     /// <summary>Installs the pinned Java, downloads the pinned public Minecraft files and prepares
@@ -282,84 +296,87 @@ public sealed class SunrisePreparation
         }
     }
 
-    private async Task<string> EnsureJavaAsync(
+    internal async Task<string> EnsureJavaAsync(
         int required,
         string? requested,
         IProgress<SunrisePrepareProgress>? progress,
         CancellationToken ct)
     {
         if (!string.IsNullOrWhiteSpace(requested))
-        {
-            var home = JavaRuntime.Home(requested);
-            var probe = await _java.ProbeAsync(home, ct).ConfigureAwait(false);
-            if (probe.Major is { } major && major >= required)
-                return home;
-            throw new SunriseGameException(DescribeJavaFailure(
-                $"Java at '{requested}'", probe, required));
-        }
+            return await ValidateRequestedJavaAsync(requested, required, ct).ConfigureAwait(false);
 
-        if (await _java.FindAsync(required, ct).ConfigureAwait(false) is { } found)
-            return found.Home;
-
-        progress?.Report(new($"Downloading Java {required}", 0.85));
-        return await DownloadJavaAsync(required, progress, ct).ConfigureAwait(false);
-    }
-
-    private static string DescribeJavaFailure(string subject, JavaProbe probe, int required) =>
-        probe.Failure switch
-        {
-            JavaProbeFailure.Missing =>
-                $"{subject} has no bin/java. Pass --java-home to a JDK {required} or newer.",
-            _ => $"{subject} is not version {required} or newer. Pass --java-home to a "
-                + "JDK that Sunrise's research-lock names.",
-        };
-
-    internal async Task<string> DownloadJavaAsync(
-        int required,
-        IProgress<SunrisePrepareProgress>? progress,
-        CancellationToken ct)
-    {
-        var (os, architecture) = AdoptiumPlatform.Current();
-        var api = $"https://api.adoptium.net/v3/assets/latest/{required}/hotspot"
-            + $"?architecture={architecture}&image_type=jdk&os={os}&vendor=eclipse";
-        using var document = await _http.GetFromJsonAsync<JsonDocument>(api, ct).ConfigureAwait(false)
-            ?? throw new SunriseGameException("Adoptium returned no Java asset.");
-        if (document.RootElement.ValueKind != JsonValueKind.Array)
-            throw new SunriseGameException("Adoptium's Java listing is not an array.");
-        var first = document.RootElement.EnumerateArray().FirstOrDefault();
-        if (first.ValueKind != JsonValueKind.Object)
-            throw new SunriseGameException("Adoptium has no Java build for this platform.");
-        var package = first.GetProperty("binary").GetProperty("package");
-        var url = package.GetProperty("link").GetString()!;
-        var checksum = package.GetProperty("checksum").GetString()!;
-        var extension = url.EndsWith(".zip", StringComparison.Ordinal) ? ".zip" : ".tar.gz";
-        var archive = Path.Combine(_layout.Runtime, $".java-{Guid.NewGuid():n}{extension}");
-        Directory.CreateDirectory(_layout.Runtime);
-        var target = Path.Combine(_layout.Runtime, $"java-{required}");
-        var temporary = Path.Combine(_layout.Runtime, $".java-{Guid.NewGuid():n}");
+        var request = JavaRequest(required);
         try
         {
-            // Adoptium's package checksum is SHA-256, unlike Mojang's SHA-1 artifact currency.
-            await DownloadAsync(
-                url, archive, checksum, progress, "Java runtime", 0.85, 0.94, ct, "sha256")
-                .ConfigureAwait(false);
-            Directory.CreateDirectory(temporary);
-            Archives.Extract(archive, temporary);
-            if (Directory.Exists(target))
-                Directory.Delete(target, recursive: true);
-            var top = Directory.EnumerateFileSystemEntries(temporary).ToArray();
-            if (top.Length == 1 && Directory.Exists(top[0]))
-                Directory.Move(top[0], target);
-            else
-                Directory.Move(temporary, target);
-            progress?.Report(new($"Java {required} ready", 0.95));
-            return JavaRuntime.Home(Path.Combine(target, "bin", JavaRuntime.ExecutableName));
+            if (await _java.FindAsync(request, ct).ConfigureAwait(false) is { } found)
+                return JavaHomes.Home(found.JavaExecutable);
+
+            progress?.Report(new($"Downloading Java {required}", 0.85));
+            var installed = await _java.InstallAsync(
+                request,
+                progress is null ? null : new JavaProgress(progress, required),
+                ct).ConfigureAwait(false);
+            return JavaHomes.Home(installed.JavaExecutable);
         }
-        finally
+        catch (JavaRuntimeException exception)
         {
-            File.Delete(archive);
-            if (Directory.Exists(temporary))
-                Directory.Delete(temporary, recursive: true);
+            throw new SunriseGameException(exception.Message);
+        }
+    }
+
+    private JavaRuntimeRequest JavaRequest(int required) => new(
+        required,
+        Vendor: "eclipse",
+        ImageType: "jdk",
+        Root: _layout.Runtime,
+        AllowDownload: true,
+        Sources);
+
+    private async Task<string> ValidateRequestedJavaAsync(
+        string requested,
+        int required,
+        CancellationToken ct)
+    {
+        var home = JavaHomes.Home(requested);
+        if (!File.Exists(JavaHomes.Executable(home)))
+        {
+            throw new SunriseGameException(
+                $"Java at '{requested}' has no bin/java. Pass --java-home to a JDK {required} "
+                + "or newer.");
+        }
+        var found = await JavaHomes.InspectAsync(home, _probe, ct).ConfigureAwait(false);
+        if (found is { } inspected && inspected.Major >= required)
+            return inspected.Home;
+        throw new SunriseGameException(
+            $"Java at '{requested}' is not version {required} or newer. Pass --java-home to a "
+            + "JDK that Sunrise's research-lock names.");
+    }
+
+    private sealed class JavaProgress(
+        IProgress<SunrisePrepareProgress> progress,
+        int required) : IProgress<JavaRuntimeProgress>
+    {
+        public void Report(JavaRuntimeProgress value)
+        {
+            switch (value.Stage)
+            {
+                case "query":
+                    progress.Report(new("Downloading Java runtime", 0.85));
+                    break;
+                case "download":
+                    progress.Report(new(
+                        "Downloading Java runtime",
+                        0.85 + (0.09 * Math.Clamp(value.Fraction ?? 0, 0, 1))));
+                    break;
+                case "extract":
+                    progress.Report(new("Extracting Java runtime", 0.94));
+                    break;
+                case "verify":
+                case "done":
+                case "cached":
+                    progress.Report(new($"Java {required} ready", 0.95));
+                    break;
+            }
         }
     }
 
@@ -492,15 +509,14 @@ public sealed class SunrisePreparation
         string label,
         double start,
         double end,
-        CancellationToken ct,
-        string algorithm = "sha1")
+        CancellationToken ct)
     {
         await _content.DownloadToAsync(
             new ContentRequest(
                 new Uri(url),
                 Path.GetDirectoryName(Path.GetFullPath(path))!,
                 expectedHash,
-                algorithm),
+                "sha1"),
             path,
             new ProgressSink(progress, label, start, end),
             ct).ConfigureAwait(false);
@@ -521,13 +537,6 @@ public sealed class SunrisePreparation
             progress?.Report(new($"Downloading {label}", Math.Min(end, fraction)));
         }
     }
-
-    private static string Label(string algorithm) => algorithm switch
-    {
-        "sha1" => "SHA-1",
-        "sha256" => "SHA-256",
-        _ => algorithm.ToUpperInvariant(),
-    };
 
     private static string Sha1Text(string text)
     {

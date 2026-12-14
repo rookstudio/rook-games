@@ -15,36 +15,47 @@ public sealed class HytaleCaptureSourceTests
             "release", "72", null, "test");
 
     [Fact]
-    public void WindowsRootIsTheUserWidePicturesFolderBoundToTheSelectedInstance()
+    public void WindowsRootIsTheUserWidePicturesFolderAsAGlobalRoot()
     {
         var root = Path.Combine(Path.GetTempPath(), "hytale-pictures");
         var selected = Instance("play", Path.Combine(root, "game"), Path.Combine(root, "data"));
         var other = Instance("other", Path.Combine(root, "game2"), Path.Combine(root, "data2"));
 
         var roots = HytaleCaptureSource.RootsFor(
-            HytaleCapturePlatform.Windows, root, [other, selected], null, "play");
+            HytaleCapturePlatform.Windows, root, [other, selected], null);
 
         var declared = roots.Should().ContainSingle().Subject;
-        declared.InstanceId.Should().Be("play");
+        declared.InstanceId.Should().BeNull("the Windows Pictures folder belongs to no instance");
         declared.Path.Should().Be(Path.Combine(root, "Hytale Screenshots"));
         declared.Extensions.Should().BeEquivalentTo([".png", ".jpg", ".jpeg"]);
         declared.MediaKind.Should().Be(CaptureMediaKinds.Image);
     }
 
     [Fact]
-    public void WindowsWithoutASelectionRefusesInsteadOfGuessingAnInstance()
+    public void WindowsGlobalRootNeedsNoInstanceOrSelection()
     {
         var root = Path.Combine(Path.GetTempPath(), "hytale-pictures");
         var one = Instance("one", Path.Combine(root, "game"), Path.Combine(root, "data"));
         var two = Instance("two", Path.Combine(root, "game2"), Path.Combine(root, "data2"));
 
-        var ambiguous = () => HytaleCaptureSource.RootsFor(
-            HytaleCapturePlatform.Windows, root, [one, two], null, null);
-        (ambiguous.Should().Throw<CaptureException>())
-            .Which.Code.Should().Be(CaptureErrorCodes.NoSource);
+        foreach (var instances in new IReadOnlyList<HytaleInstance>[]
+                 {
+                     [],
+                     [one],
+                     [one, two],
+                 })
+        {
+            var roots = HytaleCaptureSource.RootsFor(
+                HytaleCapturePlatform.Windows, root, instances, null);
+            roots.Should().ContainSingle().Which.InstanceId.Should().BeNull();
+        }
+
+        var global = HytaleCaptureSource.RootsFor(
+            HytaleCapturePlatform.Windows, root, [one, two], CaptureInstanceIds.Global);
+        global.Should().ContainSingle().Which.InstanceId.Should().BeNull();
 
         var missing = () => HytaleCaptureSource.RootsFor(
-            HytaleCapturePlatform.Windows, root, [one], "absent", null);
+            HytaleCapturePlatform.Windows, root, [one], "absent");
         (missing.Should().Throw<CaptureException>())
             .Which.Code.Should().Be(CaptureErrorCodes.NoSource);
     }
@@ -67,8 +78,12 @@ public sealed class HytaleCaptureSourceTests
             Path.Combine(two.GameDirectory, "Client", "Hytale Screenshots"));
 
         var filtered = HytaleCaptureSource.RootsFor(
-            HytaleCapturePlatform.Linux, root, [one, two], "two", null);
+            HytaleCapturePlatform.Linux, root, [one, two], "two");
         filtered.Should().ContainSingle().Which.InstanceId.Should().Be("two");
+
+        var global = HytaleCaptureSource.RootsFor(
+            HytaleCapturePlatform.Linux, root, [one, two], CaptureInstanceIds.Global);
+        global.Should().BeEmpty("Linux screenshots are instance-bound; no global root exists");
     }
 
     [Fact]

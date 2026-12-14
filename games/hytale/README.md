@@ -156,7 +156,8 @@ need the official launcher. `--archive` imports an official ZIP already on disk 
 the network. Without `--allow-download` the command refuses before any request.
 
 `mirror add` stores a HyPrism-compatible `.mirror.json` from a local file or HTTPS URL. Both
-`pattern` (with `FullBuildUrl`) and `json-index` sources are accepted. Pattern discovery supports
+`pattern` (with `FullBuildUrl` and/or `DiffPatchUrl`) and `json-index` sources are accepted.
+Pattern discovery supports
 `static-list`, `json-api`, `manifest`, `head-probe` and `html-autoindex`; a `json-index` source
 uses `ApiUrl`, `RootPath`, `Structure: flat|grouped` and `PlatformMapping`. `install --mirror NAME`
 resolves the newest full build (or `--build N`) and installs it. Rook still requires a provider
@@ -172,8 +173,12 @@ while `Cache.IndexTtlMinutes` and `SpeedTestTtlMinutes` set discovery and measur
 `mirror check --allow-network` pings each enabled mirror and samples its resolved build; results are
 cached in-process for the descriptor TTL and `--refresh` bypasses them. Probe headers use the same
 root `Headers` object. A `.zip` full build uses the normal extraction path; a `.pwr` full build is applied
-by Butler into a staging tree first. Rook never bundles a mirror, and it does not follow a patch
-chain: use a mirror that publishes a full build.
+by Butler into a staging tree first. A descriptor may also publish a differential route through
+`DiffPatchUrl` with `{from}`, `{to}` and `{version}` expansion, or through a grouped json-index
+`patch` group; a patch-only mirror is usable for an update without publishing a full build. Every
+patch chain starts at the installed marker build, is checked by the shared artifact patch policy,
+and still passes through Butler, wharf signature verification and the marker journal. Rook never
+bundles a mirror.
 
 `install --mirror auto` ranks every enabled mirror by `Priority` (descending) and id, then resolves
 and downloads in that order. A source that cannot resolve or verify its download is skipped and the
@@ -297,12 +302,14 @@ marker version (`Source: installed`), the official latest when a downloader sess
 (`official`), and every full-build version a stored mirror's descriptor discovers (`mirror`). It is
 a one-row list when only one source answers; nothing is fabricated from a version string.
 
-`update apply` reuses the installer with the same patchline and `--force`: it replaces only the
-official client tree with the full archive, leaves `UserData` outside the replaced tree, and records
-the new marker. `--install-version V` is honoured when the official latest or a stored mirror lists
-`V`; otherwise the command refuses with `game-update.version-unsupported`. An archive already in
-`downloads/` is reused before any network read, and an interrupted transfer resumes from its
-`.part` instead of starting over.
+`update apply` prefers a differential route from the installed marker build: the official patch
+endpoint first, then a stored mirror's `DiffPatchUrl` or grouped json-index `patch` route. When no
+usable route exists it reuses the installer with the same patchline and `--force`: it replaces only
+the official client tree with the full archive, leaves `UserData` outside the replaced tree, and
+records the new marker. `--install-version V` is honoured when the official latest or a stored
+mirror lists `V`; otherwise the command refuses with `game-update.version-unsupported`. An archive
+already in `downloads/` is reused before any network read, and an interrupted transfer resumes from
+its `.part` instead of starting over.
 
 `verify` is read-only and never reaches the network. With a marker it checks every recorded baseline
 file for presence, size and, where recorded, SHA-256, and reports `missing`, `mismatch` or
@@ -356,8 +363,11 @@ published, not who published it. The `.pwr` bytes themselves are still covered b
 observed-integrity cache and the post-step file baseline. The `pwrHead` URL is parsed and rejected
 unless HTTPS but is not used. An interrupted patch-file download restarts that file; a completed
 build is never re-downloaded.
-When the official route is unavailable, an explicit or automatic update installs the full archive
-and says so in `Warnings`.
+When the official route is unavailable, a stored mirror's differential route is tried from the
+same installed baseline before any full build. A patch-only mirror therefore updates an existing
+install without publishing a full archive; the marker records the mirror as the source. If no
+patch route is usable, an explicit or automatic update installs the full archive and says so in
+`Warnings`.
 
 ## Data layout
 
@@ -419,9 +429,9 @@ reported in the command's warnings instead of being deleted by the adapter.
 
 `rl captures list|open|share --game eco:hytale` reads the client's F12 screenshots. On Linux the
 folder is `<instance game directory>/Client/Hytale Screenshots`, so it belongs to that instance. On
-Windows the client writes the user-wide `Pictures/Hytale Screenshots` folder; it is exposed under
-the selected (or only) instance, and the scan refuses instead of guessing when several instances
-exist and none is selected. macOS has no documented location, so no root is declared.
+Windows the client writes the user-wide `Pictures/Hytale Screenshots` folder; it is declared as one
+global capture root with no instance binding and is listed regardless of how many instances exist
+or which one is selected. macOS has no documented location, so no root is declared.
 
 `worlds list` reads `UserData/Saves/<world>` newest first and reports its last-write time,
 `preview.png` when the game wrote one, and the total size. `worlds show` reads one world;
@@ -443,7 +453,9 @@ detaches without stopping the daemon child. Every line is redacted for session t
 `LogStream` frame carries the level so a daemon attach does not parse a prefix. Diagnostics read
 those same sources, redact session material, and report actionable causes: Java mismatch, missing
 assets, a missing mod dependency, a rejected online session, heap exhaustion, a graphics driver
-fault and an unreadable world.
+fault and an unreadable world. The newest supervised launch output is declared as a
+`session-output` source when its captured file still exists, and a failed exit code is reported as
+`hytale.launch.failed` even when the output file was already removed.
 
 The ecosystem contributes a byte-exact snapshot scope covering `UserData/Saves` and
 `UserData/Mods`; logs, caches and the game tree are excluded. `rl hytale doctor` reports local
@@ -532,9 +544,10 @@ Check the output and the instance tree, not only the exit code:
 - No public mirror is bundled. HyPrism also ships none: its official source needs an account and
   third-party mirrors are user-added. `mirror add` is the user-controlled equivalent; Rook does
   not vouch for a descriptor or its operator.
-- Mirror installation supports a full build only. Differential patch chains are not followed from
-  a mirror. `json-index` sources are supported only when they publish a digest through the Rook
-  `JsonIndex.Sha256` extension.
+- A mirror install still needs a full build or a patch route whose baseline matches the marker
+  build. A patch-only mirror is usable for updates; a fresh install from it needs a `<patchline>`
+  full build. `json-index` full builds are supported only when they publish a digest through the
+  Rook `JsonIndex.Sha256` extension.
 - A build without `Pattern.Sha256` or `JsonIndex.Sha256` is refused rather than installed
   unverified. The default download client follows redirects but refuses to leave an official
   Hytale host, refuses a patch-plan response whose final URI left that host, and drops caller
@@ -546,11 +559,13 @@ Check the output and the instance tree, not only the exit code:
   unknown dependency must be paired with that dependency by hand.
 - Hytale enables mods per world by design; the global `.disabled` rename is a launcher convenience,
   not a game setting.
-- Differential updates need a selected Hytale account with game access and a marker that records
-  the numeric official build. An imported tree or a marker without a build falls back to the full
-  archive. Patch `.pwr.sig` wharf block signatures are verified; a publisher public-key
-  signature is not published, so none is claimed. See **Differential updates**. `rl hytale install --force` remains the full-reinstall route. Nothing
-  updates automatically.
+- Official differential updates need a selected Hytale account with game access and a marker that
+  records the numeric installed build; a stored mirror's differential route can be used without
+  that account when the marker still records the baseline. An imported tree or a marker without a
+  build falls back to the full archive. Patch `.pwr.sig` wharf block signatures are verified; a
+  publisher public-key signature is not published, so none is claimed. See **Differential
+  updates**. `rl hytale install --force` remains the full-reinstall route. Nothing updates
+  automatically.
 - A Hytale client is a native process that launches Java internally. The module supervises the
   native process, not the inner JVM, and reports its exit code.
 

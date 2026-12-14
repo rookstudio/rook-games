@@ -2,6 +2,7 @@ using Re.Abi;
 using Re.Accounts;
 using Re.Eco.Minecraft;
 using Re.Eco.Minecraft.Instances;
+using Re.Module.Sdk;
 using Re.Product;
 
 namespace Re.Module.Minecraft;
@@ -108,10 +109,13 @@ internal sealed class MinecraftReadiness(
     MinecraftContentDeployment deployment,
     IContentInstaller installer,
     Func<MinecraftInstance, CancellationToken, Task>? deleteStorage = null,
-    IGameVersions? versions = null)
+    IGameVersions? versions = null,
+    IAccountSessionBroker? accountSessions = null,
+    IContentPackLifecycle? packLifecycle = null)
     : IGameStatus, IBackupGame, IContentGame, IContentApply, IContentEdit, ISaveGame, IDiagnostics,
         ICaptureSource, IContentUpdate, IGameTargetSwitch, IGameTargetLifecycle, IGameVersions,
-        IContentDeployment, IContentDeploymentIngest, IContentInstaller
+        IContentDeployment, IContentDeploymentIngest, IContentInstaller, IContentPackLifecycle,
+        IContentConflictKindSource
 {
     /// <summary>The ecosystem id the platform status and instance payloads share.</summary>
     internal const string EcosystemId = MinecraftPlugin.EcosystemId;
@@ -126,15 +130,59 @@ internal sealed class MinecraftReadiness(
     public string DisplayName => "Minecraft";
 
     /// <summary>The sections Minecraft fills: launcher instances, the shared account broker, mods,
-    /// and a launcher-managed install and launch.</summary>
+    /// and a launcher-managed install and supervised launch. Minecraft is launcher-owned and has
+    /// no external store.</summary>
     internal static readonly GameCapabilities Capabilities = new()
     {
         ContributesInstances = true,
         UsesAccounts = true,
         HasMods = true,
         ManagesInstall = true,
-        ManagesLaunch = true,
+        CanLaunch = true,
+        SupervisesProcess = true,
+        ExternalStores = [],
     };
+
+    /// <inheritdoc />
+    public ContentConflictKindMap ConflictKindMap => MinecraftContentGame.ConflictKinds;
+
+    private IContentPackLifecycle Lifecycle => packLifecycle
+        ?? throw new ContentPackException(
+            ContentPackErrorCodes.NoCapability,
+            "This Minecraft composition has no content pack lifecycle adapter.");
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<ContentPackGeneration>> ListGenerationsAsync(
+        string? instanceId,
+        CancellationToken ct = default) =>
+        Lifecycle.ListGenerationsAsync(instanceId, ct);
+
+    /// <inheritdoc />
+    public Task<ContentPackCheck> CheckAsync(
+        string? instanceId,
+        string packId,
+        CancellationToken ct = default) =>
+        Lifecycle.CheckAsync(instanceId, packId, ct);
+
+    /// <inheritdoc />
+    public Task<ContentPackResult> PinAsync(
+        ContentPackPinRequest request,
+        CancellationToken ct = default) =>
+        Lifecycle.PinAsync(request, ct);
+
+    /// <inheritdoc />
+    public Task<ContentPackResult> ApplyAsync(
+        ContentPackApplyRequest request,
+        IProgress<ContentUpdateProgress>? progress = null,
+        CancellationToken ct = default) =>
+        Lifecycle.ApplyAsync(request, progress, ct);
+
+    /// <inheritdoc />
+    public Task<ContentPackResult> RollbackAsync(
+        ContentPackRollbackRequest request,
+        IProgress<ContentUpdateProgress>? progress = null,
+        CancellationToken ct = default) =>
+        Lifecycle.RollbackAsync(request, progress, ct);
 
     /// <inheritdoc />
     Task<IReadOnlyList<GameVersionInfo>> IGameVersions.ListAsync(
@@ -190,6 +238,29 @@ internal sealed class MinecraftReadiness(
             .Select(instance => MinecraftLauncherView.Instance(
                 instance, instance.Id == setup.Selected?.Id))
             .ToArray();
+        var facts = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["notice"] = MinecraftLicense.Notice,
+            ["ownership"] = setup.Licensed ? "verified" : "not-verified",
+        };
+        if (setup.Account is { } selectedAccount && accountSessions is not null)
+        {
+            try
+            {
+                var health = accountSessions.GetHealth(
+                    selectedAccount,
+                    SessionCapability(selectedAccount));
+                facts["accountHealth"] = health.State;
+                facts["accountExpiry"] = health.ExpiryUtc?.ToString("O") ?? string.Empty;
+                facts["accountRefreshable"] = health.CanRefresh ? "yes" : "no";
+                if (!string.IsNullOrWhiteSpace(health.Next))
+                    facts["accountNext"] = health.Next!;
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                // Account health is display evidence; a broken provider must not hide the game.
+            }
+        }
         return new GameStatus(
             EcosystemId, DisplayName, setup.Ready, summary, steps, setup.Next)
         {
@@ -208,17 +279,21 @@ internal sealed class MinecraftReadiness(
                 : null,
             NextCommand = setup.NextCommand,
             Capabilities = Capabilities,
-            Facts = new Dictionary<string, string>(StringComparer.Ordinal)
-            {
-                ["notice"] = MinecraftLicense.Notice,
-                ["ownership"] = setup.Licensed ? "verified" : "not-verified",
-            },
+            OwningStore = null,
+            Source = GameCardSources.Module,
+            Kind = ModuleKinds.Game,
+            Facts = facts,
             InstallState = setup.Installed
                 ? LauncherGameInstallState.Installed
                 : LauncherGameInstallState.NotInstalled,
             InstallDetail = setup.Selected?.DisplayName,
         };
     }
+
+    private static string SessionCapability(Account account) =>
+        string.Equals(account.Provider, AccountProviders.ElyBy, StringComparison.Ordinal)
+            ? MinecraftLaunch.ElyBySessionCapability
+            : MinecraftLaunch.JavaSessionCapability;
 
     /// <inheritdoc />
     public async Task<GameTarget> SelectTargetAsync(

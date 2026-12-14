@@ -26,9 +26,16 @@ internal sealed class MinecraftShareGame(
     MinecraftPlugin minecraft,
     KernelWorkspace workspace,
     ReconciliationWorkflow reconciliation,
-    MinecraftContentDeployment? deployment = null) : IShareGame
+    MinecraftContentDeployment? deployment = null) : IShareGame, IShareGamePayloadContract
 {
     internal const string GameIdentifier = "eco:minecraft";
+
+    /// <summary>The payload keeps the game-owned mrpack identity and attachment format; the
+    /// per-file content view travels separately as the normalized manifest. Callers therefore treat
+    /// the payload JSON as opaque and compare manifest entries, not payload references.</summary>
+    public SharePayloadContract PayloadContract =>
+        SharePayloadContract.GameOwned("Minecraft share payload is game-owned");
+
     internal const string PayloadKind = "minecraft.mrpack";
     internal const string PackFormat = "mrpack";
 

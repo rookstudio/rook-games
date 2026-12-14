@@ -547,6 +547,22 @@ internal sealed class InstanceOperationsAdapter(
         string? serverAddress = null,
         ushort? serverPort = null)
     {
+        if (input.Port is < 1 or > ushort.MaxValue)
+        {
+            return ProductCommandResult.Failure(
+                $"--port must be between 1 and {ushort.MaxValue}.");
+        }
+        if (input.Server is not null && string.IsNullOrWhiteSpace(input.Server))
+        {
+            return ProductCommandResult.Failure(
+                "--server needs a host name or address for a launch override; omit it to use the "
+                + "instance's saved launch settings.");
+        }
+        if (input.Server is { } overrideServer)
+            serverAddress = overrideServer.Trim();
+        if (input.Port is { } overridePort)
+            serverPort = (ushort)overridePort;
+
         var instance = await instances.GetAsync(input.Instance, ct)
             ?? throw new MinecraftInstanceNotFoundException(input.Instance);
         LaunchGateDecision? decision = null;

@@ -32,6 +32,7 @@ public sealed class HytaleShareGameTests
             await File.WriteAllTextAsync(Path.Combine(modsDirectory, "local.jar"), "local");
 
             var share = new HytaleShareGame(game, mods);
+            share.PayloadContract.Should().Be(SharePayloadContract.Normalized);
             var targets = await share.ListTargetsAsync();
             var target = targets.Should().ContainSingle().Subject;
             target.Id.Should().Be(instance.Id);
@@ -60,6 +61,9 @@ public sealed class HytaleShareGameTests
             entry.Id.Should().Be("modifold:alpha");
             entry.FileId.Should().Be("a1");
             entry.Size.Should().Be(bytes.Length);
+            entry.InstallHint.Should().Be("alpha.jar");
+            var reference = capture.Payload.References.Should().ContainSingle().Subject;
+            reference.Should().Be(entry);
             capture.Sources.Should().Contain(source =>
                 source.Prefix == "https://api.modifold.com/");
         }

@@ -2,6 +2,7 @@ using FluentAssertions;
 using Re.Abi;
 using Re.Eco.Minecraft;
 using Re.Eco.Minecraft.Mods;
+using Re.Module.Sdk;
 using Re.Product;
 
 namespace Re.Module.Minecraft.Tests;
@@ -67,14 +68,62 @@ public sealed class MinecraftCapabilityTests
                 ContentVersionPolicies.Exact));
         exactWithoutVersion.CanApply.Should().BeFalse();
         exactWithoutVersion.Conflicts.Should().ContainSingle(conflict =>
-            conflict.Kind == "missing-version");
+            conflict.Kind == ContentSortConflictKinds.Missing
+            && conflict.Message.Contains("exact policy", StringComparison.Ordinal));
 
         var missing = await content.ResolveAsync(new ContentPlanRequest("missing", []));
         missing.CanApply.Should().BeFalse();
-        missing.Conflicts.Should().ContainSingle(conflict => conflict.Kind == "instance");
+        missing.Conflicts.Should().ContainSingle(conflict =>
+            conflict.Kind == ContentSortConflictKinds.MissingMaster);
 
         var noInstanceContext = await content.SearchAsync(new ContentQuery(null, "sodium"));
         noInstanceContext.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ContributionDeclaresTruthfulCapabilitiesSourceAndConflictMap()
+    {
+        await using var fixture = await MinecraftModuleFixture.StartAsync();
+        var game = (await fixture.Host.ListGamesAsync())
+            .Single(status => status.Id == MinecraftPlugin.EcosystemId);
+
+        var status = await game.InspectAsync();
+        status.Capabilities.ContributesInstances.Should().BeTrue();
+        status.Capabilities.UsesAccounts.Should().BeTrue();
+        status.Capabilities.HasMods.Should().BeTrue();
+        status.Capabilities.ManagesInstall.Should().BeTrue();
+        status.Capabilities.CanLaunch.Should().BeTrue();
+        status.Capabilities.SupervisesProcess.Should().BeTrue();
+        status.Capabilities.ExternalStores.Should().BeEmpty();
+        (game is IExternalStoreGame).Should().BeFalse();
+
+        status.Source.Should().Be(GameCardSources.Module);
+        status.Kind.Should().Be(ModuleKinds.Game);
+        status.OwningStore.Should().BeNull();
+        status.ExternalIdentity.Should().BeNull();
+
+        var source = game.Should().BeAssignableTo<IContentConflictKindSource>().Subject;
+        source.ConflictKindMap.Aliases.Keys.Should().BeEquivalentTo(
+            MinecraftContentGame.ConflictInvalidPackage,
+            MinecraftContentGame.ConflictMissingVersion,
+            MinecraftContentGame.ConflictInstance,
+            MinecraftContentGame.ConflictResolution);
+        source.ConflictKindMap.Aliases.Values.Should()
+            .OnlyContain(kind => ContentSortConflictKinds.IsKnown(kind));
+        source.ConflictKindMap.Map(MinecraftContentGame.ConflictInvalidPackage)
+            .Should().Be(ContentSortConflictKinds.Other);
+        source.ConflictKindMap.Map(MinecraftContentGame.ConflictMissingVersion)
+            .Should().Be(ContentSortConflictKinds.Missing);
+        source.ConflictKindMap.Map(MinecraftContentGame.ConflictInstance)
+            .Should().Be(ContentSortConflictKinds.MissingMaster);
+        source.ConflictKindMap.Map(MinecraftContentGame.ConflictResolution)
+            .Should().Be(ContentSortConflictKinds.Other);
+
+        var content = game.Should().BeAssignableTo<IContentGame>().Subject;
+        var unsupported = await content.ResolveAsync(
+            new ContentPlanRequest("missing", [new ContentSelection("no-provider")]));
+        unsupported.Conflicts.Should().Contain(conflict =>
+            conflict.Kind == ContentSortConflictKinds.Other);
     }
 
     [Fact]

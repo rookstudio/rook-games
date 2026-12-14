@@ -32,9 +32,10 @@ public sealed record HytaleMirrorPolicy(
     HytaleMirrorSpeedTest? SpeedTest = null,
     HytaleMirrorCache? Cache = null);
 
-/// <summary>Reads HyPrism-compatible <c>.mirror.json</c> descriptors and resolves one full build.
-/// This is deliberately a full-build reader: it does not invent a differential chain or trust a
-/// mirror's signature. A PWR file is still applied by Butler before any client is registered.</summary>
+/// <summary>Reads HyPrism-compatible <c>.mirror.json</c> descriptors and resolves one full build or
+/// one differential patch plan. A patch route is only followed when the descriptor publishes it
+/// (Pattern.DiffPatchUrl or a grouped json-index patch group); the resolver never invents steps.
+/// A PWR file is still applied by Butler and verified by the host before any client is recorded.</summary>
 public sealed partial class HytaleMirrorResolver
 {
     private readonly HttpClient _http;
@@ -158,6 +159,7 @@ public sealed partial class HytaleMirrorResolver
                 throw new HytaleInstallException(
                     "JsonIndex.Structure must be 'flat' or 'grouped'.");
             }
+            ReadDiffBasedBranches(index);
             return;
         }
 
@@ -169,14 +171,296 @@ public sealed partial class HytaleMirrorResolver
 
         if (!TryObject(root, "Pattern", out var pattern))
             throw new HytaleInstallException("The mirror descriptor has no Pattern section.");
-        if (string.IsNullOrWhiteSpace(Text(pattern, "FullBuildUrl")))
-            throw new HytaleInstallException("The mirror descriptor has no Pattern.FullBuildUrl.");
-        if (string.IsNullOrWhiteSpace(Text(pattern, "BaseUrl"))
-            && !Uri.TryCreate(Text(pattern, "FullBuildUrl"), UriKind.Absolute, out _))
+        if (TryProperty(pattern, "DiffPatchUrl", out var diffValue)
+            && diffValue.ValueKind != JsonValueKind.String)
+        {
+            throw new HytaleInstallException("Pattern.DiffPatchUrl must be a string template.");
+        }
+
+        var fullBuildUrl = Text(pattern, "FullBuildUrl");
+        var diffPatchUrl = Text(pattern, "DiffPatchUrl");
+        if (string.IsNullOrWhiteSpace(fullBuildUrl) && string.IsNullOrWhiteSpace(diffPatchUrl))
         {
             throw new HytaleInstallException(
-                "The mirror descriptor has no Pattern.BaseUrl and its FullBuildUrl is not absolute.");
+                "The mirror descriptor has no Pattern.FullBuildUrl or Pattern.DiffPatchUrl.");
         }
+
+        ReadDiffBasedBranches(pattern);
+        var baseUrl = Text(pattern, "BaseUrl");
+        var fullAbsolute = fullBuildUrl is not null
+            && Uri.TryCreate(fullBuildUrl, UriKind.Absolute, out _);
+        var diffAbsolute = diffPatchUrl is not null
+            && Uri.TryCreate(diffPatchUrl, UriKind.Absolute, out _);
+        if (string.IsNullOrWhiteSpace(baseUrl)
+            && !fullAbsolute
+            && !diffAbsolute)
+        {
+            throw new HytaleInstallException(
+                "The mirror descriptor has no Pattern.BaseUrl and neither build template is absolute.");
+        }
+
+        if (!string.IsNullOrWhiteSpace(diffPatchUrl)
+            && !diffAbsolute
+            && string.IsNullOrWhiteSpace(baseUrl))
+        {
+            throw new HytaleInstallException(
+                "Pattern.DiffPatchUrl is relative but the descriptor has no Pattern.BaseUrl.");
+        }
+    }
+
+    /// <summary>Resolves an ordered differential patch plan from one installed baseline through the
+    /// mirror's published patch route. The chain starts at <paramref name="baselineVersion"/> (never
+    /// a fabricated build zero) and ends at <paramref name="targetVersion"/> or the newest reachable
+    /// target. A descriptor without a patch route is refused instead of being guessed.</summary>
+    /// <exception cref="HytaleInstallException">The descriptor has no usable patch route.</exception>
+    public async Task<ArtifactPatchPlan> ResolvePatchPlanAsync(
+        string descriptorJson,
+        string branch,
+        string baselineVersion,
+        string? targetVersion = null,
+        CancellationToken ct = default)
+    {
+        Validate(descriptorJson);
+        using var document = Parse(descriptorJson);
+        var root = document.RootElement;
+        var headers = ReadHeaders(root);
+        var target = string.IsNullOrWhiteSpace(targetVersion) ? null : targetVersion.Trim();
+        if (string.Equals(Text(root, "SourceType"), "json-index",
+                StringComparison.OrdinalIgnoreCase))
+        {
+            return await ResolveJsonIndexPatchPlanAsync(
+                root, branch, baselineVersion, target, headers, ct).ConfigureAwait(false);
+        }
+
+        return await ResolvePatternPatchPlanAsync(
+            root, branch, baselineVersion, target, headers, ct).ConfigureAwait(false);
+    }
+
+    private async Task<ArtifactPatchPlan> ResolvePatternPatchPlanAsync(
+        JsonElement root,
+        string branch,
+        string baselineVersion,
+        string? targetVersion,
+        IReadOnlyDictionary<string, string>? headers,
+        CancellationToken ct)
+    {
+        var pattern = Object(root, "Pattern")
+            ?? throw new HytaleInstallException("The mirror descriptor has no Pattern section.");
+        var diffTemplate = Text(pattern, "DiffPatchUrl");
+        if (string.IsNullOrWhiteSpace(diffTemplate))
+        {
+            throw new HytaleInstallException(
+                "The mirror descriptor has no Pattern.DiffPatchUrl patch route.");
+        }
+
+        var baseline = ParsePatchBuild(baselineVersion, "baseline");
+        var target = ParseOptionalPatchBuild(targetVersion, "target");
+        var baseUrl = Text(pattern, "BaseUrl") ?? string.Empty;
+        var mappedOs = Map(pattern, "OsMapping", _os);
+        var mappedArch = Map(pattern, "ArchMapping", _arch);
+        var mappedBranch = Map(pattern, "BranchMapping", branch);
+        var versions = await DiscoverVersionsAsync(
+            pattern,
+            baseUrl,
+            mappedOs,
+            mappedArch,
+            mappedBranch,
+            branch,
+            headers,
+            ReadCache(root).IndexTtl,
+            ct).ConfigureAwait(false);
+        var published = versions
+            .Select(value => ParseOptionalPatchBuild(value, "mirror version"))
+            .Where(value => value is not null)
+            .Select(value => value!.Value)
+            .Where(value => value > baseline)
+            .Distinct()
+            .Order()
+            .ToArray();
+        if (target is null)
+        {
+            target = published.LastOrDefault();
+            if (target is null || target <= baseline)
+            {
+                throw new HytaleInstallException(
+                    $"The Hytale mirror publishes no differential patch after build {baseline} "
+                    + $"for {branch}.");
+            }
+        }
+
+        var targetBuild = target.GetValueOrDefault();
+        var chain = published.Where(value => value <= targetBuild).ToArray();
+        if (chain.Length == 0 || chain[^1] != targetBuild)
+        {
+            throw new HytaleInstallException(
+                $"The Hytale mirror publishes no differential route from build {baseline} to "
+                + $"build {targetBuild} for {branch}.");
+        }
+
+        var signatureTemplate = Text(pattern, "SignatureUrl");
+        var steps = new List<ArtifactPatchStep>(chain.Length);
+        var previous = baseline;
+        foreach (var version in chain)
+        {
+            ct.ThrowIfCancellationRequested();
+            var number = version.ToString(CultureInfo.InvariantCulture);
+            var previousNumber = previous.ToString(CultureInfo.InvariantCulture);
+            var expanded = Expand(
+                diffTemplate,
+                baseUrl,
+                mappedOs,
+                mappedArch,
+                mappedBranch,
+                number,
+                previousNumber,
+                number);
+            var url = Absolute(baseUrl, expanded)
+                ?? throw new HytaleInstallException(
+                    $"The mirror produced an invalid differential patch URL '{expanded}'.");
+            RequireHttps(url, "differential patch");
+            Uri? signature = null;
+            if (!string.IsNullOrWhiteSpace(signatureTemplate))
+            {
+                var signatureText = Expand(
+                    signatureTemplate,
+                    baseUrl,
+                    mappedOs,
+                    mappedArch,
+                    mappedBranch,
+                    number,
+                    previousNumber,
+                    number);
+                signature = Absolute(baseUrl, signatureText)
+                    ?? throw new HytaleInstallException(
+                        $"The mirror produced an invalid patch signature URL '{signatureText}'.");
+                RequireHttps(signature, "patch signature");
+            }
+
+            steps.Add(new ArtifactPatchStep(
+                previousNumber,
+                number,
+                url,
+                Headers: null,
+                SignatureUrl: signature));
+            previous = version;
+        }
+
+        var plan = new ArtifactPatchPlan(
+            baseline.ToString(CultureInfo.InvariantCulture),
+            steps,
+            targetBuild.ToString(CultureInfo.InvariantCulture),
+            Headers: headers);
+        ArtifactPolicy.ValidatePatchPlan(plan);
+        return plan;
+    }
+
+    private async Task<ArtifactPatchPlan> ResolveJsonIndexPatchPlanAsync(
+        JsonElement root,
+        string branch,
+        string baselineVersion,
+        string? targetVersion,
+        IReadOnlyDictionary<string, string>? headers,
+        CancellationToken ct)
+    {
+        var baseline = ParsePatchBuild(baselineVersion, "baseline");
+        var target = ParseOptionalPatchBuild(targetVersion, "target");
+        using var index = await LoadJsonIndexAsync(root, headers, ct).ConfigureAwait(false);
+        var config = Object(root, "JsonIndex")
+            ?? throw new HytaleInstallException("The mirror descriptor has no JsonIndex section.");
+        var apiUrl = Absolute(string.Empty, Text(config, "ApiUrl") ?? string.Empty)
+            ?? throw new HytaleInstallException("JsonIndex.ApiUrl is not an absolute URL.");
+        RequireHttps(apiUrl, "json index");
+        var structure = Text(config, "Structure") ?? "flat";
+        if (JsonIndexPatchNode(
+                index.RootElement, config, branch, structure) is not { } patchNode)
+        {
+            throw new HytaleInstallException(
+                $"The json-index mirror publishes no patch entries for {branch}.");
+        }
+
+        var regex = DiffNameRegex(config, branch);
+        var edges = new Dictionary<int, List<IndexPatchEdge>>();
+        foreach (var property in patchNode.EnumerateObject())
+        {
+            var match = regex.Match(property.Name);
+            if (!match.Success
+                || !int.TryParse(match.Groups["from"].Value, NumberStyles.Integer,
+                    CultureInfo.InvariantCulture, out var from)
+                || !int.TryParse(match.Groups["to"].Value, NumberStyles.Integer,
+                    CultureInfo.InvariantCulture, out var to)
+                || from < 0
+                || to <= from)
+            {
+                continue;
+            }
+
+            var urlText = IndexEntryValue(property.Value);
+            if (string.IsNullOrWhiteSpace(urlText))
+                continue;
+            var url = Absolute(apiUrl.ToString(), urlText)
+                ?? throw new HytaleInstallException(
+                    $"The json-index mirror produced an invalid patch URL '{urlText}'.");
+            RequireHttps(url, "json-index patch");
+            Uri? signature = null;
+            var signatureText = IndexEntryProperty(property.Value, "sig", "signature", "signatureUrl");
+            if (!string.IsNullOrWhiteSpace(signatureText))
+            {
+                signature = Absolute(apiUrl.ToString(), signatureText)
+                    ?? throw new HytaleInstallException(
+                        $"The json-index mirror produced an invalid patch signature URL "
+                        + $"'{signatureText}'.");
+                RequireHttps(signature, "json-index patch signature");
+            }
+
+            var digest = IndexEntryProperty(property.Value, "sha256", "sha", "digest");
+            if (!string.IsNullOrWhiteSpace(digest) && !IsSha256(digest))
+            {
+                throw new HytaleInstallException(
+                    $"The json-index patch '{property.Name}' publishes an invalid SHA-256 digest.");
+            }
+
+            if (!edges.TryGetValue(from, out var outgoing))
+                edges[from] = outgoing = [];
+            outgoing.Add(new IndexPatchEdge(from, to, url, digest, signature));
+        }
+
+        if (edges.Count == 0)
+        {
+            throw new HytaleInstallException(
+                $"The json-index mirror publishes no readable patch entries for {branch}.");
+        }
+
+        target ??= HighestReachable(edges, baseline);
+        if (target is null || target <= baseline)
+        {
+            throw new HytaleInstallException(
+                $"The json-index mirror publishes no differential route after build {baseline} "
+                + $"for {branch}.");
+        }
+
+        var targetBuild = target.GetValueOrDefault();
+        var path = FindPatchPath(edges, baseline, targetBuild);
+        if (path.Count == 0)
+        {
+            throw new HytaleInstallException(
+                $"The json-index mirror publishes no differential route from build {baseline} "
+                + $"to build {targetBuild} for {branch}.");
+        }
+
+        var steps = path.Select(edge => new ArtifactPatchStep(
+            edge.From.ToString(CultureInfo.InvariantCulture),
+            edge.To.ToString(CultureInfo.InvariantCulture),
+            edge.Url,
+            ProviderDigest: edge.Digest,
+            Headers: null,
+            SignatureUrl: edge.Signature)).ToArray();
+        var plan = new ArtifactPatchPlan(
+            baseline.ToString(CultureInfo.InvariantCulture),
+            steps,
+            targetBuild.ToString(CultureInfo.InvariantCulture),
+            Headers: headers);
+        ArtifactPolicy.ValidatePatchPlan(plan);
+        return plan;
     }
 
     /// <summary>Resolves the newest full build, or the requested version, for one branch.</summary>
@@ -323,7 +607,25 @@ public sealed partial class HytaleMirrorResolver
         var config = Object(root, "JsonIndex")
             ?? throw new HytaleInstallException("The mirror descriptor has no JsonIndex section.");
         var pattern = Text(Object(config, "FileNamePattern"), "Full") ?? "v{version}-{os}-{arch}.pwr";
-        return [.. JsonIndexBuilds(JsonIndexFiles(index.RootElement, config, branch), pattern)
+        var builds = JsonIndexBuilds(JsonIndexFiles(index.RootElement, config, branch), pattern);
+        var structure = Text(config, "Structure") ?? "flat";
+        if (JsonIndexPatchNode(index.RootElement, config, branch, structure) is { } patch)
+        {
+            var regex = DiffNameRegex(config, branch);
+            foreach (var property in patch.EnumerateObject())
+            {
+                var match = regex.Match(property.Name);
+                if (match.Success
+                    && int.TryParse(match.Groups["to"].Value, NumberStyles.Integer,
+                        CultureInfo.InvariantCulture, out var to)
+                    && to > 0)
+                {
+                    builds.Add(to);
+                }
+            }
+        }
+
+        return [.. builds
             .OrderDescending()
             .Select(build => build.ToString(CultureInfo.InvariantCulture))];
     }
@@ -456,6 +758,199 @@ public sealed partial class HytaleMirrorResolver
     private static bool IsSha256(string value) =>
         value.Length == 64 && value.All(char.IsAsciiHexDigit);
 
+    private static int ParsePatchBuild(string? value, string label)
+    {
+        if (!int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var build)
+            || build <= 0)
+        {
+            throw new HytaleInstallException(
+                $"A differential patch route needs a numeric {label} build; '{value}' is not one.");
+        }
+
+        return build;
+    }
+
+    private static int? ParseOptionalPatchBuild(string? value, string label) =>
+        string.IsNullOrWhiteSpace(value) ? null : ParsePatchBuild(value, label);
+
+    private static int? HighestReachable(
+        IReadOnlyDictionary<int, List<IndexPatchEdge>> edges,
+        int baseline)
+    {
+        var seen = new HashSet<int> { baseline };
+        var pending = new Stack<int>();
+        pending.Push(baseline);
+        var highest = baseline;
+        var visited = 0;
+        while (pending.Count > 0 && visited++ < 4096)
+        {
+            var current = pending.Pop();
+            if (!edges.TryGetValue(current, out var outgoing))
+                continue;
+            foreach (var edge in outgoing.OrderBy(item => item.To))
+            {
+                highest = Math.Max(highest, edge.To);
+                if (seen.Add(edge.To))
+                    pending.Push(edge.To);
+            }
+        }
+
+        return highest > baseline ? highest : null;
+    }
+
+    private static IReadOnlyList<IndexPatchEdge> FindPatchPath(
+        IReadOnlyDictionary<int, List<IndexPatchEdge>> edges,
+        int baseline,
+        int target)
+    {
+        if (baseline == target)
+            return [];
+        var previous = new Dictionary<int, IndexPatchEdge>();
+        var seen = new HashSet<int> { baseline };
+        var queue = new Queue<int>();
+        queue.Enqueue(baseline);
+        var visited = 0;
+        while (queue.Count > 0 && visited++ < 4096)
+        {
+            var current = queue.Dequeue();
+            if (!edges.TryGetValue(current, out var outgoing))
+                continue;
+            foreach (var edge in outgoing.OrderBy(item => item.To))
+            {
+                if (!seen.Add(edge.To))
+                    continue;
+                previous[edge.To] = edge;
+                if (edge.To == target)
+                {
+                    var path = new List<IndexPatchEdge>();
+                    var node = target;
+                    while (node != baseline
+                        && previous.TryGetValue(node, out var step))
+                    {
+                        path.Add(step);
+                        node = step.From;
+                    }
+
+                    path.Reverse();
+                    return path;
+                }
+
+                queue.Enqueue(edge.To);
+            }
+        }
+
+        return [];
+    }
+
+    private JsonElement? JsonIndexPatchNode(
+        JsonElement index,
+        JsonElement config,
+        string branch,
+        string structure)
+    {
+        if (JsonIndexPlatformNode(index, config, branch) is not { } platform)
+            return null;
+        if (string.Equals(structure, "grouped", StringComparison.OrdinalIgnoreCase))
+        {
+            return TryProperty(platform, "patch", out var patch)
+                && patch.ValueKind == JsonValueKind.Object
+                ? patch
+                : null;
+        }
+
+        return platform;
+    }
+
+    private JsonElement? JsonIndexPlatformNode(
+        JsonElement index,
+        JsonElement config,
+        string branch)
+    {
+        var rootPath = Text(config, "RootPath") ?? "hytale";
+        if (!TryProperty(index, rootPath, out var game)
+            || game.ValueKind != JsonValueKind.Object
+            || !TryProperty(game, branch, out var branchNode)
+            || branchNode.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        var os = _os;
+        if (TryProperty(config, "PlatformMapping", out var mapping)
+            && mapping.ValueKind == JsonValueKind.Object)
+        {
+            os = MapValue(mapping, _os);
+        }
+
+        return TryProperty(branchNode, os, out var mapped) && mapped.ValueKind == JsonValueKind.Object
+            ? mapped
+            : null;
+    }
+
+    private Regex DiffNameRegex(JsonElement config, string branch)
+    {
+        var pattern = Text(Object(config, "FileNamePattern"), "Diff")
+            ?? "v{from}~{to}-{os}-{arch}.pwr";
+        var escaped = Regex.Escape(pattern)
+            .Replace(@"\{from}", "(?<from>\\d+)", StringComparison.Ordinal)
+            .Replace(@"\{to}", "(?<to>\\d+)", StringComparison.Ordinal)
+            .Replace(@"\{version}", "(?<version>\\d+)", StringComparison.Ordinal)
+            .Replace(@"\{os}", Regex.Escape(_os), StringComparison.Ordinal)
+            .Replace(@"\{arch}", Regex.Escape(_arch), StringComparison.Ordinal)
+            .Replace(@"\{branch}", Regex.Escape(branch), StringComparison.Ordinal);
+        return new Regex(
+            "^" + escaped + "$",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+            TimeSpan.FromSeconds(1));
+    }
+
+    private static string? IndexEntryValue(JsonElement value) => value.ValueKind switch
+    {
+        JsonValueKind.String => value.GetString(),
+        JsonValueKind.Object => IndexEntryProperty(value, "url", "download", "path"),
+        _ => null,
+    };
+
+    private static string? IndexEntryProperty(JsonElement value, params string[] names)
+    {
+        if (value.ValueKind != JsonValueKind.Object)
+            return null;
+        foreach (var name in names)
+        {
+            if (TryProperty(value, name, out var property)
+                && property.ValueKind == JsonValueKind.String
+                && !string.IsNullOrWhiteSpace(property.GetString()))
+            {
+                return property.GetString()!.Trim();
+            }
+        }
+
+        return null;
+    }
+
+    private static void ReadDiffBasedBranches(JsonElement root)
+    {
+        if (!TryProperty(root, "DiffBasedBranches", out var list)
+            || list.ValueKind == JsonValueKind.Null)
+        {
+            return;
+        }
+
+        if (list.ValueKind != JsonValueKind.Array
+            || list.EnumerateArray().Any(item => item.ValueKind != JsonValueKind.String))
+        {
+            throw new HytaleInstallException(
+                "DiffBasedBranches must be an array of branch names.");
+        }
+    }
+
+    private sealed record IndexPatchEdge(
+        int From,
+        int To,
+        Uri Url,
+        string? Digest,
+        Uri? Signature);
+
     /// <summary>Lists every full-build version a stored mirror advertises for one branch, newest
     /// first. The list is exactly what the descriptor's discovery method exposes: a static list or
     /// an index yields its rows, while a head probe can only name the one build it found.</summary>
@@ -570,12 +1065,15 @@ public sealed partial class HytaleMirrorResolver
 
         if (string.Equals(method, "head-probe", StringComparison.OrdinalIgnoreCase))
         {
+            var fullBuildUrl = Text(pattern, "FullBuildUrl")
+                ?? throw new HytaleInstallException(
+                    "The mirror's head-probe discovery needs Pattern.FullBuildUrl.");
             var maximum = OptionalInt(discovery, "MaxProbeVersion") ?? 256;
             var minimum = OptionalInt(discovery, "MinFileSizeBytes") ?? 0;
             for (var candidate = maximum; candidate >= 1; candidate--)
             {
                 var url = Expand(
-                    Text(pattern, "FullBuildUrl")!,
+                    fullBuildUrl,
                     baseUrl,
                     os,
                     arch,
@@ -767,14 +1265,32 @@ public sealed partial class HytaleMirrorResolver
         string os,
         string arch,
         string branch,
-        string version) => template
+        string version) => Expand(
+        template,
+        baseUrl,
+        os,
+        arch,
+        branch,
+        version,
+        from: "0",
+        to: version);
+
+    private static string Expand(
+        string template,
+        string baseUrl,
+        string os,
+        string arch,
+        string branch,
+        string version,
+        string from,
+        string to) => template
         .Replace("{base}", baseUrl.TrimEnd('/'), StringComparison.OrdinalIgnoreCase)
         .Replace("{os}", os, StringComparison.OrdinalIgnoreCase)
         .Replace("{arch}", arch, StringComparison.OrdinalIgnoreCase)
         .Replace("{branch}", branch, StringComparison.OrdinalIgnoreCase)
         .Replace("{version}", version, StringComparison.OrdinalIgnoreCase)
-        .Replace("{from}", "0", StringComparison.OrdinalIgnoreCase)
-        .Replace("{to}", version, StringComparison.OrdinalIgnoreCase);
+        .Replace("{from}", from, StringComparison.OrdinalIgnoreCase)
+        .Replace("{to}", to, StringComparison.OrdinalIgnoreCase);
 
     private static Uri? Absolute(string baseUrl, string value)
     {

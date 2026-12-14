@@ -5,8 +5,11 @@ using System.Text;
 using System.Text.Json;
 using FluentAssertions;
 using Re.Abi;
+using Re.Application.Reconciliation;
+using Re.Eco.Minecraft;
 using Re.Eco.Minecraft.Instances;
 using Re.Eco.Minecraft.Packs;
+using Re.Product;
 
 namespace Re.Module.Minecraft.Tests;
 
@@ -274,6 +277,329 @@ public sealed class MinecraftPackLifecycleTests
         var stillRecorded = await fixture.Host.ModuleStore.GetAsync<MinecraftInstance>(
             new EntityRef(MinecraftInstance.ComponentId, instanceId));
         stillRecorded!.Pack.Should().Be(updated.Pack);
+    }
+
+    [Fact]
+    public async Task LifecycleCheckIsSideEffectFreeForALocalPack()
+    {
+        await using var fixture = await MinecraftModuleFixture.StartAsync();
+        MapMojangMetadata(fixture);
+        var instance = await fixture.CreateInstanceAsync("Demo");
+        await ImportLocalPackAsync(fixture, instance, "1.0.0", "Pack One", "scripts/old.js", "old");
+        var lifecycle = await LifecycleAsync(fixture);
+
+        var before = await fixture.Host.ModuleStore.GetAsync<MinecraftPackDesiredState>(
+            new EntityRef(MinecraftPackDesiredState.ComponentId, instance));
+        var generations = await lifecycle.ListGenerationsAsync(instance);
+        var generation = generations.Should().ContainSingle().Subject;
+        generation.Version.Should().Be("1.0.0");
+        generation.Active.Should().BeTrue();
+        generation.Previous.Should().BeFalse();
+        generation.Pinned.Should().BeFalse();
+        generation.Source.Should().Be("mrpack");
+        var requestsBefore = fixture.Http.Requests.Count;
+
+        var check = await lifecycle.CheckAsync(instance, generation.PackId);
+
+        check.GameId.Should().Be(MinecraftPlugin.EcosystemId);
+        check.InstanceId.Should().Be(instance);
+        check.PackId.Should().Be(generation.PackId);
+        check.CurrentVersion.Should().Be("1.0.0");
+        check.Available.Should().BeFalse();
+        check.AvailableVersion.Should().BeNull();
+        check.Pinned.Should().BeFalse();
+        check.Changes.Should().BeEmpty();
+        check.Summary.Should().NotBeNullOrWhiteSpace();
+        fixture.Http.Requests.Should().HaveCount(requestsBefore,
+            "a local pack check has no remote candidate and makes no network request");
+        var after = await fixture.Host.ModuleStore.GetAsync<MinecraftPackDesiredState>(
+            new EntityRef(MinecraftPackDesiredState.ComponentId, instance));
+        after!.Revision.Should().Be(before!.Revision);
+        after.ActiveGeneration.Should().Be(before.ActiveGeneration);
+        after.Generations.Should().BeEquivalentTo(before.Generations);
+        File.ReadAllText(Path.Combine(fixture.StorageRoot(instance), "scripts", "old.js"))
+            .Should().Be("old");
+    }
+
+    [Fact]
+    public async Task PinBlocksApplyAndUnpinAllowsTheMoveWithHistory()
+    {
+        await using var fixture = await MinecraftModuleFixture.StartAsync();
+        MapMojangMetadata(fixture);
+        var instance = await fixture.CreateInstanceAsync("Demo");
+        await ImportLocalPackAsync(fixture, instance, "1.0.0", "Pack One", "scripts/old.js", "old");
+        await ImportLocalPackAsync(fixture, instance, "2.0.0", "Pack One", "scripts/new.js", "new");
+        var lifecycle = await LifecycleAsync(fixture);
+        var generations = await lifecycle.ListGenerationsAsync(instance);
+        var active = generations.Should().ContainSingle(item => item.Active).Subject;
+        var previous = generations.Should().ContainSingle(item => item.Previous).Subject;
+        active.Version.Should().Be("2.0.0");
+        previous.Version.Should().Be("1.0.0");
+        var packId = active.PackId;
+
+        var pinned = await lifecycle.PinAsync(
+            new ContentPackPinRequest(MinecraftPlugin.EcosystemId, instance, packId, Pinned: true));
+        pinned.Succeeded.Should().BeTrue();
+        (await lifecycle.ListGenerationsAsync(instance))
+            .Should().ContainSingle(item => item.Generation == active.Generation && item.Pinned);
+
+        var blocked = await FluentActions.Awaiting(() => lifecycle.ApplyAsync(
+                new ContentPackApplyRequest(
+                    MinecraftPlugin.EcosystemId,
+                    instance,
+                    packId,
+                    Confirmed: true,
+                    AllowNetwork: true,
+                    Generation: previous.Generation)))
+            .Should().ThrowAsync<ContentPackException>();
+        blocked.Which.Code.Should().Be(ContentPackErrorCodes.PackPinned);
+        var blockedState = await fixture.Host.ModuleStore.GetAsync<MinecraftPackDesiredState>(
+            new EntityRef(MinecraftPackDesiredState.ComponentId, instance));
+        blockedState!.ActiveGeneration.Should().Be(active.Generation);
+
+        var unpinned = await lifecycle.PinAsync(
+            new ContentPackPinRequest(MinecraftPlugin.EcosystemId, instance, packId, Pinned: false));
+        unpinned.Succeeded.Should().BeTrue();
+
+        var root = fixture.StorageRoot(instance);
+        var save = WriteFile(root, "saves/world/level.dat", "USER-SAVE"u8.ToArray());
+        var options = WriteFile(root, "options.txt", "fov:70"u8.ToArray());
+        var applied = await lifecycle.ApplyAsync(
+            new ContentPackApplyRequest(
+                MinecraftPlugin.EcosystemId,
+                instance,
+                packId,
+                Confirmed: true,
+                AllowNetwork: true,
+                Generation: previous.Generation));
+
+        applied.Succeeded.Should().BeTrue();
+        applied.FromVersion.Should().Be("2.0.0");
+        applied.ToVersion.Should().Be("1.0.0");
+        var state = await fixture.Host.ModuleStore.GetAsync<MinecraftPackDesiredState>(
+            new EntityRef(MinecraftPackDesiredState.ComponentId, instance));
+        state!.ActiveGeneration.Should().Be(previous.Generation);
+        state.PreviousGeneration.Should().Be(active.Generation);
+        state.Generations.Should().HaveCount(2);
+        var stored = await fixture.Host.ModuleStore.GetAsync<MinecraftInstance>(
+            new EntityRef(MinecraftInstance.ComponentId, instance));
+        stored!.Pack!.Version.Should().Be("1.0.0");
+        File.ReadAllText(Path.Combine(root, "scripts", "old.js")).Should().Be("old");
+        File.ReadAllText(save).Should().Be("USER-SAVE");
+        File.ReadAllText(options).Should().Be("fov:70");
+    }
+
+    [Fact]
+    public async Task ApplyOfANewlyImportedGenerationRecordsPreviousAndPromotesIt()
+    {
+        await using var fixture = await MinecraftModuleFixture.StartAsync();
+        MapMojangMetadata(fixture);
+        var instance = await fixture.CreateInstanceAsync("Demo");
+        await ImportLocalPackAsync(fixture, instance, "1.0.0", "Pack One", "scripts/old.js", "old");
+        var before = await fixture.Host.ModuleStore.GetAsync<MinecraftPackDesiredState>(
+            new EntityRef(MinecraftPackDesiredState.ComponentId, instance));
+        var firstGeneration = before!.ActiveGeneration!;
+        var pending = await StagePendingPackAsync(
+            fixture, instance, "2.0.0", "Pack One", "scripts/new.js", "new");
+        var lifecycle = await LifecycleAsync(fixture);
+        var packId = PackGenerationIdentity.PackId(
+            pending.State.Find(pending.Recipe.Generation)!.Provenance);
+
+        var result = await lifecycle.ApplyAsync(new ContentPackApplyRequest(
+            MinecraftPlugin.EcosystemId,
+            instance,
+            packId,
+            Confirmed: true,
+            AllowNetwork: true));
+
+        result.Succeeded.Should().BeTrue();
+        result.FromVersion.Should().Be("1.0.0");
+        result.ToVersion.Should().Be("2.0.0");
+        var state = await fixture.Host.ModuleStore.GetAsync<MinecraftPackDesiredState>(
+            new EntityRef(MinecraftPackDesiredState.ComponentId, instance));
+        state!.ActiveGeneration.Should().Be(pending.Recipe.Generation);
+        state.PreviousGeneration.Should().Be(firstGeneration);
+        state.PendingGeneration.Should().BeNull();
+        state.Generations.Should().HaveCount(2);
+        var stored = await fixture.Host.ModuleStore.GetAsync<MinecraftInstance>(
+            new EntityRef(MinecraftInstance.ComponentId, instance));
+        stored!.Pack!.Version.Should().Be("2.0.0");
+        File.ReadAllText(Path.Combine(fixture.StorageRoot(instance), "scripts", "new.js"))
+            .Should().Be("new");
+    }
+
+    [Fact]
+    public async Task LocalImportRollbackRestoresPreviousGenerationAndPreservesUserData()
+    {
+        await using var fixture = await MinecraftModuleFixture.StartAsync();
+        MapMojangMetadata(fixture);
+        var instance = await fixture.CreateInstanceAsync("Demo");
+        await ImportLocalPackAsync(fixture, instance, "1.0.0", "Pack One", "scripts/old.js", "old");
+        await ImportLocalPackAsync(fixture, instance, "2.0.0", "Pack One", "scripts/new.js", "new");
+        var root = fixture.StorageRoot(instance);
+        var save = WriteFile(root, "saves/world/level.dat", "USER-SAVE"u8.ToArray());
+        var options = WriteFile(root, "options.txt", "fov:70"u8.ToArray());
+        var config = WriteFile(root, "config/update.cfg", "USER-CONFIG"u8.ToArray());
+        var lifecycle = await LifecycleAsync(fixture);
+        var generations = await lifecycle.ListGenerationsAsync(instance);
+        var active = generations.Should().ContainSingle(item => item.Active).Subject;
+        var previous = generations.Should().ContainSingle(item => item.Previous).Subject;
+
+        var rolledBack = await lifecycle.RollbackAsync(new ContentPackRollbackRequest(
+            MinecraftPlugin.EcosystemId,
+            instance,
+            active.PackId,
+            Confirmed: true));
+
+        rolledBack.Succeeded.Should().BeTrue();
+        rolledBack.FromVersion.Should().Be("2.0.0");
+        rolledBack.ToVersion.Should().Be("1.0.0");
+        var state = await fixture.Host.ModuleStore.GetAsync<MinecraftPackDesiredState>(
+            new EntityRef(MinecraftPackDesiredState.ComponentId, instance));
+        state!.ActiveGeneration.Should().Be(previous.Generation);
+        state.PreviousGeneration.Should().Be(active.Generation);
+        var stored = await fixture.Host.ModuleStore.GetAsync<MinecraftInstance>(
+            new EntityRef(MinecraftInstance.ComponentId, instance));
+        stored!.Pack!.Version.Should().Be("1.0.0");
+        File.ReadAllText(Path.Combine(root, "scripts", "old.js")).Should().Be("old");
+        File.ReadAllText(save).Should().Be("USER-SAVE");
+        File.ReadAllText(options).Should().Be("fov:70");
+        File.ReadAllText(config).Should().Be("USER-CONFIG");
+        var listed = await lifecycle.ListGenerationsAsync(instance);
+        listed.Should().ContainSingle(item =>
+            item.Generation == previous.Generation && item.Active && !item.Previous);
+        listed.Should().ContainSingle(item =>
+            item.Generation == active.Generation && !item.Active && item.Previous);
+    }
+
+    [Fact]
+    public async Task LifecycleRequestsRefuseInvalidGameInstancePackConfirmationAndGeneration()
+    {
+        await using var fixture = await MinecraftModuleFixture.StartAsync();
+        MapMojangMetadata(fixture);
+        var instance = await fixture.CreateInstanceAsync("Demo");
+        var lifecycle = await LifecycleAsync(fixture);
+
+        (await FluentActions.Awaiting(() => lifecycle.ListGenerationsAsync("missing"))
+                .Should().ThrowAsync<ContentPackException>())
+            .Which.Code.Should().Be(ContentPackErrorCodes.NoInstance);
+        (await FluentActions.Awaiting(() => lifecycle.CheckAsync(instance, "mrpack:none"))
+                .Should().ThrowAsync<ContentPackException>())
+            .Which.Code.Should().Be(ContentPackErrorCodes.NoPack);
+        (await FluentActions.Awaiting(() => lifecycle.PinAsync(
+                    new ContentPackPinRequest("eco:other", instance, "mrpack:none", true)))
+                .Should().ThrowAsync<ContentPackException>())
+            .Which.Code.Should().Be(ContentPackErrorCodes.NoCapability);
+
+        await ImportLocalPackAsync(fixture, instance, "1.0.0", "Pack One", "scripts/old.js", "old");
+        var generation = (await lifecycle.ListGenerationsAsync(instance))
+            .Should().ContainSingle().Subject;
+        var packId = generation.PackId;
+
+        (await FluentActions.Awaiting(() => lifecycle.ApplyAsync(
+                    new ContentPackApplyRequest(
+                        MinecraftPlugin.EcosystemId,
+                        instance,
+                        packId,
+                        Confirmed: false,
+                        AllowNetwork: true,
+                        Generation: generation.Generation)))
+                .Should().ThrowAsync<ContentPackException>())
+            .Which.Code.Should().Be(ContentPackErrorCodes.ConfirmationRequired);
+        (await FluentActions.Awaiting(() => lifecycle.ApplyAsync(
+                    new ContentPackApplyRequest(
+                        MinecraftPlugin.EcosystemId,
+                        instance,
+                        packId,
+                        Confirmed: true,
+                        AllowNetwork: true,
+                        Generation: "missing")))
+                .Should().ThrowAsync<ContentPackException>())
+            .Which.Code.Should().Be(ContentPackErrorCodes.GenerationMissing);
+        (await FluentActions.Awaiting(() => lifecycle.ApplyAsync(
+                    new ContentPackApplyRequest(
+                        MinecraftPlugin.EcosystemId,
+                        instance,
+                        string.Empty,
+                        Confirmed: true,
+                        AllowNetwork: true)))
+                .Should().ThrowAsync<ContentPackException>())
+            .Which.Code.Should().Be(ContentPackErrorCodes.NoPack);
+        (await FluentActions.Awaiting(() => lifecycle.RollbackAsync(
+                    new ContentPackRollbackRequest(
+                        MinecraftPlugin.EcosystemId,
+                        instance,
+                        packId,
+                        Confirmed: true)))
+                .Should().ThrowAsync<ContentPackException>())
+            .Which.Code.Should().Be(ContentPackErrorCodes.GenerationMissing);
+    }
+
+    private static async Task<IContentPackLifecycle> LifecycleAsync(
+        MinecraftModuleFixture fixture)
+    {
+        var game = (await fixture.Host.ListGamesAsync())
+            .Single(status => status.Id == MinecraftPlugin.EcosystemId);
+        return game.Should().BeAssignableTo<IContentPackLifecycle>().Subject;
+    }
+
+    private static async Task ImportLocalPackAsync(
+        MinecraftModuleFixture fixture,
+        string instance,
+        string version,
+        string name,
+        string overrideName,
+        string body)
+    {
+        var archive = WriteFile(
+            fixture.Paths.Data,
+            $"packs/{version}-{overrideName.Replace('/', '-')}.mrpack",
+            Mrpack(
+                version,
+                name,
+                "1.20.1",
+                null,
+                (overrideName, Encoding.UTF8.GetBytes(body))));
+        await fixture.Ok(
+            "minecraft", "pack", "import", archive,
+            "--instance", instance, "--allow-sources", "all");
+    }
+
+    private static async Task<PendingPackRevision> StagePendingPackAsync(
+        MinecraftModuleFixture fixture,
+        string instance,
+        string version,
+        string name,
+        string overrideName,
+        string body)
+    {
+        var archive = WriteFile(
+            fixture.Paths.Data,
+            $"packs/staged-{version}-{overrideName.Replace('/', '-')}.mrpack",
+            Mrpack(version, name, "1.20.1", null, (overrideName, Encoding.UTF8.GetBytes(body))));
+        var inspected = await PackArchive.InspectAsync(archive, null, CancellationToken.None);
+        var registry = new MinecraftPackRegistry(
+            fixture.Host.ModuleStore,
+            new MinecraftInstanceRegistry(fixture.Host.ModuleStore));
+        var pending = await registry.ImportAsync(
+            instance,
+            inspected,
+            provenance: new PackProvenance(
+                inspected.Format,
+                inspected.ProjectId,
+                inspected.Version,
+                "sha256:" + new string('b', 64),
+                inspected.Name));
+        if (pending.Recipe.Overrides.Count > 0)
+        {
+            var steps = await registry.OverrideStepsAsync(instance, pending.Recipe);
+            var staged = await fixture.Host.Reconciliation.StageOverridesAsync(
+                new ReconciliationTarget(instance, MinecraftPlugin.Kind),
+                archive,
+                steps);
+            staged.Succeeded.Should().BeTrue();
+        }
+        return pending;
     }
 
     // ── Hand-built archives and canned Modrinth routes ─────────────────────────

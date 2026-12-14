@@ -1,3 +1,5 @@
+using Re.Accounts;
+using Re.Application.Product;
 using Re.Eco.Sunrise;
 using Re.Product;
 
@@ -14,9 +16,13 @@ internal sealed class SunriseGameStatus(
     IContentEdit? contentEdit = null,
     ISaveGame? saves = null,
     IDiagnostics? diagnostics = null,
-    ICaptureSource? captures = null)
+    ICaptureSource? captures = null,
+    IAccountDirectory? accounts = null,
+    IAccountSessionBroker? broker = null,
+    IPlayStats? stats = null)
     : IGameStatus, IBackupGame, IGameTargetSwitch, IGameTargetLifecycle,
-        IContentGame, IContentEdit, ISaveGame, IDiagnostics, ICaptureSource
+        IContentGame, IContentConflictKindSource, IContentEdit, ISaveGame, IDiagnostics,
+        ICaptureSource
 {
     internal const string EcosystemId = SunriseIds.Ecosystem;
 
@@ -60,6 +66,14 @@ internal sealed class SunriseGameStatus(
 
     /// <inheritdoc />
     public ContentEditView Edits => contentEdit?.Edits ?? new ContentEditView();
+
+    private static readonly ContentConflictKindMap SunriseConflictKinds = new(
+        ContentConflictKindMap.Default.Aliases
+            .Append(new KeyValuePair<string, string>(
+                "unsupported", ContentSortConflictKinds.Other)));
+
+    /// <inheritdoc />
+    public ContentConflictKindMap ConflictKindMap => SunriseConflictKinds;
 
     /// <inheritdoc />
     public Task<ContentProfile> SetEnabledAsync(
@@ -144,7 +158,9 @@ internal sealed class SunriseGameStatus(
         UsesAccounts = true,
         HasMods = true,
         ManagesInstall = true,
-        ManagesLaunch = true,
+        CanLaunch = true,
+        SupervisesProcess = true,
+        ExternalStores = [],
     };
 
     private static readonly string[] TargetCapabilities =
@@ -207,18 +223,24 @@ internal sealed class SunriseGameStatus(
                     ["kind"] = instance.Kind,
                     ["version"] = instance.SunriseVersion,
                     ["mods"] = mods.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                    ["playedSeconds"] = instance.PlayedSeconds.ToString(
-                        System.Globalization.CultureInfo.InvariantCulture),
-                    ["lastPlayed"] = instance.LastPlayedMilliseconds is { } milliseconds
-                        ? DateTimeOffset.FromUnixTimeMilliseconds(milliseconds)
-                            .UtcDateTime.ToString("O", System.Globalization.CultureInfo.InvariantCulture)
-                        : string.Empty,
                 },
                 Capabilities = TargetCapabilities,
                 Rules = new GameTargetRules(CanCreate: true, CanDelete: true),
             };
         }).ToArray();
-        return new GameStatus(
+        var facts = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["notice"] = SunriseNotices.Unofficial,
+        };
+        if (await AccountHealthAsync(ct).ConfigureAwait(false) is { } health)
+        {
+            facts["accountHealth"] = health.State;
+            facts["accountExpiry"] = health.ExpiryUtc?.ToString("O") ?? string.Empty;
+            facts["accountRefreshable"] = health.CanRefresh ? "yes" : "no";
+            if (!string.IsNullOrWhiteSpace(health.Next))
+                facts["accountNext"] = health.Next!;
+        }
+        var contribution = new GameStatus(
             Id, DisplayName, ready, summary, steps, Prose(next))
         {
             Targets = targets,
@@ -228,15 +250,36 @@ internal sealed class SunriseGameStatus(
                     LauncherIdentityKinds.Account, account.Id, account.Username),
             NextCommand = next,
             Capabilities = Capabilities,
-            Facts = new Dictionary<string, string>(StringComparer.Ordinal)
-            {
-                ["notice"] = SunriseNotices.Unofficial,
-            },
+            OwningStore = null,
+            Source = GameCardSources.Module,
+            Kind = "game",
+            Facts = facts,
             InstallState = tag is null
                 ? LauncherGameInstallState.NotInstalled
                 : LauncherGameInstallState.Installed,
             InstallDetail = tag,
         };
+        var play = await GameStatusPlayProjection.ReadGameAsync(stats, Id, ct).ConfigureAwait(false);
+        return GameStatusPlayProjection.Apply(contribution, play);
+    }
+
+    private async Task<AccountHealth?> AccountHealthAsync(CancellationToken ct)
+    {
+        if (accounts is not { } directory || broker is not { } sessionsBroker)
+            return null;
+        try
+        {
+            var account = await SunriseAccountSelection.SelectedAsync(directory, sessionsBroker, ct)
+                .ConfigureAwait(false);
+            return account is null
+                ? null
+                : sessionsBroker.GetHealth(account, SunriseAccountSelection.Capability);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            // Account health is display evidence; a broken provider must not hide the game.
+            return null;
+        }
     }
 
     /// <inheritdoc />
@@ -250,7 +293,7 @@ internal sealed class SunriseGameStatus(
                 "This Sunrise composition has no writable instance state.");
         }
         var instance = await state.SelectAsync(targetId, ct).ConfigureAwait(false);
-        return new GameTarget(
+        var target = new GameTarget(
             Id,
             DisplayName,
             instance.Id,
@@ -270,6 +313,7 @@ internal sealed class SunriseGameStatus(
             Capabilities = TargetCapabilities,
             Rules = new GameTargetRules(CanCreate: true, CanDelete: true),
         };
+        return await WithActivityAsync(target, ct).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -284,7 +328,7 @@ internal sealed class SunriseGameStatus(
                 "This Sunrise composition has no writable instance state.");
         }
         var instance = await state.CreateAsync(request.Name.Trim(), ct).ConfigureAwait(false);
-        return new GameTarget(
+        var target = new GameTarget(
             Id,
             DisplayName,
             instance.Id,
@@ -304,6 +348,19 @@ internal sealed class SunriseGameStatus(
             Capabilities = TargetCapabilities,
             Rules = new GameTargetRules(CanCreate: true, CanDelete: true),
         };
+        return await WithActivityAsync(target, ct).ConfigureAwait(false);
+    }
+
+    private async Task<GameTarget> WithActivityAsync(GameTarget target, CancellationToken ct)
+    {
+        var play = await GameStatusPlayProjection.ReadGameAsync(stats, Id, ct).ConfigureAwait(false);
+        if (play is null)
+            return target;
+        var status = new GameStatus(Id, DisplayName, false, string.Empty, [])
+        {
+            Targets = [target],
+        };
+        return GameStatusPlayProjection.Apply(status, play).Targets[0];
     }
 
     /// <inheritdoc />

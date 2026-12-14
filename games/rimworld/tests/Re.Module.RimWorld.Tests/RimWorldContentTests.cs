@@ -454,6 +454,53 @@ public sealed class RimWorldContentTests
             warning.Contains("Broken", StringComparison.OrdinalIgnoreCase));
     }
 
+    [Fact]
+    public void GameStatusPublishesTheConflictKindMapForEveryRimWorldCode()
+    {
+        using var fixture = new RimWorldFixture();
+        var game = new RimWorldGameStatus(Workspace(fixture));
+        var source = game.Should().BeAssignableTo<IContentConflictKindSource>().Subject;
+
+        source.ConflictKindMap.Map(RimWorldDiagnosticCodes.MissingDependency)
+            .Should().Be(ContentSortConflictKinds.MissingMaster);
+        source.ConflictKindMap.Map(RimWorldDiagnosticCodes.MissingActiveMod)
+            .Should().Be(ContentSortConflictKinds.MissingMaster);
+        source.ConflictKindMap.Map(RimWorldDiagnosticCodes.MissingReference)
+            .Should().Be(ContentSortConflictKinds.MissingReference);
+        source.ConflictKindMap.Map(RimWorldDiagnosticCodes.DuplicatePackageId)
+            .Should().Be(ContentSortConflictKinds.Duplicate);
+        source.ConflictKindMap.Map(RimWorldDiagnosticCodes.Cycle)
+            .Should().Be(ContentSortConflictKinds.Cycle);
+        source.ConflictKindMap.Map(RimWorldDiagnosticCodes.Incompatible)
+            .Should().Be(ContentSortConflictKinds.Incompatible);
+
+        foreach (var field in typeof(RimWorldDiagnosticCodes)
+            .GetFields(System.Reflection.BindingFlags.Public
+                | System.Reflection.BindingFlags.Static))
+        {
+            var code = (string)field.GetValue(null)!;
+            source.ConflictKindMap.TryMap(code, out var kind).Should().BeTrue(code);
+            ContentSortConflictKinds.IsKnown(kind).Should().BeTrue(code);
+        }
+    }
+
+    [Fact]
+    public async Task IncompatibleModsSurfaceAsNeutralIncompatibleConflicts()
+    {
+        using var fixture = new RimWorldFixture();
+        fixture.CreateMod("EnemyA", "a.enemy", incompatible: ["b.enemy"]);
+        fixture.CreateMod("EnemyB", "b.enemy", incompatible: ["a.enemy"]);
+        fixture.WriteConfig(["ludeon.rimworld", "a.enemy", "b.enemy"]);
+        var content = new RimWorldContentGame(Workspace(fixture));
+
+        var profile = (await content.ListProfilesAsync()).Should().ContainSingle().Subject;
+
+        profile.Conflicts.Should().Contain(conflict =>
+            conflict.Kind == ContentSortConflictKinds.Incompatible
+            && conflict.Message.Contains("a.enemy")
+            && conflict.Message.Contains("b.enemy"));
+    }
+
     private static RimWorldWorkspace Workspace(RimWorldFixture fixture, bool running = false)
     {
         var workspace = new RimWorldWorkspace(

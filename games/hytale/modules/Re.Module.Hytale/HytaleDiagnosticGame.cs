@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
 using Re.Eco.Hytale;
 using Re.GameKit;
@@ -5,11 +6,17 @@ using Re.Product;
 
 namespace Re.Module.Hytale;
 
-/// <summary>Hytale's diagnostic capability. It declares the client log and crash report the
-/// launcher can read, tails them with a byte cap, redacts session material and recognizes the
-/// failures a person can act on. It never writes, launches or reaches the network.</summary>
-internal sealed class HytaleDiagnosticGame(HytaleGame game) : IDiagnostics
+/// <summary>Hytale's diagnostic capability. It declares the client log, crash report and the
+/// newest supervised launch output the launcher can read, tails them with a byte cap, redacts
+/// session material and recognizes the failures a person can act on. It never writes, launches or
+/// reaches the network.</summary>
+internal sealed class HytaleDiagnosticGame(
+    HytaleGame game,
+    ILaunchSessionOutputs? launchOutputs = null) : IDiagnostics
 {
+    private const string LaunchOutputSourceId = "launch-output";
+    private const string LaunchFailureCode = "hytale.launch.failed";
+
     private const int MaximumExcerptCharacters = 300;
     private const int MaximumEvidencePerFinding = 3;
     private const int MaximumTailBytes = 256 * 1024;
@@ -93,7 +100,8 @@ internal sealed class HytaleDiagnosticGame(HytaleGame game) : IDiagnostics
         CancellationToken ct = default)
     {
         var instance = await ResolveAsync(instanceId, ct).ConfigureAwait(false);
-        return DescribeSources(instance);
+        var output = await LatestOutputAsync(instance.Id, ct).ConfigureAwait(false);
+        return DescribeSources(instance, output);
     }
 
     /// <inheritdoc />
@@ -103,13 +111,19 @@ internal sealed class HytaleDiagnosticGame(HytaleGame game) : IDiagnostics
     {
         ArgumentNullException.ThrowIfNull(request);
         var instance = await ResolveAsync(request.InstanceId, ct).ConfigureAwait(false);
-        var declared = DescribeSources(instance);
+        var output = await LatestOutputAsync(instance.Id, ct).ConfigureAwait(false);
+        var declared = DescribeSources(instance, output);
         var selected = string.IsNullOrWhiteSpace(request.SourceId)
             ? declared
             : declared.Where(source => string.Equals(
                     source.Id, request.SourceId, StringComparison.OrdinalIgnoreCase))
                 .ToArray();
-        if (!string.IsNullOrWhiteSpace(request.SourceId) && selected.Count == 0)
+        var metadataOnlyLaunchOutput = output is not null
+            && string.Equals(
+                request.SourceId, LaunchOutputSourceId, StringComparison.OrdinalIgnoreCase);
+        if (!string.IsNullOrWhiteSpace(request.SourceId)
+            && selected.Count == 0
+            && !metadataOnlyLaunchOutput)
         {
             throw new DiagnosticException(
                 DiagnosticErrorCodes.NoSource,
@@ -138,6 +152,18 @@ internal sealed class HytaleDiagnosticGame(HytaleGame game) : IDiagnostics
             findings.AddRange(Analyze(source, text));
         }
 
+        if (output is not null
+            && (string.IsNullOrWhiteSpace(request.SourceId)
+                || string.Equals(
+                    request.SourceId, LaunchOutputSourceId, StringComparison.OrdinalIgnoreCase)))
+        {
+            var launchFinding = await LaunchFindingAsync(
+                    output, request.TailLines, warnings, ct)
+                .ConfigureAwait(false);
+            if (launchFinding is not null)
+                findings.Add(launchFinding);
+        }
+
         return new DiagnosticReport(
             GameId,
             request.InstanceId,
@@ -163,7 +189,30 @@ internal sealed class HytaleDiagnosticGame(HytaleGame game) : IDiagnostics
         }
     }
 
-    private static IReadOnlyList<DiagnosticSource> DescribeSources(HytaleInstance instance)
+    private async Task<LaunchSessionOutput?> LatestOutputAsync(
+        string instanceId,
+        CancellationToken ct)
+    {
+        if (launchOutputs is null)
+            return null;
+        try
+        {
+            return await launchOutputs.LatestAsync(GameId, instanceId, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            // Launch output is display evidence; a broken source must not hide the log sources.
+            return null;
+        }
+    }
+
+    private static IReadOnlyList<DiagnosticSource> DescribeSources(
+        HytaleInstance instance,
+        LaunchSessionOutput? output)
     {
         var userData = Path.GetFullPath(instance.UserDataDirectory);
         var gameLogs = Files(Path.Combine(userData, "Logs"), "*.log")
@@ -217,7 +266,81 @@ internal sealed class HytaleDiagnosticGame(HytaleGame game) : IDiagnostics
                 "Newest JVM fatal or replay log"));
         }
 
+        if (output is { Path: { Length: > 0 } path } && File.Exists(path))
+        {
+            sources.Add(new DiagnosticSource(
+                LaunchOutputSourceId,
+                DiagnosticSourceKinds.SessionOutput,
+                Path.GetFullPath(path),
+                "Supervised launch output"));
+        }
+
         return sources;
+    }
+
+    private static async Task<DiagnosticFinding?> LaunchFindingAsync(
+        LaunchSessionOutput output,
+        int tailLines,
+        List<string> warnings,
+        CancellationToken ct)
+    {
+        var failed = output.ExitCode is { } exitCode
+            ? exitCode != 0
+            : !string.IsNullOrWhiteSpace(output.Error);
+        if (!failed)
+            return null;
+
+        var excerpt = string.Empty;
+        if (!string.IsNullOrWhiteSpace(output.Path) && File.Exists(output.Path))
+        {
+            try
+            {
+                var text = await ReadTailAsync(output.Path, tailLines, ct).ConfigureAwait(false);
+                excerpt = TailExcerpt(text);
+            }
+            catch (Exception exception) when (
+                exception is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                warnings.Add($"Supervised launch output: {exception.Message}");
+            }
+        }
+
+        var exit = output.ExitCode is { } code
+            ? $"exit code {code.ToString(CultureInfo.InvariantCulture)}"
+            : $"no exit code ({Redact(output.Error!, MaximumExcerptCharacters)})";
+        var detail = $"The last supervised Hytale launch ended with {exit}.";
+        if (excerpt.Length > 0)
+            detail += $" Launch output tail: {excerpt}";
+        else if (output.ExitCode is not null && !string.IsNullOrWhiteSpace(output.Error))
+            detail += $" Error: {Redact(output.Error, MaximumExcerptCharacters)}";
+
+        IReadOnlyList<DiagnosticEvidence> evidence = excerpt.Length == 0
+            ? []
+            : [new DiagnosticEvidence(LaunchOutputSourceId, null, excerpt)];
+        return new DiagnosticFinding(
+            LaunchFailureCode,
+            DiagnosticSeverities.Error,
+            "The last supervised Hytale launch failed",
+            detail,
+            "rl hytale play")
+        {
+            Evidence = evidence,
+        };
+    }
+
+    private static string TailExcerpt(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return string.Empty;
+        var trimmed = text.TrimEnd();
+        if (trimmed.Length <= MaximumExcerptCharacters)
+            return Redact(trimmed, MaximumExcerptCharacters);
+        var start = Math.Max(0, trimmed.Length - MaximumExcerptCharacters);
+        var excerpt = trimmed[start..];
+        var newline = excerpt.IndexOf('\n');
+        if (newline is > 0 and < 32)
+            excerpt = excerpt[(newline + 1)..];
+        return Redact(excerpt.TrimStart(), MaximumExcerptCharacters);
     }
 
     private static IEnumerable<string> Files(string directory, string pattern)

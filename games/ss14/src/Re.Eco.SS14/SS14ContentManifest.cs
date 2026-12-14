@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Text;
+using Re.GameKit;
 
 namespace Re.Eco.SS14;
 
@@ -26,6 +27,14 @@ public static class SS14ContentManifests
 {
     /// <summary>The exact first line of a manifest.</summary>
     public const string Header = "Robust Content Manifest 1";
+
+    /// <summary>Computes the Blake2b-256 protocol digest through the shared GameKit digest.</summary>
+    public static byte[] Blake2b256(ReadOnlySpan<byte> data)
+    {
+        using var digest = ContentDigests.Create(ContentHashAlgorithms.Blake2b256);
+        digest.Append(data);
+        return Convert.FromHexString(digest.ComputeHex());
+    }
 
     /// <summary>Reads and validates a manifest from bytes.</summary>
     public static SS14ContentManifest Parse(byte[] bytes)
@@ -83,7 +92,7 @@ public static class SS14ContentManifests
             }
             entries.Add(new SS14ContentEntry(path, hash));
         }
-        return new SS14ContentManifest(SS14Hashes.Blake2b(bytes), entries);
+        return new SS14ContentManifest(SS14ContentManifests.Blake2b256(bytes), entries);
     }
 
     /// <summary>Generates the canonical manifest text from an ordered path/hash set and hashes it.
@@ -98,7 +107,7 @@ public static class SS14ContentManifests
         foreach (var entry in ordered)
             builder.Append(entry.Hex).Append(' ').Append(entry.Path).Append('\n');
         var bytes = Encoding.UTF8.GetBytes(builder.ToString());
-        return new SS14ContentManifest(SS14Hashes.Blake2b(bytes), ordered);
+        return new SS14ContentManifest(SS14ContentManifests.Blake2b256(bytes), ordered);
     }
 
     /// <summary>Reads the optional module list from <c>manifest.yml</c> in a content zip. The full

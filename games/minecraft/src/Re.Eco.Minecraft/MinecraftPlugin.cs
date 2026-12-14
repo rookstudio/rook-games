@@ -145,7 +145,7 @@ public sealed class MinecraftPlugin : IPlugin
         builder.Component<MinecraftInstance>();
         builder.Component<MinecraftManagedJavaState>();
         builder.Component<MinecraftModDesiredState>();
-        builder.Component<MinecraftPackDesiredState>();
+        builder.Component<MinecraftPackDesiredState>(PackDesiredStateMigration.Migrate);
         builder.Component<MinecraftReachabilityCache>();
         builder.Export<IStorageBoundaryProvider>(_ => _storageBoundaries);
         builder.Export<IPresentable>(_ => _settings);
@@ -288,8 +288,8 @@ public sealed class MinecraftPlugin : IPlugin
         await foreach (var (_, packs) in store.QueryAsync<MinecraftPackDesiredState>(ct)
                            .ConfigureAwait(false))
         {
-            AddPack(reachable, packs.Active);
-            AddPack(reachable, packs.Pending);
+            foreach (var generation in packs.Generations)
+                AddPack(reachable, generation.Recipe);
         }
 
         await foreach (var (_, mods) in store.QueryAsync<MinecraftModDesiredState>(ct)

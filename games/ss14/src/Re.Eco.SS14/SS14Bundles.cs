@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Text.Json.Serialization;
+using Re.GameKit;
 
 namespace Re.Eco.SS14;
 
@@ -35,7 +36,8 @@ public static class SS14Bundles
         var full = System.IO.Path.GetFullPath(path);
         if (!File.Exists(full))
             throw new SS14Exception("ss14.bundle-missing", $"The bundle '{full}' does not exist.");
-        var sha = await SS14Hashes.Sha256FileAsync(full, ct).ConfigureAwait(false);
+        var sha = (await ContentHashes.ComputeAsync(
+            full, ContentHashAlgorithms.Sha256, ct).ConfigureAwait(false)).ToUpperInvariant();
         using var archive = ZipFile.OpenRead(full);
         var entry = archive.GetEntry(MetadataEntry);
         if (entry is null)

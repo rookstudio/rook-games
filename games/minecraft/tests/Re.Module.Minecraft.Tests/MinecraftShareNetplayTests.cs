@@ -18,6 +18,9 @@ public sealed class MinecraftShareNetplayTests
         await fixture.CreateInstanceAsync("Demo", loader: "fabric", loaderVersion: "0.15.11");
         var share = fixture.Host.ShareGames.Find("eco:minecraft")
             ?? throw new InvalidOperationException("Minecraft share adapter is not registered.");
+        var contract = share.Should().BeAssignableTo<IShareGamePayloadContract>().Subject;
+        contract.PayloadContract.NormalizedReferences.Should().BeFalse();
+        contract.PayloadContract.AcceptedGap.Should().Contain("game-owned");
 
         var targets = await share.ListTargetsAsync();
         var target = targets.Should().ContainSingle().Subject;
@@ -28,6 +31,8 @@ public sealed class MinecraftShareNetplayTests
         var capture = await share.CaptureAsync(
             new ShareCaptureRequest(target, "Shared Demo", null, null, IncludeUserFiles: false));
         capture.Payload.Kind.Should().Be("minecraft.mrpack");
+        capture.Payload.References.Should().BeNull(
+            "the game-owned payload carries no normalized reference list; the manifest does");
         capture.Attachments.Should().ContainSingle();
         var attachment = capture.Attachments[0];
         attachment.Path.Should().EndWith(".mrpack");

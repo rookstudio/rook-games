@@ -33,14 +33,16 @@ public sealed class DrgModule : ILauncherModule
         var paths = services.Require<ProductPaths>();
         var options = services.Require<ModuleOptions>();
         var processes = services.Find<IProcessQuery>();
+        var externalPlays = services.Find<IExternalPlaySessions>();
 
         var steamRoot = options.Setting("RELIB_STEAM_ROOT")
             ?? options.Setting("RL_STEAM_ROOT");
-        var environment = SteamEnvironment.Discover(
-            [DrgSteam.AppId],
-            new SteamDiscoveryOptions(Root: steamRoot));
+        var steamOptions = new SteamDiscoveryOptions(Root: steamRoot);
+        // Both calls share Re.Steam's short discovery cache keyed by the same normalized
+        // options, so the missing-Steam report never repeats the root or library scan.
+        var environment = SteamEnvironment.Discover([DrgSteam.AppId], steamOptions);
         var discovery = environment is null
-            ? SteamEnvironment.Describe(new SteamDiscoveryOptions(Root: steamRoot))
+            ? SteamEnvironment.Describe(steamOptions)
             : new SteamDiscoveryReport(
                 environment.Root,
                 environment.SearchedRoots,
@@ -119,7 +121,7 @@ public sealed class DrgModule : ILauncherModule
             DrgProductPlugin.Id,
             new DrgProductPlugin(
                 game, profiles, mods, integrator, launch, steam, integration, deployment,
-                services.Find<IGameLaunchGate>()));
+                services.Find<IGameLaunchGate>(), externalPlays));
     }
 
     private sealed class DelegateProgress<T>(Action<T> report) : IProgress<T>

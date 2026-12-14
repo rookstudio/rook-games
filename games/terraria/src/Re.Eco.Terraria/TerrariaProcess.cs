@@ -12,6 +12,9 @@ public static class TerrariaProcess
     /// <summary>The process names tModLoader uses on the supported platforms.</summary>
     public static readonly IReadOnlyList<string> Names = ["tModLoader", "tmodloader"];
 
+    /// <summary>The vanilla Terraria process name on the supported platforms.</summary>
+    public static readonly IReadOnlyList<string> VanillaNames = ["Terraria"];
+
     /// <summary>Runtime-hosted identities: steam launches the managed build as
     /// <c>dotnet tModLoader.dll</c>, whose process name is the runtime, not the game.</summary>
     public static readonly IReadOnlyList<ProcessCommandLineMatch> CommandLines =
@@ -22,6 +25,12 @@ public static class TerrariaProcess
     /// <summary>The full process identity query, shared by every running check so a managed
     /// launch is visible exactly like a native one.</summary>
     public static ProcessQuerySpec Query { get; } = new(Names, CommandLines);
+
+    private static readonly ProcessQuerySpec VanillaQuery = new(VanillaNames);
+
+    /// <summary>The process identity for one edition, used by external play-session watching.</summary>
+    public static ProcessQuerySpec QueryFor(TerrariaEdition edition) =>
+        edition == TerrariaEdition.Vanilla ? VanillaQuery : Query;
 
     /// <summary>True when a tModLoader process is visible. A null query uses the local process
     /// table fallback for standalone callers; every module path passes the host seam.</summary>

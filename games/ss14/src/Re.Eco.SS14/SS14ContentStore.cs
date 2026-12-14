@@ -5,6 +5,7 @@ using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Data.Sqlite;
+using Re.GameKit;
 using ZstdSharp;
 
 namespace Re.Eco.SS14;
@@ -85,6 +86,7 @@ public sealed class SS14ContentStore
     private const int ManifestProtocol = 1;
     private const string ManifestTotalHeader = "X-Robust-Download-Total-Size";
     private const int MaxManifestBytes = 64 * 1024 * 1024;
+    internal const int MaxContentBlobBytes = 128 * 1024 * 1024;
 
     private readonly HttpClient _http;
     private readonly SS14ContentOptions _options;
@@ -267,8 +269,8 @@ public sealed class SS14ContentStore
                     "The content bundle does not match its declared SHA-256.");
             }
             var zipHash = Convert.FromHexString(
-                (await SS14Hashes.Sha256FileAsync(temp, ct).ConfigureAwait(false))
-                .ToUpperInvariant());
+                await ContentHashes.ComputeAsync(
+                    temp, ContentHashAlgorithms.Sha256, ct).ConfigureAwait(false));
             var existing = await FindByZipAsync(zipHash, ct).ConfigureAwait(false);
             if (existing is not null)
             {
@@ -635,7 +637,7 @@ public sealed class SS14ContentStore
                 var hash = reader.GetFieldValue<byte[]>(1);
                 var size = reader.GetInt64(2);
                 var data = reader.GetFieldValue<byte[]>(3);
-                if (!SS14Hashes.Blake2b(data).AsSpan().SequenceEqual(hash)
+                if (!SS14ContentManifests.Blake2b256(data).AsSpan().SequenceEqual(hash)
                     || size != data.LongLength)
                 {
                     corruptBlobs.Add(id);
@@ -780,7 +782,7 @@ public sealed class SS14ContentStore
             foreach (var row in rows)
             {
                 ct.ThrowIfCancellationRequested();
-                var actual = SS14Hashes.Blake2b(row.Data);
+                var actual = SS14ContentManifests.Blake2b256(row.Data);
                 if (!actual.AsSpan().SequenceEqual(row.Hash) || row.Size != row.Data.LongLength)
                 {
                     corrupt++;
@@ -862,7 +864,7 @@ public sealed class SS14ContentStore
                 var hash = reader.GetFieldValue<byte[]>(1);
                 var size = reader.GetInt64(2);
                 var data = reader.GetFieldValue<byte[]>(3);
-                if (!SS14Hashes.Blake2b(data).AsSpan().SequenceEqual(hash)
+                if (!SS14ContentManifests.Blake2b256(data).AsSpan().SequenceEqual(hash)
                     || size != data.LongLength)
                 {
                     corrupt++;
@@ -1078,7 +1080,10 @@ public sealed class SS14ContentStore
             .ConfigureAwait(false);
         var manifest = SS14ContentManifests.Parse(bytes);
         if (!string.IsNullOrWhiteSpace(build.ManifestHash)
-            && !SS14Hashes.HexEquals(manifest.Hash, build.ManifestHash))
+            && !string.Equals(
+                manifest.HashHex,
+                build.ManifestHash.Trim(),
+                StringComparison.OrdinalIgnoreCase))
         {
             throw new SS14Exception(
                 "ss14.content-manifest-hash",
@@ -1145,52 +1150,162 @@ public sealed class SS14ContentStore
         var flagsBytes = await ReadExactAsync(stream, 4, ct).ConfigureAwait(false);
         var flags = BinaryPrimitives.ReadInt32LittleEndian(flagsBytes);
         var preCompressed = (flags & 1) != 0;
-        var decompression = preCompressed ? new Decompressor() : null;
-        try
+        var staging = Path.Combine(Root, "cache", "content-staging");
+        var sink = new SS14ContentBlobSink(connection, transaction, staging);
+        long bytesDone = 0;
+        for (var index = 0; index < missing.Count; index++)
         {
-            long bytesDone = 0;
-            for (var index = 0; index < missing.Count; index++)
+            ct.ThrowIfCancellationRequested();
+            var header = await ReadExactAsync(stream, preCompressed ? 8 : 4, ct)
+                .ConfigureAwait(false);
+            var length = BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(0, 4));
+            if (length < 0)
+                throw Corrupt();
+            if (length > MaxContentBlobBytes)
             {
-                ct.ThrowIfCancellationRequested();
-                var header = await ReadExactAsync(stream, preCompressed ? 8 : 4, ct)
-                    .ConfigureAwait(false);
-                var length = BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(0, 4));
-                if (length < 0)
-                    throw Corrupt();
-                byte[] data;
-                if (preCompressed)
+                throw new SS14Exception(
+                    "ss14.content-too-large",
+                    $"The content blob for '{missing[index].Entry.Path}' declares {length} bytes, "
+                    + $"above the {MaxContentBlobBytes} byte limit.");
+            }
+            var compressedLength = preCompressed
+                ? BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(4, 4))
+                : 0;
+            if (compressedLength < 0)
+                throw Corrupt();
+            if (preCompressed && compressedLength > MaxContentBlobBytes)
+            {
+                throw new SS14Exception(
+                    "ss14.content-too-large",
+                    $"The compressed content blob for '{missing[index].Entry.Path}' declares "
+                    + $"{compressedLength} bytes, above the {MaxContentBlobBytes} byte limit.");
+            }
+            var entry = missing[index].Entry;
+            var spec = new ContentBlobSpec(
+                ContentHashAlgorithms.Blake2b256,
+                entry.Hex.ToLowerInvariant(),
+                ExpectedBytes: length,
+                MaxBytes: MaxContentBlobBytes);
+            if (await sink.ContainsAsync(spec, ct).ConfigureAwait(false))
+            {
+                await DrainFrameAsync(
+                    stream,
+                    preCompressed && compressedLength > 0 ? compressedLength : length,
+                    ct).ConfigureAwait(false);
+                await ContentBlobTransfer.CopyAsync(
+                    Stream.Null, spec, sink, progress: null, ct: ct).ConfigureAwait(false);
+            }
+            else
+            {
+                if (preCompressed && compressedLength > 0)
                 {
-                    var compressedLength = BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(4, 4));
-                    if (compressedLength > 0)
-                    {
-                        var compressed = await ReadExactAsync(stream, compressedLength, ct)
-                            .ConfigureAwait(false);
-                        data = decompression!.Unwrap(compressed).ToArray();
-                    }
-                    else
-                    {
-                        data = await ReadExactAsync(stream, length, ct).ConfigureAwait(false);
-                    }
+                    var compressed = await ReadExactAsync(stream, compressedLength, ct)
+                        .ConfigureAwait(false);
+                    await using var compressedStream = new MemoryStream(compressed, writable: false);
+                    using var decompressor = new Decompressor();
+                    await using var payload = new DecompressionStream(compressedStream, decompressor);
+                    await CopyBlobAsync(payload, spec, sink, ct).ConfigureAwait(false);
                 }
                 else
                 {
-                    data = await ReadExactAsync(stream, length, ct).ConfigureAwait(false);
+                    await using var payload = new BoundedReadStream(stream, length);
+                    await CopyBlobAsync(payload, spec, sink, ct).ConfigureAwait(false);
                 }
-                var entry = missing[index].Entry;
-                if (data.Length != length || !SS14Hashes.HexEquals(SS14Hashes.Blake2b(data), entry.Hex))
-                    throw Corrupt();
-                var contentId = await InsertBlobAsync(
-                    connection, transaction, entry.Hash, data, ct).ConfigureAwait(false);
-                ids[entry.Hex] = contentId;
-                bytesDone += length;
-                progress?.Report(new SS14Progress(
-                    "content", $"content {index + 1}/{missing.Count}", bytesDone, total));
             }
+            var contentId = await sink.ResolveIdAsync(spec, ct).ConfigureAwait(false);
+            ids[entry.Hex] = contentId;
+            bytesDone += length;
+            progress?.Report(new SS14Progress(
+                "content", $"content {index + 1}/{missing.Count}", bytesDone, total));
         }
-        finally
+    }
+
+    private static async Task CopyBlobAsync(
+        Stream source,
+        ContentBlobSpec spec,
+        IContentBlobSink sink,
+        CancellationToken ct)
+    {
+        try
         {
-            decompression?.Dispose();
+            await ContentBlobTransfer.CopyAsync(
+                source, spec, sink, progress: null, ct: ct).ConfigureAwait(false);
         }
+        catch (ContentException exception)
+        {
+            throw exception.Code == "content.too-large"
+                ? new SS14Exception("ss14.content-too-large", exception.Message, exception)
+                : new SS14Exception("ss14.content-protocol", exception.Message, exception);
+        }
+    }
+
+    private static async Task DrainFrameAsync(Stream stream, int length, CancellationToken ct)
+    {
+        var buffer = new byte[64 * 1024];
+        var remaining = length;
+        while (remaining > 0)
+        {
+            var read = await stream.ReadAsync(
+                buffer.AsMemory(0, Math.Min(buffer.Length, remaining)), ct).ConfigureAwait(false);
+            if (read == 0)
+                throw Corrupt();
+            remaining -= read;
+        }
+    }
+
+    private sealed class BoundedReadStream(Stream inner, int remaining) : Stream
+    {
+        private int _remaining = remaining;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (_remaining == 0)
+                return 0;
+            var read = inner.Read(buffer, offset, Math.Min(count, _remaining));
+            _remaining -= read;
+            return read;
+        }
+
+        public override async ValueTask<int> ReadAsync(
+            Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (_remaining == 0)
+                return 0;
+            var read = await inner.ReadAsync(
+                buffer[..Math.Min(buffer.Length, _remaining)], cancellationToken)
+                .ConfigureAwait(false);
+            _remaining -= read;
+            return read;
+        }
+
+        public override Task<int> ReadAsync(
+            byte[] buffer,
+            int offset,
+            int count,
+            CancellationToken cancellationToken) =>
+            ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        public override void Flush()
+        {
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) =>
+            throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) =>
+            throw new NotSupportedException();
     }
 
     private async Task<SS14ContentInstall> InstallZipAsync(
@@ -1212,8 +1327,8 @@ public sealed class SS14ContentStore
                     "The client archive does not match the server's declared SHA-256.");
             }
             var zipHashBytes = Convert.FromHexString(
-                (await SS14Hashes.Sha256FileAsync(temp, ct).ConfigureAwait(false))
-                .ToUpperInvariant());
+                await ContentHashes.ComputeAsync(
+                    temp, ContentHashAlgorithms.Sha256, ct).ConfigureAwait(false));
             var existing = await FindByZipAsync(zipHashBytes, ct).ConfigureAwait(false);
             if (existing is not null)
             {
@@ -1289,7 +1404,7 @@ public sealed class SS14ContentStore
                 {
                     data = await ReadAllAsync(input, ct).ConfigureAwait(false);
                 }
-                var hash = SS14Hashes.Blake2b(data);
+                var hash = SS14ContentManifests.Blake2b256(data);
                 var contentId = await InsertBlobAsync(
                     connection, transaction, hash, data, ct).ConfigureAwait(false);
                 using var manifest = connection.CreateCommand();
@@ -1389,7 +1504,7 @@ public sealed class SS14ContentStore
         return (long)(await command.ExecuteScalarAsync(ct).ConfigureAwait(false) ?? 0L);
     }
 
-    private async Task<long> InsertBlobAsync(
+    internal static async Task<long> InsertBlobAsync(
         SqliteConnection connection,
         SqliteTransaction transaction,
         byte[] hash,

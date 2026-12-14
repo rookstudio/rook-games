@@ -48,6 +48,8 @@ internal sealed class TerrariaModuleFixture : IAsyncDisposable
     public TestProcessQuery Processes =>
         (TestProcessQuery)Host.Services.Find<IProcessQuery>()!;
 
+    public FakeTerrariaExternalPlays Plays { get; private set; } = null!;
+
     /// <summary>The game contribution as the platform's content surface sees it.</summary>
     public IContentGame Content => (IContentGame)Host.Games.Single();
 
@@ -81,6 +83,8 @@ internal sealed class TerrariaModuleFixture : IAsyncDisposable
 
         var http = new FakeTerrariaHttp(catalogAvailable);
         services.Provide(http.CreateClient());
+        var plays = new FakeTerrariaExternalPlays();
+        services.Provide<IExternalPlaySessions>(plays);
 
         var steamRoot = Path.Combine(root, "steam");
         if (withSteam)
@@ -92,7 +96,10 @@ internal sealed class TerrariaModuleFixture : IAsyncDisposable
                 ? steamRoot
                 : Path.Combine(root, "absent-steam"),
         };
-        var fixture = new TerrariaModuleFixture(root, paths, layout, steamRoot, http);
+        var fixture = new TerrariaModuleFixture(root, paths, layout, steamRoot, http)
+        {
+            Plays = plays,
+        };
         fixture.Host = await ModuleTestHost.StartAsync(
             new TerrariaModule(),
             new ModuleTestHostOptions
@@ -369,4 +376,42 @@ internal sealed class FakeTerrariaHttp(bool allowNetwork) : HttpMessageHandler
 
         return new HttpResponseMessage(HttpStatusCode.NotFound);
     }
+}
+
+
+/// <summary>Records external play watches a Terra handoff starts without touching real sessions.</summary>
+internal sealed class FakeTerrariaExternalPlays : IExternalPlaySessions
+{
+    public List<ExternalPlayWatch> Started { get; } = [];
+
+    public Task<PlaySession> BeginAsync(
+        ExternalPlayWatch watch,
+        CancellationToken ct = default)
+    {
+        Started.Add(watch);
+        var start = watch.Start;
+        return Task.FromResult(new PlaySession(
+            start.SessionId ?? Guid.NewGuid().ToString("n"),
+            start.GameId,
+            start.GameName,
+            start.InstanceId,
+            start.InstanceName,
+            start.AccountId,
+            start.Version,
+            start.Loader,
+            start.Source,
+            start.Tracking,
+            PlaySessionStates.Running,
+            start.StartedAt ?? DateTimeOffset.UtcNow,
+            null,
+            0,
+            start.ProcessId,
+            start.ProcessStartedAt,
+            null,
+            null,
+            null));
+    }
+
+    public Task<bool> StopAsync(string sessionId, CancellationToken ct = default) =>
+        Task.FromResult(false);
 }

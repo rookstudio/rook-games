@@ -1,7 +1,6 @@
 using System.Text.Json;
 using FluentAssertions;
 using Re.Abi;
-using Re.Product;
 using Re.Testing;
 
 namespace Re.Eco.Sunrise.Tests;
@@ -326,84 +325,6 @@ public sealed class SunriseLocalTests
             if (Directory.Exists(root))
                 Directory.Delete(root, recursive: true);
         }
-    }
-
-    [Fact]
-    public async Task MergesRecordedPlayTimeIntoInstanceRows()
-    {
-        var root = Path.Combine(Path.GetTempPath(), $"re-sunrise-local-{Guid.NewGuid():n}");
-        try
-        {
-            var layout = new SunriseLayout(root);
-            var state = new SunriseState(new InMemoryStore(), layout);
-            await state.ListAsync(CancellationToken.None);
-            var created = await state.CreateAsync("Demo", CancellationToken.None);
-            var lastPlayed = DateTimeOffset.FromUnixTimeSeconds(1_760_000_000);
-            var stats = new FakePlayStats(new GameStats(
-                SunriseIds.Ecosystem,
-                "Sunrise",
-                3725,
-                3,
-                lastPlayed.AddHours(-2),
-                lastPlayed,
-                300,
-                1200,
-                [new PlayInstanceStats(created.Id, created.Name, 3725, 3, lastPlayed)]));
-            using var http = new HttpClient();
-            var launcher = new SunriseLocalLauncher(
-                layout, state, new SunriseInstaller(layout, http), stats);
-
-            var instances = await launcher.InstancesAsync(CancellationToken.None);
-
-            var demo = instances.Single(instance => instance.Id == created.Id);
-            demo.PlayedSeconds.Should().Be(3725);
-            demo.LastPlayedMilliseconds.Should().Be(lastPlayed.ToUnixTimeMilliseconds());
-            instances.Single(instance => instance.Id == "sunrise").PlayedSeconds.Should().Be(0);
-            instances.Single(instance => instance.Id == "sunrise")
-                .LastPlayedMilliseconds.Should().BeNull();
-        }
-        finally
-        {
-            if (Directory.Exists(root))
-                Directory.Delete(root, recursive: true);
-        }
-    }
-
-    private sealed class FakePlayStats(GameStats? stats) : IPlayStats
-    {
-        public Task<PlaySession?> CurrentAsync(string? gameId = null, CancellationToken ct = default) =>
-            Task.FromResult<PlaySession?>(null);
-
-        public Task<IReadOnlyList<PlaySession>> RunningAsync(CancellationToken ct = default) =>
-            Task.FromResult<IReadOnlyList<PlaySession>>([]);
-
-        public Task<PlaySession?> RunningForAsync(
-            string gameId, string? instanceId = null, CancellationToken ct = default) =>
-            Task.FromResult<PlaySession?>(null);
-
-        public Task<PlaySession?> GetSessionAsync(
-            string sessionId, CancellationToken ct = default) =>
-            Task.FromResult<PlaySession?>(null);
-
-        public Task<PlaySessionList> SessionsAsync(
-            PlaySessionQuery query, CancellationToken ct = default) =>
-            Task.FromResult(new PlaySessionList([]));
-
-        public Task<GameStats?> GetGameAsync(string gameId, CancellationToken ct = default) =>
-            Task.FromResult(stats is not null
-                && string.Equals(stats.GameId, gameId, StringComparison.Ordinal)
-                    ? stats
-                    : null);
-
-        public Task<IReadOnlyList<GameStats>> ListGamesAsync(CancellationToken ct = default) =>
-            Task.FromResult<IReadOnlyList<GameStats>>(stats is null ? [] : [stats]);
-
-        public Task<PlayStatsSummary> SummaryAsync(CancellationToken ct = default) =>
-            throw new NotSupportedException();
-
-        public Task<int> ReconcileAsync(CancellationToken ct = default) => Task.FromResult(0);
-
-        public Task ClearAsync(CancellationToken ct = default) => Task.CompletedTask;
     }
 
     /// <summary>A store that yields before every call, so two writers genuinely interleave and a

@@ -12,9 +12,29 @@ namespace Re.Module.Minecraft;
 /// consented set through the same mod adapter the <c>mod add</c> command exports.</summary>
 internal sealed class MinecraftContentGame(
     MinecraftPlugin minecraft,
-    ModProductPlugin? mods = null) : IContentGame, IContentApply, IContentEdit
+    ModProductPlugin? mods = null)
+    : IContentGame, IContentApply, IContentEdit, IContentConflictKindSource
 {
+    internal const string ConflictInvalidPackage = "invalid-package";
+    internal const string ConflictMissingVersion = "missing-version";
+    internal const string ConflictInstance = "instance";
+    internal const string ConflictResolution = "resolution";
+
+    /// <summary>The explicit map from this adapter's conflict codes to the platform's stable
+    /// neutral kinds. Every code this adapter emits is listed; conformance requires the map.</summary>
+    internal static readonly ContentConflictKindMap ConflictKinds = new(
+        new KeyValuePair<string, string>[]
+        {
+            new(ConflictInvalidPackage, ContentSortConflictKinds.Other),
+            new(ConflictMissingVersion, ContentSortConflictKinds.Missing),
+            new(ConflictInstance, ContentSortConflictKinds.MissingMaster),
+            new(ConflictResolution, ContentSortConflictKinds.Other),
+        });
+
     public string GameId => MinecraftReadiness.EcosystemId;
+
+    /// <inheritdoc />
+    public ContentConflictKindMap ConflictKindMap => ConflictKinds;
 
     /// <inheritdoc />
     public ContentEditView Edits => new(Enabled: true);
@@ -162,8 +182,8 @@ internal sealed class MinecraftContentGame(
         {
             if (!TrySplit(selection.PackageId, out var provider, out var projectId))
             {
-                conflicts.Add(new ContentConflict(
-                    selection.PackageId, "invalid-package",
+                conflicts.Add(ConflictKinds.Conflict(
+                    selection.PackageId, ConflictInvalidPackage,
                     $"'{selection.PackageId}' does not name a provider and a project."));
                 continue;
             }
@@ -172,8 +192,8 @@ internal sealed class MinecraftContentGame(
                     request.Policy, ContentVersionPolicies.Exact, StringComparison.Ordinal)
                 && string.IsNullOrWhiteSpace(selection.Version))
             {
-                conflicts.Add(new ContentConflict(
-                    selection.PackageId, "missing-version",
+                conflicts.Add(ConflictKinds.Conflict(
+                    selection.PackageId, ConflictMissingVersion,
                     "An exact policy requires a version for every selection."));
                 continue;
             }
@@ -208,8 +228,8 @@ internal sealed class MinecraftContentGame(
             {
                 Conflicts =
                 [
-                    new ContentConflict(
-                        request.InstanceId, "instance",
+                    ConflictKinds.Conflict(
+                        request.InstanceId, ConflictInstance,
                         $"Minecraft has no instance '{request.InstanceId}'."),
                 ],
             };
@@ -244,8 +264,8 @@ internal sealed class MinecraftContentGame(
             {
                 Conflicts =
                 [
-                    new ContentConflict(
-                        request.InstanceId, "resolution", exception.Message),
+                    ConflictKinds.Conflict(
+                        request.InstanceId, ConflictResolution, exception.Message),
                 ],
             };
         }

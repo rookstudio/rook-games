@@ -34,7 +34,7 @@ applies to this module:
 | Step | Behaviour |
 |---|---|
 | Install | `rl sunrise install --allow-network --allow-write` downloads the public `sunrise-linux-x86_64.tar.gz` (or the platform's archive) from the published release, verifies its SHA-256 against `SHA256SUMS`, extracts it under the product data folder and marks the build installed. It discovers the newest game build from GitHub's public release Atom feed, avoiding the rate-limited API; an explicit `--build TAG` uses its public download URL directly. Nothing is fetched or written without both consent flags. |
-| Prepare | `rl sunrise prepare --allow-network --allow-write` reads the build's `research-lock.json`, downloads the matching Minecraft version JSON, client/server jars, libraries and asset objects from Mojang, then runs the `sunrise-prepare` tool shipped in the game archive. It requires a selected Microsoft account that owns Minecraft: Java Edition. It downloads a Java runtime if no Java 25+ is available. An unsafe library or asset path in the remote metadata is refused before it can leave the cache. |
+| Prepare | `rl sunrise prepare --allow-network --allow-write` reads the build's `research-lock.json`, downloads the matching Minecraft version JSON, client/server jars, libraries and asset objects from Mojang, then runs the `sunrise-prepare` tool shipped in the game archive. It requires a selected Microsoft account that owns Minecraft: Java Edition. It reuses a compatible managed/system JDK or downloads an Eclipse Temurin JDK through the shared GameKit Java provisioner if no Java 25+ is available. An unsafe library or asset path in the remote metadata is refused before it can leave the cache. |
 | Setup | `rl sunrise setup --allow-network --allow-write` runs install and prepare back to back with live progress. It requires the same Microsoft ownership proof as prepare. It is the shortest first-run path; the separate commands remain available for retries and explicit builds. |
 | Instances | The default `sunrise` instance and named instances live in `rl`'s own state. `rl sunrise create`, `select` and `remove` manage them; their game folders hold saves, options and local content. |
 | Session | A selected Microsoft account with the `minecraft:java-session` capability supplies a read-once Minecraft session file. `--offline` starts the game with a local player name and no session, but it still requires that same licensed Microsoft account. |
@@ -83,7 +83,7 @@ $XDG_DATA_HOME/rook/sunrise/
   game/                       default instance's game folder
   instances/<id>/             named instance game folders
   cache/minecraft/<version>/  Mojang version JSON, jars, libraries and assets
-  runtime/java-<major>/       managed preparation JDK, when downloaded
+  runtime/<version>/          managed Adoptium JDK, when preparation downloads one
   instances.json              local instance list
 ```
 
@@ -106,9 +106,10 @@ Local content rows come from the game's own files, not a launcher database:
 - A file whose manifest cannot be read is still listed, with a `file:content/<name>` fallback id
   and `manifest=unreadable`; it cannot be switched because it has no id.
 
-`PlayedSeconds` and the last-played timestamp in `status`, `instances` and the typed payload are
-read from the platform play ledger (`IPlayStats`) for `eco:sunrise`, not stored in the instance
-record. A new instance with no sessions shows zero.
+`PlayedSeconds` and the last-played timestamp shown by `status`, `instances` and `show` are read
+from the platform play ledger (`IPlayStats`) for `eco:sunrise`, and the game contribution publishes
+the same play time as target/instance `Activity`. They are not stored in the instance record or
+copied into target facts; a new instance with no sessions shows zero.
 
 `versions` classifies a feed tag by its documented shape: the moving `nightly`, a dated
 `nightly-<date>` build, `dev-<date>-<short sha>`, or a stable `<minecraft>-<semver>` tag such as

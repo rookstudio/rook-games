@@ -213,7 +213,9 @@ public sealed class DrgModsTests
         var entry = added.Added.Should().ContainSingle().Subject;
         entry.Url.Should().Be("https://example.test/Remote.pak");
         File.Exists(layout.LibraryFile(entry.Sha256)).Should().BeTrue();
-        Directory.EnumerateFileSystemEntries(layout.CacheRoot).Should().BeEmpty();
+        Directory.EnumerateFiles(layout.CacheRoot)
+            .Select(Path.GetFileName)
+            .Should().OnlyContain(name => name!.StartsWith("observed-", StringComparison.Ordinal));
     }
 
     private sealed class StubHandler(byte[] content) : HttpMessageHandler

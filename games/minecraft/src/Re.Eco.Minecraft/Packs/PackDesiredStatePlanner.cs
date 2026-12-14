@@ -111,14 +111,27 @@ internal static class PackDesiredStatePlanner
             "sha256:" + generation,
             pack.Name);
         var recipe = new PackGenerationRecipe(generation, roots, downloads, overrides);
+        var entries = new List<PackGenerationEntry>(
+            current?.Generations ?? Array.Empty<PackGenerationEntry>());
+        var existing = entries.FindIndex(entry =>
+            string.Equals(entry.Generation, generation, StringComparison.Ordinal));
+        var recorded = new PackGenerationEntry(
+            generation,
+            provenance,
+            recipe,
+            Pinned: existing >= 0 && entries[existing].Pinned);
+        if (existing >= 0)
+            entries[existing] = recorded;
+        else
+            entries.Add(recorded);
         return new PendingPackRevision(
             new MinecraftPackDesiredState
             {
                 Revision = checked((current?.Revision ?? 0) + 1),
                 ActiveGeneration = current?.ActiveGeneration,
-                Provenance = provenance,
-                Pending = recipe,
-                Active = current?.Active,
+                PreviousGeneration = current?.PreviousGeneration,
+                PendingGeneration = generation,
+                Generations = entries,
             },
             recipe);
     }

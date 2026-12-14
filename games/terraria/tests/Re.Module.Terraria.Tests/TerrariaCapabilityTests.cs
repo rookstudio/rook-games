@@ -52,6 +52,10 @@ public sealed class TerrariaCapabilityTests
         root.Extensions.Should().Equal(".png");
         root.Recursive.Should().BeTrue("an unpacked snapshot is a folder of PNG chunks");
 
+        var filtered = await captures.ListRootsAsync(
+            new CaptureSourceRequest(ContentInstanceIds.Single));
+        filtered.Should().ContainSingle().Which.InstanceId.Should().Be(ContentInstanceIds.Single);
+
         var unknown = await FluentActions.Awaiting(() => captures.ListRootsAsync(
                 new CaptureSourceRequest("other")))
             .Should().ThrowAsync<CaptureException>();

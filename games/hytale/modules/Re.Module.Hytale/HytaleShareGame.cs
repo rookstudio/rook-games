@@ -41,7 +41,7 @@ internal sealed record HytaleSharePayload(
 /// and local file-only mods are left untouched.</summary>
 internal sealed class HytaleShareGame(
     HytaleGame game,
-    HytaleModsService mods) : IShareGame
+    HytaleModsService mods) : IShareGame, IShareGamePayloadContract
 {
     /// <summary>The adapter's payload schema name; a new format is a new string.</summary>
     internal const string PayloadKind = "hytale/mods-v1";
@@ -55,6 +55,9 @@ internal sealed class HytaleShareGame(
 
     /// <inheritdoc />
     public string DisplayName => "Hytale";
+
+    /// <inheritdoc />
+    public SharePayloadContract PayloadContract => SharePayloadContract.Normalized;
 
     /// <inheritdoc />
     public async Task<IReadOnlyList<ShareLocalTarget>> ListTargetsAsync(
@@ -111,6 +114,23 @@ internal sealed class HytaleShareGame(
                 mod.SizeBytes ?? 0,
                 mod.Enabled)).ToArray());
         var text = JsonSerializer.Serialize(payload, Json);
+        var entries = catalog
+            .Select(mod => new ShareContentEntry(
+                $"{mod.Source}:{mod.ProjectId}",
+                mod.Name,
+                ShareContentKinds.Mod,
+                Version: string.IsNullOrWhiteSpace(mod.Version) ? null : mod.Version,
+                Provider: mod.Source,
+                ProjectId: mod.ProjectId,
+                FileId: string.IsNullOrWhiteSpace(mod.FileId) ? null : mod.FileId,
+                Sha256: mod.Sha256,
+                Size: mod.SizeBytes ?? 0,
+                Required: false)
+            {
+                InstallHint = string.IsNullOrWhiteSpace(mod.FileName) ? null : mod.FileName,
+            })
+            .OrderBy(entry => entry.Id, StringComparer.Ordinal)
+            .ToArray();
         var warnings = new List<string>();
         if (locals > 0)
         {
@@ -133,25 +153,15 @@ internal sealed class HytaleShareGame(
         }
 
         var manifest = new ShareContentManifest(
-            catalog
-                .Select(mod => new ShareContentEntry(
-                    $"{mod.Source}:{mod.ProjectId}",
-                    mod.Name,
-                    ShareContentKinds.Mod,
-                    Version: string.IsNullOrWhiteSpace(mod.Version) ? null : mod.Version,
-                    Provider: mod.Source,
-                    ProjectId: mod.ProjectId,
-                    FileId: string.IsNullOrWhiteSpace(mod.FileId) ? null : mod.FileId,
-                    Sha256: mod.Sha256,
-                    Size: mod.SizeBytes ?? 0,
-                    Required: false))
-                .OrderBy(entry => entry.Id, StringComparer.Ordinal)
-                .ToArray(),
+            entries,
             "exact",
             payload.GameVersion);
 
         return new ShareCapture(
-            new ShareGamePayload(PayloadKind, text),
+            new ShareGamePayload(PayloadKind, text)
+            {
+                References = entries,
+            },
             Attachments: [],
             Sources: DeclaredSources(catalog.Select(mod => mod.Source)),
             ApproximateBytes: Encoding.UTF8.GetByteCount(text),

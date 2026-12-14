@@ -161,9 +161,10 @@ public sealed record HytaleInstallInput(
 [Command("re.product/hytale.mirror.add", Summary = "Add a Hytale mirror",
     Description =
         "Stores a HyPrism-compatible .mirror.json from a local file or HTTPS URL. Pattern and "
-        + "json-index sources are accepted; a json-index source needs the Rook JsonIndex.Sha256 "
-        + "extension because Rook refuses unverified bytes. The user chooses which mirror to "
-        + "trust. A remote descriptor needs --allow-download.",
+        + "json-index sources are accepted, including a patch-only DiffPatchUrl or grouped patch "
+        + "index; a full build still needs a provider digest or the Rook JsonIndex.Sha256 "
+        + "extension because Rook refuses unverified full bytes. The user chooses which mirror "
+        + "to trust. A remote descriptor needs --allow-download.",
     Examples = new[]
     {
         "rl hytale mirror add community ~/Downloads/community.mirror.json",

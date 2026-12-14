@@ -90,10 +90,17 @@ public sealed class HsrModuleTests
         status.Ready.Should().BeTrue();
         status.Steps.Should().HaveCount(4);
         status.InstallState.Should().Be(LauncherGameInstallState.Installed);
-        status.Capabilities.ExternalStore.Should().Be("hoyoplay");
-        status.Capabilities.RequiresCurrentVersion.Should().BeTrue();
-        status.Capabilities.ManagesLaunch.Should().BeFalse(
+        status.Capabilities.ExternalStores.Should().Equal("hoyoplay");
+        status.Capabilities.CanLaunch.Should().BeTrue();
+        status.Capabilities.SupervisesProcess.Should().BeFalse(
             "Play hands the launch to HoYoPlay, so Rook never supervises the game process");
+        status.Capabilities.RequiresCurrentVersion.Should().BeTrue();
+        status.OwningStore.Should().Be("hoyoplay");
+        status.Source.Should().Be(GameCardSources.Module);
+        status.Kind.Should().Be("game");
+        status.ExternalIdentity.Should().BeNull("Honkai: Star Rail has no verified Steam app id");
+        game.Should().BeAssignableTo<IExternalStoreGame>()
+            .Which.ExternalStores.Should().Equal("hoyoplay");
         game.Should().BeAssignableTo<IGameUpdate>()
             .Which.RequiresCurrentVersion.Should().BeTrue();
         game.Should().BeAssignableTo<IGameVerify>();

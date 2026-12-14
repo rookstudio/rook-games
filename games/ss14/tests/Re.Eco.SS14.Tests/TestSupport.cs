@@ -81,13 +81,20 @@ internal sealed class TestContentServer
 {
     private readonly Dictionary<string, byte[]> _blobs;
     private readonly byte[] _manifest;
+    private readonly Func<IReadOnlyList<int>, Stream>? _download;
+    private readonly Func<string, byte[]>? _servedData;
 
-    public TestContentServer(IReadOnlyList<(string Path, byte[] Data)> files)
+    public TestContentServer(
+        IReadOnlyList<(string Path, byte[] Data)> files,
+        Func<IReadOnlyList<int>, Stream>? download = null,
+        Func<string, byte[]>? servedData = null)
     {
         Files = files;
+        _download = download;
+        _servedData = servedData;
         _blobs = files.ToDictionary(file => file.Path, file => file.Data);
         var entries = files
-            .Select(file => new SS14ContentEntry(file.Path, SS14Hashes.Blake2b(file.Data)))
+            .Select(file => new SS14ContentEntry(file.Path, SS14ContentManifests.Blake2b256(file.Data)))
             .ToArray();
         Manifest = SS14ContentManifests.Generate(entries);
         _manifest = Encoding.UTF8.GetBytes(
@@ -132,11 +139,22 @@ internal sealed class TestContentServer
             var indexes = new List<int>();
             for (var offset = 0; offset + 4 <= body.Length; offset += 4)
                 indexes.Add(BinaryPrimitives.ReadInt32LittleEndian(body.AsSpan(offset, 4)));
+            if (_download is not null)
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StreamContent(_download(indexes))
+                    {
+                        Headers = { ContentType = new MediaTypeHeaderValue("application/octet-stream") },
+                    },
+                };
+            }
             var stream = new MemoryStream();
             stream.Write(new byte[4]);
             foreach (var index in indexes)
             {
-                var data = _blobs[Manifest.Entries[index].Path];
+                var entryPath = Manifest.Entries[index].Path;
+                var data = _servedData is null ? _blobs[entryPath] : _servedData(entryPath);
                 var header = new byte[4];
                 BinaryPrimitives.WriteInt32LittleEndian(header, data.Length);
                 stream.Write(header);

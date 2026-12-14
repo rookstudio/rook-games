@@ -25,6 +25,7 @@ public sealed class HonkaiPlayTests
         fixture.Gate.LastGameId.Should().Be("eco:honkai");
         fixture.Gate.LastInstanceId.Should().BeNull();
         fixture.Platform.Started.Should().BeEmpty("the gate must block before any process starts");
+        fixture.Plays.Started.Should().BeEmpty("the gate must block before any session begins");
     }
 
     [Fact]
@@ -39,6 +40,7 @@ public sealed class HonkaiPlayTests
         preview.GetProperty("command").GetString().Should().Be(launcher);
         preview.GetProperty("started").GetBoolean().Should().BeFalse();
         fixture.Platform.Started.Should().BeEmpty();
+        fixture.Plays.Started.Should().BeEmpty();
 
         var launched = HonkaiModuleFixture.Payload(
             await fixture.Ok("--json", "honkai", "play", "--allow-launch"));
@@ -49,6 +51,15 @@ public sealed class HonkaiPlayTests
         start.FileName.Should().Be(launcher);
         start.WorkingDirectory.Should().Be(Path.GetDirectoryName(launcher));
         start.ShellExecute.Should().BeFalse();
+
+        var session = fixture.Plays.Started.Should().ContainSingle().Subject;
+        session.Start.GameId.Should().Be("eco:honkai");
+        session.Start.GameName.Should().Be("Honkai Impact 3rd");
+        session.Start.InstanceId.Should().Be(ContentInstanceIds.Single);
+        session.Start.AccountId.Should().BeNull();
+        session.Start.Source.Should().Be(PlaySessionSources.External);
+        session.Start.Tracking.Should().Be(PlayTrackingModes.External);
+        session.Evidence.Names.Should().Contain("HYP.exe").And.Contain("BH3.exe");
     }
 
     [Fact]
@@ -65,6 +76,8 @@ public sealed class HonkaiPlayTests
         start.FileName.Should().Be(Path.Combine(fixture.GameRoot, "BH3.exe"));
         start.WorkingDirectory.Should().Be(fixture.GameRoot);
         start.ShellExecute.Should().BeFalse();
+        fixture.Plays.Started.Should().ContainSingle()
+            .Which.Evidence.Names.Should().Equal("BH3.exe");
     }
 
     [Fact]
@@ -87,6 +100,8 @@ public sealed class HonkaiPlayTests
             "honkai.steam-direct-unsupported");
         fixture.Platform.Started.Should().BeEmpty(
             "Rook does not own the Steam executable, so it must not start one");
+        fixture.Plays.Started.Should().BeEmpty(
+            "a refused hand-off must not begin a session");
     }
 
     [Fact]
@@ -109,6 +124,18 @@ public sealed class HonkaiPlayTests
         fixture.Platform.Started.Should().OnlyContain(start =>
             start.FileName == HonkaiGame.Descriptor.SteamRunUrl! && start.ShellExecute);
 
+        fixture.Plays.Started.Should().HaveCount(2);
+        fixture.Plays.Started.Should().OnlyContain(watch =>
+            watch.Start.GameId == "eco:honkai"
+            && watch.Start.Source == PlaySessionSources.External
+            && watch.Start.Tracking == PlayTrackingModes.External
+            && watch.Evidence.Names.SequenceEqual(new[] { "BH3.exe" }));
+
+        var steamStatus = await fixture.Host.Games.Single().InspectAsync();
+        steamStatus.OwningStore.Should().Be("steam");
+        steamStatus.ExternalIdentity.Should().Be(new GameExternalIdentity(
+            GameExternalIdentityKinds.SteamApp, HonkaiGame.Descriptor.SteamAppId!));
+
         var update = fixture.Host.Games.Single().Should().BeAssignableTo<IGameUpdate>().Subject;
         var exception = await Assert.ThrowsAsync<GameUpdateException>(() =>
             update.ApplyAsync(new GameUpdateRequest(
@@ -127,6 +154,7 @@ public sealed class HonkaiPlayTests
         HonkaiModuleFixture.ErrorCode(run).Should().Be("honkai.launcher-missing");
         HonkaiModuleFixture.ErrorMessage(run).Should().Contain("HYP.exe");
         fixture.Platform.Started.Should().BeEmpty();
+        fixture.Plays.Started.Should().BeEmpty();
     }
 
     [Fact]

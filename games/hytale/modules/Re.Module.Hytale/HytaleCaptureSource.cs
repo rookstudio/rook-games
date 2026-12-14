@@ -14,8 +14,8 @@ internal enum HytaleCapturePlatform
 
 /// <summary>Hytale's capture sources. The client writes <c>Hytale Screenshots</c> beside the
 /// client executable on Linux and into the user's Pictures folder on Windows; macOS has no
-/// documented location, so it declares none. The Windows folder is user-wide, so it is bound to
-/// the selected (or only) instance until the platform can express an instance-less root.</summary>
+/// documented location, so it declares none. The Windows folder is user-wide and is declared as a
+/// global root (<see cref="CaptureRoot.InstanceId"/> null) independent of any instance.</summary>
 internal sealed class HytaleCaptureSource(
     HytaleGame game,
     string? picturesDirectory = null) : ICaptureSource
@@ -44,8 +44,7 @@ internal sealed class HytaleCaptureSource(
             CurrentPlatform(),
             Pictures(picturesDirectory),
             document.Instances,
-            requested,
-            document.SelectedInstanceId);
+            requested);
     }
 
     /// <summary>Resolves the declared roots for one platform. Paths follow the published
@@ -55,11 +54,15 @@ internal sealed class HytaleCaptureSource(
         string picturesDirectory,
         IReadOnlyList<HytaleInstance> instances,
         string? requestedInstanceId,
-        string? selectedInstanceId)
+        string? selectedInstanceId = null)
     {
         ArgumentNullException.ThrowIfNull(instances);
+        _ = selectedInstanceId;
+        var globalRequested = string.Equals(
+            requestedInstanceId, CaptureInstanceIds.Global, StringComparison.OrdinalIgnoreCase);
+        var concreteRequested = requestedInstanceId is not null && !globalRequested;
         HytaleInstance? only = null;
-        if (requestedInstanceId is not null)
+        if (concreteRequested)
         {
             only = instances.FirstOrDefault(instance => string.Equals(
                 instance.Id, requestedInstanceId, StringComparison.Ordinal));
@@ -74,35 +77,19 @@ internal sealed class HytaleCaptureSource(
         switch (platform)
         {
             case HytaleCapturePlatform.Windows:
-            {
-                var bound = only
-                    ?? instances.FirstOrDefault(instance => string.Equals(
-                        instance.Id, selectedInstanceId, StringComparison.Ordinal))
-                    ?? (instances.Count == 1 ? instances[0] : null);
-                if (bound is null)
-                {
-                    throw new CaptureException(
-                        CaptureErrorCodes.NoSource,
-                        instances.Count == 0
-                            ? "No Hytale instance is registered; the Windows screenshot folder is "
-                                + "user-wide and needs an instance to bind to. Run: "
-                                + "rl hytale setup --name NAME"
-                            : "Hytale has several instances and none is selected; the Windows "
-                                + "screenshot folder is user-wide. Run: rl hytale instance use NAME");
-                }
-
                 return
                 [
                     new CaptureRoot(
                         RootId,
-                        bound.Id,
+                        InstanceId: null,
                         Path.Combine(picturesDirectory, FolderName),
                         ImageExtensions,
                         FolderName),
                 ];
-            }
 
             case HytaleCapturePlatform.Linux:
+                if (globalRequested)
+                    return [];
                 return instances
                     .Where(instance => only is null
                         || string.Equals(instance.Id, only.Id, StringComparison.Ordinal))

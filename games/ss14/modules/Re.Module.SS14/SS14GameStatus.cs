@@ -21,7 +21,9 @@ internal sealed class SS14GameStatus(SS14Game game)
         UsesAccounts = true,
         HasMods = false,
         ManagesInstall = true,
-        ManagesLaunch = true,
+        CanLaunch = true,
+        SupervisesProcess = true,
+        ExternalStores = [],
     };
 
     public string Id => EcosystemId;
@@ -122,7 +124,17 @@ internal sealed class SS14GameStatus(SS14Game game)
             : null;
         var facts = new Dictionary<string, string>(StringComparer.Ordinal);
         if (status.Account is not null)
+        {
             facts["account"] = status.Account.Username;
+            if (status.AccountHealth is { } health)
+            {
+                facts["accountHealth"] = health.State;
+                facts["accountExpiry"] = health.ExpiryUtc?.ToString("O") ?? string.Empty;
+                facts["accountRefreshable"] = health.CanRefresh ? "yes" : "no";
+                if (!string.IsNullOrWhiteSpace(health.Next))
+                    facts["accountNext"] = health.Next!;
+            }
+        }
         if (presentEngine is not null)
             facts["engine"] = presentEngine.Version;
         facts["auth"] = !status.AccountsAvailable
@@ -174,6 +186,9 @@ internal sealed class SS14GameStatus(SS14Game game)
                     ServerName(status.State, selectedServer)),
             Facts = facts,
             Capabilities = DeclaredCapabilities,
+            OwningStore = null,
+            Source = GameCardSources.Module,
+            Kind = "game",
             InstallState = installState,
             InstallDetail = detail,
             InstallEvidence = evidence,

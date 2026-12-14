@@ -346,7 +346,9 @@ public sealed class DrgModIoTests
 
         await add.Should().ThrowAsync<InvalidDataException>().WithMessage("*MD5*");
         mods.List().Mods.Should().BeEmpty();
-        Directory.EnumerateFileSystemEntries(layout.CacheRoot).Should().BeEmpty();
+        Directory.EnumerateFileSystemEntries(layout.CacheRoot)
+            .Where(entry => Path.GetFileName(entry) != ".transfer-locks")
+            .Should().BeEmpty();
     }
 
     [Fact]
@@ -665,6 +667,53 @@ public sealed class DrgModIoTests
     }
 
     [Fact]
+    public async Task ObservedDownloadCacheIsReusedWithoutANetworkRequest()
+    {
+        using var temp = new TempDirectory();
+        var layout = DrgLayout.Create(temp.Path, null);
+        var profiles = new DrgProfiles(layout);
+        var dub = ZipOfPak(temp.Path, "Dub.pak", "dub.zip");
+        var hub = ZipOfPak(temp.Path, "ModHub.pak", "modhub.zip");
+        var handler = new ModIoHandler(dub, hub);
+        using var http = new HttpClient(handler);
+        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+        profiles.EnsureDefaultActive();
+        await mods.AddAsync([new DrgModSource(MainUrl)], true, CancellationToken.None);
+        mods.Remove([MainName, "Mod Hub"]);
+        Directory.Delete(layout.LibraryRoot, recursive: true);
+        File.Delete(Path.Combine(layout.CacheRoot, "modio-files.json"));
+        var downloads = handler.Requests.Count(url => url == "https://cdn.test/dub.zip");
+
+        var added = await mods.AddAsync(
+            [new DrgModSource(MainUrl, "Main Again")],
+            true,
+            CancellationToken.None);
+
+        added.Added.Should().ContainSingle(mod => mod.Name == "Main Again");
+        handler.Requests.Count(url => url == "https://cdn.test/dub.zip")
+            .Should().Be(downloads, "the observed cache holds the exact URL bytes");
+    }
+
+    [Fact]
+    public async Task DirectUrlDownloadRetriesAfterTransientServerError()
+    {
+        using var temp = new TempDirectory();
+        var layout = DrgLayout.Create(temp.Path, null);
+        var profiles = new DrgProfiles(layout);
+        var pak = CreateLocalPak(temp.Path);
+        var handler = new FlakyHandler(File.ReadAllBytes(pak));
+        using var http = new HttpClient(handler);
+        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+        profiles.EnsureDefaultActive();
+
+        var added = await mods.AddAsync(
+            [new DrgModSource("https://example.test/Retry.pak")], true, CancellationToken.None);
+
+        added.Added.Should().ContainSingle();
+        handler.Requests.Should().Be(2);
+    }
+
+    [Fact]
     public async Task DownloadReportsByteProgress()
     {
         using var temp = new TempDirectory();
@@ -749,6 +798,36 @@ public sealed class DrgModIoTests
 
         await add.Should().ThrowAsync<InvalidOperationException>()
             .WithMessage("*Deep Rock*");
+    }
+
+    private static string CreateLocalPak(string directory)
+    {
+        var path = Path.Combine(directory, "LocalRetry.pak");
+        using var stream = File.Create(path);
+        var writer = new PakBuilder()
+            .Compression([PakCompression.Zlib])
+            .Writer(stream, PakVersion.V11, "../../../");
+        writer.WriteFile("FSD/Content/Test/LocalRetry.uasset", [1, 2, 3]);
+        writer.WriteIndex();
+        return path;
+    }
+
+    private sealed class FlakyHandler(byte[] content) : HttpMessageHandler
+    {
+        public int Requests { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            Requests++;
+            return Task.FromResult(Requests == 1
+                ? new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+                : new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new ByteArrayContent(content),
+                });
+        }
     }
 
     private static string Md5(byte[] content) =>

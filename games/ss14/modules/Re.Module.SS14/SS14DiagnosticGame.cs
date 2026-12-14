@@ -11,7 +11,7 @@ namespace Re.Module.SS14;
 internal sealed partial class SS14DiagnosticGame(SS14Game game) : IDiagnostics
 {
     /// <summary>The one instance id SS14 exposes: the module-wide cache, not a per-server install.</summary>
-    internal const string InstanceId = "local";
+    internal const string InstanceId = ContentInstanceIds.Single;
 
     /// <summary>Stable finding codes. A surface groups and links these; the prose may improve.</summary>
     internal const string NativeLoaderFailed = "ss14.native.load-failed";

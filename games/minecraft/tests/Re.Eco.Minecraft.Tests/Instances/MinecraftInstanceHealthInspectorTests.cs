@@ -138,14 +138,21 @@ public sealed class MinecraftInstanceHealthInspectorTests
         var store = new MemoryStore();
         await new MinecraftInstanceRegistry(store).CreateAsync(
             new CreateMinecraftInstance("main", "Main", "1.20.1"));
+        var pendingRecipe = new PackGenerationRecipe("gen", [], [], []);
         await store.SetAsync(
             new EntityRef(MinecraftPackDesiredState.ComponentId, "main"),
             new MinecraftPackDesiredState
             {
                 Revision = 1,
-                Provenance = new PackProvenance(
-                    "mrpack", "cool-pack", "1.0", "sha1:" + new string('a', 40)),
-                Pending = new PackGenerationRecipe("gen", [], [], []),
+                PendingGeneration = "gen",
+                Generations =
+                [
+                    new PackGenerationEntry(
+                        "gen",
+                        new PackProvenance(
+                            "mrpack", "cool-pack", "1.0", "sha1:" + new string('a', 40)),
+                        pendingRecipe),
+                ],
             });
 
         var health = (await new MinecraftInstanceHealthInspector(store).ReadAsync())

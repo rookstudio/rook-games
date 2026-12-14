@@ -249,7 +249,7 @@ public sealed class SS14ModuleServiceTests
 
         public SS14ContentManifest Manifest { get; } = SS14ContentManifests.Generate(
             files.Select(file => new SS14ContentEntry(
-                file.Path, SS14Hashes.Blake2b(file.Data))).ToArray());
+                file.Path, SS14ContentManifests.Blake2b256(file.Data))).ToArray());
 
         private byte[] ManifestBytes => Encoding.UTF8.GetBytes(
             SS14ContentManifests.Header + "\n"

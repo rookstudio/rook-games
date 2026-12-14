@@ -92,3 +92,48 @@ public sealed class HytaleContentEditTests
         }
     }
 }
+
+/// <summary>The game-neutral content conflict view must use stable platform kinds, not the game's
+/// private tokens, and the status contribution must publish the same map conformance checks.</summary>
+public sealed class HytaleContentConformanceTests
+{
+    [Fact]
+    public async Task ConflictMapCoversEveryEmittedCodeAndTheStatusPublishesIt()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var (_, game, _) = TestTree.Instance(root);
+            var contribution = new HytaleGameStatus(game);
+            var source = contribution
+                .Should().BeAssignableTo<IContentConflictKindSource>().Subject;
+            var map = source.ConflictKindMap;
+
+            map.Aliases.Keys.Should().Contain(
+            [
+                HytaleContentGame.ConflictCycle,
+                HytaleContentGame.ConflictConflict,
+                HytaleContentGame.ConflictMissing,
+                HytaleContentGame.ConflictIncompatible,
+            ]);
+            map.Aliases.Values.Should().OnlyContain(
+                value => ContentSortConflictKinds.IsKnown(value));
+            map.Map(HytaleContentGame.ConflictCycle)
+                .Should().Be(ContentSortConflictKinds.Cycle);
+            map.Map(HytaleContentGame.ConflictConflict)
+                .Should().Be(ContentSortConflictKinds.Incompatible);
+            map.Map(HytaleContentGame.ConflictMissing)
+                .Should().Be(ContentSortConflictKinds.Missing);
+            map.Map(HytaleContentGame.ConflictIncompatible)
+                .Should().Be(ContentSortConflictKinds.Incompatible);
+
+            var status = await contribution.InspectAsync();
+            status.Instances.Should().NotBeNull();
+            source.ConflictKindMap.Should().BeSameAs(HytaleContentGame.ConflictKindMap);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+}

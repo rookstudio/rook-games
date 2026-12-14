@@ -6,6 +6,7 @@ using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
 using FluentAssertions;
+using Re.Platform;
 
 namespace Re.Eco.Sunrise.Tests;
 
@@ -19,6 +20,7 @@ public sealed class SunrisePreparationTests
         var api = $$"""
             [
               {
+                "version": {"semver": "25.0.2"},
                 "binary": {
                   "package": {
                     "link": "https://example.test/jdk.tar.gz",
@@ -32,16 +34,25 @@ public sealed class SunrisePreparationTests
         try
         {
             using var http = new HttpClient(new AdoptiumHandler(api, archive));
+            var probe = new TestJavaProbe
+            {
+                OnInspect = (executable, minimum) => new JavaRuntimeInfo(
+                    executable, true, 25 >= minimum, 25, "Java 25"),
+            };
             var preparation = new SunrisePreparation(
-                new SunriseLayout(root), http, new TestPlatformEnvironment(), new TestJavaProbe());
+                new SunriseLayout(root), http,
+                new TestPlatformEnvironment(isLinux: false), probe);
             var progress = new List<SunrisePrepareProgress>();
 
-            var home = await preparation.DownloadJavaAsync(
-                25, new InlineProgress<SunrisePrepareProgress>(progress.Add), CancellationToken.None);
+            var home = await preparation.EnsureJavaAsync(
+                25, null, new InlineProgress<SunrisePrepareProgress>(progress.Add),
+                CancellationToken.None);
 
-            home.Should().Be(Path.Combine(root, "runtime", "java-25"));
+            home.Should().Be(Path.Combine(root, "runtime", "25.0.2"));
             File.Exists(Path.Combine(home, "bin", "java")).Should().BeTrue(
                 "a SHA-256 checksum must accept Adoptium's archive, not reject it as SHA-1");
+            progress.Should().Contain(item => item.Message.Contains("Downloading Java 25"));
+            progress.Should().Contain(item => item.Message == "Downloading Java runtime");
             progress.Should().Contain(item => item.Message.Contains("Java 25 ready"));
         }
         finally

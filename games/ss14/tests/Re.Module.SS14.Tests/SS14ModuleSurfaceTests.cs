@@ -3,6 +3,7 @@ using System.Text.Json;
 using FluentAssertions;
 using Re.Abi;
 using Re.Eco.SS14;
+using Re.Product;
 
 namespace Re.Module.SS14.Tests;
 
@@ -406,6 +407,122 @@ public sealed class SS14ModuleSurfaceTests
         statusPayload.GetProperty("accountsAvailable").GetBoolean().Should().BeTrue();
         statusPayload.GetProperty("accountName").GetString().Should().Be("Player");
         fixture.Http.Requests.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task ServerBrowserJoinResolvesACachedHubRowWithoutNetworkOrProcess()
+    {
+        await using var fixture = await SS14ModuleFixture.StartAsync(
+            options => options with { NoDefaultHubs = true });
+        await fixture.Ok("--json", "ss14", "hub", "add", "Hub", "https://hub.test/");
+        fixture.Http.Map(
+            "https://hub.test/api/servers",
+            JsonSerializer.Serialize(new[]
+            {
+                new
+                {
+                    address = "ss14://play.example:1212",
+                    statusData = new { name = "Play" },
+                },
+            }),
+            contentType: "application/json");
+        var registry = fixture.Host.Services.Find<ServerBrowserRegistry>();
+        registry.Should().NotBeNull();
+        var browser = registry!.Find("eco:ss14");
+        browser.Should().NotBeNull();
+        var joinBrowser = browser!.Should().BeAssignableTo<IServerBrowserJoin>().Subject;
+
+        var listed = await browser!.ListAsync(new ServerBrowserQuery());
+        listed.Servers.Should().ContainSingle().Which.CanJoin.Should().BeTrue();
+        var requestsBefore = fixture.Http.Requests.Count;
+
+        var join = await joinBrowser.ResolveJoinAsync(new ServerBrowserJoinRequest(
+            "eco:ss14",
+            "ss14://play.example",
+            Address: "ss14://play.example:1212",
+            Confirmed: true,
+            AllowDownload: true,
+            AcceptPolicy: true));
+
+        fixture.Http.Requests.Should().HaveCount(requestsBefore);
+        join.GameId.Should().Be("eco:ss14");
+        join.ServerId.Should().Be("ss14://play.example");
+        join.SubjectKind.Should().Be(SS14Kinds.Server);
+        join.SubjectId.Should().Be("ss14://play.example");
+        join.Command.Route.Should().Be("ss14 play");
+        join.Command.Arguments.Should().Equal(
+            "ss14://play.example", "--accept-policy", "--allow-download", "--allow-launch");
+        join.Summary.Should().Contain("Play");
+    }
+
+    [Fact]
+    public async Task ServerBrowserJoinUsesFavoritesAndHistoryWithoutAnyNetwork()
+    {
+        await using var fixture = await SS14ModuleFixture.StartAsync(
+            options => options with { NoDefaultHubs = true });
+        await fixture.Host.Store.SetAsync(
+            new EntityRef("ss14.state", "root"),
+            new SS14StateDocument
+            {
+                Favorites =
+                [
+                    new SS14Favorite { Address = "ss14://fav.example", Name = "Favorite" },
+                ],
+                History =
+                [
+                    new SS14HistoryEntry
+                    {
+                        Address = "ss14://hist.example",
+                        Name = "History",
+                        LastConnectedAt = DateTimeOffset.UtcNow,
+                        Connections = 2,
+                    },
+                ],
+            });
+        var registry = fixture.Host.Services.Find<ServerBrowserRegistry>();
+        registry.Should().NotBeNull();
+        var browser = registry!.Find("eco:ss14")!
+            .Should().BeAssignableTo<IServerBrowserJoin>().Subject;
+
+        var favorite = await browser.ResolveJoinAsync(new ServerBrowserJoinRequest(
+            "eco:ss14", "ss14://fav.example", Confirmed: false));
+        var history = await browser.ResolveJoinAsync(new ServerBrowserJoinRequest(
+            "eco:ss14", "ss14://hist.example"));
+
+        favorite.Command.Route.Should().Be("ss14 play");
+        favorite.Command.Arguments.Should().Equal("ss14://fav.example");
+        favorite.Summary.Should().Contain("Favorite");
+        history.SubjectId.Should().Be("ss14://hist.example");
+        history.Command.Arguments.Should().Equal("ss14://hist.example");
+        history.Summary.Should().Contain("History");
+        fixture.Http.Requests.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ServerBrowserJoinRefusesUnknownAndMalformedRequestsWithTypedCodes()
+    {
+        await using var fixture = await SS14ModuleFixture.StartAsync(
+            options => options with { NoDefaultHubs = true });
+        var registry = fixture.Host.Services.Find<ServerBrowserRegistry>();
+        registry.Should().NotBeNull();
+        var browser = registry!.Find("eco:ss14")!
+            .Should().BeAssignableTo<IServerBrowserJoin>().Subject;
+
+        var unknown = () => browser.ResolveJoinAsync(new ServerBrowserJoinRequest(
+            "eco:ss14", "ss14://missing.example"));
+        var wrongGame = () => browser.ResolveJoinAsync(new ServerBrowserJoinRequest(
+            "eco:other", "ss14://missing.example"));
+        var malformed = () => browser.ResolveJoinAsync(new ServerBrowserJoinRequest(
+            "eco:ss14", "ss14://missing.example", Address: "https://not-ss14.example"));
+
+        var unknownError = (await unknown.Should().ThrowAsync<InvalidOperationException>()).Which;
+        unknownError.Message.Should().Contain(ServerBrowserErrorCodes.JoinUnknown);
+        unknownError.Data["code"].Should().Be(ServerBrowserErrorCodes.JoinUnknown);
+        (await wrongGame.Should().ThrowAsync<InvalidOperationException>())
+            .Which.Message.Should().Contain(ServerBrowserErrorCodes.JoinUnavailable);
+        (await malformed.Should().ThrowAsync<InvalidOperationException>())
+            .Which.Message.Should().Contain(ServerBrowserErrorCodes.JoinRefused);
+        fixture.Http.Requests.Should().BeEmpty();
     }
 
     private static void SeedEngine(SS14ModuleFixture fixture, string version)

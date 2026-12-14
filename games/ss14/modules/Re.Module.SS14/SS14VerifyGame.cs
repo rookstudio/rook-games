@@ -10,7 +10,7 @@ namespace Re.Module.SS14;
 internal sealed class SS14VerifyGame(SS14Game game) : IGameVerify
 {
     /// <summary>The one instance SS14 exposes: its module-wide cache.</summary>
-    internal const string DefaultInstanceId = "local";
+    internal const string DefaultInstanceId = ContentInstanceIds.Single;
 
     /// <summary>What <see cref="GameVerifyResult.Checked"/> counts: manifest entries.</summary>
     internal const string CheckedKind = "manifest";

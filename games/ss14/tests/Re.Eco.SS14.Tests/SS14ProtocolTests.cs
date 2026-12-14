@@ -48,7 +48,7 @@ public sealed class SS14ProtocolTests
         var data = "hello"u8.ToArray();
         var entries = new[]
         {
-            new SS14ContentEntry("Resources/Prototypes/test.yml", SS14Hashes.Blake2b(data)),
+            new SS14ContentEntry("Resources/Prototypes/test.yml", SS14ContentManifests.Blake2b256(data)),
         };
         var manifest = SS14ContentManifests.Generate(entries);
         var text = SS14ContentManifests.Header + "\n"

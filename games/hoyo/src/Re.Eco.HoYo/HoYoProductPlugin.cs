@@ -72,6 +72,7 @@ public static class HoYoComposition
         var captures = new HoYoCaptureSource(game, discovery);
         var updateGate = services.Find<IGameUpdateGate>();
         var launchGate = services.Find<IGameLaunchGate>();
+        var externalPlays = services.Find<IExternalPlaySessions>();
 
         var pluginId = new PluginId(game.PluginId);
         builder.AddGame(
@@ -82,7 +83,8 @@ public static class HoYoComposition
             pluginId,
             new HoYoProductPlugin(
                 new HoYoOperations(
-                    game, discovery, settings, launcher, platform, updateGate, launchGate),
+                    game, discovery, settings, launcher, platform, updateGate, launchGate,
+                    externalPlays),
                 commandAssembly));
     }
 }

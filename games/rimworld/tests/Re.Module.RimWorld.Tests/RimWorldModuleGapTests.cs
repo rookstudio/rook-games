@@ -486,15 +486,41 @@ public sealed class RimWorldModuleGapTests
 
         var capture = await share.CaptureAsync(
             new ShareCaptureRequest(target, "Active", null, null, IncludeUserFiles: false));
-        capture.Payload.Kind.Should().Be("rimworld/loadorder-v1");
+        share.Should().BeAssignableTo<IShareGamePayloadContract>()
+            .Which.PayloadContract.Should().Be(SharePayloadContract.Normalized);
+        capture.Payload.Kind.Should().Be("rimworld/loadorder-v2");
         capture.Attachments.Should().BeEmpty();
         capture.Sources.Should().BeEmpty();
         capture.Warning.Should().Contain("ghost.mod");
 
         using var document = JsonDocument.Parse(capture.Payload.Json);
         document.RootElement.GetProperty("profile").GetString().Should().Be("active");
-        document.RootElement.GetProperty("activeMods").EnumerateArray()
-            .Select(item => item.GetString()).Should().Equal("author.alpha", "ghost.mod");
+        var mods = document.RootElement.GetProperty("mods").EnumerateArray().ToArray();
+        mods.Select(mod => mod.GetProperty("packageId").GetString())
+            .Should().Equal("author.alpha", "ghost.mod");
+        mods[0].GetProperty("name").GetString().Should().Be("Alpha");
+        mods[0].GetProperty("version").GetString().Should().Be("1.0");
+        mods[0].GetProperty("source").GetString().Should().Be("local");
+        mods[0].TryGetProperty("publishedFileId", out var localPublished).Should().BeTrue();
+        localPublished.ValueKind.Should().Be(JsonValueKind.Null);
+        mods[1].GetProperty("packageId").GetString().Should().Be("ghost.mod");
+
+        capture.Payload.References.Should().NotBeNull();
+        var references = capture.Payload.References!;
+        references.Should().HaveCount(2);
+        var local = references.Single(entry => entry.Id == "author.alpha");
+        local.Name.Should().Be("Alpha");
+        local.Kind.Should().Be(ShareContentKinds.Mod);
+        local.Version.Should().Be("1.0");
+        local.Provider.Should().Be("local");
+        local.ProjectId.Should().Be("author.alpha");
+        local.FileId.Should().BeNull();
+        local.Required.Should().BeTrue();
+        local.InstallHint.Should().BeNull();
+        var ghost = references.Single(entry => entry.Id == "ghost.mod");
+        ghost.Provider.Should().BeNull();
+        ghost.InstallHint.Should().BeNull();
+        ghost.Required.Should().BeTrue();
 
         var profile = ShareProfile(capture.Payload);
         var preview = await share.PreviewAsync(

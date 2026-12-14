@@ -23,6 +23,7 @@ public sealed class ZzzPlayTests
         fixture.Gate.LastGameId.Should().Be("eco:zzz");
         fixture.Gate.LastInstanceId.Should().BeNull();
         fixture.Platform.Started.Should().BeEmpty("the gate must block before any process starts");
+        fixture.Plays.Started.Should().BeEmpty("the gate must block before any session begins");
     }
 
     [Fact]
@@ -36,6 +37,7 @@ public sealed class ZzzPlayTests
         preview.GetProperty("command").GetString().Should().Be(launcher);
         preview.GetProperty("started").GetBoolean().Should().BeFalse();
         fixture.Platform.Started.Should().BeEmpty();
+        fixture.Plays.Started.Should().BeEmpty();
 
         var launched = ZzzModuleFixture.Payload(
             await fixture.Ok("--json", "zzz", "play", "--allow-launch"));
@@ -52,6 +54,17 @@ public sealed class ZzzPlayTests
         fixture.Platform.Started[1].FileName
             .Should().Be(Path.Combine(fixture.GameRoot, "ZenlessZoneZero.exe"));
         fixture.Platform.Started[1].WorkingDirectory.Should().Be(fixture.GameRoot);
+
+        fixture.Plays.Started.Should().HaveCount(2);
+        var handoff = fixture.Plays.Started[0];
+        handoff.Start.GameId.Should().Be("eco:zzz");
+        handoff.Start.GameName.Should().Be("Zenless Zone Zero");
+        handoff.Start.InstanceId.Should().Be(ContentInstanceIds.Single);
+        handoff.Start.AccountId.Should().BeNull();
+        handoff.Start.Source.Should().Be(PlaySessionSources.External);
+        handoff.Start.Tracking.Should().Be(PlayTrackingModes.External);
+        handoff.Evidence.Names.Should().Contain("HYP.exe").And.Contain("ZenlessZoneZero.exe");
+        fixture.Plays.Started[1].Evidence.Names.Should().Equal("ZenlessZoneZero.exe");
     }
 
     [Fact]
@@ -62,12 +75,15 @@ public sealed class ZzzPlayTests
         var missing = await fixture.Fails("--json", "zzz", "play", "--allow-launch");
         ZzzModuleFixture.ErrorCode(missing).Should().Be("zzz.launcher-missing");
         ZzzModuleFixture.ErrorMessage(missing).Should().Contain("HYP.exe");
+        fixture.Plays.Started.Should().BeEmpty("a refused hand-off must not begin a session");
 
         var direct = ZzzModuleFixture.Payload(
             await fixture.Ok("--json", "zzz", "play", "--allow-launch", "--direct"));
         direct.GetProperty("started").GetBoolean().Should().BeTrue();
         fixture.Platform.Started.Should().ContainSingle()
             .Which.FileName.Should().Be(Path.Combine(fixture.GameRoot, "ZenlessZoneZero.exe"));
+        fixture.Plays.Started.Should().ContainSingle()
+            .Which.Evidence.Names.Should().Equal("ZenlessZoneZero.exe");
     }
 
     [Fact]

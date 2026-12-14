@@ -31,6 +31,7 @@ internal sealed class DrgModuleFixture : IAsyncDisposable
         ProductPaths paths,
         TestHttpHandler http,
         TestProcessQuery processes,
+        FakeExternalPlaySessions plays,
         string steamRoot,
         string? gameDirectory)
     {
@@ -38,6 +39,7 @@ internal sealed class DrgModuleFixture : IAsyncDisposable
         Paths = paths;
         Http = http;
         Processes = processes;
+        Plays = plays;
         SteamRoot = steamRoot;
         _gameDirectory = gameDirectory;
     }
@@ -47,6 +49,8 @@ internal sealed class DrgModuleFixture : IAsyncDisposable
     public TestHttpHandler Http { get; }
 
     public TestProcessQuery Processes { get; }
+
+    public FakeExternalPlaySessions Plays { get; }
 
     public string SteamRoot { get; }
 
@@ -98,6 +102,8 @@ internal sealed class DrgModuleFixture : IAsyncDisposable
         services.Provide(http.CreateClient());
         var processes = new TestProcessQuery();
         services.Provide<IProcessQuery>(processes);
+        var plays = new FakeExternalPlaySessions();
+        services.Provide<IExternalPlaySessions>(plays);
         var configuration = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["RELIB_STEAM_ROOT"] = steamRoot,
@@ -113,7 +119,7 @@ internal sealed class DrgModuleFixture : IAsyncDisposable
             modules.Add(new TestIntegrationProviderModule(
                 "re.test.drg-provider-2", "test-drg-provider-2"));
 
-        var fixture = new DrgModuleFixture(root, paths, http, processes, steamRoot, game);
+        var fixture = new DrgModuleFixture(root, paths, http, processes, plays, steamRoot, game);
         fixture.Host = await ModuleTestHost.StartAsync(
             modules,
             new ModuleTestHostOptions
@@ -351,4 +357,45 @@ internal sealed class DrgModuleFixture : IAsyncDisposable
         writer.Flush();
         return stream.ToArray();
     }
+}
+
+
+internal sealed class FakeExternalPlaySessions : IExternalPlaySessions
+{
+    public List<ExternalPlayWatch> Started { get; } = [];
+
+    public bool ThrowOnBegin { get; set; }
+
+    public Task<PlaySession> BeginAsync(
+        ExternalPlayWatch watch,
+        CancellationToken ct = default)
+    {
+        if (ThrowOnBegin)
+            throw new InvalidOperationException("play stats store unavailable");
+        Started.Add(watch);
+        var start = watch.Start;
+        return Task.FromResult(new PlaySession(
+            start.SessionId ?? Guid.NewGuid().ToString("n"),
+            start.GameId,
+            start.GameName,
+            start.InstanceId,
+            start.InstanceName,
+            start.AccountId,
+            start.Version,
+            start.Loader,
+            start.Source,
+            start.Tracking,
+            PlaySessionStates.Running,
+            start.StartedAt ?? DateTimeOffset.UtcNow,
+            null,
+            0,
+            start.ProcessId,
+            start.ProcessStartedAt,
+            null,
+            null,
+            null));
+    }
+
+    public Task<bool> StopAsync(string sessionId, CancellationToken ct = default) =>
+        Task.FromResult(true);
 }

@@ -259,9 +259,16 @@ public sealed class HytaleModuleTests
             status.Capabilities.HasMods.Should().BeTrue();
             status.Capabilities.UsesAccounts.Should().BeTrue();
             status.Capabilities.ManagesInstall.Should().BeTrue();
-            status.Capabilities.ManagesLaunch.Should().BeTrue();
+            status.Capabilities.CanLaunch.Should().BeTrue();
+            status.Capabilities.SupervisesProcess.Should().BeTrue(
+                "Hytale's native client is started and waited on by the launcher");
             status.Capabilities.ContributesInstances.Should().BeTrue();
-            status.Capabilities.ExternalStore.Should().Be("hytale");
+            status.Capabilities.ExternalStores.Should().Equal("hytale");
+            status.OwningStore.Should().Be("hytale");
+            status.Source.Should().Be(GameCardSources.Module);
+            status.Kind.Should().Be(ModuleKinds.Game);
+            gameStatus.Should().BeAssignableTo<IExternalStoreGame>()
+                .Which.ExternalStores.Should().Equal("hytale");
             status.InstallState.Should().Be(LauncherGameInstallState.Installed);
             status.InstallEvidence.Should().NotBeNull();
             status.InstallEvidence!.Source.Should().Be("hytale-client");

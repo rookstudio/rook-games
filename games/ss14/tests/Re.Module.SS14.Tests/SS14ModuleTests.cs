@@ -159,7 +159,13 @@ public sealed class SS14ModuleTests
         status.Capabilities.UsesAccounts.Should().BeTrue();
         status.Capabilities.ContributesInstances.Should().BeFalse();
         status.Capabilities.ManagesInstall.Should().BeTrue();
-        status.Capabilities.ManagesLaunch.Should().BeTrue();
+        status.Capabilities.CanLaunch.Should().BeTrue();
+        status.Capabilities.SupervisesProcess.Should().BeTrue();
+        status.Capabilities.ExternalStores.Should().BeEmpty();
+        status.OwningStore.Should().BeNull();
+        status.Source.Should().Be(GameCardSources.Module);
+        status.Kind.Should().Be("game");
+        status.ExternalIdentity.Should().BeNull();
         status.Instances.Should().BeEmpty();
         status.Targets.Should().ContainSingle()
             .Which.Kind.Should().Be(GameTargetKind.Global);
@@ -203,6 +209,92 @@ public sealed class SS14ModuleTests
         status.NextCommand!.Route.Should().Be("ss14 servers");
         status.NextCommand.Arguments.Should().BeEmpty();
         status.Next.Should().Be("rl ss14 servers");
+    }
+
+    [Fact]
+    public async Task GameStatusPublishesFreshAccountHealthFacts()
+    {
+        await using var fixture = await SS14ModuleFixture.StartAsync(
+            options => options with { Accounts = true });
+        var expiry = DateTimeOffset.UtcNow.AddHours(1);
+        await SeedSelectedAccountAsync(fixture, "fresh", expiry, credentialHandle: "cred-1");
+
+        var status = await fixture.Host.Games.Should().ContainSingle().Subject.InspectAsync();
+
+        status.Facts["accountHealth"].Should().Be(AccountHealthStates.Fresh);
+        status.Facts["accountRefreshable"].Should().Be("yes");
+        status.Facts["accountExpiry"].Should().Be(expiry.ToString("O"));
+        status.Facts.Should().NotContainKey("accountNext");
+    }
+
+    [Fact]
+    public async Task GameStatusPublishesNeedsSignInAccountHealthFacts()
+    {
+        await using var fixture = await SS14ModuleFixture.StartAsync(
+            options => options with { Accounts = true });
+        await SeedSelectedAccountAsync(fixture, "signin", expiry: null, credentialHandle: null);
+
+        var status = await fixture.Host.Games.Should().ContainSingle().Subject.InspectAsync();
+
+        status.Facts["accountHealth"].Should().Be(AccountHealthStates.NeedsSignIn);
+        status.Facts["accountRefreshable"].Should().Be("no");
+        status.Facts["accountNext"].Should().Be("rl account login ss14");
+    }
+
+    [Fact]
+    public async Task GameStatusPublishesExpiredAccountHealthFromTheBroker()
+    {
+        var expiry = DateTimeOffset.UtcNow.AddMinutes(-5);
+        await using var fixture = await SS14ModuleFixture.StartAsync(
+            options => options with
+            {
+                Accounts = true,
+                Health = (_, capability) =>
+                    capability == SS14AuthClient.Capability
+                        ? new AccountHealth(AccountHealthStates.Expired, expiry, CanRefresh: true)
+                        : new AccountHealth(AccountHealthStates.Fresh, expiry, CanRefresh: false),
+            });
+        await SeedSelectedAccountAsync(fixture, "expired", expiry, credentialHandle: "cred-1");
+
+        var status = await fixture.Host.Games.Should().ContainSingle().Subject.InspectAsync();
+
+        status.Facts["accountHealth"].Should().Be(AccountHealthStates.Expired);
+        status.Facts["accountRefreshable"].Should().Be("yes");
+        status.Facts["accountExpiry"].Should().Be(expiry.ToString("O"));
+    }
+
+    [Fact]
+    public async Task GameStatusPublishesNoAccountHealthFactsWithoutASelectedAccount()
+    {
+        await using var fixture = await SS14ModuleFixture.StartAsync(
+            options => options with { Accounts = true });
+
+        var status = await fixture.Host.Games.Should().ContainSingle().Subject.InspectAsync();
+
+        status.SelectedAccountId.Should().BeNull();
+        status.Facts.Should().NotContainKey("account");
+        status.Facts.Should().NotContainKey("accountHealth");
+        status.Facts.Should().NotContainKey("accountExpiry");
+        status.Facts.Should().NotContainKey("accountRefreshable");
+        status.Facts.Should().NotContainKey("accountNext");
+    }
+
+    private static async Task SeedSelectedAccountAsync(
+        SS14ModuleFixture fixture,
+        string name,
+        DateTimeOffset? expiry,
+        string? credentialHandle)
+    {
+        var account = new Account
+        {
+            Id = "ss14-" + name,
+            Provider = SS14AuthClient.ProviderId,
+            Username = "Player",
+            ExpiryUtc = expiry,
+            CredentialHandle = credentialHandle,
+        };
+        await fixture.Accounts!.Repository.SaveAsync(account);
+        await fixture.Accounts.Repository.SelectAsync(account.Id, SS14Accounts.Consumer);
     }
 
     [Fact]

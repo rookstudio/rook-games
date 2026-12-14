@@ -26,6 +26,8 @@ internal sealed class MinecraftLaunch : ILaunchable
     private const string Natives = "${re_natives}";
     private const string ClientArea = "${re_client}";
     internal const string AccessToken = "${re_minecraft_access_token}";
+    internal const string JavaSessionCapability = "minecraft:java-session";
+    internal const string ElyBySessionCapability = "minecraft:elyby-session";
     private const string Java = "${re_java}";
     private const string Mods = "${re_mods}";
 

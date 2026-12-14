@@ -1,3 +1,6 @@
+using Re.GameKit;
+using Re.Product;
+
 namespace Re.Eco.RimWorld;
 
 /// <summary>Computes RimWorld's load order for the active mods. Official content is pinned in
@@ -5,7 +8,8 @@ namespace Re.Eco.RimWorld;
 /// graph follows <c>modDependencies</c>, <c>loadAfter</c>/<c>loadBefore</c> and their forced forms.
 /// Community and user rules add the same edges plus <c>loadTop</c>/<c>loadBottom</c> tiers,
 /// incompatibilities and framework hints. Ties break alphabetically by package id so the same input
-/// always produces the same order.</summary>
+/// always produces the same order. The entries and constraints are planned by the neutral
+/// <see cref="ContentSortPlanner"/> so the module's content-sort provider returns the same order.</summary>
 public static class RimWorldSorter
 {
     /// <summary>Pinned package ids for the official game and two loader-critical community mods.</summary>
@@ -26,6 +30,19 @@ public static class RimWorldSorter
     private const int OrdinaryPriority = 100;
     private const int LoadBottomPriority = 1000;
 
+    /// <summary>Builds the neutral sort entries for the active mods and plans them without writing.</summary>
+    internal static ContentSortPlan Plan(
+        string instanceId,
+        IReadOnlyList<RimWorldMod> activeMods,
+        string? gameVersion,
+        IReadOnlyList<RimWorldDuplicate>? duplicates = null,
+        RimWorldRules? rules = null)
+    {
+        ArgumentNullException.ThrowIfNull(activeMods);
+        var build = Build(activeMods, gameVersion, duplicates, rules);
+        return ContentSortPlanner.Plan(instanceId, build.Entries);
+    }
+
     /// <summary>Sorts the active mods and reports every ordering problem it observed.</summary>
     public static RimWorldSortResult Sort(
         IReadOnlyList<RimWorldMod> activeMods,
@@ -34,6 +51,17 @@ public static class RimWorldSorter
         RimWorldRules? rules = null)
     {
         ArgumentNullException.ThrowIfNull(activeMods);
+        var build = Build(activeMods, gameVersion, duplicates, rules);
+        var plan = ContentSortPlanner.Plan(ContentInstanceIds.Single, build.Entries);
+        return Resolve(build, plan);
+    }
+
+    private static BuildState Build(
+        IReadOnlyList<RimWorldMod> activeMods,
+        string? gameVersion,
+        IReadOnlyList<RimWorldDuplicate>? duplicates,
+        RimWorldRules? rules)
+    {
         var diagnostics = new List<RimWorldDiagnostic>();
         var mods = new Dictionary<string, RimWorldMod>(StringComparer.OrdinalIgnoreCase);
         foreach (var mod in activeMods.OrderBy(mod => mod.PackageId, StringComparer.Ordinal))
@@ -62,80 +90,25 @@ public static class RimWorldSorter
             }
         }
 
-        var edges = mods.Keys.ToDictionary(key => key, _ => new HashSet<string>(StringComparer.OrdinalIgnoreCase),
-            StringComparer.OrdinalIgnoreCase);
-        var indegree = mods.Keys.ToDictionary(key => key, _ => 0, StringComparer.OrdinalIgnoreCase);
-        var missing = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
-        var references = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
-        var forcedMissing = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        var entries = new List<ContentSortEntry>();
+        var missingDependencyLookup =
+            new Dictionary<string, MissingDependencyMeta>(StringComparer.OrdinalIgnoreCase);
+        var forcedQueues =
+            new Dictionary<string, Queue<ForcedReferenceMeta>>(StringComparer.OrdinalIgnoreCase);
+        var incompatibleByPair =
+            new Dictionary<string, IncompatibleMeta>(StringComparer.OrdinalIgnoreCase);
         var incompatiblePairs = new SortedSet<string>(StringComparer.Ordinal);
+        var forcedKeys = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        var referencedKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var unsupported = new SortedSet<string>(StringComparer.Ordinal);
         var rulesApplied = 0;
 
-        void AddEdge(string from, string to)
+        var orderedMods = mods.Values
+            .OrderBy(mod => mod.PackageId, StringComparer.Ordinal)
+            .ToArray();
+        foreach (var mod in orderedMods)
         {
-            if (!mods.ContainsKey(from) || !mods.ContainsKey(to)
-                || string.Equals(from, to, StringComparison.OrdinalIgnoreCase))
-                return;
-            if (edges[from].Add(to))
-                indegree[to]++;
-        }
-
-        void AddReference(RimWorldMod mod, string? target, string field, bool after, bool forced)
-        {
-            if (string.IsNullOrWhiteSpace(target))
-                return;
-            if (mods.ContainsKey(target))
-            {
-                if (after)
-                    AddEdge(target, mod.PackageId);
-                else
-                    AddEdge(mod.PackageId, target);
-                return;
-            }
-
-            var key = $"{mod.PackageId}|{field}|{target}";
-            if (!references.Add(key))
-                return;
-            var message = $"'{mod.PackageId}' declares {field} '{target}', which is not active.";
-            if (forced)
-            {
-                forcedMissing.Add(key);
-                diagnostics.Add(RimWorldDiagnostic.Error(
-                    RimWorldDiagnosticCodes.MissingReference,
-                    message + " A forced edge has no target to honor; enable the mod or remove "
-                        + "the forced entry.",
-                    mod.PackageId));
-            }
-            else
-            {
-                diagnostics.Add(RimWorldDiagnostic.Warning(
-                    RimWorldDiagnosticCodes.MissingReference,
-                    message + " The edge is ignored for this order.",
-                    mod.PackageId));
-            }
-        }
-
-        void AddIncompatible(string left, string right)
-        {
-            if (!mods.TryGetValue(left, out var leftMod) || !mods.TryGetValue(right, out var rightMod))
-                return;
-            var ids = new[] { leftMod.PackageId, rightMod.PackageId }
-                .Order(StringComparer.OrdinalIgnoreCase)
-                .ToArray();
-            var pair = $"{ids[0]} <-> {ids[1]}";
-            if (incompatiblePairs.Add(pair))
-            {
-                diagnostics.Add(RimWorldDiagnostic.Error(
-                    RimWorldDiagnosticCodes.Incompatible,
-                    $"Active mods '{ids[0]}' and '{ids[1]}' declare each other incompatible.",
-                    ids[0],
-                    [leftMod.Path, rightMod.Path]));
-            }
-        }
-
-        foreach (var mod in mods.Values)
-        {
+            var masters = new List<string>();
             if (mod.DependencyDetails.Count > 0)
             {
                 foreach (var dependency in mod.DependencyDetails)
@@ -143,14 +116,14 @@ public static class RimWorldSorter
                     var satisfied = dependency.AllPackageIds.FirstOrDefault(mods.ContainsKey);
                     if (satisfied is not null)
                     {
-                        AddEdge(satisfied, mod.PackageId);
+                        masters.Add(mods[satisfied].PackageId);
                     }
-                    else if (missing.Add(dependency.PackageId))
+                    else
                     {
-                        diagnostics.Add(RimWorldDiagnostic.Error(
-                            RimWorldDiagnosticCodes.MissingDependency,
-                            MissingDependencyMessage(mod, dependency),
-                            mod.PackageId));
+                        masters.Add(dependency.PackageId);
+                        missingDependencyLookup.TryAdd(
+                            PairKey(mod.PackageId, dependency.PackageId),
+                            new MissingDependencyMeta(mod, dependency));
                     }
                 }
             }
@@ -158,41 +131,115 @@ public static class RimWorldSorter
             {
                 foreach (var dependency in mod.Dependencies)
                 {
-                    if (mods.ContainsKey(dependency))
-                        AddEdge(dependency, mod.PackageId);
-                    else if (missing.Add(dependency))
+                    if (mods.TryGetValue(dependency, out var target))
                     {
-                        diagnostics.Add(RimWorldDiagnostic.Error(
-                            RimWorldDiagnosticCodes.MissingDependency,
-                            $"'{mod.PackageId}' needs '{dependency}', which is not in the active set. "
-                            + "Enable it or remove the dependency.",
-                            mod.PackageId));
+                        masters.Add(target.PackageId);
+                    }
+                    else
+                    {
+                        masters.Add(dependency);
+                        missingDependencyLookup.TryAdd(
+                            PairKey(mod.PackageId, dependency),
+                            new MissingDependencyMeta(mod, RimWorldDependency.FromPackageId(dependency)));
                     }
                 }
             }
 
+            var after = new List<string>();
+            var before = new List<string>();
+            var forceAfter = new List<string>();
+            var forceBefore = new List<string>();
+            var incompatibleWith = new List<string>();
+
+            void AddReference(
+                List<string> list,
+                string? target,
+                string field,
+                bool forced)
+            {
+                if (string.IsNullOrWhiteSpace(target))
+                    return;
+                if (mods.TryGetValue(target, out var targetMod))
+                {
+                    list.Add(targetMod.PackageId);
+                    return;
+                }
+
+                var key = $"{mod.PackageId}|{field}|{target}";
+                if (!referencedKeys.Add(key))
+                    return;
+                list.Add(target);
+                if (forced)
+                {
+                    forcedKeys.Add(key);
+                    var queueKey = PairKey(mod.PackageId, target);
+                    if (!forcedQueues.TryGetValue(queueKey, out var queue))
+                        forcedQueues[queueKey] = queue = new Queue<ForcedReferenceMeta>();
+                    queue.Enqueue(new ForcedReferenceMeta(mod.PackageId, field, target));
+                }
+                else
+                {
+                    diagnostics.Add(RimWorldDiagnostic.Warning(
+                        RimWorldDiagnosticCodes.MissingReference,
+                        $"'{mod.PackageId}' declares {field} '{target}', which is not active. "
+                        + "The edge is ignored for this order.",
+                        mod.PackageId));
+                }
+            }
+
             foreach (var target in mod.LoadAfter)
-                AddReference(mod, target, "loadAfter", after: true, forced: false);
+                AddReference(after, target, "loadAfter", forced: false);
             foreach (var target in mod.ForceLoadAfter)
-                AddReference(mod, target, "forceLoadAfter", after: true, forced: true);
+                AddReference(forceAfter, target, "forceLoadAfter", forced: true);
             foreach (var target in mod.LoadBefore)
-                AddReference(mod, target, "loadBefore", after: false, forced: false);
+                AddReference(before, target, "loadBefore", forced: false);
             foreach (var target in mod.ForceLoadBefore)
-                AddReference(mod, target, "forceLoadBefore", after: false, forced: true);
+                AddReference(forceBefore, target, "forceLoadBefore", forced: true);
+
+            void AddIncompatible(string right)
+            {
+                if (!mods.TryGetValue(right, out var rightMod))
+                    return;
+                var ids = new[] { mod.PackageId, rightMod.PackageId }
+                    .Order(StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+                var pair = $"{ids[0]} <-> {ids[1]}";
+                incompatiblePairs.Add(pair);
+                incompatibleByPair.TryAdd(
+                    pair,
+                    new IncompatibleMeta(
+                        RimWorldDiagnostic.Error(
+                            RimWorldDiagnosticCodes.Incompatible,
+                            $"Active mods '{ids[0]}' and '{ids[1]}' declare each other incompatible.",
+                            ids[0],
+                            [mod.Path, rightMod.Path])));
+                incompatibleWith.Add(rightMod.PackageId);
+            }
 
             if (rules?.Find(mod.PackageId) is { } rule)
             {
                 rulesApplied++;
                 foreach (var target in rule.LoadAfter)
-                    AddEdge(target, mod.PackageId);
+                {
+                    if (!string.IsNullOrWhiteSpace(target)
+                        && mods.TryGetValue(target, out var targetMod))
+                    {
+                        after.Add(targetMod.PackageId);
+                    }
+                }
                 foreach (var target in rule.LoadBefore)
-                    AddEdge(mod.PackageId, target);
+                {
+                    if (!string.IsNullOrWhiteSpace(target)
+                        && mods.TryGetValue(target, out var targetMod))
+                    {
+                        before.Add(targetMod.PackageId);
+                    }
+                }
                 foreach (var target in rule.IncompatibleWith)
-                    AddIncompatible(mod.PackageId, target);
+                    AddIncompatible(target);
             }
-
             foreach (var incompatible in mod.IncompatibleWith)
-                AddIncompatible(mod.PackageId, incompatible);
+                AddIncompatible(incompatible);
 
             if (mod.SupportedVersions.Count > 0
                 && !string.IsNullOrWhiteSpace(gameVersion)
@@ -205,64 +252,215 @@ public static class RimWorldSorter
                     + $"game reports {gameVersion}.",
                     mod.PackageId));
             }
+
+            entries.Add(new ContentSortEntry(
+                mod.PackageId,
+                Masters: masters,
+                After: after,
+                Before: before)
+            {
+                Tier = Priority(mod, rules),
+                ForceAfter = forceAfter,
+                ForceBefore = forceBefore,
+                IncompatibleWith = incompatibleWith,
+                Framework = rules?.Find(mod.PackageId) is { IsFramework: true },
+            });
         }
 
-        var ready = new SortedSet<string>(ReadyComparer(mods, rules));
-        foreach (var (key, degree) in indegree)
+        var edges = entries.ToDictionary(
+            entry => entry.Id,
+            _ => new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+            StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in entries)
         {
-            if (degree == 0)
-                ready.Add(key);
-        }
-        var ordered = new List<string>();
-        while (ready.Count > 0)
-        {
-            var next = ready.Min!;
-            ready.Remove(next);
-            ordered.Add(mods[next].PackageId);
-            foreach (var target in edges[next])
+            void AddEdge(string from, string to)
             {
-                indegree[target]--;
-                if (indegree[target] == 0)
-                    ready.Add(target);
+                if (string.Equals(from, to, StringComparison.OrdinalIgnoreCase)
+                    || !edges.TryGetValue(from, out var targets)
+                    || !edges.ContainsKey(to))
+                {
+                    return;
+                }
+                targets.Add(to);
+            }
+
+            foreach (var master in entry.Masters ?? [])
+                AddEdge(master, entry.Id);
+            foreach (var target in entry.After ?? [])
+                AddEdge(target, entry.Id);
+            foreach (var target in entry.ForceAfter)
+                AddEdge(target, entry.Id);
+            foreach (var target in entry.Before ?? [])
+                AddEdge(entry.Id, target);
+            foreach (var target in entry.ForceBefore)
+                AddEdge(entry.Id, target);
+        }
+
+        return new BuildState(
+            entries,
+            mods,
+            diagnostics,
+            missingDependencyLookup,
+            forcedQueues,
+            incompatibleByPair,
+            incompatiblePairs,
+            forcedKeys,
+            unsupported,
+            edges,
+            rules,
+            rulesApplied);
+    }
+
+    private static RimWorldSortResult Resolve(BuildState build, ContentSortPlan plan)
+    {
+        var diagnostics = new List<RimWorldDiagnostic>(build.Diagnostics);
+        var missing = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        var emittedIncompatible = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string[] cycleMembers = [];
+
+        foreach (var conflict in plan.Conflicts)
+        {
+            switch (conflict.Kind)
+            {
+                case ContentSortConflictKinds.MissingMaster:
+                {
+                    var modId = conflict.EntryIds.Count > 0 ? conflict.EntryIds[0] : string.Empty;
+                    var targetId = conflict.EntryIds.Count > 1 ? conflict.EntryIds[1] : string.Empty;
+                    if (modId.Length > 0
+                        && targetId.Length > 0
+                        && build.MissingDependencyLookup.TryGetValue(
+                            PairKey(modId, targetId), out var meta))
+                    {
+                        if (missing.Add(meta.Dependency.PackageId))
+                        {
+                            diagnostics.Add(RimWorldDiagnostic.Error(
+                                RimWorldDiagnosticCodes.MissingDependency,
+                                MissingDependencyMessage(meta.Mod, meta.Dependency),
+                                meta.Mod.PackageId));
+                        }
+                    }
+                    else
+                    {
+                        if (missing.Add(targetId))
+                        {
+                            diagnostics.Add(RimWorldDiagnostic.Error(
+                                RimWorldDiagnosticCodes.MissingDependency,
+                                conflict.Message,
+                                modId.Length > 0 ? modId : null));
+                        }
+                    }
+                    break;
+                }
+                case ContentSortConflictKinds.MissingReference:
+                {
+                    var modId = conflict.EntryIds.Count > 0 ? conflict.EntryIds[0] : string.Empty;
+                    var targetId = conflict.EntryIds.Count > 1 ? conflict.EntryIds[1] : string.Empty;
+                    if (modId.Length > 0
+                        && targetId.Length > 0
+                        && build.ForcedQueues.TryGetValue(PairKey(modId, targetId), out var queue)
+                        && queue.Count > 0)
+                    {
+                        var meta = queue.Dequeue();
+                        diagnostics.Add(RimWorldDiagnostic.Error(
+                            RimWorldDiagnosticCodes.MissingReference,
+                            $"'{meta.ModId}' declares {meta.Field} '{meta.Target}', which is not "
+                            + "active. A forced edge has no target to honor; enable the mod or "
+                            + "remove the forced entry.",
+                            meta.ModId));
+                    }
+                    else
+                    {
+                        diagnostics.Add(RimWorldDiagnostic.Error(
+                            RimWorldDiagnosticCodes.MissingReference,
+                            conflict.Message,
+                            modId.Length > 0 ? modId : null));
+                    }
+                    break;
+                }
+                case ContentSortConflictKinds.Incompatible:
+                {
+                    if (conflict.EntryIds.Count >= 2)
+                    {
+                        var ids = conflict.EntryIds.Take(2)
+                            .Order(StringComparer.OrdinalIgnoreCase)
+                            .ToArray();
+                        var pair = $"{ids[0]} <-> {ids[1]}";
+                        if (build.IncompatibleByPair.TryGetValue(pair, out var meta))
+                        {
+                            if (emittedIncompatible.Add(pair))
+                                diagnostics.Add(meta.Diagnostic);
+                            break;
+                        }
+                    }
+                    var packageId = conflict.EntryIds.Count > 0 ? conflict.EntryIds[0] : null;
+                    diagnostics.Add(RimWorldDiagnostic.Error(
+                        RimWorldDiagnosticCodes.Incompatible,
+                        conflict.Message,
+                        packageId));
+                    break;
+                }
+                case ContentSortConflictKinds.Cycle:
+                {
+                    if (cycleMembers.Length == 0)
+                    {
+                        var members = FindCycleMembers(build.Mods, build.Edges)
+                            .Order(StringComparer.OrdinalIgnoreCase)
+                            .ToArray();
+                        cycleMembers = members.Length > 0
+                            ? members
+                            : conflict.EntryIds
+                                .Order(StringComparer.OrdinalIgnoreCase)
+                                .ToArray();
+                        foreach (var member in cycleMembers)
+                        {
+                            diagnostics.Add(RimWorldDiagnostic.Error(
+                                RimWorldDiagnosticCodes.Cycle,
+                                $"Load-order cycle includes '{member}'. Remove one "
+                                + "loadAfter/modDependencies edge or use --force to write the order "
+                                + "anyway.",
+                                member));
+                        }
+                    }
+                    break;
+                }
+                case ContentSortConflictKinds.Duplicate:
+                    // Duplicate package ids are already reported from the catalog and active list
+                    // above; the planner sees only the deduplicated active entries.
+                    break;
+                default:
+                    diagnostics.Add(RimWorldDiagnostic.Error(
+                        conflict.Kind,
+                        conflict.Message,
+                        conflict.EntryIds.Count > 0 ? conflict.EntryIds[0] : null));
+                    break;
             }
         }
 
-        var remaining = mods.Keys
-            .Where(key => !ordered.Contains(mods[key].PackageId, StringComparer.OrdinalIgnoreCase))
-            .OrderBy(key => Priority(mods[key], rules))
-            .ThenBy(key => key, StringComparer.Ordinal)
-            .Select(key => mods[key].PackageId)
-            .ToArray();
-        if (remaining.Length > 0)
-            ordered.AddRange(remaining);
-
-        var cycleMembers = FindCycleMembers(mods, edges)
-            .Order(StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-        foreach (var member in cycleMembers)
+        // The planner does not report a self-incompatible entry, while RimWorld's diagnostic list
+        // has always named it; emit any recorded pair the plan did not surface.
+        foreach (var pair in build.IncompatibleByPair.Keys.Order(StringComparer.Ordinal))
         {
-            diagnostics.Add(RimWorldDiagnostic.Error(
-                RimWorldDiagnosticCodes.Cycle,
-                $"Load-order cycle includes '{member}'. Remove one loadAfter/modDependencies edge or "
-                + "use --force to write the order anyway.",
-                member));
+            if (emittedIncompatible.Add(pair))
+                diagnostics.Add(build.IncompatibleByPair[pair].Diagnostic);
         }
 
-        AddRuleTierDiagnostics(ordered, mods, rules, diagnostics);
-        AddFrameworkDiagnostics(mods, rules, diagnostics);
+        AddRuleTierDiagnostics(plan.Order, build.Mods, build.Rules, diagnostics);
+        AddFrameworkDiagnostics(build.Mods, build.Rules, diagnostics);
 
         return new RimWorldSortResult(
-            ordered,
+            plan.Order,
             diagnostics,
             cycleMembers,
             missing.ToArray(),
-            incompatiblePairs.ToArray(),
-            unsupported.ToArray())
+            build.IncompatiblePairs.ToArray(),
+            build.Unsupported.ToArray())
         {
-            RulesApplied = rulesApplied,
-            MissingReferences = forcedMissing.ToArray(),
+            RulesApplied = build.RulesApplied,
+            MissingReferences = build.ForcedKeys.ToArray(),
         };
     }
+
+    private static string PairKey(string left, string right) => left + "\0" + right;
 
     private static string MissingDependencyMessage(RimWorldMod mod, RimWorldDependency dependency)
     {
@@ -278,17 +476,6 @@ public static class RimWorldSorter
         return $"'{mod.PackageId}' needs '{dependency.PackageId}'{name}, which is not in the "
             + $"active set. Enable it or remove the dependency.{alternatives}{workshop}";
     }
-
-    private static IComparer<string> ReadyComparer(
-        IReadOnlyDictionary<string, RimWorldMod> mods,
-        RimWorldRules? rules) =>
-        Comparer<string>.Create((left, right) =>
-        {
-            var priority = Priority(mods[left], rules).CompareTo(Priority(mods[right], rules));
-            return priority != 0
-                ? priority
-                : string.Compare(left, right, StringComparison.Ordinal);
-        });
 
     private static int Priority(RimWorldMod mod, RimWorldRules? rules)
     {
@@ -471,4 +658,30 @@ public static class RimWorldSorter
         }
         return cycles;
     }
+
+    private sealed record MissingDependencyMeta(
+        RimWorldMod Mod,
+        RimWorldDependency Dependency);
+
+    private sealed record ForcedReferenceMeta(
+        string ModId,
+        string Field,
+        string Target);
+
+    private sealed record IncompatibleMeta(
+        RimWorldDiagnostic Diagnostic);
+
+    private sealed record BuildState(
+        List<ContentSortEntry> Entries,
+        Dictionary<string, RimWorldMod> Mods,
+        List<RimWorldDiagnostic> Diagnostics,
+        Dictionary<string, MissingDependencyMeta> MissingDependencyLookup,
+        Dictionary<string, Queue<ForcedReferenceMeta>> ForcedQueues,
+        Dictionary<string, IncompatibleMeta> IncompatibleByPair,
+        SortedSet<string> IncompatiblePairs,
+        SortedSet<string> ForcedKeys,
+        SortedSet<string> Unsupported,
+        IReadOnlyDictionary<string, HashSet<string>> Edges,
+        RimWorldRules? Rules,
+        int RulesApplied);
 }

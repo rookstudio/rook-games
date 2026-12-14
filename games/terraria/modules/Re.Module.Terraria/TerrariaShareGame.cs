@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using Re.Eco.Terraria;
 using Re.Platform;
+using Re.Product;
 using Re.Product.Sharing;
 
 namespace Re.Module.Terraria;
@@ -13,7 +14,7 @@ namespace Re.Module.Terraria;
 /// the Steam client, so the declared source is Steam rather than an HTTP host.</summary>
 public sealed class TerrariaShareGame(
     TerrariaMods mods,
-    IProcessQuery? processes = null) : IShareGame
+    IProcessQuery? processes = null) : IShareGame, IShareGamePayloadContract
 {
     /// <summary>The adapter's payload schema name.</summary>
     public const string PayloadKind = "terraria.mods.v1";
@@ -48,6 +49,9 @@ public sealed class TerrariaShareGame(
 
     /// <inheritdoc />
     public string DisplayName => "Terraria";
+
+    /// <inheritdoc />
+    public SharePayloadContract PayloadContract => SharePayloadContract.Normalized;
 
     /// <inheritdoc />
     public async Task<IReadOnlyList<ShareLocalTarget>> ListTargetsAsync(
@@ -85,11 +89,15 @@ public sealed class TerrariaShareGame(
                 mod.Enabled))
             .ToArray();
         var payload = new TerrariaSharePayload(entries);
+        var references = entries.Select(Reference).ToArray();
         var warning = view.Issues.Count == 0
             ? null
             : $"{view.Issues.Count} local mod files were skipped as malformed or ambiguous.";
         return new ShareCapture(
-            new ShareGamePayload(PayloadKind, JsonSerializer.Serialize(payload, Json)),
+            new ShareGamePayload(PayloadKind, JsonSerializer.Serialize(payload, Json))
+            {
+                References = references,
+            },
             [],
             ModSources,
             0,
@@ -356,6 +364,29 @@ public sealed class TerrariaShareGame(
                 $"Terraria has no local share target '{localTargetId}'; the only target is "
                 + $"'{TargetId}'.");
         }
+    }
+
+    /// <summary>The normalized, platform-comparable view of one pinned mod. The v1 JSON payload
+    /// keeps its original shape, so records written by earlier builds still read unchanged.</summary>
+    private static ShareContentEntry Reference(TerrariaShareMod mod)
+    {
+        var workshopId = mod.WorkshopId?.ToString(CultureInfo.InvariantCulture);
+        var id = mod.WorkshopId is { } value
+            ? $"workshop:{value.ToString(CultureInfo.InvariantCulture)}"
+            : $"tmodloader:{mod.Name}";
+        return new ShareContentEntry(
+            id,
+            mod.Name,
+            ShareContentKinds.Mod,
+            Version: string.IsNullOrWhiteSpace(mod.Version) ? null : mod.Version,
+            Provider: mod.WorkshopId is null ? "local" : "steam-workshop",
+            ProjectId: workshopId,
+            Required: true)
+        {
+            InstallHint = workshopId is null
+                ? null
+                : $"rl terraria mods install {workshopId} --allow-sources --allow-launch",
+        };
     }
 
     private static TerrariaSharePayload ReadPayload(ShareProfileDocument profile)

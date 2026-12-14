@@ -70,19 +70,25 @@ internal sealed class RimWorldFixture : IDisposable
         string packageId,
         string? name = null,
         IReadOnlyList<string>? dependencies = null,
-        IReadOnlyList<string>? loadBefore = null)
+        IReadOnlyList<string>? loadBefore = null,
+        IReadOnlyList<string>? loadAfter = null,
+        IReadOnlyList<string>? forceLoadAfter = null,
+        IReadOnlyList<string>? forceLoadBefore = null,
+        IReadOnlyList<string>? incompatible = null,
+        string? modVersion = "1.0")
     {
         var root = Path.Combine(Game, "Mods", directoryName);
         Directory.CreateDirectory(Path.Combine(root, "About"));
+        static string ListXml(string name, IReadOnlyList<string>? values) =>
+            values is { Count: > 0 }
+                ? $"  <{name}>" + string.Concat(values.Select(id => $"<li>{id}</li>"))
+                    + $"</{name}>"
+                : string.Empty;
         var dependencyXml = dependencies is { Count: > 0 }
             ? "  <modDependencies>"
                 + string.Concat(dependencies.Select(id =>
                     $"<li><packageId>{id}</packageId><displayName>{id}</displayName></li>"))
                 + "</modDependencies>"
-            : string.Empty;
-        var loadBeforeXml = loadBefore is { Count: > 0 }
-            ? "  <loadBefore>" + string.Concat(loadBefore.Select(id => $"<li>{id}</li>"))
-                + "</loadBefore>"
             : string.Empty;
         File.WriteAllText(
             Path.Combine(root, "About", "About.xml"),
@@ -90,9 +96,43 @@ internal sealed class RimWorldFixture : IDisposable
             + $"<name>{name ?? directoryName}</name>"
             + "<author>Test Author</author>"
             + $"<packageId>{packageId}</packageId>"
-            + "<modVersion>1.0</modVersion>"
+            + $"<modVersion>{modVersion}</modVersion>"
             + dependencyXml
-            + loadBeforeXml
+            + ListXml("loadBefore", loadBefore)
+            + ListXml("loadAfter", loadAfter)
+            + ListXml("forceLoadAfter", forceLoadAfter)
+            + ListXml("forceLoadBefore", forceLoadBefore)
+            + ListXml("incompatibleWith", incompatible)
+            + "</ModMetaData>");
+        return root;
+    }
+
+    /// <summary>Creates a downloaded Steam Workshop mod under the fixture's isolated Steam root so
+    /// the catalog records its PublishedFileId without touching a real Steam library.</summary>
+    public string CreateWorkshopMod(
+        ulong publishedFileId,
+        string packageId,
+        string? name = null,
+        string? modVersion = "2.0")
+    {
+        var root = Path.Combine(
+            NoSteam,
+            "steamapps",
+            "workshop",
+            "content",
+            "294100",
+            publishedFileId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        Directory.CreateDirectory(Path.Combine(root, "About"));
+        File.WriteAllText(
+            Path.Combine(root, "PublishedFileId.txt"),
+            publishedFileId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        File.WriteAllText(
+            Path.Combine(root, "About", "About.xml"),
+            "<ModMetaData>"
+            + $"<name>{name ?? packageId}</name>"
+            + "<author>Workshop Author</author>"
+            + $"<packageId>{packageId}</packageId>"
+            + $"<modVersion>{modVersion}</modVersion>"
             + "</ModMetaData>");
         return root;
     }

@@ -6,8 +6,10 @@ namespace Re.Module.Terraria;
 /// <summary>Terraria's capture capability. Camera Mode writes PNG snapshots to
 /// <c>Captures</c> beside the tModLoader save, because the game derives the folder from
 /// <c>Main.SavePath</c> and tModLoader makes that <c>Terraria/tModLoader</c>. An unpacked snapshot
-/// is a folder of PNG chunks, so the root is recursive. The platform owns the bounded index; this
-/// adapter never reads image bytes.</summary>
+/// is a folder of PNG chunks, so the root is recursive. The folder lives under the branch-specific
+/// save root, not a user-wide Steam screenshots directory, so it stays bound to the single install
+/// instance rather than a global root. The platform owns the bounded index; this adapter never reads
+/// image bytes.</summary>
 internal sealed class TerrariaCaptureSource(TerrariaGame game) : ICaptureSource
 {
     private static readonly string[] CaptureExtensions = [".png"];

@@ -4,6 +4,7 @@ using Re.GameKit;
 using Re.Abi;
 using Re.Application;
 using Re.Application.Launching;
+using Re.Application.Product;
 using Re.Eco.Hytale;
 using Re.Product;
 using Re.Vocab.Core;
@@ -92,8 +93,9 @@ internal sealed class HytaleOperations(
     {
         var status = await game.StatusAsync(ct).ConfigureAwait(false);
         var document = await game.State.ReadAsync(ct).ConfigureAwait(false);
-        var instances = await InstanceViewsAsync(
-            status.Instances, document, status.RunningSessions, ct).ConfigureAwait(false);
+        var play = await ReadPlayAsync(ct).ConfigureAwait(false);
+        var instances = InstanceViews(
+            status.Instances, document, status.RunningSessions, play, ct);
         var profiles = status.Profiles
             .Select(profile => HytaleProfileView.From(profile, document))
             .ToArray();
@@ -848,8 +850,8 @@ internal sealed class HytaleOperations(
     {
         var document = await game.State.ReadAsync(ct).ConfigureAwait(false);
         var running = await game.RunningSessionsAsync(document, ct).ConfigureAwait(false);
-        var views = await InstanceViewsAsync(document.Instances, document, running, ct)
-            .ConfigureAwait(false);
+        var play = await ReadPlayAsync(ct).ConfigureAwait(false);
+        var views = InstanceViews(document.Instances, document, running, play, ct);
         if (views.Length == 0)
         {
             return ProductCommandResult.Success(
@@ -908,7 +910,8 @@ internal sealed class HytaleOperations(
             input.Isolated,
             ct).ConfigureAwait(false);
         var document = await game.State.ReadAsync(ct).ConfigureAwait(false);
-        var view = await ViewAsync(instance, document, null, ct).ConfigureAwait(false);
+        var play = await ReadPlayAsync(ct).ConfigureAwait(false);
+        var view = View(instance, document, null, play, ct);
         return InstanceResult(view, "Hytale instance added");
     }
 
@@ -918,7 +921,8 @@ internal sealed class HytaleOperations(
     {
         var instance = await game.ResolveInstanceAsync(reference, ct).ConfigureAwait(false);
         var document = await game.State.ReadAsync(ct).ConfigureAwait(false);
-        var view = await ViewAsync(instance, document, null, ct).ConfigureAwait(false);
+        var play = await ReadPlayAsync(ct).ConfigureAwait(false);
+        var view = View(instance, document, null, play, ct);
         return InstanceResult(view, view.Name);
     }
 
@@ -928,7 +932,8 @@ internal sealed class HytaleOperations(
     {
         var instance = await game.State.SelectInstanceAsync(reference, ct).ConfigureAwait(false);
         var document = await game.State.ReadAsync(ct).ConfigureAwait(false);
-        var view = await ViewAsync(instance, document, null, ct).ConfigureAwait(false);
+        var play = await ReadPlayAsync(ct).ConfigureAwait(false);
+        var view = View(instance, document, null, play, ct);
         return InstanceResult(view, "Hytale instance selected");
     }
 
@@ -1208,8 +1213,9 @@ internal sealed class HytaleOperations(
             : Directory.Exists(HytaleLayout.AssetsDirectory(selected.GameDirectory))
                 || File.Exists(HytaleLayout.AssetsArchive(selected.GameDirectory));
         var java = await game.Java.InspectAsync(status.JavaExecutable, ct).ConfigureAwait(false);
-        var instances = await InstanceViewsAsync(
-            document.Instances, document, status.RunningSessions, ct).ConfigureAwait(false);
+        var play = await ReadPlayAsync(ct).ConfigureAwait(false);
+        var instances = InstanceViews(
+            document.Instances, document, status.RunningSessions, play, ct);
         var profiles = document.Profiles
             .Select(profile => HytaleProfileView.From(profile, document))
             .ToArray();
@@ -1311,49 +1317,55 @@ internal sealed class HytaleOperations(
             new HytaleModList(instance.Id, mods));
     }
 
-    private async Task<HytaleInstanceView[]> InstanceViewsAsync(
+    private HytaleInstanceView[] InstanceViews(
         IReadOnlyList<HytaleInstance> instances,
         HytaleStateDocument document,
         IReadOnlyList<PlaySession>? running,
+        GameStats? play,
         CancellationToken ct)
     {
         var views = new List<HytaleInstanceView>(instances.Count);
         foreach (var instance in instances)
         {
             ct.ThrowIfCancellationRequested();
-            views.Add(await ViewAsync(instance, document, running, ct).ConfigureAwait(false));
+            views.Add(View(instance, document, running, play, ct));
         }
         return [.. views];
     }
 
-    private async Task<HytaleInstanceView> ViewAsync(
+    private HytaleInstanceView View(
         HytaleInstance instance,
         HytaleStateDocument document,
         IReadOnlyList<PlaySession>? running,
+        GameStats? play,
         CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         var mods = _mods.List(instance);
         var worlds = _worlds.Count(instance);
-        Re.Product.GameStats? play = null;
-        if (stats is not null)
-        {
-            try
-            {
-                play = await stats.GetGameAsync(HytaleGameStatus.EcosystemId, ct)
-                    .ConfigureAwait(false);
-            }
-            catch (Exception exception) when (exception is not OperationCanceledException)
-            {
-                // A broken play-time ledger falls back to the legacy instance counter.
-            }
-        }
         var instanceStats = play?.Instances.FirstOrDefault(item =>
             string.Equals(item.InstanceId, instance.Id, StringComparison.Ordinal));
         var session = running?.FirstOrDefault(item => string.Equals(
             item.InstanceId, instance.Id, StringComparison.Ordinal));
         return HytaleInstanceView.From(
             instance, document, mods.Count, worlds, instanceStats, session);
+    }
+
+    /// <summary>Reads the ledger once for the whole command. The platform owns the projection;
+    /// a broken ledger falls back to the instance's legacy counter.</summary>
+    private async Task<GameStats?> ReadPlayAsync(CancellationToken ct)
+    {
+        if (stats is null)
+            return null;
+        try
+        {
+            return await GameStatusPlayProjection.ReadGameAsync(
+                stats, HytaleGameStatus.EcosystemId, ct).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            return null;
+        }
     }
 
     private static HytaleDiscoveryView DiscoveryView(HytaleDiscoveryReport report) =>

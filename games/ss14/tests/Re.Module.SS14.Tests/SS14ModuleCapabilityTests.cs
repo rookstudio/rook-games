@@ -122,11 +122,11 @@ public sealed class SS14ModuleCapabilityTests
 
         var diagnostics = fixture.Host.Games.Should().ContainSingle().Subject
             .Should().BeAssignableTo<IDiagnostics>().Subject;
-        var sources = await diagnostics.ListSourcesAsync("local");
+        var sources = await diagnostics.ListSourcesAsync(ContentInstanceIds.Single);
         sources.Select(source => source.Id)
             .Should().BeEquivalentTo("session-log", "launcher-log", "content-db");
 
-        var report = await diagnostics.DiagnoseAsync(new DiagnosticRequest("local"));
+        var report = await diagnostics.DiagnoseAsync(new DiagnosticRequest(ContentInstanceIds.Single));
 
         var codes = report.Findings.Select(finding => finding.Code).ToArray();
         codes.Should().Contain([
@@ -145,7 +145,7 @@ public sealed class SS14ModuleCapabilityTests
         evidence.Should().NotContain(excerpt => excerpt.Contains("secret-token", StringComparison.Ordinal));
 
         var onlyLog = await diagnostics.DiagnoseAsync(
-            new DiagnosticRequest("local", SourceId: "session-log"));
+            new DiagnosticRequest(ContentInstanceIds.Single, SourceId: "session-log"));
         onlyLog.Findings.Select(finding => finding.Code)
             .Should().ContainSingle().Which.Should().Be(SS14DiagnosticGame.NativeLoaderFailed);
     }
@@ -176,7 +176,7 @@ public sealed class SS14ModuleCapabilityTests
         var verify = fixture.Host.Games.Should().ContainSingle().Subject
             .Should().BeAssignableTo<IGameVerify>().Subject;
 
-        var found = await verify.VerifyAsync("local");
+        var found = await verify.VerifyAsync(ContentInstanceIds.Single);
         found.Complete.Should().BeFalse();
         found.ChecksKind.Should().Be(SS14VerifyGame.CheckedKind);
         found.Findings.Should().ContainSingle(finding =>
@@ -184,7 +184,7 @@ public sealed class SS14ModuleCapabilityTests
             && finding.Path == Path.Combine(fixture.Root, "engines", "298.0.0.zip"));
 
         var repaired = await verify.RepairAsync(new GameRepairRequest(
-            InstanceId: "local", Confirmed: true, AllowDownload: true));
+            InstanceId: ContentInstanceIds.Single, Confirmed: true, AllowDownload: true));
 
         repaired.Complete.Should().BeTrue(string.Join("; ", repaired.Warnings));
         repaired.Repaired.Should().Be(1);
@@ -193,7 +193,7 @@ public sealed class SS14ModuleCapabilityTests
             request.RequestUri!.AbsolutePath == "/engine.zip");
         var install = ReadEngine(fixture, "298.0.0");
         install.Sha256.Should().Be(Hash("good engine"u8.ToArray()));
-        (await verify.VerifyAsync("local")).Complete.Should().BeTrue();
+        (await verify.VerifyAsync(ContentInstanceIds.Single)).Complete.Should().BeTrue();
     }
 
     [Fact]
@@ -209,7 +209,7 @@ public sealed class SS14ModuleCapabilityTests
             .Should().BeAssignableTo<IGameVerify>().Subject;
 
         var repaired = await verify.RepairAsync(new GameRepairRequest(
-            InstanceId: "local", Confirmed: true, AllowDownload: false));
+            InstanceId: ContentInstanceIds.Single, Confirmed: true, AllowDownload: false));
 
         repaired.Repaired.Should().Be(0);
         repaired.Complete.Should().BeFalse();
@@ -254,7 +254,7 @@ public sealed class SS14ModuleCapabilityTests
             .Should().BeAssignableTo<IGameVerify>().Subject;
 
         var repaired = await verify.RepairAsync(new GameRepairRequest(
-            InstanceId: "local", Confirmed: true, AllowDownload: true));
+            InstanceId: ContentInstanceIds.Single, Confirmed: true, AllowDownload: true));
 
         repaired.Repaired.Should().Be(0);
         repaired.Warnings.Should().Contain(warning => warning.Contains(
@@ -278,7 +278,7 @@ public sealed class SS14ModuleCapabilityTests
         var verify = fixture.Host.Games.Should().ContainSingle().Subject
             .Should().BeAssignableTo<IGameVerify>().Subject;
 
-        var missing = await verify.VerifyAsync("local");
+        var missing = await verify.VerifyAsync(ContentInstanceIds.Single);
         var modulePath = Path.Combine(
             fixture.Root, "modules", "Robust.Client.WebView", "3.0.0");
         missing.Findings.Should().Contain(finding =>
@@ -286,7 +286,7 @@ public sealed class SS14ModuleCapabilityTests
 
         MapModule(fixture, "Robust.Client.WebView", "3.0.0");
         var repaired = await verify.RepairAsync(new GameRepairRequest(
-            InstanceId: "local", Confirmed: true, AllowDownload: true));
+            InstanceId: ContentInstanceIds.Single, Confirmed: true, AllowDownload: true));
         repaired.Repaired.Should().Be(1);
         Directory.Exists(modulePath).Should().BeTrue();
         File.Exists(Path.Combine(modulePath, ".installed.json")).Should().BeTrue();
@@ -300,19 +300,19 @@ public sealed class SS14ModuleCapabilityTests
         var verify = fixture.Host.Games.Should().ContainSingle().Subject
             .Should().BeAssignableTo<IGameVerify>().Subject;
 
-        var found = await verify.VerifyAsync("local");
+        var found = await verify.VerifyAsync(ContentInstanceIds.Single);
         found.Findings.Should().Contain(finding =>
             finding.Kind == "missing" && finding.Path == Path.Combine(fixture.Root, "content.db"));
 
         var repaired = await verify.RepairAsync(new GameRepairRequest(
-            InstanceId: "local", Confirmed: true, AllowDownload: false));
+            InstanceId: ContentInstanceIds.Single, Confirmed: true, AllowDownload: false));
 
         repaired.Complete.Should().BeTrue();
         repaired.Warnings.Should().Contain(warning => warning.Contains(
             "same server version", StringComparison.Ordinal));
         repaired.Findings.Should().Contain(finding => finding.Message.Contains(
             "removed for re-download", StringComparison.Ordinal));
-        (await verify.VerifyAsync("local")).Findings.Should().BeEmpty();
+        (await verify.VerifyAsync(ContentInstanceIds.Single)).Findings.Should().BeEmpty();
     }
 
     [Fact]

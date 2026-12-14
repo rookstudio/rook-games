@@ -1,6 +1,7 @@
 using Re.Abi;
 using Re.Application;
 using Re.Application.Launching;
+using Re.Application.Product;
 using Re.Module.Sdk;
 using Re.Module.Sunrise;
 using Re.Contracts.Commands;
@@ -22,7 +23,8 @@ internal sealed class SunriseProductPlugin(
     SunrisePreparation? preparation = null,
     SunriseState? state = null,
     IProgress<OperationProgress>? operationProgress = null,
-    Action<IStore>? activateStore = null) : IPlugin
+    Action<IStore>? activateStore = null,
+    IPlayStats? stats = null) : IPlugin
 {
     internal static readonly PluginId Id = new("re.product.sunrise");
 
@@ -30,7 +32,8 @@ internal sealed class SunriseProductPlugin(
     {
         builder.Export<ISunriseOperations>(_ =>
             new SunriseOperationsAdapter(
-                launcher, launch, sessions, installer, preparation, state, operationProgress));
+                launcher, launch, sessions, installer, preparation, state, operationProgress,
+                stats));
         builder.Export<ISunriseInstanceListing>(_ => new SunriseInstanceListing(launcher));
         builder.AddCommandsFromAssembly(
             typeof(SunriseProductPlugin).Assembly, typeof(ISunriseOperations));
@@ -56,7 +59,8 @@ internal sealed class SunriseOperationsAdapter(
     SunriseInstaller? installer = null,
     SunrisePreparation? preparation = null,
     SunriseState? state = null,
-    IProgress<OperationProgress>? operationProgress = null) : ISunriseOperations
+    IProgress<OperationProgress>? operationProgress = null,
+    IPlayStats? stats = null) : ISunriseOperations
 {
     public async Task<ProductCommandResult> ExecuteAsync(
         string operation,
@@ -97,6 +101,7 @@ internal sealed class SunriseOperationsAdapter(
     private async Task<ProductCommandResult> StatusAsync(CancellationToken ct)
     {
         var status = await launcher.StatusAsync(ct);
+        var play = await GameStatusPlayProjection.ReadGameAsync(stats, SunriseIds.Ecosystem, ct);
         var platformSession = sessions is not null && await sessions.CanProvideAsync(ct);
         var selected = status.SelectedInstance;
         var tag = status.Versions.Selected;
@@ -169,7 +174,9 @@ internal sealed class SunriseOperationsAdapter(
                 selected?.Id,
                 playSession,
                 next,
-                status.Instances.Select(View).ToArray()));
+                status.Instances
+                    .Select(instance => View(instance, Activity(play, instance.Id)))
+                    .ToArray()));
     }
 
     private async Task<ProductCommandResult> InstancesAsync(CancellationToken ct)
@@ -179,30 +186,36 @@ internal sealed class SunriseOperationsAdapter(
             return ProductCommandResult.Success("Instances", "none")
                 with { Payload = new SunriseInstanceList([]) };
 
-        var fields = instances
-            .Select(instance => new ResultField(
-                $"{instance.Name} ({instance.Id})",
-                $"{instance.Kind}; {instance.SunriseVersion}; {Played(instance)}"))
+        var play = await GameStatusPlayProjection.ReadGameAsync(stats, SunriseIds.Ecosystem, ct);
+        var rows = instances
+            .Select(instance => (Instance: instance, Activity: Activity(play, instance.Id)))
+            .ToArray();
+        var fields = rows
+            .Select(row => new ResultField(
+                $"{row.Instance.Name} ({row.Instance.Id})",
+                $"{row.Instance.Kind}; {row.Instance.SunriseVersion}; {Played(row.Activity)}"))
             .ToArray();
         var view = ProductPresentation.Table(
             "Sunrise instances",
             [" ", "Name", "Id", "Kind", "Version", "Played"],
-            instances.Select(instance => new[]
+            rows.Select(row => new[]
             {
                 ProductPresentation.Cell(
-                    instance.Selected ? "\u25cf" : " ",
-                    instance.Selected ? Emphasis.Accent : Emphasis.Neutral),
+                    row.Instance.Selected ? "\u25cf" : " ",
+                    row.Instance.Selected ? Emphasis.Accent : Emphasis.Neutral),
                 ProductPresentation.Cell(
-                    instance.Name,
-                    instance.Selected ? Emphasis.Accent : Emphasis.Neutral),
-                ProductPresentation.Cell(instance.Id, Emphasis.Muted),
-                ProductPresentation.Cell(instance.Kind),
-                ProductPresentation.Cell(instance.SunriseVersion),
-                ProductPresentation.Cell(Played(instance), Emphasis.Muted),
+                    row.Instance.Name,
+                    row.Instance.Selected ? Emphasis.Accent : Emphasis.Neutral),
+                ProductPresentation.Cell(row.Instance.Id, Emphasis.Muted),
+                ProductPresentation.Cell(row.Instance.Kind),
+                ProductPresentation.Cell(row.Instance.SunriseVersion),
+                ProductPresentation.Cell(Played(row.Activity), Emphasis.Muted),
             }));
         return new RichProductResult(
             true, fields, view,
-            new SunriseInstanceList(instances.Select(View).ToArray()));
+            new SunriseInstanceList(rows
+                .Select(row => View(row.Instance, row.Activity))
+                .ToArray()));
     }
 
     private async Task<ProductCommandResult> ShowAsync(
@@ -210,9 +223,12 @@ internal sealed class SunriseOperationsAdapter(
         CancellationToken ct)
     {
         var instance = await SunriseResolver.ResolveAsync(launcher, input.Instance, ct);
-        var fields = Fields(instance);
+        var play = await GameStatusPlayProjection.ReadGameAsync(stats, SunriseIds.Ecosystem, ct);
+        var activity = Activity(play, instance.Id);
+        var fields = Fields(instance, activity);
         return new RichProductResult(
-            true, fields, ProductPresentation.Panel(instance.Name, fields), View(instance));
+            true, fields, ProductPresentation.Panel(instance.Name, fields),
+            View(instance, activity));
     }
 
     private async Task<ProductCommandResult> PlayAsync(
@@ -700,7 +716,9 @@ internal sealed class SunriseOperationsAdapter(
     /// <summary>Projects one local Sunrise instance onto the payload shape every Sunrise surface
     /// reads. <c>Version</c> is the display version the flat fields already show; the pinned tag and
     /// its human label keep their own source properties.</summary>
-    private static SunriseInstanceView View(SunriseInstance instance) => new(
+    private static SunriseInstanceView View(
+        SunriseInstance instance,
+        LauncherInstanceActivity? activity) => new(
         instance.Id,
         instance.Name,
         instance.Kind,
@@ -716,10 +734,12 @@ internal sealed class SunriseOperationsAdapter(
         instance.Java?.MemoryMiB is { } memory ? (int)memory : null,
         instance.Java?.JvmArguments,
         instance.Java?.Window,
-        instance.PlayedSeconds,
-        instance.LastPlayedMilliseconds);
+        activity?.PlayedSeconds ?? 0,
+        activity?.LastPlayedAt?.ToUnixTimeMilliseconds());
 
-    private static IReadOnlyList<ResultField> Fields(SunriseInstance instance)
+    private static IReadOnlyList<ResultField> Fields(
+        SunriseInstance instance,
+        LauncherInstanceActivity? activity)
     {
         var fields = new List<ResultField>
         {
@@ -731,10 +751,9 @@ internal sealed class SunriseOperationsAdapter(
             new("Group", instance.Group),
             new("Icon", instance.Icon),
             new("Selected", instance.Selected ? "yes" : "no"),
-            new("Played", Played(instance)),
-            new("Last played", instance.LastPlayedMilliseconds is { } milliseconds
-                ? DateTimeOffset.FromUnixTimeMilliseconds(milliseconds)
-                    .UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss 'UTC'")
+            new("Played", Played(activity)),
+            new("Last played", activity?.LastPlayedAt is { } lastPlayed
+                ? lastPlayed.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss 'UTC'")
                 : null),
         };
         if (instance.Java is { } java)
@@ -747,6 +766,27 @@ internal sealed class SunriseOperationsAdapter(
             fields.Add(new ResultField("Window", java.Window));
         }
         return fields;
+    }
+
+    /// <summary>Projects the shared play ledger onto one instance's activity, matching the
+    /// platform's GameStatusPlayProjection rules.</summary>
+    private static LauncherInstanceActivity? Activity(GameStats? play, string instanceId)
+    {
+        if (play is null)
+            return null;
+        var stats = play.Instances.FirstOrDefault(entry =>
+            string.Equals(entry.InstanceId, instanceId, StringComparison.Ordinal));
+        var session = play.CurrentSession;
+        var running = session is not null && session.Running
+            && string.Equals(session.InstanceId, instanceId, StringComparison.Ordinal);
+        if (stats is null && !running)
+            return null;
+        return new LauncherInstanceActivity(
+            running,
+            running ? session!.SessionId : null,
+            running ? session!.StartedAt : null,
+            stats?.TotalSeconds ?? 0,
+            stats?.LastPlayedAt);
     }
 
     /// <summary>Builds the machine failure for a failed install/prepare step without dropping the
@@ -763,8 +803,8 @@ internal sealed class SunriseOperationsAdapter(
             new ProductError(code, exception.Message, next, details));
     }
 
-    private static string Played(SunriseInstance instance) =>
-        DisplayText.Playtime(instance.PlayedSeconds);
+    private static string Played(LauncherInstanceActivity? activity) =>
+        DisplayText.Playtime(activity?.PlayedSeconds ?? 0);
 }
 
 /// <summary>Projects Sunrise install/prepare reports onto the shared live progress contract. A

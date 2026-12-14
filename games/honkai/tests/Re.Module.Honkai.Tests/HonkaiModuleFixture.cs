@@ -104,6 +104,42 @@ internal sealed class FakeUpdateGate : IGameUpdateGate, IGameLaunchGate
     }
 }
 
+internal sealed class FakeExternalPlaySessions : IExternalPlaySessions
+{
+    public List<ExternalPlayWatch> Started { get; } = [];
+
+    public Task<PlaySession> BeginAsync(
+        ExternalPlayWatch watch,
+        CancellationToken ct = default)
+    {
+        Started.Add(watch);
+        var start = watch.Start;
+        return Task.FromResult(new PlaySession(
+            start.SessionId ?? Guid.NewGuid().ToString("n"),
+            start.GameId,
+            start.GameName,
+            start.InstanceId,
+            start.InstanceName,
+            start.AccountId,
+            start.Version,
+            start.Loader,
+            start.Source,
+            start.Tracking,
+            PlaySessionStates.Running,
+            start.StartedAt ?? DateTimeOffset.UtcNow,
+            null,
+            0,
+            start.ProcessId,
+            start.ProcessStartedAt,
+            null,
+            null,
+            null));
+    }
+
+    public Task<bool> StopAsync(string sessionId, CancellationToken ct = default) =>
+        Task.FromResult(true);
+}
+
 internal sealed class HonkaiModuleFixture : IAsyncDisposable
 {
     private static readonly string[] SettingNames = ["RL_HONKAI_DIR", "RL_HOYOPLAY_DIR"];
@@ -115,13 +151,15 @@ internal sealed class HonkaiModuleFixture : IAsyncDisposable
         ProductPaths paths,
         TestHttpHandler http,
         ModulePlatform platform,
-        FakeUpdateGate gate)
+        FakeUpdateGate gate,
+        FakeExternalPlaySessions plays)
     {
         _root = root;
         Paths = paths;
         Http = http;
         Platform = platform;
         Gate = gate;
+        Plays = plays;
     }
 
     public ProductPaths Paths { get; }
@@ -131,6 +169,8 @@ internal sealed class HonkaiModuleFixture : IAsyncDisposable
     public ModulePlatform Platform { get; }
 
     public FakeUpdateGate Gate { get; }
+
+    public FakeExternalPlaySessions Plays { get; }
 
     public ModuleTestHost Host { get; private set; } = null!;
 
@@ -157,6 +197,7 @@ internal sealed class HonkaiModuleFixture : IAsyncDisposable
             LocalAppData = Path.Combine(root, "local"),
         };
         var gate = new FakeUpdateGate();
+        var plays = new FakeExternalPlaySessions();
 
         var services = new ModuleServices();
         services.Provide(paths);
@@ -167,13 +208,14 @@ internal sealed class HonkaiModuleFixture : IAsyncDisposable
         services.Provide<IHoYoPlatform>(platform);
         services.Provide<IGameUpdateGate>(gate);
         services.Provide<IGameLaunchGate>(gate);
+        services.Provide<IExternalPlaySessions>(plays);
         services.Provide(new ModuleOptions(
             true,
             null,
             new Dictionary<string, string>(StringComparer.Ordinal))
             .WithSettings(SettingNames));
 
-        var fixture = new HonkaiModuleFixture(root, paths, http, platform, gate);
+        var fixture = new HonkaiModuleFixture(root, paths, http, platform, gate, plays);
         if (install)
             fixture.WriteInstall();
         fixture.Host = await ModuleTestHost.StartAsync(

@@ -582,7 +582,9 @@ public sealed class SS14EngineCatalog
                     $"The {label} archive has neither a SHA-256 nor a signature.");
             }
         }
-        return await SS14Hashes.Sha256FileAsync(destination, ct).ConfigureAwait(false);
+        return (await ContentHashes.ComputeAsync(
+            destination, ContentHashAlgorithms.Sha256, ct).ConfigureAwait(false))
+            .ToUpperInvariant();
     }
 
     private async Task<T> ReadCachedAsync<T>(

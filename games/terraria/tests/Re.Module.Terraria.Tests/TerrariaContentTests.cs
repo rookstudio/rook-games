@@ -92,13 +92,44 @@ public sealed class TerrariaContentTests
             [new ContentSelection("workshop:2562953970", "1.0.0")]));
         mismatch.CanApply.Should().BeFalse();
         mismatch.Conflicts.Should().ContainSingle(conflict =>
-            conflict.Kind == "version" && conflict.PackageId == "workshop:2562953970");
+            conflict.Kind == ContentSortConflictKinds.Incompatible
+            && conflict.PackageId == "workshop:2562953970");
 
         var current = await fixture.Content.ResolveAsync(new ContentPlanRequest(
             ContentInstanceIds.Single,
             [new ContentSelection("workshop:2562953970", "2.0.3")]));
         current.CanApply.Should().BeTrue();
         current.Conflicts.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ConflictKindMapCoversEveryEmittedCodeWithKnownKinds()
+    {
+        await using var fixture = await TerrariaModuleFixture.StartAsync(withSteam: false);
+        var source = fixture.Host.Games.Single()
+            .Should().BeAssignableTo<IContentConflictKindSource>().Subject;
+
+        var map = source.ConflictKindMap;
+        map.Aliases.Keys.Should().BeEquivalentTo(
+            TerrariaContentGame.ConflictIncompatible,
+            TerrariaContentGame.ConflictVersion,
+            TerrariaContentGame.ConflictUnverifiable);
+        map.Aliases.Values.Should().OnlyContain(kind => ContentSortConflictKinds.IsKnown(kind));
+        map.Map(TerrariaContentGame.ConflictIncompatible)
+            .Should().Be(ContentSortConflictKinds.Incompatible);
+        map.Map(TerrariaContentGame.ConflictVersion)
+            .Should().Be(ContentSortConflictKinds.Incompatible);
+        map.Map(TerrariaContentGame.ConflictUnverifiable)
+            .Should().Be(ContentSortConflictKinds.Other);
+
+        var unverifiable = await fixture.Content.ResolveAsync(new ContentPlanRequest(
+            ContentInstanceIds.Single,
+            [new ContentSelection("workshop:999999999", "1.0.0")]));
+
+        unverifiable.CanApply.Should().BeFalse();
+        unverifiable.Conflicts.Should().ContainSingle(conflict =>
+            conflict.PackageId == "workshop:999999999"
+            && conflict.Kind == ContentSortConflictKinds.Other);
     }
 
     [Fact]

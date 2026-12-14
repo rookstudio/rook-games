@@ -92,6 +92,20 @@ public sealed class TerrariaModuleTests
 
         status.SelectedIdentity.Should().BeNull(
             "the Steam persona is not a launcher account or offline profile");
+        status.OwningStore.Should().Be("steam");
+        status.Source.Should().Be(GameCardSources.Module);
+        status.Kind.Should().Be(ModuleKinds.Game);
+        status.ExternalIdentity.Should().Be(new GameExternalIdentity(
+            GameExternalIdentityKinds.SteamApp, "105600"));
+        status.Capabilities.HasMods.Should().BeTrue();
+        status.Capabilities.CanLaunch.Should().BeTrue();
+        status.Capabilities.SupervisesProcess.Should().BeFalse(
+            "Steam owns the process and its exit");
+        status.Capabilities.ExternalStores.Should().Equal("steam");
+        status.Capabilities.ManagesInstall.Should().BeFalse();
+        fixture.Host.Games.Single()
+            .Should().BeAssignableTo<IExternalStoreGame>()
+            .Which.ExternalStores.Should().Equal("steam");
         status.Next.Should().Be("rl terraria play --allow-launch");
         status.NextCommand.Should().NotBeNull();
         status.NextCommand!.Route.Should().Be("terraria play");
@@ -273,6 +287,44 @@ public sealed class TerrariaModuleTests
         var payload = TerrariaModuleFixture.Payload(run.StandardOutput);
         payload.GetProperty("launchOutcome").GetString().Should().Be("refused");
         fixture.Http.Requests.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task PlayAcceptedHandoffStartsAnExternalPlayWatch()
+    {
+        await using var fixture = await TerrariaModuleFixture.StartAsync(bootstrapReady: true);
+
+        var run = await fixture.Ok(
+            "--json", "terraria", "play", "--edition", "tmodloader", "--allow-launch");
+
+        var payload = TerrariaModuleFixture.Payload(run.StandardOutput);
+        payload.GetProperty("accepted").GetBoolean().Should().BeTrue();
+        payload.GetProperty("launchOutcome").GetString().Should().Be("external-handoff");
+        var watch = fixture.Plays.Started.Should().ContainSingle().Subject;
+        watch.Start.GameId.Should().Be("eco:terraria");
+        watch.Start.InstanceId.Should().Be(ContentInstanceIds.Single);
+        watch.Start.InstanceName.Should().Be("tModLoader");
+        watch.Start.Loader.Should().Be("tModLoader");
+        watch.Start.Source.Should().Be(PlaySessionSources.External);
+        watch.Start.Tracking.Should().Be(PlayTrackingModes.External);
+        watch.Evidence.Names.Should().Contain("tModLoader");
+    }
+
+    [Fact]
+    public async Task VanillaPlayAcceptedHandoffWatchesTheTerrariaProcess()
+    {
+        await using var fixture = await TerrariaModuleFixture.StartAsync(bootstrapReady: true);
+
+        var run = await fixture.Ok(
+            "--json", "terraria", "play", "--edition", "vanilla", "--allow-launch");
+
+        var payload = TerrariaModuleFixture.Payload(run.StandardOutput);
+        payload.GetProperty("accepted").GetBoolean().Should().BeTrue();
+        var watch = fixture.Plays.Started.Should().ContainSingle().Subject;
+        watch.Start.InstanceName.Should().Be("Terraria");
+        watch.Start.Loader.Should().BeNull();
+        watch.Evidence.Names.Should().Contain("Terraria");
+        watch.Evidence.CommandLines.Should().BeNull();
     }
 
     [Fact]
@@ -502,6 +554,9 @@ public sealed class TerrariaModuleTests
         var capture = await share.CaptureAsync(
             new ShareCaptureRequest(target, "My Mods", null, null, false));
 
+        share.Should().BeAssignableTo<IShareGamePayloadContract>()
+            .Which.PayloadContract.Should().Be(SharePayloadContract.Normalized);
+
         capture.Payload.Kind.Should().Be(TerrariaShareGame.PayloadKind);
         using var payload = JsonDocument.Parse(capture.Payload.Json);
         var mods = payload.RootElement.GetProperty("mods");
@@ -510,6 +565,25 @@ public sealed class TerrariaModuleTests
             .Should().BeEquivalentTo("CalamityMod", "CalamityModMusic");
         mods.EnumerateArray().Any(mod => mod.TryGetProperty("path", out var ignored))
             .Should().BeFalse("a share payload names mods, never local paths");
+
+        capture.Payload.References.Should().NotBeNull();
+        var references = capture.Payload.References!;
+        references.Should().HaveCount(2);
+        var workshop = references.Single(entry => entry.Id == "workshop:2562953970");
+        workshop.Name.Should().Be("CalamityMod");
+        workshop.Kind.Should().Be(ShareContentKinds.Mod);
+        workshop.Version.Should().Be("2.0.3");
+        workshop.Provider.Should().Be("steam-workshop");
+        workshop.ProjectId.Should().Be("2562953970");
+        workshop.Required.Should().BeTrue();
+        workshop.InstallHint.Should().Be(
+            "rl terraria mods install 2562953970 --allow-sources --allow-launch");
+        var local = references.Single(entry => entry.Id == "tmodloader:CalamityModMusic");
+        local.Name.Should().Be("CalamityModMusic");
+        local.Provider.Should().Be("local");
+        local.ProjectId.Should().BeNull();
+        local.InstallHint.Should().BeNull();
+        local.Side.Should().BeNull("tModLoader does not expose per-mod side metadata");
 
         var foreign = new ShareLocalTarget(
             "eco:minecraft", "Minecraft", "instance", "Instance", null, "detail", 0);
@@ -530,10 +604,13 @@ public sealed class TerrariaModuleTests
         var share = fixture.Host.ShareGames.Find(TerrariaShareGame.GameIdentifier)!;
         var profile = Profile(
             """{"mods":[{"name":"MissingMod","workshopId":42,"version":"1.0","enabled":true},{"name":"CalamityMod","workshopId":null,"version":"local","enabled":true}]}""");
+        profile.Payload.References.Should().BeNull(
+            "a v1 record written by an earlier build carries no normalized references");
 
         var preview = await share.PreviewAsync(
             new SharePreviewRequest(profile, TerrariaShareGame.TargetId, Replace: false));
 
+        preview.Summary.Should().Contain("2 mods");
         preview.CanApply.Should().BeFalse();
         preview.Conflicts.Should().Contain(conflict => conflict.Contains("tModLoader is running"));
         preview.Steps.Should().Contain(step => step.Contains("Install 1 Workshop mods"));

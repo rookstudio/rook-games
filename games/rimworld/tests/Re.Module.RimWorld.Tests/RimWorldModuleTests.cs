@@ -25,6 +25,7 @@ public sealed class RimWorldModuleTests
         report.IsValid.Should().BeTrue(
             string.Join("; ", report.Issues.Select(issue => issue.Message)));
         report.ModuleId.Should().Be("rimworld");
+        report.ContentSortProviders.Should().Contain(RimWorldGameStatus.EcosystemId);
         report.Commands.Should().HaveCount(DeclaredCommands().Count);
     }
 
@@ -248,9 +249,20 @@ public sealed class RimWorldModuleTests
         status.Ready.Should().BeTrue();
         status.Capabilities.HasMods.Should().BeTrue();
         status.Capabilities.ManagesInstall.Should().BeTrue();
-        status.Capabilities.ManagesLaunch.Should().BeTrue();
+        status.Capabilities.CanLaunch.Should().BeTrue();
+        status.Capabilities.SupervisesProcess.Should().BeTrue();
+        status.Capabilities.ExternalStores.Should().Equal("steam");
         status.Capabilities.ContributesInstances.Should().BeFalse();
         status.Capabilities.UsesAccounts.Should().BeFalse();
+        status.Source.Should().Be(GameCardSources.Module);
+        status.Kind.Should().Be(ModuleKinds.Game);
+        status.OwningStore.Should().BeNull();
+        status.ExternalIdentity.Should().Be(new GameExternalIdentity(
+            GameExternalIdentityKinds.SteamApp,
+            RimWorldDiscovery.SteamAppId.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        var external = new RimWorldGameStatus(workspace)
+            .Should().BeAssignableTo<IExternalStoreGame>().Subject;
+        external.ExternalStores.Should().Equal("steam");
         status.InstallState.Should().Be(LauncherGameInstallState.Installed);
         status.Steps.Should().Contain(step => step.Label == "Game directory found" && step.Done);
     }

@@ -67,7 +67,7 @@ public sealed class HytaleClientUpdate(
         if (resolution.PatchPlan is { } plan)
         {
             changes.Add(
-                $"Applies {plan.Steps.Count} official differential patch step(s) from build "
+                $"Applies {plan.Steps.Count} {resolution.Source} differential patch step(s) from build "
                 + $"{plan.FromBuild} to {plan.TargetBuild}; this is not a full reinstall.");
             changes.Add(
                 "Every patch is downloaded before the first write; an interrupted chain resumes "
@@ -246,7 +246,7 @@ public sealed class HytaleClientUpdate(
         {
             throw new GameUpdateException(
                 GameUpdateErrorCodes.ApplyFailed,
-                "The official patch route needs the launcher marker to record each completed "
+                "The differential patch route needs the launcher marker to record each completed "
                 + "step. Run a full update instead: " + HytaleClientLocation.UpdateCommand);
         }
 
@@ -291,14 +291,14 @@ public sealed class HytaleClientUpdate(
             {
                 throw new GameUpdateException(
                     GameUpdateErrorCodes.ApplyFailed,
-                    $"The official patch {step.From}->{step.To} could not be downloaded: "
+                    $"The differential patch {step.From}->{step.To} could not be downloaded: "
                     + exception.Message);
             }
             if (content.Bytes <= 0)
             {
                 throw new GameUpdateException(
                     GameUpdateErrorCodes.ApplyFailed,
-                    $"The official patch {step.From}->{step.To} downloaded no bytes.");
+                    $"The differential patch {step.From}->{step.To} downloaded no bytes.");
             }
 
             var signature = await installer.DownloadPatchSignatureAsync(step, ct)
@@ -308,7 +308,7 @@ public sealed class HytaleClientUpdate(
             {
                 throw new GameUpdateException(
                     GameUpdateErrorCodes.ApplyFailed,
-                    $"The official patch chain exceeds {HytalePatches.MaxPatchChainBytes} bytes; "
+                    $"The differential patch chain exceeds {HytalePatches.MaxPatchChainBytes} bytes; "
                     + "refusing to download the whole chain. Run a full update instead: "
                     + HytaleClientLocation.UpdateCommand);
             }
@@ -688,101 +688,158 @@ public sealed class HytaleClientUpdate(
         var patchFailure = latest is not null && installedBuild is not null
             ? null
             : installedBuild is null
-                ? "The installed tree has no numeric build id, so the official differential route "
+                ? "The installed tree has no numeric build id, so the differential patch route "
                     + "could not be used."
                 : "The official patch source did not answer.";
-        if (latest is not null && installedBuild is { } current)
+        IReadOnlyList<HytaleMirror> stored;
+        try
         {
-            if (current < latest.Build || targetBuild > current)
+            stored = await mirrors.ListAsync(ct).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException)
+        {
+            stored = [];
+            failures.Add($"Stored mirrors could not be read: {exception.Message}");
+        }
+
+        if (latest is not null && installedBuild is { } currentOfficial
+            && !(currentOfficial < latest.Build || targetBuild > currentOfficial))
+        {
+            return new Resolution(
+                "official",
+                latest.VersionName ?? latest.Build.ToString(CultureInfo.InvariantCulture),
+                latest.Build,
+                currentOfficial,
+                null,
+                null,
+                null,
+                $"The installed build {currentOfficial} is not older than the official build "
+                    + $"{latest.Build}.",
+                warnings,
+                UpdateAvailable: false,
+                PatchFailure: null);
+        }
+
+        if (installedBuild is { } current
+            && (latest is null || current < latest.Build || targetBuild > current))
+        {
+            var targetSpec = targetVersion
+                ?? targetBuild?.ToString(CultureInfo.InvariantCulture)
+                ?? (latest is null
+                    ? null
+                    : latest.Build.ToString(CultureInfo.InvariantCulture));
+            var official = new HytaleOfficialPatchSource(installer, install.Patchline);
+            var mirrorSources = stored
+                .Select(mirror => (Mirror: mirror, Source: installer.MirrorSource(
+                    mirror, install.Patchline)))
+                .ToArray();
+            var sources = new List<IArtifactPatchSource>(mirrorSources.Length + 1) { official };
+            sources.AddRange(mirrorSources.Select(item => item.Source));
+            try
             {
-                try
+                var artifact = await new ArtifactPatchResolver(sources)
+                    .ResolveAsync(
+                        current.ToString(CultureInfo.InvariantCulture),
+                        targetSpec,
+                        ct)
+                    .ConfigureAwait(false);
+                HytalePatchPlan? native = null;
+                var sourceKind = "official";
+                var sourceDetail = "official";
+                HytaleMirror? mirrorUsed = null;
+                if (official.TryGetNativePlan(artifact, out var officialPlan))
                 {
-                    var plan = await installer.ResolvePatchPlanAsync(
-                        install.Patchline, current, ct).ConfigureAwait(false);
-                    if (plan is not null)
+                    native = officialPlan;
+                }
+                else
+                {
+                    foreach (var (mirror, source) in mirrorSources)
                     {
-                        if (targetBuild is { } requestedBuild)
-                            plan = plan.LimitToBuild(requestedBuild);
-                        else if (targetVersion is { } requestedVersion)
-                            plan = plan.LimitToVersion(requestedVersion);
-                        if (plan is not null
-                            && targetBuild is null
-                            && targetVersion is null
-                            && plan.TargetBuild != latest.Build)
-                        {
-                            patchFailure =
-                                $"The official route ends at build {plan.TargetBuild}, not the "
-                                + $"published latest build {latest.Build}.";
-                            plan = null;
-                        }
+                        if (!source.TryGetNativePlan(artifact, out var mirrorPlan))
+                            continue;
+                        native = mirrorPlan;
+                        sourceKind = "mirror";
+                        sourceDetail = $"mirror '{mirror.Name}'";
+                        mirrorUsed = mirror;
+                        break;
+                    }
+                }
+
+                if (native is null)
+                {
+                    var steps = artifact.Steps
+                        .Select(step => new HytalePatchStep(
+                            int.Parse(
+                                step.From,
+                                NumberStyles.Integer,
+                                CultureInfo.InvariantCulture),
+                            int.Parse(
+                                step.To,
+                                NumberStyles.Integer,
+                                CultureInfo.InvariantCulture),
+                            step.Url,
+                            PwrHead: null,
+                            Sig: step.SignatureUrl,
+                            VersionName: null,
+                            Headers: artifact.Headers))
+                        .ToArray();
+                    native = new HytalePatchPlan(
+                        install.Patchline,
+                        int.Parse(
+                            artifact.BaselineVersion,
+                            NumberStyles.Integer,
+                            CultureInfo.InvariantCulture),
+                        steps);
+                    sourceKind = "mirror";
+                    sourceDetail = "artifact";
+                }
+
+                if (native.TargetBuild > current)
+                {
+                    var available = native.TargetVersion
+                        ?? (latest is not null && native.TargetBuild == latest.Build
+                            ? latest.VersionName
+                            : null)
+                        ?? native.TargetBuild.ToString(CultureInfo.InvariantCulture);
+                    warnings.Add(
+                        $"The {sourceDetail} route is {native.Steps.Count} patch step(s): build "
+                        + $"{current} -> {native.TargetBuild}.");
+                    if (marker?.PendingBuild is { } pendingTarget
+                        && pendingTarget > current)
+                    {
+                        warnings.Add(
+                            $"An interrupted update to build {pendingTarget} is recorded; the "
+                            + "route resumes from the last completed build.");
                     }
 
-                    if (plan is not null && plan.TargetBuild > current)
-                    {
-                        var available = plan.TargetVersion
-                            ?? latest.VersionName
-                            ?? plan.TargetBuild.ToString(CultureInfo.InvariantCulture);
-                        if (current < plan.TargetBuild)
-                        {
-                            warnings.Add(
-                                $"The official route is {plan.Steps.Count} patch step(s): build "
-                                + $"{current} -> {plan.TargetBuild}.");
-                        }
-
-                        if (marker?.PendingBuild is { } pendingTarget
-                            && pendingTarget > current)
-                        {
-                            warnings.Add(
-                                $"An interrupted update to build {pendingTarget} is recorded; the "
-                                + "route resumes from the last completed build.");
-                        }
-
-                        return new Resolution(
-                            "official",
-                            available,
-                            plan.TargetBuild,
-                            current,
-                            plan,
-                            null,
-                            null,
-                            $"Build {current} -> {plan.TargetBuild} via {plan.Steps.Count} "
-                                + "official differential patch step(s).",
-                            warnings,
-                            UpdateAvailable: true,
-                            PatchFailure: null);
-                    }
-
-                    patchFailure = plan is null
-                        ? "The official patch source published no route from build "
-                            + $"{current}."
-                        : $"The requested target is not on the official route from build {current}.";
+                    return new Resolution(
+                        sourceKind,
+                        available,
+                        native.TargetBuild,
+                        current,
+                        native,
+                        null,
+                        mirrorUsed,
+                        $"Build {current} -> {native.TargetBuild} via {native.Steps.Count} "
+                            + $"{sourceDetail} differential patch step(s).",
+                        warnings,
+                        UpdateAvailable: true,
+                        PatchFailure: null);
                 }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested)
-                {
-                    throw;
-                }
-                catch (Exception exception) when (
-                    exception is HytaleException or HttpRequestException or IOException)
-                {
-                    failures.Add(exception.Message);
-                    patchFailure = $"The official patch route failed: {exception.Message}";
-                }
+
+                patchFailure = $"The differential patch route did not advance past build {current}.";
             }
-            else
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
-                return new Resolution(
-                    "official",
-                    latest.VersionName ?? latest.Build.ToString(CultureInfo.InvariantCulture),
-                    latest.Build,
-                    current,
-                    null,
-                    null,
-                    null,
-                    $"The installed build {current} is not older than the official build "
-                        + $"{latest.Build}.",
-                    warnings,
-                    UpdateAvailable: false,
-                    PatchFailure: null);
+                throw;
+            }
+            catch (Exception exception) when (
+                exception is HytaleException or HttpRequestException or IOException
+                    or ArtifactSourceException)
+            {
+                failures.Add(exception.Message);
+                patchFailure = $"The differential patch route failed: {exception.Message}";
             }
         }
 
@@ -830,18 +887,6 @@ public sealed class HytaleClientUpdate(
                 or IOException)
         {
             failures.Add(exception.Message);
-        }
-
-        IReadOnlyList<HytaleMirror> stored;
-        try
-        {
-            stored = await mirrors.ListAsync(ct).ConfigureAwait(false);
-        }
-        catch (Exception exception) when (
-            exception is IOException or UnauthorizedAccessException)
-        {
-            stored = [];
-            failures.Add($"Stored mirrors could not be read: {exception.Message}");
         }
 
         foreach (var mirror in stored)

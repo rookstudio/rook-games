@@ -1,4 +1,5 @@
 using Re.Eco.Drg;
+using Re.Module.Sdk;
 using Re.Product;
 
 namespace Re.Module.Drg;
@@ -12,7 +13,8 @@ internal sealed class DrgGameStatus(
     IContentUpdate? updates = null,
     DrgContentDeployment? deployment = null)
     : IGameStatus, IBackupGame, IExternalStoreGame, IContentGame, IContentApply, IContentUpdate,
-        IGameTargetSwitch, IGameTargetLifecycle, IContentDeployment, IContentDeploymentIngest
+        IContentConflictKindSource, IGameTargetSwitch, IGameTargetLifecycle, IContentDeployment,
+        IContentDeploymentIngest
 {
     internal const string EcosystemId = "eco:drg";
 
@@ -134,13 +136,18 @@ internal sealed class DrgGameStatus(
     public string DisplayName => DrgSteam.DisplayName;
 
     /// <inheritdoc />
-    public string ExternalStore => Capabilities.ExternalStore!;
+    public IReadOnlyList<string> ExternalStores => Capabilities.ExternalStores;
+
+    /// <inheritdoc />
+    public ContentConflictKindMap ConflictKindMap => DrgContentGame.ConflictKindMap;
 
     /// <summary>Steam owns the install and the process; the external loader owns mod content.</summary>
     internal static readonly GameCapabilities Capabilities = new()
     {
         HasMods = true,
-        ExternalStore = "steam",
+        CanLaunch = true,
+        SupervisesProcess = false,
+        ExternalStores = ["steam"],
     };
 
     /// <inheritdoc />
@@ -242,6 +249,12 @@ internal sealed class DrgGameStatus(
         {
             Targets = targets,
             Capabilities = Capabilities,
+            OwningStore = "steam",
+            Source = GameCardSources.Module,
+            Kind = ModuleKinds.Game,
+            ExternalIdentity = new GameExternalIdentity(
+                GameExternalIdentityKinds.SteamApp,
+                DrgSteam.AppId.ToString(System.Globalization.CultureInfo.InvariantCulture)),
             InstallState = install.State,
             InstallDetail = install.Detail,
             InstallEvidence = install.Evidence,

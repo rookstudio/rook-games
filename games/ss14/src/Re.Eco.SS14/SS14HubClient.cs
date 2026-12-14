@@ -166,6 +166,15 @@ public sealed class SS14HubClient
             $"Hub '{hub.Name}' could not be reached: {string.Join("; ", errors)}.");
     }
 
+    /// <summary>Reads the last cached snapshot for one hub without touching the network. Returns
+    /// null when no cache exists or it cannot be read.</summary>
+    public Task<SS14HubSnapshot?> ReadCachedAsync(
+        SS14Hub hub, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(hub);
+        return ReadCacheAsync(CachePath(hub), ct);
+    }
+
     /// <summary>Reads one server's info through a hub's info proxy.</summary>
     public async Task<SS14ServerInfo?> InfoAsync(
         SS14Hub hub,

@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using Re.GameKit;
 using Org.BouncyCastle.Crypto.Parameters;
 using Org.BouncyCastle.Crypto.Signers;
 
@@ -104,7 +105,8 @@ public static class SS14Signatures
     {
         if (string.IsNullOrWhiteSpace(expectedHex))
             return true;
-        var actual = await SS14Hashes.Sha256FileAsync(path, ct).ConfigureAwait(false);
+        var actual = await ContentHashes.ComputeAsync(
+            path, ContentHashAlgorithms.Sha256, ct).ConfigureAwait(false);
         return string.Equals(actual, expectedHex.Trim(), StringComparison.OrdinalIgnoreCase);
     }
 

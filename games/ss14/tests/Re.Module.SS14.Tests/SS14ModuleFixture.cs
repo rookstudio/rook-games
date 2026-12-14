@@ -1,6 +1,7 @@
 using System.Text.Json;
 using FluentAssertions;
 using Re.Abi;
+using Re.Accounts;
 using Re.Eco.SS14;
 using Re.Module.Sdk;
 using Re.Module.Testing;
@@ -33,6 +34,10 @@ internal sealed record SS14ModuleFixtureOptions
 
     /// <summary>Sets <c>RL_SS14_RID</c> so a manifest install picks a deterministic platform.</summary>
     public string? Rid { get; init; }
+
+    /// <summary>Overrides the broker's account-health answer while keeping the real account
+    /// directory and registrar.</summary>
+    public Func<Account, string?, AccountHealth>? Health { get; init; }
 }
 
 /// <summary>A real module host over a temp data root and a canned HTTP transport. Every command
@@ -115,7 +120,20 @@ internal sealed class SS14ModuleFixture : IAsyncDisposable
         if (options.Accounts)
         {
             accounts = new TestAccounts();
-            accounts.ProvideTo(services);
+            if (options.Health is null)
+            {
+                accounts.ProvideTo(services);
+            }
+            else
+            {
+                services.Provide<AccountRepository>(accounts.Repository);
+                services.Provide<IAccountDirectory>(accounts.Repository);
+                services.Provide(accounts.Service);
+                services.Provide<IAccountRegistrar>(accounts.Service);
+                services.Provide(accounts.Providers);
+                services.Provide<IAccountSessionBroker>(
+                    new HealthBroker(accounts.Service, options.Health));
+            }
         }
 
         var configuration = new Dictionary<string, string>(StringComparer.Ordinal)
@@ -251,6 +269,38 @@ internal sealed class SS14ModuleFixture : IAsyncDisposable
         catch (UnauthorizedAccessException)
         {
         }
+    }
+
+    private sealed class HealthBroker(
+        AccountService inner,
+        Func<Account, string?, AccountHealth> health) : IAccountSessionBroker
+    {
+        public Task<AccountSession> AcquireAsync(
+            Account account,
+            IReadOnlyCollection<string> capabilities,
+            CancellationToken ct = default) => inner.AcquireAsync(account, capabilities, ct);
+
+        public Task<AccountSession> AcquireAsync(
+            Account account,
+            string capability,
+            CancellationToken ct = default) => inner.AcquireAsync(account, capability, ct);
+
+        public bool Supports(Account account, string capability) =>
+            inner.Supports(account, capability);
+
+        public Task<string> ReadAccessTokenAsync(
+            AccountSession session,
+            CancellationToken ct = default) => inner.ReadAccessTokenAsync(session, ct);
+
+        public Task<AccountSessionLease> AcquireMaterialAsync(
+            Account account,
+            string capability,
+            IReadOnlyDictionary<string, string>? parameters = null,
+            CancellationToken ct = default) =>
+            inner.AcquireMaterialAsync(account, capability, parameters, ct);
+
+        public AccountHealth GetHealth(Account account, string? capability = null) =>
+            health(account, capability);
     }
 
     /// <summary>An <see cref="IStore"/> with no <see cref="IStoreAtomic"/> capability, so only the

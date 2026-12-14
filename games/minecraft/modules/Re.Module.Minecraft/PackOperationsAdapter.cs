@@ -32,7 +32,8 @@ internal sealed class PackProductPlugin(
     ModrinthPackBrowser? browser = null,
     string? browserCache = null,
     MinecraftContentDeployment? deployment = null,
-    CurseForgePackBrowser? curseForgeBrowser = null) : IPlugin
+    CurseForgePackBrowser? curseForgeBrowser = null,
+    MinecraftPackLifecycle? lifecycle = null) : IPlugin
 {
     internal static readonly PluginId Id = new("re.product.pack");
     private IStore? _store;
@@ -58,7 +59,8 @@ internal sealed class PackProductPlugin(
             browser,
             browserCache,
             deployment,
-            curseForgeBrowser));
+            curseForgeBrowser,
+            lifecycle));
         builder.Export<Re.Module.Minecraft.IInstanceListing>(_ =>
             new MinecraftInstanceListing(new MinecraftInstanceRegistry(Store())));
 
@@ -116,7 +118,8 @@ internal sealed class PackOperationsAdapter(
     ModrinthPackBrowser? browser = null,
     string? browserCache = null,
     MinecraftContentDeployment? deployment = null,
-    CurseForgePackBrowser? curseForgeBrowser = null) : IPackOperations
+    CurseForgePackBrowser? curseForgeBrowser = null,
+    MinecraftPackLifecycle? lifecycle = null) : IPackOperations
 {
     public async Task<ProductCommandResult> ExecuteAsync(
         string operation,
@@ -344,7 +347,6 @@ internal sealed class PackOperationsAdapter(
                 input.AllowUserData,
                 input.Background),
             provenance,
-            publisherOverridesOnly: false,
             ct).ConfigureAwait(false);
 
         var fields = new List<ResultField>
@@ -377,32 +379,15 @@ internal sealed class PackOperationsAdapter(
         _ => null,
     };
 
-    // The same token for an instance's pinned loader, so an update resolves against the loader the
-    // instance actually runs rather than a flag a person has to repeat.
-    private static string? LoaderTag(MinecraftLoader? loader) => loader?.Uid switch
-    {
-        WellKnownUids.Fabric => "fabric",
-        WellKnownUids.Quilt => "quilt",
-        WellKnownUids.Forge => "forge",
-        WellKnownUids.NeoForge => "neoforge",
-        WellKnownUids.LiteLoader => "liteloader",
-        _ => null,
-    };
-
-    /// <summary>Updates an instance from the Modrinth project its provenance recorded: resolve a
-    /// newer compatible version, download its exact archive, and hand it to the same import path
-    /// with only publisher-owned overrides, so a new generation never displaces user data. An
-    /// already-current instance is a no-op success; provenance and the active generation move
-    /// together only after a full apply confirms, so a failed update leaves both as they were.</summary>
+    /// <summary>Updates an instance from its recorded Modrinth pack through the generation-aware
+    /// pack lifecycle: resolve a newer compatible version, import/apply it with publisher-owned
+    /// overrides only, and retain the previous generation. The check, download and state mutation
+    /// all live in <see cref="MinecraftPackLifecycle"/>; this adapter validates the legacy command
+    /// surface and renders the outcome.</summary>
     private async Task<ProductCommandResult> UpdateAsync(
         PackUpdateInput input,
         CancellationToken ct)
     {
-        if (!input.Confirmed)
-            return ProductCommandResult.Failure(
-                $"Updating the modpack of '{input.Instance}' writes the instance; re-run with --yes "
-                + "to proceed.");
-
         var instance = await instances.GetAsync(input.Instance, ct).ConfigureAwait(false)
             ?? throw new MinecraftInstanceNotFoundException(input.Instance);
         if (instance.Pack is not { } recorded)
@@ -426,76 +411,73 @@ internal sealed class PackOperationsAdapter(
             return ProductCommandResult.Failure(
                 "Updating a Modrinth modpack reads its catalogue and downloads its archive; re-run "
                 + "with --allow-sources all (or the Modrinth host prefixes) to permit it.");
+        if (!input.Confirmed)
+            return ProductCommandResult.Failure(
+                $"Updating the modpack of '{input.Instance}' writes the instance; re-run with --yes "
+                + "to proceed.");
         if (browser is null || browserCache is null)
             return ProductCommandResult.Failure("Modpack update is not available in this build.");
         if (reconciliation is null)
             return ProductCommandResult.Failure(
                 "Modpack update needs the reconciliation workflow, which this build did not wire.");
+        if (lifecycle is null)
+            return ProductCommandResult.Failure(
+                "Modpack update needs the pack lifecycle, which this build did not wire.");
 
-        var resolved = await browser.ResolveAsync(
-            recorded.ProjectId,
-            input.Version,
-            instance.GameVersion,
-            LoaderTag(instance.Loader),
-            ct).ConfigureAwait(false);
-        if (string.IsNullOrWhiteSpace(input.Version)
-            && string.Equals(resolved.VersionId, recorded.Version, StringComparison.Ordinal))
+        ContentPackResult result;
+        try
+        {
+            result = await lifecycle.UpdateModrinthAsync(
+                    instance.Id,
+                    input.Version,
+                    input.Confirmed,
+                    SourceConsent.GrantsAny(input.AllowSources),
+                    progress: null,
+                    ct)
+                .ConfigureAwait(false);
+        }
+        catch (ContentPackException exception)
+        {
+            return ProductCommandResult.Refusal(exception.Code, exception.Message);
+        }
+
+        var updated = await instances.GetAsync(instance.Id, ct).ConfigureAwait(false) ?? instance;
+        var updatedPack = updated.Pack ?? recorded;
+        if (string.Equals(result.FromVersion, result.ToVersion, StringComparison.Ordinal))
         {
             var current = new[]
             {
                 new ResultField("Instance", instance.Id),
-                new ResultField("Project", recorded.ProjectId),
-                new ResultField("Version", recorded.Version),
+                new ResultField("Project", updatedPack.ProjectId),
+                new ResultField("Version", updatedPack.Version),
                 new ResultField("Status", "Up to date"),
             };
             return new RichProductResult(
                 true, current,
-                ProductPresentation.Panel($"Up to date: {recorded.ProjectId}", current),
+                ProductPresentation.Panel($"Up to date: {updatedPack.ProjectId}", current),
                 null);
         }
 
-        var archive = await browser.DownloadAsync(resolved, browserCache, ct).ConfigureAwait(false);
-        var projectId = string.IsNullOrWhiteSpace(resolved.ProjectId)
-            ? recorded.ProjectId
-            : resolved.ProjectId;
-        var provenance = new MinecraftPackProvenance(
-            "modrinth", projectId, resolved.VersionId, PublishedDigest(resolved.Hashes),
-            resolved.Name);
-        // Publisher-owned overrides only: the download plan refreshes the pack's own tree, while a
-        // user-owned path the new archive names is skipped so saves, config and the rest stay exactly
-        // as the person left them. --yes is the replacement consent an update implies.
-        var imported = await ImportCoreAsync(
-            new PackImportInput(
-                archive,
-                instance.Id,
-                input.AllowSources,
-                Replace: true,
-                AllowUserData: false,
-                Background: false),
-            provenance,
-            publisherOverridesOnly: true,
-            ct).ConfigureAwait(false);
-        if (!imported.Succeeded)
-            return imported;
-
+        var state = packs is null
+            ? null
+            : await packs.GetAsync(instance.Id, ct).ConfigureAwait(false);
+        var active = state?.ActiveEntry;
         var fields = new[]
         {
             new ResultField("Instance", instance.Id),
             new ResultField("Operation", "pack update"),
-            new ResultField("Project", projectId),
-            new ResultField("From", recorded.Version),
-            new ResultField("Version", resolved.VersionId),
-            new ResultField("Digest", provenance.Digest),
-            new ResultField("Generation", imported.Fields
-                .Where(field => field.Label == "Generation")
-                .Select(field => field.Value)
-                .FirstOrDefault() ?? "unknown"),
+            new ResultField("Project", updatedPack.ProjectId),
+            new ResultField("From", result.FromVersion ?? recorded.Version),
+            new ResultField("Version", result.ToVersion ?? updatedPack.Version),
+            new ResultField("Digest", active?.Provenance.Digest ?? updatedPack.Digest),
+            new ResultField("Generation", active?.Generation ?? "unknown"),
         };
         return new RichProductResult(
             true, fields,
             ProductPresentation.Panel(
-                $"Updated {projectId} {recorded.Version} -> {resolved.VersionId}", fields),
-            imported.Payload);
+                $"Updated {updatedPack.ProjectId} {result.FromVersion ?? recorded.Version} -> "
+                + $"{result.ToVersion ?? updatedPack.Version}", fields),
+            null);
     }
 
     /// <summary>The identity of a locally read archive: its format and the pack's own declared
@@ -531,7 +513,7 @@ internal sealed class PackOperationsAdapter(
     private Task<ProductCommandResult> ImportAsync(
         PackImportInput input,
         CancellationToken ct) =>
-        ImportCoreAsync(input, resolvedProvenance: null, publisherOverridesOnly: false, ct);
+        ImportCoreAsync(input, resolvedProvenance: null, ct);
 
     /// <summary>Inspects the archive, records a pending pack revision, stages its overrides from the
     /// archive, applies its downloads through reconciliation, and confirms the exact revision and
@@ -539,14 +521,11 @@ internal sealed class PackOperationsAdapter(
     /// store before the install plan names them; a generation is promoted active only once both its
     /// overrides and its downloads landed, so a failure at either step leaves it pending.
     /// <paramref name="resolvedProvenance"/> carries the identity of a pack the caller already
-    /// resolved over the network (<c>pack install</c>, <c>pack update</c>); a local import leaves it
-    /// null and the archive itself is hashed. <paramref name="publisherOverridesOnly"/> drops
-    /// user-owned overrides before planning, which is what an update wants: the pack's own tree is
-    /// refreshed while <c>saves/</c>, <c>config/</c> and the rest of a person's data stay theirs.</summary>
+    /// resolved over the network (<c>pack install</c>); a local import leaves it null and the
+    /// archive itself is hashed.</summary>
     private async Task<ProductCommandResult> ImportCoreAsync(
         PackImportInput input,
         MinecraftPackProvenance? resolvedProvenance,
-        bool publisherOverridesOnly,
         CancellationToken ct)
     {
         var registry = Registry();
@@ -561,19 +540,7 @@ internal sealed class PackOperationsAdapter(
             return unavailable;
 
         var archivePath = Path.GetFullPath(input.File);
-        var inspected = await InspectPackAsync(archivePath, input.AllowSources, ct);
-        // An update keeps the publisher's files but must never displace a person's own: a user-owned
-        // override is dropped before the planner sees it, so its bytes are neither staged nor planned
-        // and the subtree it names stays exactly as the person left it.
-        var pack = publisherOverridesOnly
-            ? inspected with
-            {
-                Overrides = inspected.Overrides
-                    .Where(item => PackDesiredStatePlanner.Custody(item.Target)
-                        == PackOverrideCustody.PublisherOwned)
-                    .ToArray(),
-            }
-            : inspected;
+        var pack = await InspectPackAsync(archivePath, input.AllowSources, ct);
         var provenance = resolvedProvenance
             ?? await LocalProvenanceAsync(pack, archivePath, ct).ConfigureAwait(false);
         var instance = await ImportTargetAsync(input.Instance, pack, provenance, ct);

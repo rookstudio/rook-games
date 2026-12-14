@@ -260,6 +260,18 @@ public sealed class HytaleInstaller
     /// <summary>The official data root this installer writes under.</summary>
     public string OfficialRoot => _officialRoot;
 
+    /// <summary>The descriptor resolver shared by install, update and patch planning.</summary>
+    internal HytaleMirrorResolver MirrorResolver => _mirrors;
+
+    /// <summary>A source for one stored mirror and patchline, with the same headers and transport
+    /// policy every artifact read uses.</summary>
+    internal HytaleMirrorSource MirrorSource(HytaleMirror mirror, string patchline)
+    {
+        ArgumentNullException.ThrowIfNull(mirror);
+        return new HytaleMirrorSource(
+            _mirrors, mirror.Id, mirror.DescriptorJson, Patchline(patchline));
+    }
+
     /// <summary>A token source for read-only official resolution; a null provider or a null token
     /// is reported as "not signed in" rather than answered with a guess.</summary>
     public Func<CancellationToken, Task<string?>>? AccessToken { get; set; }

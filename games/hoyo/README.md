@@ -43,10 +43,11 @@ HoYoPlay updates a client before it starts the game and the online services refu
 the check is mandatory. Both games use Sophon/chunk transport; Rook never patches or repairs the
 install. `rl game update apply` / `rl game repair` refuse `NotOwned` and name the launcher hand-off.
 
-The capability declares `ManagesLaunch = false`: Play hands the process to HoYoPlay or Steam, so
-Rook cannot report the game's exit or playtime and does not promise to. For a Steam install the
-update check is store-owned: it makes no HYP request, reports no fabricated available version, and
-names `rl <root> update open`. `--direct` refuses a Steam install with
+The capability declares `CanLaunch = true` and `SupervisesProcess = false`: Play hands the process
+to HoYoPlay or Steam, so Rook cannot report the game's exit code or supervise it. After an accepted
+hand-off Rook begins an external play session watched by the game's known process name instead of
+claiming a supervised process. For a Steam install the update check is store-owned: it makes no
+HYP request, reports no fabricated available version, and names `rl <root> update open`. `--direct` refuses a Steam install with
 `<root>.steam-direct-unsupported` and a next command instead of silently handing off; on an owned
 install it starts the game executable only on a Windows host.
 

@@ -49,7 +49,7 @@ public sealed class SunriseModule : ILauncherModule
             layout);
         var installer = new SunriseInstaller(layout, http);
         var preparation = new SunrisePreparation(layout, http, environment, javaProbe);
-        var launcher = new SunriseLocalLauncher(layout, state, installer, playStats);
+        var launcher = new SunriseLocalLauncher(layout, state, installer);
         var sessions = new SunrisePlatformSessions(accounts, accountSessions);
         var content = new SunriseContentGame(state);
 
@@ -62,7 +62,10 @@ public sealed class SunriseModule : ILauncherModule
             content,
             new SunriseSaveGame(state),
             new SunriseDiagnosticGame(state),
-            new SunriseCaptureSource(state)),
+            new SunriseCaptureSource(state),
+            accounts,
+            accountSessions,
+            playStats),
             SunriseProductPlugin.Id);
         builder.AddPlugin(
             SunrisePlugin.Id,
@@ -81,6 +84,7 @@ public sealed class SunriseModule : ILauncherModule
                 preparation,
                 state,
                 options.Progress,
-                store => activeStore = store));
+                store => activeStore = store,
+                playStats));
     }
 }

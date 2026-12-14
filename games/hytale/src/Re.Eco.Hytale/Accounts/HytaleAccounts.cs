@@ -32,6 +32,15 @@ public sealed class HytaleAccounts
     /// <summary>Whether the account directory and session broker are both installed.</summary>
     public bool Available => _directory is not null && _sessions is not null;
 
+    /// <summary>Reports provider-neutral health for one selected Hytale account without
+    /// refreshing or revealing a credential. Returns null when no account or broker is available.</summary>
+    public AccountHealth? Health(Account? account)
+    {
+        if (account is null || _sessions is null)
+            return null;
+        return _sessions.GetHealth(account, Capability);
+    }
+
     /// <summary>Lists every stored account, regardless of provider.</summary>
     public async Task<IReadOnlyList<Account>> ListAsync(CancellationToken ct = default) =>
         _directory is null ? [] : await _directory.ListAsync(ct).ConfigureAwait(false);

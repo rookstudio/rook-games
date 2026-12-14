@@ -90,9 +90,18 @@ public sealed class HonkaiModuleTests
         status.Ready.Should().BeTrue();
         status.Steps.Should().HaveCount(4);
         status.InstallState.Should().Be(LauncherGameInstallState.Installed);
-        status.Capabilities.ExternalStore.Should().Be("hoyoplay");
-        status.Capabilities.ManagesLaunch.Should().BeFalse(
+        status.Capabilities.ExternalStores.Should().Equal("hoyoplay", "steam");
+        status.Capabilities.CanLaunch.Should().BeTrue();
+        status.Capabilities.SupervisesProcess.Should().BeFalse(
             "Play hands the launch to HoYoPlay or Steam, so Rook never supervises the process");
+        status.Capabilities.RequiresCurrentVersion.Should().BeTrue();
+        status.OwningStore.Should().Be("hoyoplay");
+        status.Source.Should().Be(GameCardSources.Module);
+        status.Kind.Should().Be("game");
+        status.ExternalIdentity.Should().Be(new GameExternalIdentity(
+            GameExternalIdentityKinds.SteamApp, HonkaiGame.Descriptor.SteamAppId!));
+        game.Should().BeAssignableTo<IExternalStoreGame>()
+            .Which.ExternalStores.Should().Equal("hoyoplay", "steam");
         game.Should().BeAssignableTo<IGameUpdate>();
         game.Should().BeAssignableTo<IGameVerify>();
         game.Should().BeAssignableTo<IDiagnostics>();

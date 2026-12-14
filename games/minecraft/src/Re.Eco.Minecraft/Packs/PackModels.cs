@@ -1,3 +1,6 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using Re.Abi;
 
 namespace Re.Eco.Minecraft.Packs;
@@ -69,23 +72,66 @@ internal sealed record PackProvenance(
     // is why an export falls back to the project id instead of refusing.
     string? Name = null);
 
+/// <summary>One recorded desired-state generation of an instance's pack. The history is ordered by
+/// first observation: a new import appends its generation, an apply promotes one, and a rollback
+/// moves the active pointer back without dropping later generations.</summary>
+internal sealed record PackGenerationEntry(
+    string Generation,
+    PackProvenance Provenance,
+    PackGenerationRecipe Recipe,
+    bool Pinned = false);
+
 [Component(ComponentId, SchemaVersion)]
 internal sealed record MinecraftPackDesiredState
 {
     public const string ComponentId = "eco.minecraft/pack-desired-state";
-    public const int SchemaVersion = 1;
+    public const int SchemaVersion = 2;
 
     public long Revision { get; init; }
     public string? ActiveGeneration { get; init; }
-    public required PackProvenance Provenance { get; init; }
+    public string? PreviousGeneration { get; init; }
+    public string? PendingGeneration { get; init; }
+    public IReadOnlyList<PackGenerationEntry> Generations { get; init; } = [];
 
-    /// <summary>The desired generation recipe an import resolved, before an apply confirms it. The
-    /// reconciler plans its downloads purely from here, so a re-plan after a successful import names
-    /// the same steps rather than re-inspecting the archive.</summary>
-    public PackGenerationRecipe? Pending { get; init; }
+    /// <summary>The recorded entry the active pointer names, or null before the first apply.</summary>
+    [JsonIgnore]
+    public PackGenerationEntry? ActiveEntry => Find(ActiveGeneration);
+
+    /// <summary>The recorded entry the fallback pointer names, or null when none was recorded.</summary>
+    [JsonIgnore]
+    public PackGenerationEntry? PreviousEntry => Find(PreviousGeneration);
+
+    /// <summary>The recorded entry a pending apply names, or null when no apply is staged.</summary>
+    [JsonIgnore]
+    public PackGenerationEntry? PendingEntry => Find(PendingGeneration);
+
+    /// <summary>The desired recipe an import resolved before an apply confirms it.</summary>
+    [JsonIgnore]
+    public PackGenerationRecipe? Pending => PendingEntry?.Recipe;
 
     /// <summary>The generation an apply confirmed materialized. A launch trusts only this.</summary>
-    public PackGenerationRecipe? Active { get; init; }
+    [JsonIgnore]
+    public PackGenerationRecipe? Active => ActiveEntry?.Recipe;
+
+    /// <summary>The active provenance, or the pending one before the first apply. Export and share
+    /// projection read the active generation first so a pending import never rewrites identity.</summary>
+    [JsonIgnore]
+    public PackProvenance Provenance =>
+        (ActiveEntry ?? PendingEntry ?? Latest)?.Provenance
+        ?? throw new InvalidOperationException(
+            "The pack desired state has no recorded generation provenance.");
+
+    /// <summary>The most recently recorded generation entry, or null when history is empty.</summary>
+    [JsonIgnore]
+    public PackGenerationEntry? Latest =>
+        Generations.Count == 0 ? null : Generations[Generations.Count - 1];
+
+    /// <summary>Finds one recorded generation by its stable generation id, or null.</summary>
+    public PackGenerationEntry? Find(string? generation) =>
+        string.IsNullOrWhiteSpace(generation)
+            ? null
+            : Generations.FirstOrDefault(entry =>
+                string.Equals(entry.Generation, generation, StringComparison.Ordinal));
 }
 
 internal sealed record PackGenerationRecipe(
@@ -97,6 +143,84 @@ internal sealed record PackGenerationRecipe(
 internal sealed record PendingPackRevision(
     MinecraftPackDesiredState State,
     PackGenerationRecipe Recipe);
+
+/// <summary>The stable pack identity the lifecycle and platform payloads use: provider format plus
+/// the pack's project identity. It stays the same across versions of one pack.</summary>
+internal static class PackGenerationIdentity
+{
+    public static string PackId(PackProvenance provenance) =>
+        $"{provenance.Format.ToLowerInvariant()}:{provenance.ProjectId}";
+}
+
+/// <summary>Migrates the pre-generation pack desired state (schema 1: one Provenance plus Pending
+/// and Active recipes) into the generation history shape (schema 2). The old active and pending
+/// recipes become recorded generations in that order; the old active pointer is preserved, the
+/// pending recipe becomes the pending pointer, and no previous generation is invented because the
+/// old shape discarded it.</summary>
+internal static class PackDesiredStateMigration
+{
+    private static readonly JsonSerializerOptions LegacyJson = new()
+    {
+        PropertyNameCaseInsensitive = true,
+    };
+
+    internal sealed record LegacyPackDesiredState(
+        long Revision,
+        string? ActiveGeneration,
+        PackProvenance? Provenance,
+        PackGenerationRecipe? Pending,
+        PackGenerationRecipe? Active);
+
+    public static JsonObject? Migrate(JsonObject legacy)
+    {
+        ArgumentNullException.ThrowIfNull(legacy);
+        var old = JsonSerializer.Deserialize<LegacyPackDesiredState>(
+                legacy.ToJsonString(), LegacyJson)
+            ?? throw new JsonException("The pack desired state payload is empty.");
+        var entries = new List<PackGenerationEntry>(2);
+        var provenance = old.Provenance ?? LegacyProvenance(old);
+        if (old.Active is { } active)
+            entries.Add(new PackGenerationEntry(
+                active.Generation,
+                provenance,
+                active,
+                Pinned: false));
+        if (old.Pending is { } pending
+            && entries.All(entry => !string.Equals(
+                entry.Generation, pending.Generation, StringComparison.Ordinal)))
+        {
+            entries.Add(new PackGenerationEntry(
+                pending.Generation,
+                provenance,
+                pending,
+                Pinned: false));
+        }
+
+        var activeGeneration = old.Active is { } activeRecipe
+            ? activeRecipe.Generation
+            : old.ActiveGeneration;
+        var migrated = new MinecraftPackDesiredState
+        {
+            Revision = old.Revision,
+            ActiveGeneration = activeGeneration,
+            PreviousGeneration = null,
+            PendingGeneration = old.Pending?.Generation,
+            Generations = entries,
+        };
+        return JsonSerializer.SerializeToNode(migrated)!.AsObject();
+    }
+
+    private static PackProvenance LegacyProvenance(LegacyPackDesiredState old)
+    {
+        var recipe = old.Pending ?? old.Active;
+        return new PackProvenance(
+            "mrpack",
+            recipe?.Generation ?? old.ActiveGeneration ?? "unknown",
+            string.Empty,
+            string.Empty,
+            null);
+    }
+}
 
 internal sealed class PackResolutionException : InvalidOperationException
 {

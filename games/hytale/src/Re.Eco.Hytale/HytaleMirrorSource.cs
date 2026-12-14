@@ -1,13 +1,18 @@
+using System.Globalization;
+using System.Runtime.CompilerServices;
 using Re.GameKit;
 
 namespace Re.Eco.Hytale;
 
-/// <summary>Adapts one stored Hytale mirror descriptor to the shared artifact-source seam. Both
+/// <summary>Adapts one stored Hytale mirror descriptor to the shared artifact-source seams. Both
 /// the pattern and json-index descriptor forms are resolved by <see cref="HytaleMirrorResolver"/>,
-/// so ranking, headers and transport validation stay platform-owned.</summary>
-public sealed class HytaleMirrorSource : IArtifactSource, IArtifactSpeedTestSource
+/// so ranking, headers and transport validation stay platform-owned. The same descriptor also
+/// exposes its differential patch plan when it publishes one.</summary>
+public sealed class HytaleMirrorSource :
+    IArtifactSource, IArtifactSpeedTestSource, IArtifactPatchSource
 {
     private readonly HytaleMirrorResolver _resolver;
+    private readonly ConditionalWeakTable<ArtifactPatchPlan, HytalePatchPlan> _patchPlans = new();
     private readonly string _descriptorJson;
     private readonly string _branch;
     private readonly IReadOnlyDictionary<string, string>? _headers;
@@ -83,5 +88,48 @@ public sealed class HytaleMirrorSource : IArtifactSource, IArtifactSpeedTestSour
             build.DownloadUri,
             build.Sha256,
             build.Headers ?? _headers);
+    }
+
+    /// <inheritdoc />
+    public async Task<ArtifactPatchPlan> ResolvePatchPlanAsync(
+        string baselineVersion,
+        string? targetVersion = null,
+        CancellationToken ct = default)
+    {
+        var artifact = await _resolver.ResolvePatchPlanAsync(
+                _descriptorJson, _branch, baselineVersion, targetVersion, ct)
+            .ConfigureAwait(false);
+        var steps = artifact.Steps
+            .Select(step => new HytalePatchStep(
+                int.Parse(step.From, NumberStyles.Integer, CultureInfo.InvariantCulture),
+                int.Parse(step.To, NumberStyles.Integer, CultureInfo.InvariantCulture),
+                step.Url,
+                PwrHead: null,
+                Sig: step.SignatureUrl,
+                VersionName: null,
+                Headers: artifact.Headers))
+            .ToArray();
+        var native = new HytalePatchPlan(
+            _branch,
+            int.Parse(artifact.BaselineVersion, NumberStyles.Integer, CultureInfo.InvariantCulture),
+            steps);
+        _patchPlans.AddOrUpdate(artifact, native);
+        return artifact;
+    }
+
+    /// <summary>Returns the native Hytale plan that belongs to one artifact plan this source
+    /// produced, so the caller keeps Butler, signature and journaling metadata.</summary>
+    internal bool TryGetNativePlan(
+        ArtifactPatchPlan plan,
+        out HytalePatchPlan native)
+    {
+        if (_patchPlans.TryGetValue(plan, out var found))
+        {
+            native = found;
+            return true;
+        }
+
+        native = null!;
+        return false;
     }
 }

@@ -1,4 +1,6 @@
+using System.Globalization;
 using Re.Eco.RimWorld;
+using Re.Module.Sdk;
 using Re.Product;
 
 namespace Re.Module.RimWorld;
@@ -11,9 +13,9 @@ internal sealed class RimWorldGameStatus(
     IContentGame? content = null,
     IContentUpdate? updates = null,
     IDiagnostics? diagnostics = null)
-    : IGameStatus, ISaveGame, ICaptureSource, IBackupGame, IContentGame, IContentApply,
-        IContentEdit,
-        IContentUpdate, IGameTargetSwitch, IGameTargetLifecycle, IDiagnostics
+    : IGameStatus, IExternalStoreGame, ISaveGame, ICaptureSource, IBackupGame, IContentGame,
+        IContentApply, IContentEdit, IContentUpdate, IContentConflictKindSource,
+        IGameTargetSwitch, IGameTargetLifecycle, IDiagnostics
 {
     internal const string EcosystemId = "eco:rimworld";
 
@@ -26,6 +28,12 @@ internal sealed class RimWorldGameStatus(
 
     /// <inheritdoc />
     public string GameId => EcosystemId;
+
+    /// <inheritdoc />
+    public IReadOnlyList<string> ExternalStores => Capabilities.ExternalStores;
+
+    /// <inheritdoc />
+    public ContentConflictKindMap ConflictKindMap => RimWorldContentGame.ConflictKindMap;
 
     /// <inheritdoc />
     public Task<IReadOnlyList<ContentProfile>> ListProfilesAsync(CancellationToken ct = default) =>
@@ -128,7 +136,9 @@ internal sealed class RimWorldGameStatus(
     {
         HasMods = true,
         ManagesInstall = true,
-        ManagesLaunch = true,
+        CanLaunch = true,
+        SupervisesProcess = true,
+        ExternalStores = ["steam"],
         ContributesInstances = false,
         UsesAccounts = false,
     };
@@ -268,6 +278,15 @@ internal sealed class RimWorldGameStatus(
                 ? new LauncherNextCommand(next.Route, next.Arguments)
                 : null,
             Capabilities = Capabilities,
+            OwningStore = status.Found
+                && string.Equals(status.InstallSource, "steam", StringComparison.Ordinal)
+                ? "steam"
+                : null,
+            Source = GameCardSources.Module,
+            Kind = ModuleKinds.Game,
+            ExternalIdentity = new GameExternalIdentity(
+                GameExternalIdentityKinds.SteamApp,
+                RimWorldDiscovery.SteamAppId.ToString(CultureInfo.InvariantCulture)),
             InstallState = status.Found
                 ? LauncherGameInstallState.Installed
                 : LauncherGameInstallState.NotInstalled,

@@ -305,6 +305,136 @@ public sealed class HytaleMirrorTests
         read.Should().Throw<HytaleInstallException>().WithMessage("*Priority*");
     }
 
+    [Fact]
+    public async Task ResolvesAGroupedJsonIndexPatchChainFromTheActualBaseline()
+    {
+        const string descriptor = """
+            {
+              "SchemaVersion": 1,
+              "SourceType": "json-index",
+              "JsonIndex": {
+                "ApiUrl": "https://mirror.test/index.json",
+                "Structure": "grouped",
+                "PlatformMapping": { "linux": "linux-x64" }
+              }
+            }
+            """;
+        var handler = new JsonHandler("""
+            {
+              "hytale": {
+                "release": {
+                  "linux-x64": {
+                    "base": {
+                      "v12-linux-amd64.pwr": "https://mirror.test/files/v12.pwr"
+                    },
+                    "patch": {
+                      "v7~8-linux-amd64.pwr": "https://mirror.test/files/v7-8.pwr",
+                      "v8~12-linux-amd64.pwr": "https://mirror.test/files/v8-12.pwr",
+                      "v1~7-linux-amd64.pwr": "https://mirror.test/files/v1-7.pwr"
+                    }
+                  }
+                }
+              }
+            }
+            """);
+        var resolver = new HytaleMirrorResolver(
+            new HttpClient(handler), "linux", "amd64");
+
+        var plan = await resolver.ResolvePatchPlanAsync(descriptor, "release", "7");
+
+        plan.BaselineVersion.Should().Be("7");
+        plan.TargetVersion.Should().Be("12");
+        plan.Steps.Select(step => (step.From, step.To)).Should().Equal(
+            ("7", "8"), ("8", "12"));
+        plan.Steps.Select(step => step.Url.ToString()).Should().Equal(
+            "https://mirror.test/files/v7-8.pwr",
+            "https://mirror.test/files/v8-12.pwr");
+        FluentActions.Invoking(() => ArtifactPolicy.ValidatePatchPlan(plan)).Should().NotThrow();
+
+        var fromEight = await resolver.ResolvePatchPlanAsync(
+            descriptor, "release", "8", "12");
+        fromEight.Steps.Should().ContainSingle().Which.From.Should().Be("8");
+
+        var versions = await resolver.ListVersionsAsync(descriptor, "release");
+        versions.Should().BeEquivalentTo(["12", "8", "7"]);
+    }
+
+    [Fact]
+    public async Task ExpandsPatternDiffPatchUrlFromTheActualBaseline()
+    {
+        const string descriptor = """
+            {
+              "SchemaVersion": 1,
+              "SourceType": "pattern",
+              "Pattern": {
+                "BaseUrl": "https://mirror.test",
+                "DiffPatchUrl": "{base}/{os}/{arch}/{branch}/{from}_to_{to}.pwr",
+                "DiffBasedBranches": [ "pre-release" ],
+                "VersionDiscovery": { "Method": "static-list", "StaticVersions": [ 70, 71, 72 ] }
+              }
+            }
+            """;
+        var resolver = new HytaleMirrorResolver(
+            new HttpClient(new EmptyHandler()), "linux", "amd64");
+
+        var plan = await resolver.ResolvePatchPlanAsync(descriptor, "pre-release", "70");
+
+        plan.BaselineVersion.Should().Be("70");
+        plan.TargetVersion.Should().Be("72");
+        plan.Steps.Select(step => (step.From, step.To, step.Url.ToString())).Should().Equal(
+            ("70", "71", "https://mirror.test/linux/amd64/pre-release/70_to_71.pwr"),
+            ("71", "72", "https://mirror.test/linux/amd64/pre-release/71_to_72.pwr"));
+        FluentActions.Invoking(() => ArtifactPolicy.ValidatePatchPlan(plan)).Should().NotThrow();
+
+        var limited = await resolver.ResolvePatchPlanAsync(
+            descriptor, "pre-release", "71", "72");
+        limited.Steps.Should().ContainSingle().Which.From.Should().Be("71");
+    }
+
+    [Fact]
+    public async Task RejectsAnUnsafeDiffPatchUrl()
+    {
+        const string descriptor = """
+            {
+              "SchemaVersion": 1,
+              "SourceType": "pattern",
+              "Pattern": {
+                "BaseUrl": "https://mirror.test",
+                "DiffPatchUrl": "http://mirror.test/{from}_to_{to}.pwr",
+                "VersionDiscovery": { "Method": "static-list", "StaticVersions": [ 2 ] }
+              }
+            }
+            """;
+        var resolver = new HytaleMirrorResolver(
+            new HttpClient(new EmptyHandler()), "linux", "amd64");
+
+        var act = () => resolver.ResolvePatchPlanAsync(descriptor, "release", "1", "2");
+
+        await act.Should().ThrowAsync<HytaleInstallException>()
+            .WithMessage("*must use HTTPS*");
+    }
+
+    [Fact]
+    public void RejectsAMalformedDiffBasedBranchesList()
+    {
+        const string descriptor = """
+            {
+              "SchemaVersion": 1,
+              "SourceType": "pattern",
+              "Pattern": {
+                "BaseUrl": "https://mirror.test",
+                "DiffPatchUrl": "{base}/{from}_{to}.pwr",
+                "DiffBasedBranches": "release"
+              }
+            }
+            """;
+
+        var act = () => HytaleMirrorResolver.Validate(descriptor);
+
+        act.Should().Throw<HytaleInstallException>()
+            .WithMessage("*DiffBasedBranches*");
+    }
+
     private sealed class EmptyHandler : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(

@@ -239,6 +239,103 @@ public sealed class HytaleDifferentialUpdateTests
         }
     }
 
+    [Fact]
+    public async Task TheOfficialPatchRouteIsAlsoAnArtifactPatchPlan()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var (installer, _, handler) = Host(root);
+            var source = new HytaleOfficialPatchSource(installer, "release");
+
+            var plan = await source.ResolvePatchPlanAsync("70", "72");
+
+            plan.BaselineVersion.Should().Be("70");
+            plan.TargetVersion.Should().Be("72");
+            plan.Steps.Select(step => (step.From, step.To)).Should().Equal(
+                ("70", "71"), ("71", "72"));
+            plan.Steps.Select(step => step.Url.ToString()).Should().Equal(
+                "https://data.test/patch/70-71.pwr",
+                "https://data.test/patch/71-72.pwr");
+            FluentActions.Invoking(() => ArtifactPolicy.ValidatePatchPlan(plan))
+                .Should().NotThrow();
+
+            var resolved = await new ArtifactPatchResolver([source])
+                .ResolveAsync("70", "72");
+            resolved.Steps.Should().HaveCount(2);
+            handler.PatchDownloads.Should().Be(0,
+                "planning reads metadata only and applies no patch");
+
+            var limited = async () => await source.ResolvePatchPlanAsync("70", "73");
+            var noTarget = await limited.Should().ThrowAsync<HytalePatchException>();
+            noTarget.Which.Message.Should().Contain("does not end at");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task APatchOnlyMirrorUpdatesWithoutAFullBuild()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+        var root = TestTree.NewRoot();
+        try
+        {
+            var (installer, game, handler) = Host(root, failPatchEndpoint: true);
+            await InstallAsync(installer, root);
+            await SetMarkerAsync(installer, version: "A", build: 70);
+            var mirrors = new HytaleMirrors(new InMemoryStore());
+            await mirrors.AddAsync("Community", "fixture", """
+                {
+                  "SourceType": "pattern",
+                  "Priority": 100,
+                  "Pattern": {
+                    "BaseUrl": "https://mirror.test",
+                    "DiffPatchUrl": "{base}/patch/{from}-{to}.pwr",
+                    "DiffBasedBranches": [ "release" ],
+                    "VersionDiscovery": {
+                      "Method": "static-list",
+                      "StaticVersions": [ 70, 71, 72 ]
+                    }
+                  }
+                }
+                """);
+            var update = new HytaleClientUpdate(game, installer, mirrors);
+
+            var check = await update.CheckAsync(null);
+            check.Available.Should().BeTrue();
+            check.Source.Should().Be("mirror");
+            check.AvailableVersion.Should().Be("72");
+            check.Changes.Should().Contain(change =>
+                change.Contains("differential patch", StringComparison.OrdinalIgnoreCase));
+            check.Changes.Should().NotContain(change =>
+                change.Contains("full archive", StringComparison.OrdinalIgnoreCase));
+
+            var result = await update.ApplyAsync(new GameUpdateRequest(
+                Confirmed: true, AllowDownload: true));
+
+            result.Updated.Should().BeTrue(result.Summary);
+            result.FromVersion.Should().Be("A");
+            result.ToVersion.Should().Be("72");
+            result.Steps.Should().ContainInOrder(
+                "resolved", "downloaded", "patch 70->71", "patch 71->72", "recorded");
+            handler.PatchDownloads.Should().Be(2);
+            handler.ArchiveDownloads.Should().Be(0);
+            var marker = HytaleClientMarker.TryRead(installer.MarkerPath("release"))!;
+            marker.Build.Should().Be(72);
+            marker.Version.Should().Be("72");
+            marker.Source.Should().Be("mirror");
+            marker.PendingBuild.Should().BeNull();
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private static HytaleClientUpdate Update(HytaleGame game, HytaleInstaller installer) =>
         new(game, installer, new HytaleMirrors(new InMemoryStore()));
 

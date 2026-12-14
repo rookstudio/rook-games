@@ -44,6 +44,10 @@ public sealed class SunriseCapabilityTests
         var edit = game.Should().BeAssignableTo<IContentEdit>().Subject;
         edit.Edits.Enabled.Should().BeTrue();
         edit.Edits.Order.Should().BeFalse();
+        edit.Edits.Sort.Should().BeFalse("Sunrise registers no content sort provider");
+
+        var conflictKinds = game.Should().BeAssignableTo<IContentConflictKindSource>().Subject;
+        conflictKinds.ConflictKindMap.Map("unsupported").Should().Be(ContentSortConflictKinds.Other);
 
         var updated = await edit.SetEnabledAsync(
             new ContentToggleRequest("sunrise", ["zoom"], Enabled: true, Confirmed: true));
@@ -174,10 +178,26 @@ public sealed class SunriseCapabilityTests
         instance.GetProperty("lastPlayedMilliseconds").GetInt64()
             .Should().Be(lastPlayed.ToUnixTimeMilliseconds());
 
+        var status = await fixture.Ok("--json", "sunrise", "status");
+        SunriseModuleFixture.Payload(status.StandardOutput)
+            .GetProperty("instances")[0]
+            .GetProperty("playedSeconds").GetInt64().Should().Be(3725);
+
+        var shown = await fixture.Ok("--json", "sunrise", "show", "sunrise");
+        SunriseModuleFixture.Payload(shown.StandardOutput)
+            .GetProperty("playedSeconds").GetInt64().Should().Be(3725);
+        SunriseModuleFixture.Payload(shown.StandardOutput)
+            .GetProperty("lastPlayedMilliseconds").GetInt64()
+            .Should().Be(lastPlayed.ToUnixTimeMilliseconds());
+
         var target = (await fixture.Host.Games.Single().InspectAsync())
             .Targets.Should().ContainSingle().Subject;
-        target.Facts["playedSeconds"].Should().Be("3725");
-        target.Facts["lastPlayed"].Should().Be(lastPlayed.UtcDateTime.ToString("O"));
+        target.Facts.Should().NotContainKey("playedSeconds");
+        target.Facts.Should().NotContainKey("lastPlayed");
+        target.Activity.Should().NotBeNull();
+        target.Activity!.PlayedSeconds.Should().Be(3725);
+        target.Activity.LastPlayedAt.Should().Be(lastPlayed);
+        target.Activity.Running.Should().BeFalse();
         target.HasCapability(GameTargetCapabilities.Saves).Should().BeTrue();
         target.HasCapability(GameTargetCapabilities.Content).Should().BeTrue();
     }

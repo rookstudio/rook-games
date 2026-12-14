@@ -4,6 +4,7 @@ using Re.Application;
 using Re.Eco.Drg;
 using Re.GameKit;
 using Re.Module.Sdk;
+using Re.Platform;
 using Re.Product;
 using Re.Steam;
 using Re.Vocab.Core;
@@ -21,7 +22,8 @@ internal sealed class DrgProductPlugin(
     SteamClient? steam,
     DrgIntegrationSlot integration,
     DrgContentDeployment? deployment = null,
-    IGameLaunchGate? launchGate = null) : IPlugin
+    IGameLaunchGate? launchGate = null,
+    IExternalPlaySessions? externalPlays = null) : IPlugin
 {
     internal static readonly PluginId Id = new("re.product.drg");
 
@@ -32,7 +34,8 @@ internal sealed class DrgProductPlugin(
         builder.DefineExtensionPoint<IDrgIntegrationProvider>(
             DrgIntegrationPoint.Id, DrgIntegrationPoint.Policy);
         builder.Export<IDrgOperations>(_ => new DrgOperations(
-            game, profiles, mods, integrator, launch, steam, deployment, launchGate));
+            game, profiles, mods, integrator, launch, steam, deployment, launchGate,
+            externalPlays));
         builder.AddCommandsFromAssembly(
             typeof(DrgProductPlugin).Assembly, typeof(IDrgOperations));
     }
@@ -64,7 +67,8 @@ internal sealed class DrgOperations(
     DrgLaunch launch,
     SteamClient? steam,
     DrgContentDeployment? deployment = null,
-    IGameLaunchGate? launchGate = null) : IDrgOperations
+    IGameLaunchGate? launchGate = null,
+    IExternalPlaySessions? externalPlays = null) : IDrgOperations
 {
     /// <inheritdoc />
     public async Task<ProductCommandResult> ExecuteAsync(
@@ -469,6 +473,11 @@ internal sealed class DrgOperations(
         }
         var result = await launch.LaunchAsync(input.AllowLaunch, arguments, ct, status)
             .ConfigureAwait(false);
+        if (await DrgExternalPlays.RecordAsync(
+                externalPlays, profile, status, result, ct).ConfigureAwait(false) is { } playWarning)
+        {
+            warnings.Add(playWarning);
+        }
         if (warnings.Count > 0)
         {
             result = result with
@@ -1200,4 +1209,48 @@ internal sealed class DrgOperations(
 
     private static string Quote(string value) =>
         value.Contains(' ', StringComparison.Ordinal) ? $"\"{value}\"" : value;
+}
+
+
+/// <summary>Starts the external play watch after Steam accepts a DRG launch handoff. Steam owns
+/// the process, so the watcher only observes the known DRG process names and never claims
+/// supervision.</summary>
+internal static class DrgExternalPlays
+{
+    public static async Task<string?> RecordAsync(
+        IExternalPlaySessions? sessions,
+        string profile,
+        DrgStatus? status,
+        DrgLaunchResult result,
+        CancellationToken ct)
+    {
+        if (sessions is null
+            || !result.Accepted
+            || !string.Equals(result.Action, "external-handoff", StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var start = new PlaySessionStart(
+            GameId: DrgGameStatus.EcosystemId,
+            GameName: DrgSteam.DisplayName,
+            InstanceId: profile,
+            InstanceName: profile,
+            Version: string.IsNullOrWhiteSpace(status?.App.BuildId) ? null : status.App.BuildId,
+            Source: PlaySessionSources.External,
+            Tracking: PlayTrackingModes.External);
+        var watch = new ExternalPlayWatch(
+            start,
+            new ProcessQuerySpec(DrgSteam.ProcessNames));
+        try
+        {
+            await sessions.BeginAsync(watch, ct).ConfigureAwait(false);
+            return null;
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            return "The hand-off started, but the external play session was not recorded: "
+                + exception.Message;
+        }
+    }
 }

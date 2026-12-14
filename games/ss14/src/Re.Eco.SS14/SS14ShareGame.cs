@@ -8,7 +8,7 @@ namespace Re.Eco.SS14;
 /// <summary>Shares the portable part of SS14's server surface: favorites and user hubs. The
 /// account selection, accepted privacy policies, history and auth tokens are deliberately
 /// excluded, because they are local decisions and consent, not profile content.</summary>
-public sealed class SS14ShareGame(SS14State state) : IShareGame
+public sealed class SS14ShareGame(SS14State state) : IShareGame, IShareGamePayloadContract
 {
     /// <summary>The payload schema name.</summary>
     public const string PayloadKind = "ss14.servers.v1";
@@ -25,6 +25,12 @@ public sealed class SS14ShareGame(SS14State state) : IShareGame
 
     /// <inheritdoc />
     public string DisplayName => "Space Station 14";
+
+    /// <inheritdoc />
+    /// <remarks>The payload is SS14 server state (favorites and hubs), not mod or file content;
+    /// it has no normalized content references to emit, so the gap is declared explicitly.</remarks>
+    public SharePayloadContract PayloadContract =>
+        SharePayloadContract.GameOwned("SS14 share payload is game-owned server state");
 
     /// <inheritdoc />
     public async Task<IReadOnlyList<ShareLocalTarget>> ListTargetsAsync(

@@ -141,6 +141,36 @@ public sealed class DrgModuleHostTests
         game.Should().BeAssignableTo<IContentGame>();
         game.Should().BeAssignableTo<IContentApply>();
         game.Should().BeAssignableTo<IContentDeployment>();
+        var conflicts = game.Should().BeAssignableTo<IContentConflictKindSource>().Subject;
+        conflicts.ConflictKindMap.Aliases.Keys.Should().Contain(
+            [DrgContentGame.ConflictDuplicate, DrgContentGame.ConflictMissing]);
+        conflicts.ConflictKindMap.Map(DrgContentGame.ConflictDuplicate)
+            .Should().Be(ContentSortConflictKinds.Duplicate);
+        conflicts.ConflictKindMap.Map(DrgContentGame.ConflictMissing)
+            .Should().Be(ContentSortConflictKinds.Missing);
+    }
+
+    [Fact]
+    public async Task StatusPublishesStoreIdentityAndLaunchCapabilities()
+    {
+        await using var fixture = await DrgModuleFixture.StartAsync();
+
+        var game = fixture.Host.Games.Should().ContainSingle().Subject;
+        var status = await game.InspectAsync();
+
+        status.OwningStore.Should().Be("steam");
+        status.Source.Should().Be(GameCardSources.Module);
+        status.Kind.Should().Be(ModuleKinds.Game);
+        status.ExternalIdentity.Should().Be(new GameExternalIdentity(
+            GameExternalIdentityKinds.SteamApp, "548430"));
+        status.Capabilities.HasMods.Should().BeTrue();
+        status.Capabilities.CanLaunch.Should().BeTrue();
+        status.Capabilities.SupervisesProcess.Should().BeFalse(
+            "Steam owns the process and its exit");
+        status.Capabilities.ManagesInstall.Should().BeFalse();
+        status.Capabilities.ExternalStores.Should().Equal("steam");
+        game.Should().BeAssignableTo<IExternalStoreGame>()
+            .Which.ExternalStores.Should().Equal("steam");
     }
 
     [Fact]
@@ -188,6 +218,23 @@ public sealed class DrgModuleHostTests
         status.GetProperty("next").GetString().Should().StartWith("Install Deep Rock Galactic");
         payload.GetProperty("warnings").GetArrayLength().Should().Be(0);
         fixture.Http.Requests.Should().BeEmpty("status is a purely local read");
+    }
+
+    [Fact]
+    public async Task StatusWithoutSteamKeepsTheDiscoveryReportSearchedRoot()
+    {
+        await using var fixture = await DrgModuleFixture.StartAsync(steam: false);
+
+        var run = await fixture.Ok("--json", "drg", "status");
+        var discovery = DrgModuleFixture.Payload(run)
+            .GetProperty("status")
+            .GetProperty("discovery");
+
+        discovery.GetProperty("root").ValueKind.Should().Be(JsonValueKind.Null);
+        discovery.GetProperty("searched").EnumerateArray()
+            .Select(root => root.GetString())
+            .Should().Contain(fixture.SteamRoot);
+        discovery.GetProperty("detail").GetString().Should().Contain("Steam was not found");
     }
 
     [Fact]
@@ -606,6 +653,7 @@ public sealed class DrgModuleHostTests
             .Contain("-applaunch 548430")
             .And.Contain("-novid");
         payload.GetProperty("integration").GetProperty("installed").GetBoolean().Should().BeFalse();
+        fixture.Plays.Started.Should().BeEmpty();
         fixture.Http.Requests.Should().BeEmpty();
     }
 
@@ -805,6 +853,56 @@ public sealed class DrgModuleHostTests
         payload.GetProperty("warning").GetString().Should()
             .Contain("interrupted deployment was completed");
         gate.Calls.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task PlayAcceptedHandoffStartsAnExternalPlayWatch()
+    {
+        await using var fixture = await DrgModuleFixture.StartAsync();
+
+        var run = await fixture.Ok("--json", "drg", "play", "--allow-launch");
+        var payload = DrgModuleFixture.Payload(run);
+
+        payload.GetProperty("accepted").GetBoolean().Should().BeTrue();
+        payload.GetProperty("action").GetString().Should().Be("external-handoff");
+        var watch = fixture.Plays.Started.Should().ContainSingle().Subject;
+        watch.Start.GameId.Should().Be(DrgGameStatus.EcosystemId);
+        watch.Start.GameName.Should().Be(DrgSteam.DisplayName);
+        watch.Start.InstanceId.Should().Be(DrgProfiles.DefaultName);
+        watch.Start.InstanceName.Should().Be(DrgProfiles.DefaultName);
+        watch.Start.AccountId.Should().BeNull();
+        watch.Start.Version.Should().Be("1234567");
+        watch.Start.Loader.Should().BeNull();
+        watch.Start.Source.Should().Be(PlaySessionSources.External);
+        watch.Start.Tracking.Should().Be(PlayTrackingModes.External);
+        watch.Evidence.Names.Should().Contain("FSD-Win64-Shipping");
+    }
+
+    [Fact]
+    public async Task PlayRefusalDoesNotStartAnExternalPlayWatch()
+    {
+        await using var fixture = await DrgModuleFixture.StartAsync();
+        fixture.Processes.Set("FSD-Win64-Shipping", 4242);
+
+        var run = await fixture.Host.RunAsync("--json", "drg", "play", "--allow-launch");
+
+        run.Succeeded.Should().BeFalse();
+        fixture.Plays.Started.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task PlayRecordingFailureWarnsWithoutFailingTheAcceptedHandoff()
+    {
+        await using var fixture = await DrgModuleFixture.StartAsync();
+        fixture.Plays.ThrowOnBegin = true;
+
+        var run = await fixture.Ok("--json", "drg", "play", "--allow-launch");
+        var payload = DrgModuleFixture.Payload(run);
+
+        payload.GetProperty("accepted").GetBoolean().Should().BeTrue();
+        payload.GetProperty("action").GetString().Should().Be("external-handoff");
+        payload.GetProperty("warning").GetString().Should()
+            .Contain("external play session was not recorded");
     }
 
     private sealed class ScriptedLaunchGate(LaunchGateDecision decision) : IGameLaunchGate
