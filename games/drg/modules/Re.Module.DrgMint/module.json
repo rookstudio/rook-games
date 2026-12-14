@@ -11,6 +11,8 @@
     "drg"
   ],
   "capabilities": [
-    "drg-mint:integration"
+    "drg-mint:integration",
+    "command:drg",
+    "command:library"
   ]
 }

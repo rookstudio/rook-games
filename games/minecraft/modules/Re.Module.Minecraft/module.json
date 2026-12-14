@@ -28,6 +28,7 @@
     "minecraft:worlds",
     "minecraft:diagnostics",
     "minecraft:copy",
-    "minecraft:backups"
+    "minecraft:backups",
+    "command:library"
   ]
 }

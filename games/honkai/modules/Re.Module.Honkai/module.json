@@ -21,6 +21,7 @@
     "honkai:update",
     "honkai:verify",
     "honkai:play",
-    "honkai:launcher"
+    "honkai:launcher",
+    "command:library"
   ]
 }

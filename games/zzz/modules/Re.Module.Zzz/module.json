@@ -21,6 +21,7 @@
     "zzz:update",
     "zzz:verify",
     "zzz:play",
-    "zzz:launcher"
+    "zzz:launcher",
+    "command:library"
   ]
 }

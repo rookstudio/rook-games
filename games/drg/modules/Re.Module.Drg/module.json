@@ -24,6 +24,7 @@
     "drg:doctor",
     "drg:backups",
     "drg:integration",
-    "drg:launch"
+    "drg:launch",
+    "command:library"
   ]
 }

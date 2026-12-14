@@ -40,6 +40,7 @@
     "ss14:repair",
     "ss14:diagnostics",
     "ss14:verify",
-    "ss14:backups"
+    "ss14:backups",
+    "command:library"
   ]
 }

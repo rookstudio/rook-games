@@ -21,6 +21,7 @@
     "hsr:update",
     "hsr:verify",
     "hsr:play",
-    "hsr:launcher"
+    "hsr:launcher",
+    "command:library"
   ]
 }

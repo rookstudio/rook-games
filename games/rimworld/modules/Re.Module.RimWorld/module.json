@@ -30,6 +30,7 @@
     "rimworld:deps",
     "rimworld:rules",
     "rimworld:updates",
-    "rimworld:diagnostics"
+    "rimworld:diagnostics",
+    "command:library"
   ]
 }

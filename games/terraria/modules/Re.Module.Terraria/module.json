@@ -20,6 +20,7 @@
     "terraria:install",
     "terraria:workshop",
     "terraria:launch",
-    "terraria:backups"
+    "terraria:backups",
+    "command:library"
   ]
 }

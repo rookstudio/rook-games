@@ -20,6 +20,7 @@
     "sunrise:install",
     "sunrise:mods",
     "sunrise:launch",
-    "sunrise:backups"
+    "sunrise:backups",
+    "command:library"
   ]
 }

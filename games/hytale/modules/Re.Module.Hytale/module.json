@@ -38,7 +38,8 @@
     "hytale:mirrors",
     "hytale:backups",
     "accounts:provider",
-    "hytale:game-session"
+    "hytale:game-session",
+    "command:library"
   ],
   "afterOptional": [
     "accounts"

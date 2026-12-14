@@ -21,6 +21,7 @@
     "genshin:update",
     "genshin:verify",
     "genshin:play",
-    "genshin:launcher"
+    "genshin:launcher",
+    "command:library"
   ]
 }
