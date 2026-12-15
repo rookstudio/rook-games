@@ -28,12 +28,6 @@ jobs:
           path: rook-core
           ref: main
 
-      - uses: actions/checkout@v4
-        with:
-          repository: Hoxiee/Respect.CommandLine
-          path: respect
-          ref: 71d9a8a2fadac46a515d3bd84285619eceda1e1f
-
       # Minecraft is the only official game that consumes ReLib today. The other games build
       # without this checkout, but the workspace solution builds as one unit.
       - uses: actions/checkout@v4
@@ -50,7 +44,6 @@ jobs:
         env:
           RookRoot: ${{ github.workspace }}/rook
           CoreRoot: ${{ github.workspace }}/rook-core
-          RespectRoot: ${{ github.workspace }}/respect
           ReLibRoot: ${{ github.workspace }}/libs/ReLib
           ReLibMetaSourcesRoot: ${{ github.workspace }}/libs/ReLib
           ReLibModsRoot: ${{ github.workspace }}/libs/ReLib

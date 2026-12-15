@@ -26,9 +26,10 @@ not a promise to maintain or ship a third-party module.
 
 ## Build and test
 
-Use a workspace with sibling `rook`, `rook-core`, `libs/ReLib*` and `Respect.CommandLine`
-([repository](https://github.com/Hoxiee/Respect.CommandLine)) checkouts.
+Use a workspace with sibling `rook`, `rook-core` and `libs/ReLib*` checkouts.
 `Directory.Build.props` points at them; override the path properties for another layout.
+Rook consumes Respect.CommandLine from NuGet at the version pinned in its
+`Directory.Packages.props`.
 
 ```bash
 dotnet build rook-games.slnx

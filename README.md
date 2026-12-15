@@ -46,7 +46,8 @@ implementing it.
 
 ## Build
 
-Prerequisites: sibling `rook`, `rook-core`, `Respect.CommandLine` and ReLib checkouts, .NET 10.
+Prerequisites: sibling `rook`, `rook-core` and ReLib checkouts, .NET 10. Rook consumes
+Respect.CommandLine from NuGet.
 
 ```bash
 ./gate.sh                 # build, test, package every game, rebuild registries
