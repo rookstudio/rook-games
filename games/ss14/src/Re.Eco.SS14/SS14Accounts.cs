@@ -22,23 +22,23 @@ public sealed class SS14Accounts(
 
     /// <summary>Every SS14 account in stable id order.</summary>
     public async Task<IReadOnlyList<Account>> ListAsync(CancellationToken ct = default) =>
-        directory is null
+        directory is null || sessions is null
             ? []
             : [.. (await directory.ListAsync(ct).ConfigureAwait(false))
-                .Where(account => Same(account.Provider, SS14AuthClient.ProviderId))
+                .Where(IsSs14)
                 .OrderBy(account => account.Id, StringComparer.Ordinal)];
 
     /// <summary>The account selected for SS14, falling back to the launcher-wide selection only
-    /// when it is an SS14 account.</summary>
+    /// when it advertises the SS14 session capability.</summary>
     public async Task<Account?> SelectedAsync(CancellationToken ct = default)
     {
-        if (directory is null)
+        if (directory is null || sessions is null)
             return null;
         var selected = await directory.GetSelectedAsync(Consumer, ct).ConfigureAwait(false);
         if (selected is not null)
-            return Same(selected.Provider, SS14AuthClient.ProviderId) ? selected : null;
+            return IsSs14(selected) ? selected : null;
         var fallback = await directory.GetSelectedAsync("default", ct).ConfigureAwait(false);
-        return fallback is not null && Same(fallback.Provider, SS14AuthClient.ProviderId)
+        return fallback is not null && IsSs14(fallback)
             ? fallback
             : null;
     }
@@ -57,8 +57,10 @@ public sealed class SS14Accounts(
         }
         if (directory is null)
             throw new SS14Exception("ss14.accounts-unavailable", "The launcher account module is not installed.");
-        var account = await directory.ResolveAsync(reference.Trim(), ct).ConfigureAwait(false);
-        if (account is null || !Same(account.Provider, SS14AuthClient.ProviderId))
+        var account = sessions is null
+            ? null
+            : await directory.ResolveAsync(reference.Trim(), ct).ConfigureAwait(false);
+        if (account is null || !IsSs14(account))
         {
             throw new SS14Exception(
                 "ss14.account-missing",
@@ -166,6 +168,6 @@ public sealed class SS14Accounts(
                 "The launcher account module is not installed.")
             : sessions.AcquireAsync(account, SS14AuthClient.Capability, ct);
 
-    private static bool Same(string? left, string? right) =>
-        string.Equals(left, right, StringComparison.Ordinal);
+    private bool IsSs14(Account account) =>
+        sessions is not null && sessions.Supports(account, SS14AuthClient.Capability);
 }

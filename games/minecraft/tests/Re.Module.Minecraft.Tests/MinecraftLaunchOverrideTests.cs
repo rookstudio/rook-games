@@ -63,7 +63,7 @@ public sealed class MinecraftLaunchOverrideTests
     private static async Task InstallLicensedInstanceAsync(MinecraftModuleFixture fixture)
     {
         MapMojangMetadata(fixture);
-        await fixture.SelectMicrosoftAccountAsync("Alex");
+        await fixture.SelectOfficialAccountAsync("Alex");
         var javaHome = Path.Combine(fixture.Paths.Data, "fake-jdk");
         Directory.CreateDirectory(Path.Combine(javaHome, "bin"));
         var java = Path.Combine(javaHome, "bin", "java");

@@ -75,7 +75,7 @@ public sealed class SunrisePluginTests
             var launch = new SunriseLaunch(
                 launcher,
                 new FakeGames(),
-                new FakeSessions(new SunriseSession("Alex", "uuid-alex", "token")));
+                new FakeSessions(new SunriseSession("Alex", "uuid-alex", "token", "msa")));
             var subject = new EntityRef(SunrisePlugin.Kind, "demo");
 
             var description = await launch.DescribeAsync(
@@ -128,7 +128,8 @@ public sealed class SunrisePluginTests
             launcher.Instances[1] = launcher.Instances[1] with { Home = home };
             launcher.Accounts = launcher.Accounts with { Owner = false };
             var sessions = new FakeSessions(new SunriseSession(
-                "Alex", "069a79f4-44e9-4726-a5be-fca90e38aaf5", "minecraft-access-token"));
+                "Alex", "069a79f4-44e9-4726-a5be-fca90e38aaf5", "minecraft-access-token",
+                "provider-type"));
             var launch = new SunriseLaunch(launcher, new FakeGames(), sessions);
             var subject = new EntityRef(SunrisePlugin.Kind, "demo");
 
@@ -149,7 +150,7 @@ public sealed class SunrisePluginTests
                 .Should().Be("069a79f4-44e9-4726-a5be-fca90e38aaf5");
             session.RootElement.GetProperty("access_token").GetString()
                 .Should().Be("minecraft-access-token");
-            session.RootElement.GetProperty("user_type").GetString().Should().Be("msa");
+            session.RootElement.GetProperty("user_type").GetString().Should().Be("provider-type");
             if (!OperatingSystem.IsWindows())
             {
                 starter.SessionMode.Should().Be(
@@ -179,7 +180,7 @@ public sealed class SunrisePluginTests
             var launch = new SunriseLaunch(
                 launcher,
                 new FakeGames(),
-                new FakeSessions(new SunriseSession("Alex", "uuid-alex", "token")));
+                new FakeSessions(new SunriseSession("Alex", "uuid-alex", "token", "msa")));
             var subject = new EntityRef(SunrisePlugin.Kind, "demo");
             var request = new LaunchRequest(
                 Identity: LaunchIdentity.Named("OfflineAlex"), Offline: true);

@@ -4,12 +4,19 @@ using Re.Eco.Sunrise;
 namespace Re.Module.Sunrise;
 
 /// <summary>Projects a selected online account into the session shape Sunrise accepts. The account
-/// module owns authentication and refresh; this adapter only requests the Minecraft Java capability
-/// and reads the resulting token.</summary>
+/// module owns authentication and refresh; this adapter requests the official Java session
+/// capability's provider-neutral material contract and maps its values into a read-once session.
+/// The lease is disposed before returning because the session record keeps only plain strings.</summary>
 internal sealed class SunrisePlatformSessions(
     IAccountDirectory accounts,
     IAccountSessionBroker sessions) : ISunriseSessionSource
 {
+    private static readonly string[] RequiredNames =
+        ["username", "uuid", "user-type", "access-token"];
+
+    private static readonly string[] AllowedNames =
+        ["username", "uuid", "user-type", "access-token", "xuid"];
+
     public async Task<SunriseSharedAccount?> SelectedAccountAsync(CancellationToken ct)
     {
         var account = await SunriseAccountSelection.SelectedAsync(accounts, sessions, ct).ConfigureAwait(false);
@@ -31,15 +38,58 @@ internal sealed class SunrisePlatformSessions(
 
         try
         {
-            var session = await sessions.AcquireAsync(
-                    account, SunriseAccountSelection.Capability, ct)
+            var lease = await sessions.AcquireMaterialAsync(
+                    account, SunriseAccountSelection.Capability, ct: ct)
                 .ConfigureAwait(false);
-            var accessToken = await sessions.ReadAccessTokenAsync(session, ct)
-                .ConfigureAwait(false);
-            return new SunriseSession(
-                account.Username,
-                account.ProfileId ?? account.Username,
-                accessToken);
+            try
+            {
+                var materials = new Dictionary<string, AccountSecretMaterial>(StringComparer.Ordinal);
+                foreach (var material in lease.Materials)
+                {
+                    if (material is null
+                        || !AllowedNames.Contains(material.Name, StringComparer.Ordinal))
+                    {
+                        throw Incomplete(
+                            $"Sunrise session returned unknown material '{material?.Name}'.");
+                    }
+                    if (!materials.TryAdd(material.Name, material))
+                    {
+                        throw Incomplete(
+                            $"Sunrise session returned duplicate material '{material.Name}'.");
+                    }
+                }
+                foreach (var name in RequiredNames)
+                {
+                    if (!materials.ContainsKey(name))
+                        throw Incomplete($"Sunrise session is missing material '{name}'.");
+                }
+
+                var username = await ReadAsync(materials["username"], ct).ConfigureAwait(false);
+                var uuid = await ReadAsync(materials["uuid"], ct).ConfigureAwait(false);
+                var userType = await ReadAsync(materials["user-type"], ct).ConfigureAwait(false);
+                var accessToken = await ReadAsync(materials["access-token"], ct)
+                    .ConfigureAwait(false);
+                if (!Guid.TryParse(uuid, out _))
+                {
+                    throw Incomplete(
+                        $"Sunrise session material 'uuid' is not a UUID: '{uuid}'.");
+                }
+                if (!IsSafeUserType(userType))
+                {
+                    throw Incomplete(
+                        "Sunrise session material 'user-type' is not a safe token.");
+                }
+                string? xuid = null;
+                if (materials.TryGetValue("xuid", out var xuidMaterial))
+                {
+                    xuid = await ReadAsync(xuidMaterial, ct).ConfigureAwait(false);
+                }
+                return new SunriseSession(username, uuid, accessToken, userType, xuid);
+            }
+            finally
+            {
+                await lease.DisposeAsync().ConfigureAwait(false);
+            }
         }
         catch (AccountProviderException exception)
         {
@@ -49,6 +99,23 @@ internal sealed class SunrisePlatformSessions(
                 + account.Username);
         }
     }
+
+    private static Task<string> ReadAsync(AccountSecretMaterial material, CancellationToken ct) =>
+        material.Source.UseAsync(
+            material.Reference,
+            value => string.IsNullOrWhiteSpace(value)
+                ? throw Incomplete($"Sunrise session material '{material.Name}' is blank.")
+                : Task.FromResult(value),
+            ct);
+
+    private static bool IsSafeUserType(string value) =>
+        value.Length > 0
+        && value.All(character =>
+            character is (>= 'a' and <= 'z') or (>= 'A' and <= 'Z')
+                or (>= '0' and <= '9') or '_' or '.' or '-');
+
+    private static AccountProviderException Incomplete(string message) =>
+        new("session-incomplete", message);
 }
 
 /// <summary>The one account selection Sunrise acts on: an explicit Sunrise selection wins;

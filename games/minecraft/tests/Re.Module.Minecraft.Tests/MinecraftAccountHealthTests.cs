@@ -51,14 +51,14 @@ public sealed class MinecraftAccountHealthTests
     public async Task AccountWithoutCredentialPublishesSignInRequiredAndNextCommand()
     {
         await using var fixture = await MinecraftModuleFixture.StartAsync();
-        await fixture.SelectMicrosoftAccountAsync("Alex", withCredential: false);
+        await fixture.SelectOfficialAccountAsync("Alex", withCredential: false);
         var game = fixture.Host.Games.Single();
 
         var status = await game.InspectAsync();
 
         status.Facts["accountHealth"].Should().Be(AccountHealthStates.NeedsSignIn);
         status.Facts["accountRefreshable"].Should().Be("no");
-        status.Facts["accountNext"].Should().Be("rl account login microsoft");
+        status.Facts["accountNext"].Should().Be("rl account login official");
         status.Facts["accountExpiry"].Should().Be(string.Empty);
     }
 
@@ -86,8 +86,8 @@ public sealed class MinecraftAccountHealthTests
         var profileId = Guid.NewGuid().ToString();
         var account = new Account
         {
-            Id = $"microsoft:{name}",
-            Provider = AccountProviders.Microsoft,
+            Id = $"official:{name}",
+            Provider = "official",
             Username = name,
             ProfileId = profileId,
             Profiles = new Dictionary<string, string>(StringComparer.Ordinal)

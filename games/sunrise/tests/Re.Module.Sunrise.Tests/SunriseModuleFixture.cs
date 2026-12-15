@@ -42,8 +42,9 @@ internal sealed class SunriseModuleFixture : IAsyncDisposable
         return Convert.ToBase64String(signer.GenerateSignature()) + "\n";
     }
 
-    public const string AccountId = "microsoft:sunrise";
+    public const string AccountId = "official:sunrise";
     public const string AccountName = "Alex";
+    public const string AccountProfileId = "069a79f4-44e9-4726-a5be-fca90e38aaf5";
 
     private readonly string _root;
 
@@ -177,18 +178,28 @@ internal sealed class SunriseModuleFixture : IAsyncDisposable
     }
 
     /// <summary>Seeds a selected online account whose provider advertises the Minecraft Java
-    /// session capability, without acquiring a token.</summary>
+    /// session capability. By default a real vault credential is seeded so material acquisition
+    /// works for launch tests; pass <paramref name="seedCredential"/> false to leave the account
+    /// without a credential.</summary>
     public async Task SelectOnlineAccountAsync(
         string? credentialHandle = null,
-        DateTimeOffset? expiryUtc = null)
+        DateTimeOffset? expiryUtc = null,
+        bool seedCredential = true)
     {
-        if (Accounts.Providers.Find("microsoft") is null)
+        if (Accounts.Providers.Find("official") is null)
             Accounts.Providers.Register(new SunriseAccountProvider());
+        if (seedCredential && credentialHandle is null)
+        {
+            var handle = await Accounts.Vault.StoreAsync(AccountCredentialCodec.Serialize(
+                new AccountCredential { AccessToken = "sunrise-access-token" }));
+            credentialHandle = handle.Value;
+        }
         await Accounts.Repository.SaveAsync(new Account
         {
             Id = AccountId,
-            Provider = "microsoft",
+            Provider = "official",
             Username = AccountName,
+            ProfileId = AccountProfileId,
             CredentialHandle = credentialHandle,
             ExpiryUtc = expiryUtc,
         });
@@ -405,11 +416,11 @@ internal sealed class SunriseModuleFixture : IAsyncDisposable
         return output.ToArray();
     }
 
-    private sealed class SunriseAccountProvider : IAccountProvider
+    private sealed class SunriseAccountProvider : IAccountProvider, IAccountSessionProvider
     {
-        public string Id => "microsoft";
+        public string Id => "official";
 
-        public string DisplayName => "Microsoft";
+        public string DisplayName => "Official";
 
         public IReadOnlyCollection<string> Capabilities => ["minecraft:java-session"];
 
@@ -421,5 +432,29 @@ internal sealed class SunriseModuleFixture : IAsyncDisposable
             Account account,
             AccountCredential current,
             CancellationToken ct = default) => throw new NotSupportedException();
+
+        public Task<AccountSessionResult> CreateSessionAsync(
+            Account account,
+            string accessToken,
+            AccountSessionRequest request,
+            CancellationToken ct = default)
+        {
+            if (!string.Equals(
+                    request.Capability,
+                    "minecraft:java-session",
+                    StringComparison.Ordinal))
+            {
+                throw new AccountProviderException(
+                    "capability-unavailable",
+                    $"Official does not derive '{request.Capability}' material.");
+            }
+            return Task.FromResult(new AccountSessionResult(
+            [
+                new AccountSessionValue("username", account.Username),
+                new AccountSessionValue("uuid", account.ProfileId ?? AccountProfileId),
+                new AccountSessionValue("user-type", "provider-type"),
+                new AccountSessionValue("access-token", accessToken),
+            ]));
+        }
     }
 }

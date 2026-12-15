@@ -16,7 +16,7 @@ namespace Re.Module.Minecraft;
         "A guided first run. It uses the selected account, which must be a Microsoft account that "
         + "owns Minecraft: Java Edition, or the account --account names; an offline account is not "
         + "proof of ownership. Without that proof it refuses and names "
-        + "'rl account login microsoft' and the account-free official demo "
+        + "'rl account login-capability minecraft:java-session' and the account-free official demo "
         + "('rl minecraft play --demo'). It uses the selected instance, or creates one named Main "
         + "(or the given NAME). On a terminal, creating an instance asks for the Minecraft version "
         + "and mod loader (and the loader version when one is chosen); flags answer the same "

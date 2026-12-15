@@ -17,7 +17,8 @@ internal static class MinecraftLicense
         "NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.";
 
     /// <summary>The account step that proves ownership.</summary>
-    internal const string LoginCommand = "rl account login microsoft";
+    internal const string CapabilityLoginCommand =
+        "rl account login-capability " + MinecraftLaunch.JavaSessionCapability;
 
     /// <summary>The explicit account-free path: the official client in demo mode.</summary>
     internal const string DemoCommand = "rl minecraft play --demo";
@@ -55,13 +56,13 @@ internal static class MinecraftLicense
             "minecraft.license-required",
             "Minecraft game files can only be downloaded for a Microsoft account that owns "
             + "Minecraft: Java Edition. An offline account does not prove ownership. Sign in with "
-            + "Microsoft and select that account for Minecraft.",
-            LoginCommand);
+            + "an account that proves that ownership and select it for Minecraft.",
+            CapabilityLoginCommand);
         var fields = new List<ResultField>
         {
             new("Error code", error.Code),
             new("Refusal", error.Message),
-            new("Next", LoginCommand),
+            new("Next", CapabilityLoginCommand),
         };
         if (allowDemo)
             fields.Add(new ResultField("Or", DemoCommand));
@@ -75,14 +76,14 @@ internal static class MinecraftLicense
         var error = new ProductError(
             "minecraft.license-required",
             "Offline play is available only after a Microsoft account that owns Minecraft: Java "
-            + "Edition signed in. Sign in with Microsoft and select that account, then launch "
-            + "with --offline.",
-            LoginCommand);
+            + "Edition signed in. Sign in with an account that proves that ownership and select "
+            + "it, then launch with --offline.",
+            CapabilityLoginCommand);
         return new ProductCommandResult(false,
         [
             new ResultField("Error code", error.Code),
             new ResultField("Refusal", error.Message),
-            new ResultField("Next", LoginCommand),
+            new ResultField("Next", CapabilityLoginCommand),
         ])
         {
             Error = error,

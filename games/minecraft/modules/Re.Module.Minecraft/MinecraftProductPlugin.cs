@@ -627,7 +627,7 @@ internal sealed class InstanceOperationsAdapter(
                         new ResultField(
                             "Error", "No Microsoft account that owns Minecraft: Java Edition is "
                             + "selected."),
-                        new ResultField("Next", MinecraftLicense.LoginCommand),
+                        new ResultField("Next", MinecraftLicense.CapabilityLoginCommand),
                         new ResultField("Or", "rl minecraft instance launch " + instance.Id
                             + " --demo --allow-launch"),
                     ]);
@@ -647,13 +647,13 @@ internal sealed class InstanceOperationsAdapter(
                     "An offline account cannot start Minecraft. Sign in with a Microsoft account "
                     + "that owns Minecraft: Java Edition, use --offline with that licensed account, "
                     + "or start the official demo with --demo.",
-                    MinecraftLicense.LoginCommand);
+                    MinecraftLicense.CapabilityLoginCommand);
                 return WithWarnings(
                     new ProductCommandResult(false,
                     [
                         new ResultField("Error code", offlineRefusal.Code),
                         new ResultField("Refusal", offlineRefusal.Message),
-                        new ResultField("Next", MinecraftLicense.LoginCommand),
+                        new ResultField("Next", MinecraftLicense.CapabilityLoginCommand),
                         new ResultField("Or", "rl minecraft instance launch " + instance.Id
                             + " --demo --allow-launch"),
                     ])
@@ -683,7 +683,7 @@ internal sealed class InstanceOperationsAdapter(
                         [
                             new ResultField("Error code", sessionRefusal.Code),
                             new ResultField("Refusal", sessionRefusal.Message),
-                            new ResultField("Next", MinecraftLicense.LoginCommand),
+                            new ResultField("Next", MinecraftLicense.CapabilityLoginCommand),
                             new ResultField("Or", MinecraftLicense.DemoCommand),
                         ])
                         {
@@ -840,9 +840,9 @@ internal sealed class InstanceOperationsAdapter(
             return await RequiredAccountAsync(instanceAccount, "instance-selected", ct);
         return await MinecraftLicense.AccountForAsync(accounts, instance: null, ct)
             ?? throw new InvalidOperationException(
-                "No Microsoft account that owns Minecraft: Java Edition is selected. Run "
-                + "'rl account login microsoft' and select it, or start the official demo with "
-                + "'rl minecraft play --demo'.");
+                "No Microsoft account that owns Minecraft: Java Edition is selected. Run '"
+                + MinecraftLicense.CapabilityLoginCommand
+                + "' and select it, or start the official demo with 'rl minecraft play --demo'.");
     }
 
     private async Task<Account?> OptionalAccountAsync(
@@ -1105,7 +1105,7 @@ internal sealed class InstanceOperationsAdapter(
             {
                 fields.Add(new ResultField(
                     "Error", $"Account '{reference}' does not exist."));
-                fields.Add(new ResultField("Next", MinecraftLicense.LoginCommand));
+                fields.Add(new ResultField("Next", MinecraftLicense.CapabilityLoginCommand));
                 fields.Add(new ResultField("Or", MinecraftLicense.DemoCommand));
                 return null;
             }
@@ -1123,7 +1123,7 @@ internal sealed class InstanceOperationsAdapter(
 
         fields.Add(new ResultField(
             "Error", "No Microsoft account that owns Minecraft: Java Edition is selected."));
-        fields.Add(new ResultField("Next", MinecraftLicense.LoginCommand));
+        fields.Add(new ResultField("Next", MinecraftLicense.CapabilityLoginCommand));
         fields.Add(new ResultField("Or", MinecraftLicense.DemoCommand));
         return null;
     }

@@ -200,8 +200,9 @@ internal sealed class SunriseLaunch(
             throw new SunriseLauncherException(
                 offline
                     ? "Offline Sunrise Play still needs a Microsoft account that owns Minecraft: "
-                        + "Java Edition. Sign in with Microsoft, select that account for Sunrise, "
-                        + "and run Play again: " + SunrisePlugin.LicenseCommand
+                        + "Java Edition. Sign in with an account that proves that ownership, "
+                        + "select it for Sunrise, and run Play again: "
+                        + SunrisePlugin.LicenseCommand
                     : "Sunrise needs an online Microsoft account that owns Minecraft: Java "
                         + "Edition. Sign in and select it with '" + SunrisePlugin.LicenseCommand
                         + "', then 'rl account use NAME --for sunrise'.");
@@ -218,6 +219,7 @@ internal sealed class SunriseLaunch(
         ArgumentException.ThrowIfNullOrWhiteSpace(session.Name);
         ArgumentException.ThrowIfNullOrWhiteSpace(session.Uuid);
         ArgumentException.ThrowIfNullOrWhiteSpace(session.AccessToken);
+        ArgumentException.ThrowIfNullOrWhiteSpace(session.UserType);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
         var directory = Path.GetDirectoryName(path)!;
@@ -236,7 +238,7 @@ internal sealed class SunriseLaunch(
             ["name"] = session.Name,
             ["uuid"] = session.Uuid,
             ["access_token"] = session.AccessToken,
-            ["user_type"] = "msa",
+            ["user_type"] = session.UserType,
         };
         if (!string.IsNullOrWhiteSpace(session.Xuid))
             fields["xuid"] = session.Xuid;

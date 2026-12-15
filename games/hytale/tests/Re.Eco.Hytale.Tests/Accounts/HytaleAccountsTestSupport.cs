@@ -186,6 +186,30 @@ internal sealed class FakeAccountDirectory : IAccountDirectory
             : [new AccountBinding(HytaleAccounts.ConsumerId, ConsumerBinding.Id)]);
 }
 
+/// <summary>A session broker whose capability answer is supplied by the test.</summary>
+internal sealed class CapabilitySessionBroker(
+    Func<Account, string, bool>? supports = null) : IAccountSessionBroker
+{
+    private readonly Func<Account, string, bool> _supports = supports ?? ((_, _) => true);
+
+    public bool Supports(Account account, string capability) => _supports(account, capability);
+
+    public Task<AccountSession> AcquireAsync(
+        Account account,
+        IReadOnlyCollection<string> capabilities,
+        CancellationToken ct = default) => throw new NotSupportedException();
+
+    public Task<string> ReadAccessTokenAsync(
+        AccountSession session,
+        CancellationToken ct = default) => throw new NotSupportedException();
+
+    public Task<AccountSessionLease> AcquireMaterialAsync(
+        Account account,
+        string capability,
+        IReadOnlyDictionary<string, string>? parameters = null,
+        CancellationToken ct = default) => throw new NotSupportedException();
+}
+
 internal static class AccountTestData
 {
     public const string Uuid = "11111111-1111-4111-8111-111111111111";
@@ -208,12 +232,12 @@ internal static class AccountTestData
         },
     };
 
-    public static Account Microsoft() => new()
+    public static Account Other() => new()
     {
-        Id = "microsoft:alex",
-        Provider = "microsoft",
+        Id = "other:alex",
+        Provider = "other",
         Username = "Alex",
-        ProfileId = "microsoft-profile",
+        ProfileId = "other-profile",
     };
 
     public static string LauncherData(

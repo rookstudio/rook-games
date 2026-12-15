@@ -106,7 +106,7 @@ public sealed class SunriseModuleTests
         payload.GetProperty("prepared").GetBoolean().Should().BeFalse();
         payload.GetProperty("selectedInstanceId").GetString().Should().Be("sunrise");
         payload.GetProperty("next").GetString().Should()
-            .Be("rl account login microsoft");
+            .Be("rl account login-capability minecraft:java-session");
         payload.GetProperty("notice").GetString().Should().Contain("UNOFFICIAL");
         payload.GetProperty("instances").GetArrayLength().Should().Be(1);
         fixture.Http.Requests.Should().BeEmpty("status reads local state only");
@@ -117,9 +117,9 @@ public sealed class SunriseModuleTests
         initial.Summary.Should().Be("No Microsoft account that owns Minecraft: Java Edition");
         initial.Steps.Should().HaveCount(4);
         initial.Steps[0].Done.Should().BeFalse();
-        initial.Next.Should().Be("rl account login microsoft");
-        initial.NextCommand!.Route.Should().Be("account login");
-        initial.NextCommand.Arguments.Should().Equal("microsoft");
+        initial.Next.Should().Be("rl account login-capability minecraft:java-session");
+        initial.NextCommand!.Route.Should().Be("account login-capability");
+        initial.NextCommand.Arguments.Should().Equal("minecraft:java-session");
         initial.SelectedIdentity.Should().BeNull();
         initial.InstallState.Should().Be(LauncherGameInstallState.NotInstalled);
         initial.Capabilities.CanLaunch.Should().BeTrue();
@@ -171,15 +171,15 @@ public sealed class SunriseModuleTests
     [Fact]
     public async Task NeedsSignInAccountHealthFactsNameTheLoginCommand()
     {
-        await using var fixture = await SunriseModuleFixture.StartAsync();
-        await fixture.SelectOnlineAccountAsync();
+        var fixture = await SunriseModuleFixture.StartAsync();
+        await fixture.SelectOnlineAccountAsync(seedCredential: false);
 
         var status = await fixture.Host.Games.Single().InspectAsync();
 
         status.Facts["accountHealth"].Should().Be(AccountHealthStates.NeedsSignIn);
         status.Facts["accountExpiry"].Should().BeEmpty();
         status.Facts["accountRefreshable"].Should().Be("no");
-        status.Facts["accountNext"].Should().Be("rl account login microsoft");
+        status.Facts["accountNext"].Should().Be("rl account login official");
     }
 
     [Fact]
@@ -681,7 +681,7 @@ public sealed class SunriseModuleTests
         SunriseModuleFixture.Field(run.StandardOutput, "Refusal")
             .Should().Contain("Minecraft: Java Edition licence");
         SunriseModuleFixture.Field(run.StandardOutput, "Next")
-            .Should().Be("rl account login microsoft");
+            .Should().Be("rl account login-capability minecraft:java-session");
         File.Exists(Path.Combine(fixture.SunriseRoot, "game", "launched"))
             .Should().BeFalse();
     }
@@ -803,7 +803,39 @@ public sealed class SunriseModuleTests
         payload.GetProperty("message").GetString()
             .Should().Contain("Microsoft account that owns Minecraft: Java Edition");
         payload.GetProperty("message").GetString()
-            .Should().Contain("rl account login microsoft");
+            .Should().Contain("rl account login-capability minecraft:java-session");
+    }
+
+    [Fact]
+    public async Task OnlinePlayWritesProviderSuppliedUserTypeToTheReadOnceSessionFile()
+    {
+        if (!OperatingSystem.IsLinux())
+            return; // The fake game script is POSIX shell.
+
+        await using var fixture = await SunriseModuleFixture.StartAsync();
+        await fixture.SelectOnlineAccountAsync();
+        fixture.WriteFakeBuild(clientScript: """
+            #!/bin/sh
+            while IFS= read -r line || [ -n "$line" ]; do
+              printf '%s\n' "$line"
+            done < "$SUNRISE_SESSION_FILE" > "$SUNRISE_HOME/session.json"
+            exit 0
+            """);
+
+        var run = await fixture.Ok("--json", "sunrise", "play", "--allow-launch");
+
+        SunriseModuleFixture.Field(run.StandardOutput, "Started").Should().Be("yes");
+        using var session = System.Text.Json.JsonDocument.Parse(File.ReadAllText(
+            Path.Combine(fixture.SunriseRoot, "game", "session.json")));
+        session.RootElement.GetProperty("name").GetString()
+            .Should().Be(SunriseModuleFixture.AccountName);
+        session.RootElement.GetProperty("uuid").GetString()
+            .Should().Be(SunriseModuleFixture.AccountProfileId);
+        session.RootElement.GetProperty("access_token").GetString()
+            .Should().Be("sunrise-access-token");
+        session.RootElement.GetProperty("user_type").GetString()
+            .Should().Be("provider-type",
+                "the session file carries the provider-supplied user-type verbatim");
     }
 
     private sealed class FixedHealthBroker(

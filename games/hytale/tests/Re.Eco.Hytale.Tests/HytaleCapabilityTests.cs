@@ -277,7 +277,10 @@ public sealed class HytaleDoctorProbeTests
                 Provider = "hytale",
                 Username = "Player",
             };
-            var accounts = new HytaleAccounts(new FakeDirectory(account), null);
+            var accounts = new HytaleAccounts(
+                new FakeDirectory(account),
+                new CapabilitySessionBroker(
+                    (_, capability) => capability == HytaleAccounts.Capability));
 
             var findings = await new HytaleDoctorProbe(game, accounts).InspectAsync();
 
@@ -509,7 +512,8 @@ public sealed class HytaleAccountHealthFactsTests
             IReadOnlyCollection<string> capabilities,
             CancellationToken ct = default) => throw new NotSupportedException();
 
-        public bool Supports(Account account, string capability) => false;
+        public bool Supports(Account account, string capability) =>
+            capability == HytaleAccounts.Capability;
 
         public Task<string> ReadAccessTokenAsync(
             AccountSession session, CancellationToken ct = default) =>

@@ -63,7 +63,7 @@ public sealed class MinecraftModuleTests
         payload.GetProperty("instanceCount").GetInt32().Should().Be(0);
         payload.GetProperty("accountCount").GetInt32().Should().Be(0);
         payload.GetProperty("installed").GetBoolean().Should().BeFalse();
-        payload.GetProperty("next").GetString().Should().Be("rl account login microsoft");
+        payload.GetProperty("next").GetString().Should().Be("rl account login-capability minecraft:java-session");
         payload.GetProperty("notice").GetString().Should().Contain("NOT AN OFFICIAL MINECRAFT PRODUCT");
         fixture.Http.Requests.Should().BeEmpty();
     }
@@ -72,13 +72,13 @@ public sealed class MinecraftModuleTests
     public async Task StatusReadsTheSelectedInstanceAndAccount()
     {
         await using var fixture = await MinecraftModuleFixture.StartAsync();
-        await fixture.SelectMicrosoftAccountAsync("Steve");
+        await fixture.SelectOfficialAccountAsync("Steve");
         await fixture.CreateInstanceAsync("Demo", group: "testing", notes: "hand built");
 
         var run = await fixture.Ok("--json", "minecraft", "status");
 
         var payload = MinecraftModuleFixture.Payload(run.StandardOutput);
-        payload.GetProperty("account").GetString().Should().Be("Steve (microsoft)");
+        payload.GetProperty("account").GetString().Should().Be("Steve (official)");
         payload.GetProperty("accountCount").GetInt32().Should().Be(1);
         payload.GetProperty("instanceCount").GetInt32().Should().Be(1);
         payload.GetProperty("instance").GetProperty("name").GetString().Should().Be("Demo");
@@ -97,10 +97,10 @@ public sealed class MinecraftModuleTests
 
         var before = await game.InspectAsync();
         before.SelectedIdentity.Should().BeNull();
-        before.Next.Should().Be("rl account login microsoft");
+        before.Next.Should().Be("rl account login-capability minecraft:java-session");
         before.NextCommand.Should().NotBeNull();
-        before.NextCommand!.Route.Should().Be("account login");
-        before.NextCommand.Arguments.Should().Equal("microsoft");
+        before.NextCommand!.Route.Should().Be("account login-capability");
+        before.NextCommand.Arguments.Should().Equal("minecraft:java-session");
 
         await fixture.Offline.EnsureAsync("Steve", null, "minecraft");
         await fixture.CreateInstanceAsync("Demo");
@@ -118,14 +118,14 @@ public sealed class MinecraftModuleTests
         after.Targets.Single().HasCapability(GameTargetCapabilities.Backup).Should().BeTrue();
         after.Targets.Single().HasCapability(GameTargetCapabilities.Share).Should().BeTrue();
         after.SelectedIdentity.DisplayName.Should().Be("Steve");
-        after.Next.Should().Be("rl account login microsoft",
+        after.Next.Should().Be("rl account login-capability minecraft:java-session",
             "an offline account is not proof of a Minecraft licence");
-        after.NextCommand!.Route.Should().Be("account login");
-        after.NextCommand.Arguments.Should().Equal("microsoft");
+        after.NextCommand!.Route.Should().Be("account login-capability");
+        after.NextCommand.Arguments.Should().Equal("minecraft:java-session");
 
-        var microsoft = await fixture.SelectMicrosoftAccountAsync("Alex");
+        var official = await fixture.SelectOfficialAccountAsync("Alex");
         var licensed = await game.InspectAsync();
-        licensed.SelectedIdentity!.Id.Should().Be(microsoft.Id);
+        licensed.SelectedIdentity!.Id.Should().Be(official.Id);
         licensed.Next.Should().Be("rl minecraft play");
         licensed.NextCommand!.Route.Should().Be("minecraft play");
         licensed.NextCommand.Arguments.Should().BeEmpty();
@@ -315,7 +315,7 @@ public sealed class MinecraftModuleTests
 
         run.Succeeded.Should().BeFalse();
         run.StandardOutput.Should().Contain("Microsoft account");
-        run.StandardOutput.Should().Contain("rl account login microsoft");
+        run.StandardOutput.Should().Contain("rl account login-capability minecraft:java-session");
         run.StandardOutput.Should().Contain("rl minecraft play --demo");
 
         var list = await fixture.Ok("--json", "minecraft", "instance", "list");
@@ -327,7 +327,7 @@ public sealed class MinecraftModuleTests
         var statusPayload = MinecraftModuleFixture.Payload(status.StandardOutput);
         statusPayload.GetProperty("account").ValueKind.Should().Be(JsonValueKind.Null);
         statusPayload.GetProperty("next").GetString()
-            .Should().Be("rl account login microsoft");
+            .Should().Be("rl account login-capability minecraft:java-session");
         fixture.Http.Requests.Should().BeEmpty();
     }
 
@@ -425,12 +425,12 @@ public sealed class MinecraftModuleTests
     public async Task ASelectedLicensedAccountIsTheReadinessNextStep()
     {
         await using var fixture = await MinecraftModuleFixture.StartAsync();
-        await fixture.SelectMicrosoftAccountAsync("Alex");
+        await fixture.SelectOfficialAccountAsync("Alex");
 
         var status = await fixture.Ok("--json", "minecraft", "status");
 
         var payload = MinecraftModuleFixture.Payload(status.StandardOutput);
-        payload.GetProperty("account").GetString().Should().Be("Alex (microsoft)");
+        payload.GetProperty("account").GetString().Should().Be("Alex (official)");
         payload.GetProperty("next").GetString().Should().Be("rl minecraft play");
     }
 

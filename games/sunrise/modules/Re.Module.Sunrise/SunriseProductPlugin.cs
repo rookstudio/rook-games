@@ -108,8 +108,8 @@ internal sealed class SunriseOperationsAdapter(
         var selected = status.SelectedInstance;
         var tag = status.Versions.Selected;
         var playSession = platformSession
-            ? "online Microsoft account with a Mojang session selected"
-            : "no Microsoft account that owns Minecraft: Java Edition; sign in to prepare and play";
+            ? "online account with an official Java session selected"
+            : "no account that proves Minecraft: Java Edition ownership; sign in to prepare and play";
         var next = SunriseGameStatus.ProseNextCommand(status, platformSession);
         var notice = SunriseNotices.Unofficial;
         var fields = new List<ResultField>
@@ -505,7 +505,7 @@ internal sealed class SunriseOperationsAdapter(
             : SunriseNotices.LicenseCommand;
 
     /// <summary>Whether the selected account proves a Minecraft: Java Edition licence via the
-    /// Microsoft provider's Java session capability.</summary>
+    /// official Java session capability.</summary>
     private async Task<bool> LicensedAsync(CancellationToken ct) =>
         sessions is not null && await sessions.CanProvideAsync(ct).ConfigureAwait(false);
 

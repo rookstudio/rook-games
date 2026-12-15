@@ -14,8 +14,10 @@ public sealed class SunrisePlugin : IPlugin
     /// <summary>This ecosystem's opaque subject kind.</summary>
     public const string Kind = "eco:sunrise/instance";
 
-    /// <summary>The account step that proves the Minecraft licence Sunrise needs.</summary>
-    public const string LicenseCommand = "rl account login microsoft";
+    /// <summary>The account step that proves the Minecraft licence Sunrise needs: sign in to any
+    /// provider that advertises the official Java session capability.</summary>
+    public const string LicenseCommand =
+        "rl account login-capability minecraft:java-session";
 
     /// <summary>What the platform cannot promise about a Sunrise Play: the kernel starts the game
     /// binary itself, and the session comes from the selected rl account.</summary>

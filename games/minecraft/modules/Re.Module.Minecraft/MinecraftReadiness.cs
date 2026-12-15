@@ -37,7 +37,7 @@ internal sealed record MinecraftSetup(
     public bool Ready => Playable && Installed;
 
     /// <summary>The exact command that completes the account step.</summary>
-    public const string AccountCommand = MinecraftLicense.LoginCommand;
+    public const string AccountCommand = MinecraftLicense.CapabilityLoginCommand;
 
     /// <summary>The guided command that carries a newcomer from zero to a launched game.</summary>
     public const string PlayCommand = "rl minecraft play";
@@ -74,7 +74,8 @@ internal sealed record MinecraftSetup(
         ? new LauncherNextCommand(
             "minecraft instance launch", [Selected.Id, "--allow-launch"])
         : !Licensed
-            ? new LauncherNextCommand("account login", ["microsoft"])
+            ? new LauncherNextCommand(
+                "account login-capability", [MinecraftLaunch.JavaSessionCapability])
             : new LauncherNextCommand("minecraft play", []);
 }
 

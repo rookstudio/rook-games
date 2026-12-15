@@ -10,7 +10,7 @@ public sealed class HytaleAccounts
     /// <summary>The consumer binding Hytale owns in the account directory.</summary>
     public const string ConsumerId = "hytale";
 
-    /// <summary>The provider id and display-name source for Hytale accounts.</summary>
+    /// <summary>The provider id this component contributes for Hytale's own account provider.</summary>
     public const string ProviderId = "hytale";
 
     /// <summary>The capability a Hytale game session needs.</summary>
@@ -46,26 +46,27 @@ public sealed class HytaleAccounts
         _directory is null ? [] : await _directory.ListAsync(ct).ConfigureAwait(false);
 
     /// <summary>Returns the Hytale account selected for this consumer, then the default selection
-    /// only when it belongs to Hytale. A non-Hytale binding is never used for a Hytale session.</summary>
+    /// only when its provider advertises the Hytale game-session capability. A binding without
+    /// that capability is never used for a Hytale session.</summary>
     public async Task<Account?> SelectedAsync(CancellationToken ct = default)
     {
-        if (_directory is null)
+        if (_directory is null || _sessions is null)
             return null;
 
         var binding = await _directory.GetBindingAsync(ConsumerId, ct).ConfigureAwait(false);
         if (binding?.AccountId is { Length: > 0 } bound
             && await _directory.GetAsync(bound, ct).ConfigureAwait(false) is { } account
-            && IsHytale(account))
+            && SupportsGameSession(account))
         {
             return account;
         }
 
         var fallback = await _directory.GetSelectedAsync("default", ct).ConfigureAwait(false);
-        return fallback is not null && IsHytale(fallback) ? fallback : null;
+        return fallback is not null && SupportsGameSession(fallback) ? fallback : null;
     }
 
     /// <summary>Resolves a stored Hytale account by id or unique display name and refuses an
-    /// unknown or non-Hytale reference.</summary>
+    /// unknown or incapable reference.</summary>
     public async Task<Account> ResolveAsync(string? reference, CancellationToken ct = default)
     {
         if (_directory is null)
@@ -83,11 +84,11 @@ public sealed class HytaleAccounts
         var account = await _directory.ResolveAsync(reference, ct).ConfigureAwait(false)
             ?? throw new AccountProviderException(
                 "not-found", $"No account matches '{reference}'.");
-        return IsHytale(account)
+        return SupportsGameSession(account)
             ? account
             : throw new AccountProviderException(
                 "not-found",
-                $"Account '{account.Id}' is not a Hytale account.");
+                $"Account '{account.Id}' cannot provide a Hytale game session.");
     }
 
     /// <summary>Asks the provider for the official game-session values and returns an
@@ -103,10 +104,10 @@ public sealed class HytaleAccounts
             throw new AccountProviderException(
                 "unavailable", "The account session broker is not installed.");
         }
-        if (!IsHytale(account))
+        if (!SupportsGameSession(account))
         {
             throw new AccountProviderException(
-                "not-found", $"Account '{account.Id}' is not a Hytale account.");
+                "not-found", $"Account '{account.Id}' cannot provide a Hytale game session.");
         }
         return await _sessions
             .AcquireMaterialAsync(account, Capability, ct: ct)
@@ -120,7 +121,7 @@ public sealed class HytaleAccounts
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(account);
-        if (_sessions is null || !IsHytale(account))
+        if (_sessions is null || !SupportsGameSession(account))
             return null;
         var session = await _sessions.AcquireAsync(account, Capability, ct).ConfigureAwait(false);
         return await _sessions.ReadAccessTokenAsync(session, ct).ConfigureAwait(false);
@@ -136,6 +137,6 @@ public sealed class HytaleAccounts
             : await ReadAccessTokenAsync(account, ct).ConfigureAwait(false);
     }
 
-    private static bool IsHytale(Account account) =>
-        string.Equals(account.Provider, ProviderId, StringComparison.Ordinal);
+    private bool SupportsGameSession(Account account) =>
+        _sessions is not null && _sessions.Supports(account, Capability);
 }

@@ -393,7 +393,8 @@ internal sealed class SunriseGameStatus(
     {
         ArgumentNullException.ThrowIfNull(status);
         if (!onlineSession)
-            return new LauncherNextCommand("account login", ["microsoft"]);
+            return new LauncherNextCommand(
+                "account login-capability", [SunriseAccountSelection.Capability]);
         var tag = InstalledTag(status);
         if (tag is null)
             return SetupTyped();

@@ -79,12 +79,14 @@ internal sealed class MinecraftModuleFixture : IAsyncDisposable
 
         var accounts = new TestAccounts();
         accounts.Providers.Register(new TestAccountProvider(
-            AccountProviders.Microsoft,
+            "official",
             "msa",
+            "Official",
             [MinecraftLaunch.JavaSessionCapability, MinecraftLaunch.SessionCapability]));
         accounts.Providers.Register(new TestAccountProvider(
             "alternate",
             "custom",
+            "Alternate",
             [MinecraftLaunch.SessionCapability]));
         accounts.ProvideTo(services);
         if (accountHealth is not null)
@@ -119,10 +121,11 @@ internal sealed class MinecraftModuleFixture : IAsyncDisposable
         return fixture;
     }
 
-    /// <summary>Seeds and selects a Microsoft account whose provider advertises the official
-    /// Java session capability (ownership proof) and the generic game-session capability. A test
-    /// can omit the stored credential to exercise the health sign-in-required state.</summary>
-    public async Task<Account> SelectMicrosoftAccountAsync(
+    /// <summary>Seeds and selects an account from the official provider whose provider
+    /// advertises the official Java session capability (ownership proof) and the generic
+    /// game-session capability. A test can omit the stored credential to exercise the health
+    /// sign-in-required state.</summary>
+    public async Task<Account> SelectOfficialAccountAsync(
         string username = "Alex",
         bool withCredential = true)
     {
@@ -136,8 +139,8 @@ internal sealed class MinecraftModuleFixture : IAsyncDisposable
         }
         var account = new Account
         {
-            Id = $"microsoft:{username.ToLowerInvariant()}",
-            Provider = AccountProviders.Microsoft,
+            Id = $"official:{username.ToLowerInvariant()}",
+            Provider = "official",
             Username = username,
             ProfileId = profileId,
             Profiles = new Dictionary<string, string>(StringComparer.Ordinal)
@@ -260,11 +263,12 @@ internal sealed class MinecraftModuleFixture : IAsyncDisposable
     private sealed class TestAccountProvider(
         string id,
         string userType,
+        string displayName,
         IReadOnlyCollection<string> capabilities) : IAccountProvider, IAccountSessionProvider
     {
         public string Id { get; } = id;
 
-        public string DisplayName => Id;
+        public string DisplayName { get; } = displayName;
 
         public IReadOnlyCollection<string> Capabilities { get; } = capabilities;
 

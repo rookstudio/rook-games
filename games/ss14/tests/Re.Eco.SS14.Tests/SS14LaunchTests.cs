@@ -248,6 +248,7 @@ public sealed class SS14LaunchTests
             if (withAccount)
             {
                 var stack = new TestAccounts();
+                stack.Providers.Register(new SS14AccountProvider(auth));
                 var account = await stack.Service.AddAsync("ss14", SS14AccountProvider.ToResult(
                     new SS14AuthSession(
                         "token", "Player", userId, DateTimeOffset.UtcNow.AddDays(10))));

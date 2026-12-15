@@ -138,9 +138,9 @@ public sealed record SunriseInstallInput(
         "UNOFFICIAL: Rook is not affiliated with the Sunrise project. Download an installed "
         + "build's Minecraft metadata, jars, libraries and assets from Mojang, then run the "
         + "archive's sunrise-prepare tool. This works only while a Microsoft account that owns "
-        + "Minecraft: Java Edition is selected; sign in with 'rl account login microsoft'. No "
-        + "separate launcher is used. Nothing is fetched or written until --allow-network and "
-        + "--allow-write are both given.",
+        + "Minecraft: Java Edition is selected; sign in with "
+        + "'rl account login-capability minecraft:java-session'. No separate launcher is used. "
+        + "Nothing is fetched or written until --allow-network and --allow-write are both given.",
     Examples = new[]
     {
         "rl sunrise prepare --allow-network --allow-write",
@@ -174,8 +174,9 @@ public sealed record SunrisePrepareInput(
         "UNOFFICIAL: Rook is not affiliated with the Sunrise project. Download and verify the "
         + "newest published Sunrise build (or --build TAG), then prepare its resources from "
         + "Mojang's public files. This is the shortest first-run path. It requires a selected "
-        + "Microsoft account that owns Minecraft: Java Edition ('rl account login microsoft'). "
-        + "Nothing is fetched or written until --allow-network and --allow-write are both given.",
+        + "Microsoft account that owns Minecraft: Java Edition "
+        + "('rl account login-capability minecraft:java-session'). Nothing is fetched or written "
+        + "until --allow-network and --allow-write are both given.",
     Examples = new[]
     {
         "rl sunrise setup --allow-network --allow-write",

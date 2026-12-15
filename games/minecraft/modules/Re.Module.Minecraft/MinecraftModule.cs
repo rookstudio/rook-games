@@ -288,9 +288,9 @@ public sealed class MinecraftModule : ILauncherModule
         {
             return SubmitResolution.Refuse(
                 "Minecraft game files can only be downloaded for a Microsoft account that owns "
-                + "Minecraft: Java Edition. Run 'rl account login microsoft' and select the "
-                + "account for Minecraft, then submit again. The account-free demo cannot run in "
-                + "the daemon.");
+                + "Minecraft: Java Edition. Run '" + MinecraftLicense.CapabilityLoginCommand
+                + "' and select the account for Minecraft, then submit again. The account-free "
+                + "demo cannot run in the daemon.");
         }
 
         var applyRequest = new ReconciliationApplyRequest(
@@ -418,8 +418,8 @@ public sealed class MinecraftModule : ILauncherModule
         {
             return SubmitResolution.Refuse(
                 $"no Microsoft account that owns Minecraft: Java Edition is selected for "
-                + $"'{instance.Id}'; run 'rl account login microsoft' and select that account, or "
-                + "use the explicit demo route via 'rl minecraft play --demo'");
+                + $"'{instance.Id}'; run '{MinecraftLicense.CapabilityLoginCommand}' and select "
+                + "that account, or use the explicit demo route via 'rl minecraft play --demo'");
         }
         if (account.IsOffline)
         {

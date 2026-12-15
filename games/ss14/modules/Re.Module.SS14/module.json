@@ -13,7 +13,7 @@
   "assembly": "Re.Module.SS14.dll",
   "entry": "Re.Module.SS14.SS14Module",
   "minHostApi": 4,
-  "after": [
+  "afterOptional": [
     "accounts"
   ],
   "settings": [
@@ -41,6 +41,8 @@
     "ss14:repair",
     "ss14:diagnostics",
     "ss14:verify",
-    "ss14:backups"
+    "ss14:backups",
+    "accounts:provider",
+    "ss14:session"
   ]
 }

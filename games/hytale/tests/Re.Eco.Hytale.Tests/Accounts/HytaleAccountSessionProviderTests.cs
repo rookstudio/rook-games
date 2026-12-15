@@ -55,7 +55,7 @@ public sealed class HytaleAccountSessionProviderTests
         var create = () => provider.CreateSessionAsync(
             AccountTestData.Hytale(),
             "access-token",
-            new AccountSessionRequest("minecraft:java-session"));
+            new AccountSessionRequest("other:session"));
 
         var exception = await create.Should().ThrowAsync<AccountProviderException>();
         exception.Which.Code.Should().Be("capability-unavailable");
