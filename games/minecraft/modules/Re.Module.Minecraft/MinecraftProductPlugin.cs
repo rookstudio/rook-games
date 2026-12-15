@@ -527,20 +527,6 @@ internal sealed class InstanceOperationsAdapter(
     private bool CanPrompt(IExecutionContext context) =>
         (!machineReadable || promptBridge) && context.CanPrompt;
 
-    // An offline launch carries the UUID stored for this consumer, or the bare username that makes
-    // Minecraft derive the legacy name-based UUID; each online provider encodes a launch identity the
-    // launcher decodes back into its access-token context.
-    private static string IdentityValue(Account account) => account.Provider switch
-    {
-        _ when account.IsOffline => MinecraftOfflineIdentity.LaunchIdentity(account),
-        AccountProviders.ElyBy =>
-            MinecraftLaunch.ElyByIdentity(account.Username, ProfileId(account)),
-        _ => MinecraftLaunch.MicrosoftIdentity(account.Username, ProfileId(account)),
-    };
-
-    private static string ProfileId(Account account) =>
-        account.ProfileId ?? account.Username;
-
     private async Task<ProductCommandResult> LaunchAsync(
         InstanceLaunchInput input,
         CancellationToken ct,
@@ -651,8 +637,8 @@ internal sealed class InstanceOperationsAdapter(
 
             // An offline account has never proved a licence, so it cannot start the game even
             // without --offline. --offline additionally requires the resolved account itself to
-            // carry the durable Microsoft ownership proof.
-            if (input.Offline && !MinecraftLicense.Owns(account))
+            // carry the official Microsoft ownership proof.
+            if (input.Offline && !MinecraftLicense.Owns(accountSessions, account))
                 return WithWarnings(MinecraftLicense.OfflineRefusal(), warnings);
             if (!input.Offline && account.IsOffline)
             {
@@ -678,152 +664,169 @@ internal sealed class InstanceOperationsAdapter(
             }
         }
 
-        AccountSession? session = null;
-        if (account is { IsOffline: false } && input.AllowLaunch && !input.Offline)
+        MinecraftSession? session = null;
+        try
         {
-            try
+            if (account is { IsOffline: false } && !input.Offline && !input.Demo)
             {
-                session = await accountSessions.AcquireAsync(
-                    account,
-                    ["minecraft:java-session", "minecraft:elyby-session"],
-                    ct);
+                if (!accountSessions.Supports(account, MinecraftLaunch.SessionCapability))
+                {
+                    var sessionRefusal = new ProductError(
+                        "minecraft.session-unavailable",
+                        $"Account '{account.Username}' cannot start an online Minecraft session: "
+                        + "its account provider does not advertise Minecraft game sessions. Sign in "
+                        + "with an account provider that supports Minecraft: Java Edition, or start "
+                        + "the official demo with --demo.",
+                        MinecraftLicense.DemoCommand);
+                    return WithWarnings(
+                        new ProductCommandResult(false,
+                        [
+                            new ResultField("Error code", sessionRefusal.Code),
+                            new ResultField("Refusal", sessionRefusal.Message),
+                            new ResultField("Next", MinecraftLicense.LoginCommand),
+                            new ResultField("Or", MinecraftLicense.DemoCommand),
+                        ])
+                        {
+                            Error = sessionRefusal,
+                        },
+                        warnings);
+                }
+                try
+                {
+                    session = await MinecraftSession.AcquireAsync(
+                        accountSessions, account, ct).ConfigureAwait(false);
+                }
+                catch (AccountProviderException exception)
+                {
+                    return WithWarnings(
+                        ProductCommandResult.Failure(exception.Message), warnings);
+                }
             }
-            catch (AccountProviderException exception)
-            {
-                return ProductCommandResult.Failure(exception.Message);
-            }
-        }
 
-        var identity = input.Demo
-            ? MinecraftLaunch.DemoIdentity(DemoName(input))
-            : IdentityValue(account!);
-        var request = new ApplicationLaunchRequest(
-            new LaunchTarget(instance.Id, MinecraftPlugin.Kind),
-            LaunchIdentity.Named(identity),
-            Executable: instance.Java.Mode == MinecraftJavaMode.Explicit
-                ? instance.Java.Target
-                : null,
-            AllowLaunch: input.AllowLaunch,
-            Offline: input.Offline || input.Demo,
-            ServerAddress: serverAddress,
-            ServerPort: serverPort,
-            Detach: input.Detach);
-        var operationId = StableOperationId("launch", instance.Id);
-        OperationResult<ApplicationLaunchResult> operationResult;
-        if (account is null || account.IsOffline || !input.AllowLaunch || input.Offline)
-        {
-            operationResult = await launchOperations!.LaunchAsync(operationId, request, ct);
-        }
-        else
-        {
-            var projection = session!.ProjectCredential();
-            operationResult = await launchOperations!.LaunchAsync(
-                operationId,
-                request,
-                new LaunchSecretMaterial(
-                    MinecraftProductPlugin.Id,
-                    projection,
-                    projection.Reference,
-                    MinecraftLaunch.AccessToken,
-                    session.ExpiryUtc),
-                ct);
-        }
-        // A failed or recovery-required launch still carries its domain result; render it so the
-        // operator sees the refusal, exit code or recovery decision rather than a bare status.
-        if (operationResult.Value is not { } result)
-            return OperationFailure(operationResult);
+            var identity = input.Demo
+                ? MinecraftLaunch.DemoIdentity(DemoName(input))
+                : input.Offline || account!.IsOffline
+                    ? MinecraftOfflineIdentity.LaunchIdentity(account!)
+                    : session!.LaunchIdentity;
+            var request = new ApplicationLaunchRequest(
+                new LaunchTarget(instance.Id, MinecraftPlugin.Kind),
+                LaunchIdentity.Named(identity),
+                Executable: instance.Java.Mode == MinecraftJavaMode.Explicit
+                    ? instance.Java.Target
+                    : null,
+                AllowLaunch: input.AllowLaunch,
+                Offline: input.Offline || input.Demo,
+                ServerAddress: serverAddress,
+                ServerPort: serverPort,
+                Detach: input.Detach);
+            var operationId = StableOperationId("launch", instance.Id);
+            OperationResult<ApplicationLaunchResult> operationResult = session is { } online
+                ? await launchOperations!.LaunchAsync(
+                    operationId, request, [online.AccessToken], ct)
+                : await launchOperations!.LaunchAsync(operationId, request, ct);
+            // A failed or recovery-required launch still carries its domain result; render it so
+            // the operator sees the refusal, exit code or recovery decision rather than a bare
+            // status.
+            if (operationResult.Value is not { } result)
+                return OperationFailure(operationResult);
 
-        var fields = new List<ResultField>();
-        fields.AddRange(warnings.Select(warning => new ResultField("Warning", warning)));
-        fields.AddRange(
-        [
-            new ResultField("Operation", operationResult.OperationId),
-            new ResultField("Status", operationResult.Status.ToString()),
-            new ResultField("Instance", result.Subject.Id),
-            new ResultField("Account", account?.Id ?? "demo"),
-            new ResultField(
-                "Mode",
-                input.Demo
-                    ? "official demo"
-                    : input.Offline
-                        ? "offline identity"
-                        : account!.IsOffline ? "offline account" : "online session"),
-            new ResultField("Approval", result.Approved ? "approved" : "not approved"),
-            new ResultField("Process", result.Started
-                ? result.Successful ? "completed successfully" : "failed"
-                : "not started"),
-            new ResultField("Consent", result.Consent),
-        ]);
-        if (result.Detached)
-            fields.Add(new ResultField("Detached", result.SessionId ?? "yes"));
-        if (result.Preview is { Description: var preview })
-        {
-            fields.Add(new ResultField("Executable", preview.Executable));
-            fields.Add(new ResultField("Working directory", preview.WorkingArea));
-            fields.Add(new ResultField("Arguments", PreviewArguments(preview.Arguments)));
-        }
-        if (update is { Attempted: true })
-        {
-            fields.Add(new ResultField(
-                "Update",
-                update.Updated
-                    ? $"updated {update.FromVersion ?? "?"} -> {update.ToVersion ?? "?"}"
-                    : update.Warning ?? "checked; no update"));
-        }
-        if (result.Refusal is { } refusal)
-        {
-            fields.Add(new ResultField("Error code", refusal.Code));
-            fields.Add(new ResultField("Refusal", refusal.Message));
-            if (refusal.Next is { } next)
-                fields.Add(new ResultField("Next", next));
-        }
-        else if (!result.Approved)
-            fields.Add(new ResultField(
-                "Next",
-                input.Demo
-                    ? $"rl minecraft instance launch {instance.Id} --demo"
-                        + (string.IsNullOrWhiteSpace(input.DemoName)
-                            ? string.Empty
-                            : $" --demo-name {input.DemoName}")
-                        + " --allow-launch"
-                    : $"rl minecraft instance launch {instance.Id} --allow-launch "
-                        + $"--account {account!.Id}"));
-        if (result.ExitCode is not null)
-            fields.Add(new ResultField("Exit code", result.ExitCode.Value.ToString()));
-        if (result.Error is not null)
-            fields.Add(new ResultField("Error", result.Error));
-        if (result.Diagnostics is not null)
-            fields.Add(new ResultField("Process output", result.Diagnostics));
-        if (result.Caveat is not null)
-            fields.Add(new ResultField("Caveat", result.Caveat));
-        if (result.Recovered.Count > 0)
-            fields.Add(new ResultField("Recovered", string.Join("; ", result.Recovered)));
-        // Exit success needs both the domain outcome and the operation status: a declined dry run
-        // succeeds domain-side with a successful operation, while a refused launch fails either way.
-        var commandResult = new ProductCommandResult(
-            result.Succeeded && operationResult.IsSuccess,
-            fields,
-            new LauncherLaunchResult(
-                operationResult.OperationId,
-                operationResult.Status.ToString(),
-                result.Subject.Id,
-                account?.Id ?? "demo",
-                result.Approved,
-                result.Started,
-                result.Successful,
-                result.Consent,
-                result.Refusal?.Message,
-                result.ExitCode,
-                result.Error,
-                result.Diagnostics,
-                result.Caveat,
-                result.Recovered));
-        return result.Refusal is { } launchRefusal
-            ? commandResult with
+            var fields = new List<ResultField>();
+            fields.AddRange(warnings.Select(warning => new ResultField("Warning", warning)));
+            fields.AddRange(
+            [
+                new ResultField("Operation", operationResult.OperationId),
+                new ResultField("Status", operationResult.Status.ToString()),
+                new ResultField("Instance", result.Subject.Id),
+                new ResultField("Account", account?.Id ?? "demo"),
+                new ResultField(
+                    "Mode",
+                    input.Demo
+                        ? "official demo"
+                        : input.Offline
+                            ? "offline identity"
+                            : account!.IsOffline ? "offline account" : "online session"),
+                new ResultField("Approval", result.Approved ? "approved" : "not approved"),
+                new ResultField("Process", result.Started
+                    ? result.Successful ? "completed successfully" : "failed"
+                    : "not started"),
+                new ResultField("Consent", result.Consent),
+            ]);
+            if (result.Detached)
+                fields.Add(new ResultField("Detached", result.SessionId ?? "yes"));
+            if (result.Preview is { Description: var preview })
             {
-                Error = new ProductError(launchRefusal.Code, launchRefusal.Message, launchRefusal.Next),
+                fields.Add(new ResultField("Executable", preview.Executable));
+                fields.Add(new ResultField("Working directory", preview.WorkingArea));
+                fields.Add(new ResultField("Arguments", PreviewArguments(preview.Arguments)));
             }
-            : commandResult;
+            if (update is { Attempted: true })
+            {
+                fields.Add(new ResultField(
+                    "Update",
+                    update.Updated
+                        ? $"updated {update.FromVersion ?? "?"} -> {update.ToVersion ?? "?"}"
+                        : update.Warning ?? "checked; no update"));
+            }
+            if (result.Refusal is { } refusal)
+            {
+                fields.Add(new ResultField("Error code", refusal.Code));
+                fields.Add(new ResultField("Refusal", refusal.Message));
+                if (refusal.Next is { } next)
+                    fields.Add(new ResultField("Next", next));
+            }
+            else if (!result.Approved)
+                fields.Add(new ResultField(
+                    "Next",
+                    input.Demo
+                        ? $"rl minecraft instance launch {instance.Id} --demo"
+                            + (string.IsNullOrWhiteSpace(input.DemoName)
+                                ? string.Empty
+                                : $" --demo-name {input.DemoName}")
+                            + " --allow-launch"
+                        : $"rl minecraft instance launch {instance.Id} --allow-launch "
+                            + $"--account {account!.Id}"));
+            if (result.ExitCode is not null)
+                fields.Add(new ResultField("Exit code", result.ExitCode.Value.ToString()));
+            if (result.Error is not null)
+                fields.Add(new ResultField("Error", result.Error));
+            if (result.Diagnostics is not null)
+                fields.Add(new ResultField("Process output", result.Diagnostics));
+            if (result.Caveat is not null)
+                fields.Add(new ResultField("Caveat", result.Caveat));
+            if (result.Recovered.Count > 0)
+                fields.Add(new ResultField("Recovered", string.Join("; ", result.Recovered)));
+            // Exit success needs both the domain outcome and the operation status: a declined dry run
+            // succeeds domain-side with a successful operation, while a refused launch fails either way.
+            var commandResult = new ProductCommandResult(
+                result.Succeeded && operationResult.IsSuccess,
+                fields,
+                new LauncherLaunchResult(
+                    operationResult.OperationId,
+                    operationResult.Status.ToString(),
+                    result.Subject.Id,
+                    account?.Id ?? "demo",
+                    result.Approved,
+                    result.Started,
+                    result.Successful,
+                    result.Consent,
+                    result.Refusal?.Message,
+                    result.ExitCode,
+                    result.Error,
+                    result.Diagnostics,
+                    result.Caveat,
+                    result.Recovered));
+            return result.Refusal is { } launchRefusal
+                ? commandResult with
+                {
+                    Error = new ProductError(launchRefusal.Code, launchRefusal.Message, launchRefusal.Next),
+                }
+                : commandResult;
+        }
+        finally
+        {
+            if (session is not null)
+                await session.DisposeAsync().ConfigureAwait(false);
+        }
     }
 
     private async Task<Account> LaunchAccountAsync(
@@ -961,7 +964,7 @@ internal sealed class InstanceOperationsAdapter(
             || instance.Install.PendingSeal is not null;
         if (needsInstall)
         {
-            if (!input.Demo && !MinecraftLicense.Owns(account))
+            if (!input.Demo && !MinecraftLicense.Owns(accountSessions, account))
             {
                 var refusal = MinecraftLicense.Refusal(allowDemo: true);
                 return refusal with { Fields = [.. fields, .. refusal.Fields] };
@@ -2194,6 +2197,7 @@ internal sealed class InstanceOperationsAdapter(
         instance = subject.Id;
         if (!demo
             && !MinecraftLicense.Owns(
+                accountSessions,
                 await MinecraftLicense.AccountForAsync(accounts, subject, ct).ConfigureAwait(false)))
         {
             return MinecraftLicense.Refusal(allowDemo: true);
@@ -2308,6 +2312,7 @@ internal sealed class InstanceOperationsAdapter(
         var subject = await instances.GetAsync(instance, ct).ConfigureAwait(false)
             ?? throw new MinecraftInstanceNotFoundException(instance);
         if (!MinecraftLicense.Owns(
+                accountSessions,
                 await MinecraftLicense.AccountForAsync(accounts, subject, ct).ConfigureAwait(false)))
         {
             return MinecraftLicense.Refusal(allowDemo: true);

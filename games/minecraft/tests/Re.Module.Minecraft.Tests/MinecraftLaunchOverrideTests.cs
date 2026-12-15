@@ -12,21 +12,9 @@ public sealed class MinecraftLaunchOverrideTests
     public async Task LaunchServerOverrideReachesTheRequestAndLeavesTheDescriptorUntouched()
     {
         await using var fixture = await MinecraftModuleFixture.StartAsync();
-        MapMojangMetadata(fixture);
-        await fixture.SelectMicrosoftAccountAsync("Alex");
-        var javaHome = Path.Combine(fixture.Paths.Data, "fake-jdk");
-        Directory.CreateDirectory(Path.Combine(javaHome, "bin"));
-        var java = Path.Combine(javaHome, "bin", "java");
-        await File.WriteAllTextAsync(java, string.Empty);
-        await File.WriteAllTextAsync(
-            Path.Combine(javaHome, "release"), "JAVA_VERSION=\"17.0.1\"\n");
-        await fixture.Ok(
-            "minecraft", "instance", "create", "Demo",
-            "--game-version", "1.20.1", "--java", java);
+        await InstallLicensedInstanceAsync(fixture);
         await fixture.Ok(
             "minecraft", "instance", "configure", "Demo", "--server", "old.example.test");
-        await fixture.Ok(
-            "minecraft", "instance", "install", "Demo", "--allow-sources", "all");
 
         var launched = await fixture.Ok(
             "minecraft", "instance", "launch", "Demo",
@@ -37,6 +25,21 @@ public sealed class MinecraftLaunchOverrideTests
         var show = await fixture.Ok("minecraft", "instance", "show", "Demo");
         show.StandardOutput.Should().Contain("old.example.test")
             .And.NotContain("new.example.test");
+    }
+
+    [Fact]
+    public async Task LaunchPreviewUsesProviderSuppliedSessionIdentity()
+    {
+        await using var fixture = await MinecraftModuleFixture.StartAsync();
+        await InstallLicensedInstanceAsync(fixture);
+        await fixture.SelectAlternativeSessionAccountAsync("Alex");
+
+        var preview = await fixture.Ok("minecraft", "instance", "launch", "Demo");
+
+        preview.StandardOutput.Should().Contain("--username Alex")
+            .And.Contain("--userType custom")
+            .And.Contain("${re_minecraft_access_token}")
+            .And.NotContain("alternate-token-Alex");
     }
 
     [Fact]
@@ -57,6 +60,23 @@ public sealed class MinecraftLaunchOverrideTests
         fixture.Http.Requests.Should().BeEmpty();
     }
 
+    private static async Task InstallLicensedInstanceAsync(MinecraftModuleFixture fixture)
+    {
+        MapMojangMetadata(fixture);
+        await fixture.SelectMicrosoftAccountAsync("Alex");
+        var javaHome = Path.Combine(fixture.Paths.Data, "fake-jdk");
+        Directory.CreateDirectory(Path.Combine(javaHome, "bin"));
+        var java = Path.Combine(javaHome, "bin", "java");
+        await File.WriteAllTextAsync(java, string.Empty);
+        await File.WriteAllTextAsync(
+            Path.Combine(javaHome, "release"), "JAVA_VERSION=\"17.0.1\"\n");
+        await fixture.Ok(
+            "minecraft", "instance", "create", "Demo",
+            "--game-version", "1.20.1", "--java", java);
+        await fixture.Ok(
+            "minecraft", "instance", "install", "Demo", "--allow-sources", "all");
+    }
+
     private static void MapMojangMetadata(MinecraftModuleFixture fixture)
     {
         var versionJson = JsonSerializer.SerializeToUtf8Bytes(new
@@ -64,7 +84,17 @@ public sealed class MinecraftLaunchOverrideTests
             id = "1.20.1",
             type = "release",
             mainClass = "net.minecraft.client.main.Main",
-            arguments = new { game = Array.Empty<object>(), jvm = Array.Empty<object>() },
+            arguments = new
+            {
+                game = new object[]
+                {
+                    "--username", "${auth_player_name}",
+                    "--uuid", "${auth_uuid}",
+                    "--accessToken", "${auth_access_token}",
+                    "--userType", "${user_type}",
+                },
+                jvm = Array.Empty<object>(),
+            },
             libraries = Array.Empty<object>(),
             javaVersion = new { component = "jdk", majorVersion = 17 },
             releaseTime = "2023-06-12T00:00:00Z",

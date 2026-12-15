@@ -80,7 +80,12 @@ internal sealed class MinecraftModuleFixture : IAsyncDisposable
         var accounts = new TestAccounts();
         accounts.Providers.Register(new TestAccountProvider(
             AccountProviders.Microsoft,
-            [MinecraftLaunch.JavaSessionCapability, MinecraftLaunch.ElyBySessionCapability]));
+            "msa",
+            [MinecraftLaunch.JavaSessionCapability, MinecraftLaunch.SessionCapability]));
+        accounts.Providers.Register(new TestAccountProvider(
+            "alternate",
+            "custom",
+            [MinecraftLaunch.SessionCapability]));
         accounts.ProvideTo(services);
         if (accountHealth is not null)
             services.Provide<IAccountSessionBroker>(
@@ -114,11 +119,21 @@ internal sealed class MinecraftModuleFixture : IAsyncDisposable
         return fixture;
     }
 
-    /// <summary>Seeds and selects a Microsoft account whose stored Minecraft profile is the
-    /// ownership proof the module requires for downloads and offline play.</summary>
-    public async Task<Account> SelectMicrosoftAccountAsync(string username = "Alex")
+    /// <summary>Seeds and selects a Microsoft account whose provider advertises the official
+    /// Java session capability (ownership proof) and the generic game-session capability. A test
+    /// can omit the stored credential to exercise the health sign-in-required state.</summary>
+    public async Task<Account> SelectMicrosoftAccountAsync(
+        string username = "Alex",
+        bool withCredential = true)
     {
         var profileId = Guid.NewGuid().ToString();
+        string? credentialHandle = null;
+        if (withCredential)
+        {
+            var handle = await Accounts.Vault.StoreAsync(AccountCredentialCodec.Serialize(
+                new AccountCredential { AccessToken = $"token-{username}" }));
+            credentialHandle = handle.Value;
+        }
         var account = new Account
         {
             Id = $"microsoft:{username.ToLowerInvariant()}",
@@ -129,23 +144,27 @@ internal sealed class MinecraftModuleFixture : IAsyncDisposable
             {
                 ["minecraft:java"] = profileId,
             },
+            CredentialHandle = credentialHandle,
         };
         await Accounts.Repository.SaveAsync(account);
         await Accounts.Repository.SelectAsync(account.Id, "minecraft");
         return account;
     }
 
-    /// <summary>Seeds and selects an Ely.by account: an explicit online-launch identity that is
-    /// not Minecraft ownership proof.</summary>
-    public async Task<Account> SelectElyByAccountAsync(string username = "ElyPlayer")
+    /// <summary>Seeds and selects an account from an alternative provider that advertises only the
+    /// generic Minecraft game-session capability, never the official ownership proof.</summary>
+    public async Task<Account> SelectAlternativeSessionAccountAsync(string username = "AltPlayer")
     {
         var profileId = Guid.NewGuid().ToString();
+        var handle = await Accounts.Vault.StoreAsync(AccountCredentialCodec.Serialize(
+            new AccountCredential { AccessToken = $"alternate-token-{username}" }));
         var account = new Account
         {
-            Id = $"elyby:{username.ToLowerInvariant()}",
-            Provider = AccountProviders.ElyBy,
+            Id = $"alternate:{username.ToLowerInvariant()}",
+            Provider = "alternate",
             Username = username,
             ProfileId = profileId,
+            CredentialHandle = handle.Value,
         };
         await Accounts.Repository.SaveAsync(account);
         await Accounts.Repository.SelectAsync(account.Id, "minecraft");
@@ -240,7 +259,8 @@ internal sealed class MinecraftModuleFixture : IAsyncDisposable
 
     private sealed class TestAccountProvider(
         string id,
-        IReadOnlyCollection<string> capabilities) : IAccountProvider
+        string userType,
+        IReadOnlyCollection<string> capabilities) : IAccountProvider, IAccountSessionProvider
     {
         public string Id { get; } = id;
 
@@ -258,6 +278,32 @@ internal sealed class MinecraftModuleFixture : IAsyncDisposable
             AccountCredential current,
             CancellationToken ct = default) =>
             throw new NotSupportedException();
+
+        public Task<AccountSessionResult> CreateSessionAsync(
+            Account account,
+            string accessToken,
+            AccountSessionRequest request,
+            CancellationToken ct = default)
+        {
+            if (!string.Equals(
+                    request.Capability,
+                    MinecraftLaunch.SessionCapability,
+                    StringComparison.Ordinal))
+            {
+                throw new AccountProviderException(
+                    "capability-unavailable",
+                    $"{Id} does not derive '{request.Capability}' material.");
+            }
+            return Task.FromResult(new AccountSessionResult(
+            [
+                new AccountSessionValue("username", account.Username),
+                new AccountSessionValue(
+                    "uuid", account.ProfileId ?? throw new InvalidOperationException(
+                        "Missing test profile id.")),
+                new AccountSessionValue("user-type", userType),
+                new AccountSessionValue("access-token", accessToken),
+            ]));
+        }
     }
 
     private sealed class HealthBroker(

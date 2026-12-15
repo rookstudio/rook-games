@@ -49,7 +49,7 @@ public sealed class LaunchTests
     }
 
     [Fact]
-    public async Task MicrosoftIdentityBuildsReLibContextWithProfileAndAccessTokenPlaceholder()
+    public async Task SessionIdentityBuildsReLibContextWithProfileAndAccessTokenPlaceholder()
     {
         await using var eco = await Ecosystem.StartAsync(new Fake());
         var starter = new RecordingStarter();
@@ -57,7 +57,9 @@ public sealed class LaunchTests
 
         var outcome = await eco.LaunchAsync(
             starter,
-            new LaunchRequest(LaunchIdentity.Named($"msa|Valid_Player|{profileId}")));
+            new LaunchRequest(
+                LaunchIdentity.Named(
+                    MinecraftLaunch.SessionIdentity("Valid_Player", profileId, "msa"))));
 
         outcome.Successful.Should().BeTrue();
         starter.Request!.Arguments.Should().ContainInOrder(
@@ -68,26 +70,7 @@ public sealed class LaunchTests
     }
 
     [Fact]
-    public async Task ElyByIdentityBuildsReLibContextWithProfileAndAccessTokenPlaceholder()
-    {
-        await using var eco = await Ecosystem.StartAsync(new Fake());
-        var starter = new RecordingStarter();
-        const string profileId = "12345678-1234-5678-9abc-def012345678";
-
-        var outcome = await eco.LaunchAsync(
-            starter,
-            new LaunchRequest(LaunchIdentity.Named($"elyby|Valid_Player|{profileId}")));
-
-        outcome.Successful.Should().BeTrue();
-        starter.Request!.Arguments.Should().ContainInOrder(
-            "--username", "Valid_Player",
-            "--uuid", profileId,
-            "--accessToken", "${re_minecraft_access_token}",
-            "--userType", "elyby");
-    }
-
-    [Fact]
-    public async Task ElyByIdentityNormalizesADashlessProfileUuid()
+    public async Task SessionIdentityNormalizesADashlessProfileUuidAndUsesProviderUserType()
     {
         await using var eco = await Ecosystem.StartAsync(new Fake());
         var starter = new RecordingStarter();
@@ -95,13 +78,15 @@ public sealed class LaunchTests
         var outcome = await eco.LaunchAsync(
             starter,
             new LaunchRequest(
-                LaunchIdentity.Named("elyby|Valid_Player|123456781234567890abcdef01234567")));
+                LaunchIdentity.Named(
+                    "session|Valid_Player|123456781234567890abcdef01234567|custom")));
 
         outcome.Successful.Should().BeTrue();
         starter.Request!.Arguments.Should().ContainInOrder(
             "--username", "Valid_Player",
             "--uuid", "12345678-1234-5678-90ab-cdef01234567",
-            "--userType", "elyby");
+            "--accessToken", "${re_minecraft_access_token}",
+            "--userType", "custom");
     }
 
     [Fact]
@@ -170,7 +155,9 @@ public sealed class LaunchTests
         var outcome = await eco.LaunchAsync(
             starter,
             new LaunchRequest(
-                LaunchIdentity.Named($"msa|Test_Player|{profileId}"), Offline: true));
+                LaunchIdentity.Named(
+                    MinecraftLaunch.SessionIdentity("Test_Player", profileId, "custom")),
+                Offline: true));
 
         outcome.Successful.Should().BeTrue();
         starter.Request!.Arguments.Should().ContainInOrder(
@@ -181,13 +168,13 @@ public sealed class LaunchTests
     }
 
     [Theory]
-    [InlineData("msa|ab|12345678-1234-5678-9abc-def012345678")]
-    [InlineData("msa|invalid-name|12345678-1234-5678-9abc-def012345678")]
-    [InlineData("msa|Valid_Player|not-a-uuid")]
-    [InlineData("elyby|ab|12345678-1234-5678-9abc-def012345678")]
-    [InlineData("elyby|invalid-name|12345678-1234-5678-9abc-def012345678")]
-    [InlineData("elyby|Valid_Player|not-a-uuid")]
-    public async Task EncodedOnlineIdentityValidatesProfileUuidAndName(string identity)
+    [InlineData("session|ab|12345678-1234-5678-9abc-def012345678|custom")]
+    [InlineData("session|invalid-name|12345678-1234-5678-9abc-def012345678|custom")]
+    [InlineData("session|Valid_Player|not-a-uuid|custom")]
+    [InlineData("session|Valid_Player|12345678-1234-5678-9abc-def012345678|bad type")]
+    [InlineData("session|Valid_Player|12345678-1234-5678-9abc-def012345678|")]
+    [InlineData("session|Valid_Player|12345678-1234-5678-9abc-def012345678|bad|type")]
+    public async Task EncodedOnlineIdentityValidatesProfileUuidNameAndUserType(string identity)
     {
         await using var eco = await Ecosystem.StartAsync(new Fake());
         var starter = new RecordingStarter();
@@ -205,7 +192,8 @@ public sealed class LaunchTests
         var starter = new RecordingStarter();
         var subject = new EntityRef(MinecraftPlugin.Kind, Fake.Version);
         var request = new LaunchRequest(
-            LaunchIdentity.Named("msa|Valid_Player|12345678-1234-5678-9abc-def012345678"));
+            LaunchIdentity.Named(
+                "session|Valid_Player|12345678-1234-5678-9abc-def012345678|custom"));
         var description = await eco.Launch.DescribeAsync(
             subject, request, CancellationToken.None);
         IReadOnlyDictionary<string, SecretRef> approvedSecrets =

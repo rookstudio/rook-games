@@ -14,15 +14,15 @@ launcher.
   selected for the instance or for the `minecraft` consumer. The Microsoft provider stores an
   account only after Minecraft Services returns that player's Minecraft profile, so the stored
   account is the durable ownership proof.
-- `rl minecraft play` never creates an offline account. An offline account and an Ely.by login are
-  identities, not proof of a Minecraft licence, and neither can download game files or start the
-  game.
+- `rl minecraft play` never creates an offline account. An offline account is an identity, not
+  proof of a Minecraft licence, and cannot download game files or start the game.
 - `--offline` is available only after the licensed Microsoft account signed in and is the account
   the launch resolves. It uses that account's name and UUID with no online session.
 - `--demo` downloads and starts the official Minecraft demo with no account at all. The demo is the
   ordinary client in demo mode; it cannot play online and cannot use a licensed session.
-- Ely.by can still be selected as an online launch account, but it is never the default for
-  Minecraft and does not satisfy the ownership gate.
+- Any account provider that advertises the generic Minecraft game-session capability can launch an
+  already-installed instance online through the provider-supplied session material. It is never
+  the default for Minecraft and does not satisfy the official ownership gate.
 - The module carries no official game logo. The status page and JSON carry the required
   non-affiliation notice.
 

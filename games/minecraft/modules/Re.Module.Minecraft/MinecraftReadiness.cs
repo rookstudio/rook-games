@@ -13,26 +13,27 @@ namespace Re.Module.Minecraft;
 internal sealed record MinecraftSetup(
     Account? Account,
     MinecraftInstance? Selected,
-    IReadOnlyList<MinecraftInstance> Instances)
+    IReadOnlyList<MinecraftInstance> Instances,
+    IAccountSessionBroker? AccountSessions = null)
 {
     /// <summary>Whether the selected account proves a Minecraft: Java Edition licence. An offline
-    /// account and an Ely.by account are identities, not ownership proof.</summary>
-    public bool Licensed => MinecraftLicense.Owns(Account);
+    /// account is an identity, not ownership proof.</summary>
+    public bool Licensed => MinecraftLicense.Owns(AccountSessions, Account);
 
-    /// <summary>Whether an installed instance can start online with this identity. Microsoft
-    /// proves ownership; Ely.by is an explicit online-launch account and is never the default. An
-    /// offline account is not playable.</summary>
+    /// <summary>Whether an installed instance can start online with this identity. Ownership proof
+    /// is sufficient, and a provider that advertises the generic Minecraft game-session capability
+    /// can launch an already-installed instance; an offline account is not playable.</summary>
     public bool Playable => Licensed
-        || Account is { IsOffline: false }
-            && string.Equals(Account.Provider, AccountProviders.ElyBy, StringComparison.Ordinal);
+        || Account is { IsOffline: false } account
+            && AccountSessions?.Supports(account, MinecraftLaunch.SessionCapability) == true;
 
     /// <summary>The selected instance is installed when an install has activated a seal. A dry-run
     /// or preview never writes one, so this is exactly "the game files are present".</summary>
     public bool Installed => Selected?.Install.ActiveSeal is not null;
 
     /// <summary>Ready means an installed selected instance and an identity that can start it.
-    /// A download still needs the Microsoft licence; Ely.by can only launch files that are already
-    /// installed.</summary>
+    /// A download still needs the official Microsoft licence; a session-only provider can only
+    /// launch files that are already installed.</summary>
     public bool Ready => Playable && Installed;
 
     /// <summary>The exact command that completes the account step.</summary>
@@ -82,6 +83,7 @@ internal static class MinecraftSetupReader
 {
     public static async Task<MinecraftSetup> ReadAsync(
         IAccountDirectory accounts,
+        IAccountSessionBroker? accountSessions,
         MinecraftInstanceRegistry instances,
         CancellationToken ct)
     {
@@ -89,7 +91,7 @@ internal static class MinecraftSetupReader
         var account = await MinecraftLicense.AccountForAsync(accounts, selected, ct)
             .ConfigureAwait(false);
         var all = await instances.ListAsync(ct).ConfigureAwait(false);
-        return new MinecraftSetup(account, selected, all);
+        return new MinecraftSetup(account, selected, all, accountSessions);
     }
 }
 
@@ -212,7 +214,7 @@ internal sealed class MinecraftReadiness(
     public async Task<GameStatus> InspectAsync(CancellationToken ct = default)
     {
         var setup = await MinecraftSetupReader.ReadAsync(
-                accounts, new MinecraftInstanceRegistry(store()), ct)
+                accounts, accountSessions, new MinecraftInstanceRegistry(store()), ct)
             .ConfigureAwait(false);
         var steps = new List<ReadinessStep>(4)
         {
@@ -249,7 +251,7 @@ internal sealed class MinecraftReadiness(
             {
                 var health = accountSessions.GetHealth(
                     selectedAccount,
-                    SessionCapability(selectedAccount));
+                    MinecraftLaunch.SessionCapability);
                 facts["accountHealth"] = health.State;
                 facts["accountExpiry"] = health.ExpiryUtc?.ToString("O") ?? string.Empty;
                 facts["accountRefreshable"] = health.CanRefresh ? "yes" : "no";
@@ -289,11 +291,6 @@ internal sealed class MinecraftReadiness(
             InstallDetail = setup.Selected?.DisplayName,
         };
     }
-
-    private static string SessionCapability(Account account) =>
-        string.Equals(account.Provider, AccountProviders.ElyBy, StringComparison.Ordinal)
-            ? MinecraftLaunch.ElyBySessionCapability
-            : MinecraftLaunch.JavaSessionCapability;
 
     /// <inheritdoc />
     public async Task<GameTarget> SelectTargetAsync(

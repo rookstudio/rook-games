@@ -33,7 +33,10 @@ public sealed record StatusInput();
 /// bottom. The page's layout lives in the core's fetch renderer; this plugin only names facts and
 /// the meaning each carries, so Minecraft's status reads like every other game's. Every field is
 /// read from local durable state; nothing here reaches the network.</summary>
-internal sealed class StatusProductPlugin(IAccountDirectory accounts, string dataDir) : IPlugin
+internal sealed class StatusProductPlugin(
+    IAccountDirectory accounts,
+    IAccountSessionBroker accountSessions,
+    string dataDir) : IPlugin
 {
     internal static readonly PluginId Id = new("re.product.status");
     private IStore? _store;
@@ -45,7 +48,7 @@ internal sealed class StatusProductPlugin(IAccountDirectory accounts, string dat
             var store = _store ?? throw new InvalidOperationException(
                 "The product status store is not active.");
             return new MinecraftStatusSource(
-                accounts, new MinecraftInstanceRegistry(store), store, dataDir);
+                accounts, accountSessions, new MinecraftInstanceRegistry(store), store, dataDir);
         });
         builder.AddCommandsFromAssembly(
             typeof(StatusProductPlugin).Assembly, typeof(IStatusSource));
@@ -165,13 +168,15 @@ public sealed record StatusView(
 /// selected instance's mod count — its durable mod desired-state. No network.</summary>
 internal sealed class MinecraftStatusSource(
     IAccountDirectory accounts,
+    IAccountSessionBroker accountSessions,
     MinecraftInstanceRegistry instances,
     IStore store,
     string dataDir) : IStatusSource
 {
     public async Task<StatusView> GatherAsync(CancellationToken ct)
     {
-        var setup = await MinecraftSetupReader.ReadAsync(accounts, instances, ct)
+        var setup = await MinecraftSetupReader.ReadAsync(
+                accounts, accountSessions, instances, ct)
             .ConfigureAwait(false);
         var allAccounts = await accounts.ListAsync(ct).ConfigureAwait(false);
 

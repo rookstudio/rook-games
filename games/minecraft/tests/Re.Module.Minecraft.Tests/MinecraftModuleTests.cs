@@ -394,7 +394,7 @@ public sealed class MinecraftModuleTests
     }
 
     [Fact]
-    public async Task AnInstalledInstanceIsPlayableWithExplicitElyByButNotDownloadable()
+    public async Task AnInstalledInstanceIsPlayableWithAlternativeSessionProviderButNotDownloadable()
     {
         await using var fixture = await MinecraftModuleFixture.StartAsync();
         var instanceId = await fixture.CreateInstanceAsync("Shared");
@@ -403,13 +403,13 @@ public sealed class MinecraftModuleTests
         await fixture.Host.ModuleStore.SetAsync(
             entity,
             stored! with { Install = new MinecraftInstallState("sealed") });
-        await fixture.SelectElyByAccountAsync("Alex");
+        await fixture.SelectAlternativeSessionAccountAsync("Alex");
 
         var game = fixture.Host.Games.Single();
         var status = await game.InspectAsync();
 
         status.Ready.Should().BeTrue(
-            "an explicit Ely.by account can launch an already installed instance online");
+            "an alternative session provider can launch an already installed instance online");
         status.NextCommand!.Route.Should().Be("minecraft instance launch");
         status.NextCommand.Arguments.Should().Equal(instanceId, "--allow-launch");
         status.Steps.Single(step => step.Label == "Microsoft account").Done.Should().BeFalse();

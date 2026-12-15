@@ -70,7 +70,9 @@ public sealed class MinecraftModule : ILauncherModule
 
         builder.AddPlugin(MinecraftPlugin.Id, minecraft);
         builder.AddPlugin(VersionProductPlugin.Id, new VersionProductPlugin(minecraft));
-        builder.AddPlugin(StatusProductPlugin.Id, new StatusProductPlugin(accounts, paths.Data));
+        builder.AddPlugin(
+            StatusProductPlugin.Id,
+            new StatusProductPlugin(accounts, accountSessions, paths.Data));
         var saves = new MinecraftSaveGame(minecraft, workspace);
         var deployment = new MinecraftContentDeployment(
             () => minecraft.ActiveStore,
@@ -236,8 +238,8 @@ public sealed class MinecraftModule : ILauncherModule
 
         Func<DaemonRequest, CancellationToken, Task<SubmitResolution>> submit =
             (request, ct) => SubmitAsync(
-                request, minecraft, () => minecraft.ActiveStore, accounts, reconciliation, jobs,
-                options.Progress, deployment, ct);
+                request, minecraft, () => minecraft.ActiveStore, accounts, accountSessions,
+                reconciliation, jobs, options.Progress, deployment, ct);
         builder.AddDaemonHandler("install", submit);
         builder.AddDaemonHandler("repair", submit);
         builder.AddDaemonHandler("mod", submit);
@@ -254,6 +256,7 @@ public sealed class MinecraftModule : ILauncherModule
         MinecraftPlugin minecraft,
         Func<IStore> storeAccessor,
         IAccountDirectory accounts,
+        IAccountSessionBroker accountSessions,
         ReconciliationWorkflow reconciliation,
         IJobs jobs,
         IProgress<OperationProgress>? progress,
@@ -279,6 +282,7 @@ public sealed class MinecraftModule : ILauncherModule
 
         if ((install || repair)
             && !MinecraftLicense.Owns(
+                accountSessions,
                 await MinecraftLicense.AccountForAsync(accounts, subject, token)
                     .ConfigureAwait(false)))
         {
@@ -424,6 +428,14 @@ public sealed class MinecraftModule : ILauncherModule
                 + "Microsoft account that owns Minecraft: Java Edition, or use the explicit demo "
                 + "route via 'rl minecraft play --demo'");
         }
+        if (!accountSessions.Supports(account, MinecraftLaunch.SessionCapability))
+        {
+            return SubmitResolution.Refuse(
+                $"account '{account.Username}' cannot start Minecraft because its provider does not "
+                + $"advertise a Minecraft launch session ({MinecraftLaunch.SessionCapability}); "
+                + "sign in with an account provider that supports Minecraft: Java Edition, or use "
+                + "the explicit demo route via 'rl minecraft play --demo'");
+        }
 
         // A fresh id per submit lets a completed launch run again; reusing the instance id would
         // hand back the finished operation instead of starting another game.
@@ -431,64 +443,32 @@ public sealed class MinecraftModule : ILauncherModule
         var title = "Launch " + instance.DisplayName;
         return SubmitResolution.Accept(new SubmitSpec(operationId, title, async (progress, runToken) =>
         {
-            AccountSession? session = null;
-            if (!account.IsOffline)
+            try
             {
-                try
-                {
-                    session = await accountSessions.AcquireAsync(
-                        account,
-                        ["minecraft:java-session", "minecraft:elyby-session"],
-                        runToken).ConfigureAwait(false);
-                }
-                catch (AccountProviderException exception)
-                {
-                    return new OperationTerminal(OperationStatus.Failed, exception.Message);
-                }
-            }
-
-            var launchRequest = new ApplicationLaunchRequest(
-                new LaunchTarget(instance.Id, MinecraftPlugin.Kind),
-                Identity: LaunchIdentity.Named(IdentityValue(account)),
-                Executable: instance.Java.Mode == MinecraftJavaMode.Explicit
-                    ? instance.Java.Target
-                    : null,
-                AllowLaunch: true);
-            var workflow = new LaunchOperationWorkflow(
-                new OperationOrchestrator(jobs, progress: progress), launch);
-            var result = session is null
-                ? await workflow.LaunchAsync(operationId, launchRequest, runToken).ConfigureAwait(false)
-                : await workflow.LaunchAsync(
+                await using var session = await MinecraftSession.AcquireAsync(
+                    accountSessions, account, runToken).ConfigureAwait(false);
+                var launchRequest = new ApplicationLaunchRequest(
+                    new LaunchTarget(instance.Id, MinecraftPlugin.Kind),
+                    Identity: LaunchIdentity.Named(session.LaunchIdentity),
+                    Executable: instance.Java.Mode == MinecraftJavaMode.Explicit
+                        ? instance.Java.Target
+                        : null,
+                    AllowLaunch: true);
+                var workflow = new LaunchOperationWorkflow(
+                    new OperationOrchestrator(jobs, progress: progress), launch);
+                var result = await workflow.LaunchAsync(
                     operationId,
                     launchRequest,
-                    SessionMaterial(session),
+                    [session.AccessToken],
                     runToken).ConfigureAwait(false);
-            return LaunchTerminal(result);
+                return LaunchTerminal(result);
+            }
+            catch (AccountProviderException exception)
+            {
+                return new OperationTerminal(OperationStatus.Failed, exception.Message);
+            }
         }));
     }
-
-    private static LaunchSecretMaterial SessionMaterial(AccountSession session)
-    {
-        var projection = session.ProjectCredential();
-        return new LaunchSecretMaterial(
-            MinecraftProductPlugin.Id,
-            projection,
-            projection.Reference,
-            MinecraftLaunch.AccessToken,
-            session.ExpiryUtc);
-    }
-
-    // An offline launch carries the UUID stored for this consumer, or the bare username that makes
-    // the game derive the legacy name-based UUID; each online provider encodes a launch identity the
-    // game decodes back into its access-token context.
-    private static string IdentityValue(Account account) => account.Provider switch
-    {
-        _ when account.IsOffline => MinecraftOfflineIdentity.LaunchIdentity(account),
-        AccountProviders.ElyBy => MinecraftLaunch.ElyByIdentity(
-            account.Username, account.ProfileId ?? account.Username),
-        _ => MinecraftLaunch.MicrosoftIdentity(
-            account.Username, account.ProfileId ?? account.Username),
-    };
 
     // The domain result is authoritative: a refused or failed process keeps a failed terminal, and
     // a launch blocked on journal recovery keeps the recovery decision rather than pretending fail.

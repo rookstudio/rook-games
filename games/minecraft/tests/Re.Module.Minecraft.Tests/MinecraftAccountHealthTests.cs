@@ -41,7 +41,7 @@ public sealed class MinecraftAccountHealthTests
 
         var status = await game.InspectAsync();
 
-        capabilitySeen.Should().Be(MinecraftLaunch.JavaSessionCapability);
+        capabilitySeen.Should().Be(MinecraftLaunch.SessionCapability);
         status.Facts["accountHealth"].Should().Be(AccountHealthStates.Expired);
         status.Facts["accountRefreshable"].Should().Be("yes");
         status.Facts["accountExpiry"].Should().Be(expiry.ToString("O"));
@@ -51,7 +51,7 @@ public sealed class MinecraftAccountHealthTests
     public async Task AccountWithoutCredentialPublishesSignInRequiredAndNextCommand()
     {
         await using var fixture = await MinecraftModuleFixture.StartAsync();
-        await fixture.SelectMicrosoftAccountAsync("Alex");
+        await fixture.SelectMicrosoftAccountAsync("Alex", withCredential: false);
         var game = fixture.Host.Games.Single();
 
         var status = await game.InspectAsync();

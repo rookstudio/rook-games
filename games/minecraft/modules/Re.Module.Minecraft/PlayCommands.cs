@@ -14,8 +14,8 @@ namespace Re.Module.Minecraft;
     Execution = CommandExecution.ExternalHandoff,
     Description =
         "A guided first run. It uses the selected account, which must be a Microsoft account that "
-        + "owns Minecraft: Java Edition, or the account --account names; an offline account and an "
-        + "Ely.by login are not proof of ownership. Without that proof it refuses and names "
+        + "owns Minecraft: Java Edition, or the account --account names; an offline account is not "
+        + "proof of ownership. Without that proof it refuses and names "
         + "'rl account login microsoft' and the account-free official demo "
         + "('rl minecraft play --demo'). It uses the selected instance, or creates one named Main "
         + "(or the given NAME). On a terminal, creating an instance asks for the Minecraft version "

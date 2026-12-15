@@ -1,14 +1,15 @@
 using Re.Accounts;
+using Re.Eco.Minecraft;
 using Re.Eco.Minecraft.Instances;
 using Re.Product;
 using Re.Vocab.Core;
 
 namespace Re.Module.Minecraft;
 
-/// <summary>The one ownership policy Minecraft surfaces share. A Microsoft account stored by the
-/// Microsoft provider is proof that Microsoft issued a Minecraft: Java Edition profile for it: the
-/// provider only stores an account after the Minecraft Services profile request succeeds. An
-/// offline account and an Ely.by account are identities, not proof of a Minecraft licence.</summary>
+/// <summary>The one ownership policy Minecraft surfaces share. Ownership is a capability the selected
+/// provider advertises, not a provider id: a provider that issues the official Minecraft: Java
+/// Edition session capability proves the account holds a licence. An offline account and a
+/// session-only provider are identities, not proof of a Minecraft licence.</summary>
 internal static class MinecraftLicense
 {
     /// <summary>The notice Mojang's usage guidelines require an unofficial tool to carry.</summary>
@@ -21,14 +22,13 @@ internal static class MinecraftLicense
     /// <summary>The explicit account-free path: the official client in demo mode.</summary>
     internal const string DemoCommand = "rl minecraft play --demo";
 
-    /// <summary>Whether this account proves a Minecraft: Java Edition licence. The Microsoft
-    /// provider only creates an account after Microsoft returned the player's Minecraft profile,
-    /// so a profile id (or the profile map it publishes) is the durable proof.</summary>
-    internal static bool Owns(Account? account) =>
+    /// <summary>Whether this account proves a Minecraft: Java Edition licence. The check is
+    /// provider-neutral: the selected provider must advertise the official Java session capability
+    /// and the account must not be an offline identity.</summary>
+    internal static bool Owns(IAccountSessionBroker? accountSessions, Account? account) =>
         account is { IsOffline: false }
-        && string.Equals(account.Provider, AccountProviders.Microsoft, StringComparison.Ordinal)
-        && (!string.IsNullOrWhiteSpace(account.ProfileId)
-            || (account.Profiles?.ContainsKey("minecraft:java") ?? false));
+        && accountSessions is not null
+        && accountSessions.Supports(account, MinecraftLaunch.JavaSessionCapability);
 
     /// <summary>The account an instance install or launch would use: its own binding first, then
     /// the Minecraft consumer selection, then the launcher-wide selection.</summary>
@@ -54,8 +54,8 @@ internal static class MinecraftLicense
         var error = new ProductError(
             "minecraft.license-required",
             "Minecraft game files can only be downloaded for a Microsoft account that owns "
-            + "Minecraft: Java Edition. An offline account or an Ely.by login does not prove "
-            + "ownership. Sign in with Microsoft and select that account for Minecraft.",
+            + "Minecraft: Java Edition. An offline account does not prove ownership. Sign in with "
+            + "Microsoft and select that account for Minecraft.",
             LoginCommand);
         var fields = new List<ResultField>
         {

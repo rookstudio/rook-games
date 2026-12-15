@@ -27,7 +27,7 @@ internal sealed class MinecraftLaunch : ILaunchable
     private const string ClientArea = "${re_client}";
     internal const string AccessToken = "${re_minecraft_access_token}";
     internal const string JavaSessionCapability = "minecraft:java-session";
-    internal const string ElyBySessionCapability = "minecraft:elyby-session";
+    internal const string SessionCapability = "minecraft:game-session";
     private const string Java = "${re_java}";
     private const string Mods = "${re_mods}";
 
@@ -695,15 +695,28 @@ internal sealed class MinecraftLaunch : ILaunchable
         return new Guid(bytes, bigEndian: true).ToString();
     }
 
-    internal static string MicrosoftIdentity(string username, string profileId) =>
-        $"msa|{username}|{profileId}";
-
-    internal static string ElyByIdentity(string username, string profileId) =>
-        $"elyby|{username}|{profileId}";
+    /// <summary>The launch identity of an online session issued by any account provider. The
+    /// provider supplies the username, Minecraft profile UUID and opaque user type; Minecraft
+    /// normalizes the UUID and passes the user type to <c>--userType</c>.</summary>
+    internal static string SessionIdentity(string username, string profileId, string userType) =>
+        $"session|{username}|{profileId}|{userType}";
 
     /// <summary>The identity of the official account-free demo: a local name, the legacy token and
     /// the <c>--demo</c> flag the module adds to the command line.</summary>
     internal static string DemoIdentity(string username) => $"demo|{username}";
+
+    /// <summary>Validates a provider-supplied user type as a safe, non-empty ASCII argument token
+    /// that cannot break the <c>|</c>-delimited identity encoding.</summary>
+    internal static void ValidateSessionUserType(string userType)
+    {
+        if (string.IsNullOrEmpty(userType) || userType.Any(character =>
+                character is < '!' or > '~' || character == '|'))
+        {
+            throw new InvalidOperationException(
+                "Minecraft session user type must be a non-empty printable ASCII token without "
+                + "'|'");
+        }
+    }
 
     private sealed record MinecraftIdentity(
         string Name,
@@ -726,24 +739,15 @@ internal sealed class MinecraftLaunch : ILaunchable
             if (offline)
                 return Offline(OfflineName(value));
 
-            if (value?.Split('|') is ["msa", var username, var profileId])
+            if (value?.Split('|') is ["session", var username, var profileId, var userType])
             {
                 ValidateName(username);
                 if (!Guid.TryParse(profileId, out var uuid))
                     throw new InvalidOperationException(
-                        "Microsoft Minecraft profile id must be a UUID.");
+                        "Minecraft session profile id must be a UUID.");
+                ValidateSessionUserType(userType);
                 return new MinecraftIdentity(
-                    username, uuid.ToString(), MinecraftLaunch.AccessToken, "msa");
-            }
-
-            if (value?.Split('|') is ["elyby", var elyName, var elyProfileId])
-            {
-                ValidateName(elyName);
-                if (!Guid.TryParse(elyProfileId, out var elyUuid))
-                    throw new InvalidOperationException(
-                        "Ely.by Minecraft profile id must be a UUID.");
-                return new MinecraftIdentity(
-                    elyName, elyUuid.ToString(), MinecraftLaunch.AccessToken, "elyby");
+                    username, uuid.ToString(), MinecraftLaunch.AccessToken, userType);
             }
 
             if (value?.Split('|') is ["offline", var offlineName, var offlineUuid])
@@ -761,13 +765,14 @@ internal sealed class MinecraftLaunch : ILaunchable
 
         private static string? OfflineName(string? value)
         {
-            if (value?.Split('|') is [_, var name, _]
-                && (value.StartsWith("msa|", StringComparison.Ordinal)
-                    || value.StartsWith("elyby|", StringComparison.Ordinal)
-                    || value.StartsWith("offline|", StringComparison.Ordinal)
-                    || value.StartsWith("demo|", StringComparison.Ordinal)))
+            if (value is not null)
             {
-                return name;
+                var parts = value.Split('|');
+                if (parts.Length >= 2
+                    && parts[0] is "session" or "offline" or "demo")
+                {
+                    return parts[1];
+                }
             }
 
             // A bare selection is the player name itself. A malformed composite is passed through
