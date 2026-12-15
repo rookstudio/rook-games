@@ -5,7 +5,7 @@
     "games": [
       { "id": "eco:minecraft", "name": "Minecraft", "roots": ["minecraft"] }
     ],
-    "commandRoots": ["library"]
+    "commandRoots": ["library", "share", "party"]
   },
   "distribution": "registry",
   "version": "0.1.0-pre",

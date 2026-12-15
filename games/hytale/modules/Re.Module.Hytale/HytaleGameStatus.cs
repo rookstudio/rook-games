@@ -53,6 +53,7 @@ internal sealed class HytaleGameStatus(
 
     private static readonly string[] TargetCapabilities =
     [
+        GameTargetCapabilities.Share,
         GameTargetCapabilities.Content,
         GameTargetCapabilities.Saves,
         GameTargetCapabilities.Launch,

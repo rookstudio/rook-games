@@ -275,8 +275,9 @@ public sealed class SS14State
         || (document.AcceptedPolicies.TryGetValue(policy.Identifier, out var version)
             && string.Equals(version, policy.Version, StringComparison.Ordinal));
 
-    /// <summary>Replaces favorites and user hubs in one transaction. Used by a shared profile
-    /// import; malformed rows must be filtered by the caller before this point.</summary>
+    /// <summary>Replaces favorites and user hubs in one transaction, preserving any local
+    /// official hubs. Used by a shared profile import; malformed rows must be filtered by the
+    /// caller before this point.</summary>
     public async Task ReplaceServerProfileAsync(
         IReadOnlyList<SS14Favorite> favorites,
         IReadOnlyList<SS14Hub> hubs,
@@ -287,7 +288,11 @@ public sealed class SS14State
             document => document with
             {
                 Favorites = [.. favorites],
-                Hubs = [.. hubs.Where(hub => !hub.Official)],
+                Hubs =
+                [
+                    .. document.Hubs.Where(hub => hub.Official),
+                    .. hubs.Where(hub => !hub.Official),
+                ],
             },
             read,
             ct).ConfigureAwait(false);

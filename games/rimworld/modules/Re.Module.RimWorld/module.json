@@ -9,7 +9,7 @@
         "roots": ["rimworld"]
       }
     ],
-    "commandRoots": ["library"]
+    "commandRoots": ["library", "share"]
   },
   "distribution": "registry",
   "version": "0.1.0-pre",

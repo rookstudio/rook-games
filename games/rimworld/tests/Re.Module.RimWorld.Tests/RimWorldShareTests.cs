@@ -162,6 +162,171 @@ public sealed class RimWorldShareTests
     }
 
     [Fact]
+    public async Task CapturePublishesAnExactManifestWithOptionalEntries()
+    {
+        using var fixture = new RimWorldFixture();
+        fixture.CreateMod("Alpha", "author.alpha", name: "Alpha", modVersion: "1.3");
+        fixture.CreateWorkshopMod(2557224146, "author.workshop", "Workshop Mod", "2.1");
+        fixture.WriteConfig(["author.workshop", "author.alpha"]);
+        await using var host = await fixture.StartAsync();
+        var share = host.ShareGames.Find("eco:rimworld")!;
+        var target = (await share.ListTargetsAsync()).Single(item => item.Id == "active");
+
+        var capture = await share.CaptureAsync(
+            new ShareCaptureRequest(target, "Workshop order", null, null, false));
+
+        capture.Manifest.Should().NotBeNull();
+        var manifest = capture.Manifest!;
+        manifest.Policy.Should().Be("exact");
+        manifest.GameVersion.Should().Be(target.Version);
+        manifest.Entries.Select(entry => entry.Id).Should().Equal(
+            capture.Payload.References!.Select(entry => entry.Id));
+        manifest.Entries.Should().OnlyContain(entry => !entry.Required);
+        var workshop = manifest.Entries.Single(entry => entry.Id == "author.workshop");
+        workshop.InstallHint.Should().Be("rl rimworld mods install 2557224146");
+    }
+
+    [Fact]
+    public async Task PreviewReportsPerModAddUpdateAndKeepRows()
+    {
+        using var fixture = new RimWorldFixture();
+        fixture.CreateMod("Alpha", "author.alpha", name: "Alpha", modVersion: "1.0");
+        fixture.CreateMod("Beta", "author.beta", name: "Beta", modVersion: "1.0");
+        fixture.CreateWorkshopMod(123, "author.workshop", "Workshop Mod", "2.0");
+        fixture.WriteConfig(["author.alpha", "author.beta", "author.workshop"]);
+        await using var host = await fixture.StartAsync();
+        var share = host.ShareGames.Find("eco:rimworld")!;
+        var payload = new ShareGamePayload(
+            "rimworld/loadorder-v2",
+            """
+            {
+              "profile": "shared",
+              "gameVersion": "1.6",
+              "mods": [
+                {
+                  "packageId": "author.alpha",
+                  "name": "Alpha",
+                  "version": "1.0",
+                  "source": "local",
+                  "publishedFileId": null
+                },
+                {
+                  "packageId": "author.beta",
+                  "name": "Beta",
+                  "version": "2.0",
+                  "source": "local",
+                  "publishedFileId": null
+                },
+                {
+                  "packageId": "ghost.mod",
+                  "name": "Ghost",
+                  "version": "1.0",
+                  "source": null,
+                  "publishedFileId": null
+                },
+                {
+                  "packageId": "author.workshop",
+                  "name": "Workshop Mod",
+                  "version": "2.0",
+                  "source": "workshop",
+                  "publishedFileId": 123
+                }
+              ]
+            }
+            """);
+        var profile = ShareProfile(payload, "Preview rows");
+
+        var preview = await share.PreviewAsync(
+            new SharePreviewRequest(profile, "rows", Replace: false));
+
+        var rows = preview.Files.ToDictionary(row => row.Id);
+        rows["author.alpha"].Change.Should().Be(ShareFileChanges.Keep);
+        rows["author.beta"].Change.Should().Be(ShareFileChanges.Update);
+        rows["ghost.mod"].Change.Should().Be(ShareFileChanges.Add);
+        rows["author.workshop"].Change.Should().Be(ShareFileChanges.Keep);
+        rows.Values.Should().OnlyContain(row => !row.Required);
+        rows["author.workshop"].Trusted.Should().BeTrue();
+        rows["ghost.mod"].Trusted.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task SelectionReachesPreviewAndApplyCaseInsensitively()
+    {
+        using var fixture = new RimWorldFixture();
+        fixture.CreateMod("Alpha", "author.alpha", name: "Alpha");
+        fixture.CreateMod("Beta", "author.beta", name: "Beta");
+        fixture.WriteConfig(["author.alpha", "author.beta"]);
+        await using var host = await fixture.StartAsync();
+        var share = host.ShareGames.Find("eco:rimworld")!;
+        var target = (await share.ListTargetsAsync()).Single(item => item.Id == "active");
+        var capture = await share.CaptureAsync(
+            new ShareCaptureRequest(target, "Both", null, null, false));
+        var profile = ShareProfile(capture.Payload, "Both", capture.Manifest);
+
+        var preview = await share.PreviewAsync(new SharePreviewRequest(
+            profile, "preview", Replace: false)
+        {
+            Exclude = ["AUTHOR.BETA"],
+        });
+        preview.CanApply.Should().BeTrue(string.Join("; ", preview.Conflicts));
+        preview.Summary.Should().Contain("1 active mods");
+        preview.Steps.Should().Contain(step => step.Contains("Write 1 active mods"));
+
+        var skipped = await share.ApplyAsync(new ShareApplyRequest(
+            profile, "skip-beta", false, true, false, false, false, null,
+            Exclude: ["AUTHOR.BETA"]));
+        skipped.Succeeded.Should().BeTrue(skipped.Detail);
+        ReadActive(fixture.ModsConfigPath).Should().Equal("author.alpha");
+
+        var included = await share.ApplyAsync(new ShareApplyRequest(
+            profile, "only-alpha", false, true, false, false, false, null,
+            Include: ["author.alpha"]));
+        included.Succeeded.Should().BeTrue(included.Detail);
+        ReadActive(fixture.ModsConfigPath).Should().Equal("author.alpha");
+
+        var all = await share.ApplyAsync(new ShareApplyRequest(
+            profile, "all-mods", false, true, false, false, false, null));
+        all.Succeeded.Should().BeTrue(all.Detail);
+        ReadActive(fixture.ModsConfigPath).Should().Equal("author.alpha", "author.beta");
+    }
+
+    [Fact]
+    public async Task RecordsWithoutAManifestStillApply()
+    {
+        using var fixture = new RimWorldFixture();
+        fixture.CreateMod("Alpha", "author.alpha");
+        fixture.CreateMod("Beta", "author.beta");
+        fixture.WriteConfig(["author.alpha"]);
+        await using var host = await fixture.StartAsync();
+        var share = host.ShareGames.Find("eco:rimworld")!;
+        var payload = new ShareGamePayload(
+            "rimworld/loadorder-v2",
+            """
+            {
+              "profile": "old",
+              "gameVersion": "1.6",
+              "mods": [
+                {
+                  "packageId": "author.beta",
+                  "name": "Beta",
+                  "version": "1.0",
+                  "source": "local",
+                  "publishedFileId": null
+                }
+              ]
+            }
+            """);
+        var profile = ShareProfile(payload, "Old record");
+        profile.Manifest.Should().BeNull();
+
+        var applied = await share.ApplyAsync(new ShareApplyRequest(
+            profile, "legacy", false, true, false, false, false, null));
+
+        applied.Succeeded.Should().BeTrue(applied.Detail);
+        ReadActive(fixture.ModsConfigPath).Should().Equal("author.beta");
+    }
+
+    [Fact]
     public async Task MalformedV2DocumentsAreRefusedBeforeAnyWrite()
     {
         using var fixture = new RimWorldFixture();
@@ -195,9 +360,60 @@ public sealed class RimWorldShareTests
         File.ReadAllBytes(fixture.ModsConfigPath).Should().Equal(before);
     }
 
+    [Fact]
+    public async Task FailedApplyRollsBackNewAndOverwrittenProfiles()
+    {
+        using var fixture = new RimWorldFixture();
+        fixture.CreateMod("Alpha", "author.alpha");
+        fixture.WriteConfig(["author.alpha"]);
+        await using var host = await fixture.StartAsync();
+        var share = host.ShareGames.Find("eco:rimworld")!;
+        var profiles = Path.Combine(fixture.Paths.Data, "rimworld", "profiles");
+        var orphanPath = Path.Combine(profiles, "orphan.json");
+
+        var mismatched = ShareProfile(LoadOrder("Bad", "1.5", "author.alpha"), "Bad");
+        var failed = await share.ApplyAsync(new ShareApplyRequest(
+            mismatched, "orphan", false, true, false, false, false, null));
+
+        failed.Succeeded.Should().BeFalse();
+        failed.Detail.Should().Contain("1.5");
+        failed.Detail.Should().Contain("was removed");
+        File.Exists(orphanPath).Should().BeFalse();
+
+        var good = ShareProfile(LoadOrder("Good", "1.6", "author.alpha"), "Good");
+        var applied = await share.ApplyAsync(new ShareApplyRequest(
+            good, "keep", false, true, false, false, false, null));
+        applied.Succeeded.Should().BeTrue(applied.Detail);
+        var keepPath = Path.Combine(profiles, "keep.json");
+        var before = File.ReadAllText(keepPath);
+
+        var replacement = ShareProfile(LoadOrder("Replacement", "1.5", "author.alpha"), "Replacement");
+        var refused = await share.ApplyAsync(new ShareApplyRequest(
+            replacement, "keep", false, true, false, true, false, null));
+
+        refused.Succeeded.Should().BeFalse();
+        refused.Detail.Should().Contain("was restored");
+        File.ReadAllText(keepPath).Should().Be(before);
+    }
+
+    private static ShareGamePayload LoadOrder(
+        string profile,
+        string? gameVersion,
+        params string[] activeMods)
+    {
+        var mods = string.Join(
+            ",",
+            activeMods.Select(id =>
+                $$"""{"packageId":"{{id}}","name":"{{id}}","version":"1.0","source":"local"}"""));
+        return new ShareGamePayload(
+            "rimworld/loadorder-v2",
+            $$"""{"profile":"{{profile}}","gameVersion":"{{gameVersion}}","mods":[{{mods}}]}""");
+    }
+
     private static ShareProfileDocument ShareProfile(
         ShareGamePayload payload,
-        string name)
+        string name,
+        ShareContentManifest? manifest = null)
     {
         var now = DateTimeOffset.UtcNow;
         return new ShareProfileDocument(
@@ -215,7 +431,10 @@ public sealed class RimWorldShareTests
             Payload: payload,
             Attachments: [],
             Sources: [],
-            ApproximateBytes: 0);
+            ApproximateBytes: 0)
+        {
+            Manifest = manifest,
+        };
     }
 
     private static IReadOnlyList<string> ReadActive(string path)

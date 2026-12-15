@@ -90,6 +90,11 @@ public sealed class TerrariaShareGame(
             .ToArray();
         var payload = new TerrariaSharePayload(entries);
         var references = entries.Select(Reference).ToArray();
+        var manifest = new ShareContentManifest(
+            references
+                .Select(reference => reference with { Required = false })
+                .ToArray(),
+            "exact");
         var warning = view.Issues.Count == 0
             ? null
             : $"{view.Issues.Count} local mod files were skipped as malformed or ambiguous.";
@@ -101,7 +106,10 @@ public sealed class TerrariaShareGame(
             [],
             ModSources,
             0,
-            warning);
+            warning)
+        {
+            Manifest = manifest,
+        };
     }
 
     /// <inheritdoc />
@@ -111,7 +119,8 @@ public sealed class TerrariaShareGame(
     {
         ArgumentNullException.ThrowIfNull(request);
         EnsureLocalTarget(request.LocalTargetId);
-        var payload = ReadPayload(request.Profile);
+        var fullPayload = ReadPayload(request.Profile);
+        var payload = Select(fullPayload, request.Include, request.Exclude);
         var local = await mods.ListWithIssuesAsync(ct).ConfigureAwait(false);
         var running = TerrariaProcess.IsRunning(processes);
         var installedIds = local.Mods
@@ -177,7 +186,10 @@ public sealed class TerrariaShareGame(
             request.Profile.Sources,
             0,
             conflicts,
-            warnings);
+            warnings)
+        {
+            Files = FileRows(fullPayload, local.Mods),
+        };
     }
 
     /// <inheritdoc />
@@ -197,7 +209,8 @@ public sealed class TerrariaShareGame(
                 []);
         }
 
-        var payload = ReadPayload(request.Profile);
+        var fullPayload = ReadPayload(request.Profile);
+        var payload = Select(fullPayload, request.Include, request.Exclude);
         var local = await mods.ListWithIssuesAsync(ct).ConfigureAwait(false);
         var installedIds = local.Mods
             .Where(mod => mod.WorkshopId is not null)
@@ -366,14 +379,75 @@ public sealed class TerrariaShareGame(
         }
     }
 
+    private static TerrariaSharePayload Select(
+        TerrariaSharePayload payload,
+        IReadOnlyList<string>? include,
+        IReadOnlyList<string>? exclude)
+    {
+        var only = include is { Count: > 0 } ? include : null;
+        var skip = exclude is { Count: > 0 } ? exclude : null;
+        if (only is null && skip is null)
+            return payload;
+
+        bool Selected(TerrariaShareMod mod)
+        {
+            var id = ReferenceId(mod);
+            return (only is null || only.Contains(id, StringComparer.OrdinalIgnoreCase))
+                && !(skip?.Contains(id, StringComparer.OrdinalIgnoreCase) ?? false);
+        }
+
+        return payload with { Mods = payload.Mods.Where(Selected).ToArray() };
+    }
+
+    private static IReadOnlyList<ShareFileChange> FileRows(
+        TerrariaSharePayload payload,
+        IReadOnlyList<TerrariaMod> local)
+    {
+        var rows = new List<ShareFileChange>(payload.Mods.Count);
+        foreach (var desired in payload.Mods)
+        {
+            var match = Find(local, desired);
+            string change;
+            string? reason;
+            if (match is null)
+            {
+                change = ShareFileChanges.Add;
+                reason = "not installed";
+            }
+            else if (match.Enabled != desired.Enabled)
+            {
+                change = ShareFileChanges.Update;
+                reason = $"locally {(match.Enabled ? "enabled" : "disabled")}";
+            }
+            else
+            {
+                change = ShareFileChanges.Keep;
+                reason = null;
+            }
+            rows.Add(new ShareFileChange(
+                ReferenceId(desired),
+                change,
+                desired.Name,
+                string.IsNullOrWhiteSpace(desired.Version) ? null : desired.Version,
+                0,
+                Required: false,
+                Trusted: desired.WorkshopId is not null,
+                reason));
+        }
+        return rows;
+    }
+
+    private static string ReferenceId(TerrariaShareMod mod) =>
+        mod.WorkshopId is { } value
+            ? $"workshop:{value.ToString(CultureInfo.InvariantCulture)}"
+            : $"tmodloader:{mod.Name}";
+
     /// <summary>The normalized, platform-comparable view of one pinned mod. The v1 JSON payload
     /// keeps its original shape, so records written by earlier builds still read unchanged.</summary>
     private static ShareContentEntry Reference(TerrariaShareMod mod)
     {
         var workshopId = mod.WorkshopId?.ToString(CultureInfo.InvariantCulture);
-        var id = mod.WorkshopId is { } value
-            ? $"workshop:{value.ToString(CultureInfo.InvariantCulture)}"
-            : $"tmodloader:{mod.Name}";
+        var id = ReferenceId(mod);
         return new ShareContentEntry(
             id,
             mod.Name,

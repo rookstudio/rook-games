@@ -624,6 +624,12 @@ public sealed class TerrariaModuleTests
         capture.Payload.References.Should().NotBeNull();
         var references = capture.Payload.References!;
         references.Should().HaveCount(2);
+        capture.Manifest.Should().NotBeNull();
+        var manifest = capture.Manifest!;
+        manifest.Policy.Should().Be("exact");
+        manifest.Entries.Select(entry => entry.Id).Should().Equal(
+            references.Select(entry => entry.Id));
+        manifest.Entries.Should().OnlyContain(entry => !entry.Required);
         var workshop = references.Single(entry => entry.Id == "workshop:2562953970");
         workshop.Name.Should().Be("CalamityMod");
         workshop.Kind.Should().Be(ShareContentKinds.Mod);
@@ -676,6 +682,112 @@ public sealed class TerrariaModuleTests
         (await foreignTarget.Should().ThrowAsync<ShareException>())
             .Which.Code.Should().Be(ShareCodes.ProfileNotFound);
     }
+
+    [Fact]
+    public async Task SharePreviewReportsPerModAddUpdateAndKeepRows()
+    {
+        await using var fixture = await TerrariaModuleFixture.StartAsync();
+        fixture.WriteWorkshopMod(2562953970, "CalamityMod", "2.0.3");
+        fixture.WriteLocalMod("CalamityModMusic", "1.0.0");
+        fixture.WriteEnabled("CalamityMod");
+        var share = fixture.Host.ShareGames.Find(TerrariaShareGame.GameIdentifier)!;
+        var profile = Profile(
+            """
+            {"mods":[
+              {"name":"MissingMod","workshopId":42,"version":"1.0","enabled":true},
+              {"name":"CalamityMod","workshopId":2562953970,"version":"2.0.3","enabled":false},
+              {"name":"CalamityModMusic","workshopId":null,"version":"1.0.0","enabled":false}
+            ]}
+            """);
+
+        var preview = await share.PreviewAsync(
+            new SharePreviewRequest(profile, TerrariaShareGame.TargetId, Replace: false));
+
+        var rows = preview.Files.ToDictionary(row => row.Id);
+        rows["workshop:42"].Change.Should().Be(ShareFileChanges.Add);
+        rows["workshop:2562953970"].Change.Should().Be(ShareFileChanges.Update);
+        rows["tmodloader:CalamityModMusic"].Change.Should().Be(ShareFileChanges.Keep);
+        rows.Values.Should().OnlyContain(row => !row.Required);
+        rows["workshop:42"].Trusted.Should().BeTrue();
+        rows["tmodloader:CalamityModMusic"].Trusted.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task SelectionFiltersCapturedSetBeforeNetworkConsentAndApply()
+    {
+        await using var fixture = await TerrariaModuleFixture.StartAsync(withSteam: false);
+        fixture.WriteLocalMod("Alpha");
+        fixture.WriteLocalMod("Beta");
+        fixture.WriteEnabled("Alpha", "Beta");
+        var share = fixture.Host.ShareGames.Find(TerrariaShareGame.GameIdentifier)!;
+        var target = (await share.ListTargetsAsync()).Should().ContainSingle().Subject;
+        var capture = await share.CaptureAsync(
+            new ShareCaptureRequest(target, "Both", null, null, false));
+        var profile = Document(capture);
+
+        var preview = await share.PreviewAsync(new SharePreviewRequest(
+            profile, TerrariaShareGame.TargetId, Replace: false)
+        {
+            Exclude = ["TMODLOADER:BETA"],
+        });
+        preview.Summary.Should().Contain("1 mods");
+        preview.Steps.Should().Contain(step => step.Contains("Enable 1 mods"));
+
+        var skipped = await share.ApplyAsync(new ShareApplyRequest(
+            profile, TerrariaShareGame.TargetId, false, true, false, false, false, null,
+            Exclude: ["TMODLOADER:BETA"]));
+        skipped.Succeeded.Should().BeTrue(skipped.Detail);
+        (await File.ReadAllBytesAsync(fixture.Layout.EnabledFile))
+            .Should().Equal(TerrariaEnabledFile.Render(["Alpha"]));
+
+        var included = await share.ApplyAsync(new ShareApplyRequest(
+            profile, TerrariaShareGame.TargetId, false, true, false, false, false, null,
+            Include: ["tmodloader:alpha"]));
+        included.Succeeded.Should().BeTrue(included.Detail);
+        (await File.ReadAllBytesAsync(fixture.Layout.EnabledFile))
+            .Should().Equal(TerrariaEnabledFile.Render(["Alpha"]));
+
+        var withMissing = Profile(
+            """
+            {"mods":[
+              {"name":"Alpha","workshopId":null,"version":"1.0.0","enabled":true},
+              {"name":"MissingMod","workshopId":42,"version":"1.0","enabled":true}
+            ]}
+            """);
+        var withoutMissing = await share.ApplyAsync(new ShareApplyRequest(
+            withMissing, TerrariaShareGame.TargetId, false, true, false, false, false, null,
+            Exclude: ["WORKSHOP:42"]));
+        withoutMissing.Succeeded.Should().BeTrue(withoutMissing.Detail);
+
+        var legacy = Profile(
+            """{"mods":[{"name":"Alpha","workshopId":null,"version":"1.0.0","enabled":true}]}""");
+        legacy.Payload.References.Should().BeNull();
+        var applied = await share.ApplyAsync(new ShareApplyRequest(
+            legacy, TerrariaShareGame.TargetId, false, true, false, false, false, null));
+        applied.Succeeded.Should().BeTrue(applied.Detail);
+        (await File.ReadAllBytesAsync(fixture.Layout.EnabledFile))
+            .Should().Equal(TerrariaEnabledFile.Render(["Alpha"]));
+    }
+
+    private static ShareProfileDocument Document(ShareCapture capture) => new(
+        SchemaVersion: 1,
+        ProfileId: "terraria-captured",
+        Name: capture.Payload.Kind,
+        Description: null,
+        Author: null,
+        GameId: TerrariaShareGame.GameIdentifier,
+        GameName: "Terraria",
+        Revision: 1,
+        RevisionId: "rev-captured",
+        CreatedAt: DateTimeOffset.UnixEpoch,
+        UpdatedAt: DateTimeOffset.UnixEpoch,
+        Payload: capture.Payload,
+        Attachments: capture.Attachments,
+        Sources: capture.Sources,
+        ApproximateBytes: capture.ApproximateBytes)
+    {
+        Manifest = capture.Manifest,
+    };
 
     [Fact]
     public async Task ShareApplyRefusesWriteAndNetworkConsentBeforeTouchingTheFile()

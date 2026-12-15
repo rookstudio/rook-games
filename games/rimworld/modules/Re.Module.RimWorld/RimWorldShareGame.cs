@@ -163,6 +163,12 @@ internal sealed class RimWorldShareGame(RimWorldWorkspace workspace)
             new RimWorldSharePayloadV2(profileName, gameVersion, mods),
             Json);
         var references = mods.Select(Reference).ToArray();
+        var manifest = new ShareContentManifest(
+            references
+                .Select(reference => reference with { Required = false })
+                .ToArray(),
+            "exact",
+            string.IsNullOrWhiteSpace(gameVersion) ? null : gameVersion);
         var warning = MissingWarning(activeMods);
         return Task.FromResult(new ShareCapture(
             new ShareGamePayload(PayloadKindV2, payload)
@@ -172,7 +178,10 @@ internal sealed class RimWorldShareGame(RimWorldWorkspace workspace)
             Attachments: [],
             Sources: [],
             ApproximateBytes: 0,
-            Warning: warning));
+            Warning: warning)
+        {
+            Manifest = manifest,
+        });
     }
 
     /// <inheritdoc />
@@ -198,6 +207,7 @@ internal sealed class RimWorldShareGame(RimWorldWorkspace workspace)
                 warnings));
         }
 
+        var selected = SelectPayload(payload, request.Include, request.Exclude);
         var install = workspace.ResolveInstall();
         if (!install.Found)
         {
@@ -230,7 +240,7 @@ internal sealed class RimWorldShareGame(RimWorldWorkspace workspace)
             ? $"Replace the local RimWorld profile '{localName}'."
             : $"Save the load order as RimWorld profile '{localName}'.");
         steps.Add(
-            $"Write {payload.ActiveMods.Count.ToString(CultureInfo.InvariantCulture)} active "
+            $"Write {selected.ActiveMods.Count.ToString(CultureInfo.InvariantCulture)} active "
             + "mods to ModsConfig.xml.");
         steps.Add("Nothing is downloaded; every mod must already be installed.");
 
@@ -241,8 +251,8 @@ internal sealed class RimWorldShareGame(RimWorldWorkspace workspace)
                 localName,
                 payload.GameVersion,
                 DateTimeOffset.UtcNow,
-                payload.ActiveMods);
-            var hints = InstallHints(payload);
+                selected.ActiveMods);
+            var hints = InstallHints(selected);
             foreach (var finding in workspace.CheckProfile(candidate))
             {
                 var line = $"[{finding.Code}] {finding.Message}";
@@ -265,16 +275,20 @@ internal sealed class RimWorldShareGame(RimWorldWorkspace workspace)
                 + "available to compare it with.");
         }
 
+        var files = FileRows(payload, InstalledMods());
         return Task.FromResult(new SharePreview(
             CanApply: conflicts.Count == 0,
             $"Would apply {request.Profile.Name} r{request.Profile.Revision} to RimWorld as "
             + $"profile '{localName}' with "
-            + $"{payload.ActiveMods.Count.ToString(CultureInfo.InvariantCulture)} active mods.",
+            + $"{selected.ActiveMods.Count.ToString(CultureInfo.InvariantCulture)} active mods.",
             steps,
             request.Profile.Sources,
             DownloadBytes: 0,
             conflicts,
-            warnings));
+            warnings)
+        {
+            Files = files,
+        });
     }
 
     /// <inheritdoc />
@@ -292,6 +306,7 @@ internal sealed class RimWorldShareGame(RimWorldWorkspace workspace)
         }
         if (!TryReadPayload(request.Profile.Payload, out var payload, out var payloadError))
             return Task.FromResult(Failed(payloadError!));
+        var selected = SelectPayload(payload, request.Include, request.Exclude);
         if (workspace.IsGameRunning)
             return Task.FromResult(Failed(
                 "RimWorld is running. Close it before applying a load order."));
@@ -321,8 +336,9 @@ internal sealed class RimWorldShareGame(RimWorldWorkspace workspace)
             localName,
             payload.GameVersion,
             DateTimeOffset.UtcNow,
-            payload.ActiveMods);
+            selected.ActiveMods);
         var overwrite = existing;
+        var previous = existing ? store.Load(localName) : null;
         try
         {
             store.Save(profile, overwrite);
@@ -344,8 +360,9 @@ internal sealed class RimWorldShareGame(RimWorldWorkspace workspace)
             or UnauthorizedAccessException
             or InvalidOperationException)
         {
+            var rollback = RollbackFailedProfile(store, localName, existing, previous);
             return Task.FromResult(Failed(
-                $"Saved profile '{localName}', but applying it failed: {exception.Message}"));
+                $"Applying RimWorld profile '{localName}' failed: {exception.Message}{rollback}"));
         }
 
         var applied = new List<string>
@@ -396,6 +413,37 @@ internal sealed class RimWorldShareGame(RimWorldWorkspace workspace)
         var hash = Convert.ToHexStringLower(
             SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString())));
         return Task.FromResult<string?>(hash);
+    }
+
+    /// <summary>Removes a newly saved profile or restores the previous one after the game refused
+    /// to apply it, so a failed import cannot leave an orphan or overwritten load order behind.</summary>
+    private static string RollbackFailedProfile(
+        RimWorldProfileStore store,
+        string name,
+        bool existed,
+        RimWorldProfileFile? previous)
+    {
+        try
+        {
+            if (!existed)
+            {
+                return store.Delete(name)
+                    ? $" The newly saved profile '{name}' was removed."
+                    : string.Empty;
+            }
+            if (previous is not null)
+            {
+                store.Save(previous.Profile, overwrite: true);
+                return $" The previous profile '{name}' was restored.";
+            }
+            return $" The previous profile '{name}' could not be restored because it was unreadable.";
+        }
+        catch (Exception exception) when (exception is IOException
+            or UnauthorizedAccessException
+            or InvalidOperationException)
+        {
+            return $" The profile '{name}' could not be rolled back: {exception.Message}";
+        }
     }
 
     /// <summary>Whether a profile name is already taken, even when its file cannot be parsed; the
@@ -634,6 +682,69 @@ internal sealed class RimWorldShareGame(RimWorldWorkspace workspace)
                 ? null
                 : $"rl rimworld mods install {publishedFileId}",
         };
+    }
+
+    private static RimWorldLoadedPayload SelectPayload(
+        RimWorldLoadedPayload payload,
+        IReadOnlyList<string>? include,
+        IReadOnlyList<string>? exclude)
+    {
+        var only = include is { Count: > 0 } ? include : null;
+        var skip = exclude is { Count: > 0 } ? exclude : null;
+        if (only is null && skip is null)
+            return payload;
+
+        bool Selected(string id) =>
+            (only is null || only.Contains(id, StringComparer.OrdinalIgnoreCase))
+            && !(skip?.Contains(id, StringComparer.OrdinalIgnoreCase) ?? false);
+
+        var mods = payload.Mods.Where(mod => Selected(mod.PackageId)).ToArray();
+        return payload with
+        {
+            ActiveMods = mods.Select(mod => mod.PackageId).ToArray(),
+            Mods = mods,
+            References = payload.References.Where(reference => Selected(reference.Id)).ToArray(),
+        };
+    }
+
+    private static IReadOnlyList<ShareFileChange> FileRows(
+        RimWorldLoadedPayload payload,
+        IReadOnlyDictionary<string, RimWorldMod> installed)
+    {
+        var rows = new List<ShareFileChange>(payload.Mods.Count);
+        foreach (var mod in payload.Mods)
+        {
+            var has = installed.TryGetValue(mod.PackageId, out var local);
+            string change;
+            string? reason;
+            if (!has)
+            {
+                change = ShareFileChanges.Add;
+                reason = "not installed";
+            }
+            else if (!string.IsNullOrWhiteSpace(mod.Version)
+                && !string.Equals(local!.ModVersion, mod.Version, StringComparison.Ordinal))
+            {
+                change = ShareFileChanges.Update;
+                reason = $"installed {local.ModVersion ?? "unknown version"}";
+            }
+            else
+            {
+                change = ShareFileChanges.Keep;
+                reason = null;
+            }
+            rows.Add(new ShareFileChange(
+                mod.PackageId,
+                change,
+                mod.Name ?? mod.PackageId,
+                mod.Version,
+                0,
+                Required: false,
+                Trusted: mod.PublishedFileId is not null
+                    || !string.IsNullOrWhiteSpace(mod.Source),
+                reason));
+        }
+        return rows;
     }
 
     private static IReadOnlyDictionary<string, string> InstallHints(

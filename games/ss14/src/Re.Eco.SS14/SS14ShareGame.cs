@@ -131,7 +131,7 @@ public sealed class SS14ShareGame(SS14State state) : IShareGame, IShareGamePaylo
             ? payload.Favorites.Select(ToFavorite).ToArray()
             : MergeFavorites(local.Favorites, payload.Favorites);
         var hubs = request.Replace
-            ? payload.Hubs.Select(ToHub).ToArray()
+            ? ReplaceHubs(local.Hubs, payload.Hubs)
             : MergeHubs(local.Hubs, payload.Hubs);
         await _state.ReplaceServerProfileAsync(favorites, hubs, ct).ConfigureAwait(false);
         return new ShareApplyResult(
@@ -248,19 +248,60 @@ public sealed class SS14ShareGame(SS14State state) : IShareGame, IShareGamePaylo
         return [.. byAddress.Values.OrderBy(favorite => favorite.Address, StringComparer.Ordinal)];
     }
 
+    /// <summary>A replacement keeps the local official hubs and replaces only the user/managed
+    /// hubs with the shared set.</summary>
+    private static SS14Hub[] ReplaceHubs(
+        IReadOnlyList<SS14Hub> local,
+        IReadOnlyList<SS14ShareHub> incoming)
+    {
+        var preserved = local.Where(hub => hub.Official).ToArray();
+        var normalized = incoming.Select(ToHub).ToArray();
+        var assigned = AssignHubIds(normalized, preserved);
+        return [.. preserved, .. assigned.OrderBy(hub => hub.Name, StringComparer.Ordinal)];
+    }
+
     private static SS14Hub[] MergeHubs(
         IReadOnlyList<SS14Hub> local,
         IReadOnlyList<SS14ShareHub> incoming)
     {
-        var byUrl = local
-            .Where(hub => !hub.Official)
-            .ToDictionary(hub => hub.Url, hub => hub, StringComparer.OrdinalIgnoreCase);
-        foreach (var hub in incoming)
+        var normalized = incoming.Select(ToHub).ToArray();
+        var incomingUrls = normalized
+            .Select(hub => hub.Url)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var official = local.Where(hub => hub.Official).ToArray();
+        var surviving = local
+            .Where(hub => !hub.Official && !incomingUrls.Contains(hub.Url))
+            .ToArray();
+        var assigned = AssignHubIds(normalized, official.Concat(surviving));
+        return official.Concat(surviving).Concat(assigned)
+            .OrderBy(hub => hub.Name, StringComparer.Ordinal)
+            .ToArray();
+    }
+
+    /// <summary>Assigns each incoming hub a deterministic id derived from its name, disambiguating
+    /// collisions across different names or URLs and reserving the official hub id.</summary>
+    private static SS14Hub[] AssignHubIds(
+        IReadOnlyList<SS14Hub> incoming,
+        IEnumerable<SS14Hub> reserved)
+    {
+        var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "official" };
+        foreach (var hub in reserved)
+            used.Add(hub.Id);
+        var ordered = incoming
+            .OrderBy(hub => hub.Url, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(hub => hub.Name, StringComparer.Ordinal)
+            .ToArray();
+        var assigned = new List<SS14Hub>(ordered.Length);
+        foreach (var hub in ordered)
         {
-            var value = ToHub(hub);
-            byUrl[value.Url] = value;
+            var baseId = Slug(hub.Name);
+            var id = baseId;
+            for (var suffix = 2; used.Contains(id); suffix++)
+                id = $"{baseId}-{suffix}";
+            used.Add(id);
+            assigned.Add(hub with { Id = id });
         }
-        return [.. byUrl.Values.OrderBy(hub => hub.Name, StringComparer.Ordinal)];
+        return assigned.ToArray();
     }
 
     private static string Slug(string value)

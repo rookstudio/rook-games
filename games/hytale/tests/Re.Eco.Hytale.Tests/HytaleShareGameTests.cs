@@ -2,6 +2,7 @@ using System.Text.Json;
 using FluentAssertions;
 using Re.Eco.Hytale.Tests.Catalog;
 using Re.Module.Hytale;
+using Re.Product;
 using Re.Product.Sharing;
 
 namespace Re.Eco.Hytale.Tests;
@@ -211,6 +212,24 @@ public sealed class HytaleShareGameTests
                 Document(payload), "play", false, true, false, false, false, null));
             var refusal = await noNetwork.Should().ThrowAsync<ShareException>();
             refusal.Which.Code.Should().Be(ShareCodes.SourcesNotAllowed);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task TargetDeclaresTheShareCapability()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var (_, game, _) = TestTree.Instance(root);
+            var status = await new HytaleGameStatus(game).InspectAsync();
+
+            status.Targets.Should().ContainSingle()
+                .Which.HasCapability(GameTargetCapabilities.Share).Should().BeTrue();
         }
         finally
         {
