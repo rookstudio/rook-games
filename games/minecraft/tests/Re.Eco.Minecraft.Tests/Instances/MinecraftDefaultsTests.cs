@@ -104,6 +104,9 @@ public sealed class MinecraftDefaultsTests
     {
         var store = new MemoryStore();
         var registry = new MinecraftDefaultsRegistry(store);
+        var java = Path.Combine(
+            Path.GetTempPath(), "java", "bin",
+            OperatingSystem.IsWindows() ? "java.exe" : "java");
         var defaults = new MinecraftDefaults
         {
             MinimumMemoryMiB = 1024,
@@ -112,7 +115,7 @@ public sealed class MinecraftDefaultsTests
             Height = 720,
             Fullscreen = true,
             ExtraJvmArguments = ["-XX:+UseZGC"],
-            Java = new MinecraftJavaPolicy(MinecraftJavaMode.Explicit, "/opt/java/bin/java"),
+            Java = new MinecraftJavaPolicy(MinecraftJavaMode.Explicit, java),
         };
 
         var saved = await registry.SaveAsync(defaults);

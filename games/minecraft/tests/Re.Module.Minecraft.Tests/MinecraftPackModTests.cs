@@ -27,8 +27,11 @@ public sealed class MinecraftPackModTests
         var second = await fixture.Host.RunAsync(
             "minecraft", "pack", "export", "Demo", file);
         second.Succeeded.Should().BeFalse();
-        (second.StandardOutput + second.StandardError).Should().Contain("already exists")
-            .And.Contain("--replace");
+        var message = string.Join(
+            ' ',
+            (second.StandardOutput + second.StandardError)
+                .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        message.Should().Contain("already exists").And.Contain("--replace");
         File.Exists(file).Should().BeTrue();
         Directory.EnumerateFiles(Path.GetDirectoryName(file)!, "*.part-*").Should().BeEmpty();
 
