@@ -10,7 +10,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Re.Eco.RimWorld\Re.Eco.RimWorld.csproj" />
-    <ProjectReference Include="$(RookRoot)\src\Re.Steam\Re.Steam.csproj" />
+    <ProjectReference Include="$(ModulesRoot)\libs\Re.Steam\Re.Steam.csproj" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="xunit" />

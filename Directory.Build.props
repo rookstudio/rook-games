@@ -13,6 +13,7 @@
     <!-- The launcher, SDK and ReLib are separate repositories. Override these in CI or on another
          machine; the defaults match the local Rook workspace. -->
     <RookRoot Condition="'$(RookRoot)' == ''">$(MSBuildThisFileDirectory)..\rook</RookRoot>
+    <ModulesRoot Condition="'$(ModulesRoot)' == ''">$(MSBuildThisFileDirectory)..\rook-modules</ModulesRoot>
     <CoreRoot Condition="'$(CoreRoot)' == ''">$(MSBuildThisFileDirectory)..\rook-core</CoreRoot>
     <ReLibRoot Condition="'$(ReLibRoot)' == ''">$(MSBuildThisFileDirectory)..\libs\ReLib</ReLibRoot>
     <ReLibMetaSourcesRoot Condition="'$(ReLibMetaSourcesRoot)' == ''">$(MSBuildThisFileDirectory)..\libs\ReLib</ReLibMetaSourcesRoot>

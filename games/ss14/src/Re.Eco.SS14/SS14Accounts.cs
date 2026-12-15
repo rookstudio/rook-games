@@ -9,10 +9,13 @@ public sealed class SS14Accounts(
     IAccountDirectory? directory,
     IAccountSessionBroker? sessions,
     SS14AuthClient auth,
-    IAccountRegistrar? registrar = null)
+    IAccountRegistrar? registrar = null,
+    SS14AccountProvider? provider = null)
 {
     /// <summary>The consumer id account selection is bound to.</summary>
     public const string Consumer = SS14AuthClient.ProviderId;
+
+    private readonly SS14AccountProvider _provider = provider ?? new SS14AccountProvider(auth);
 
     /// <summary>Whether the accounts module is installed and can persist a sign-in.</summary>
     public bool CanSignIn => registrar is not null && directory is not null;
@@ -69,8 +72,9 @@ public sealed class SS14Accounts(
         return account;
     }
 
-    /// <summary>Signs in, stores the account through the shared account service and selects it for
-    /// SS14. The password is passed only to the auth client and never stored.</summary>
+    /// <summary>Signs in through the SS14 provider's authentication path, stores the account
+    /// through the shared account service and selects it for SS14. The password is passed only to
+    /// the provider and never stored.</summary>
     public async Task<Account> SignInAsync(
         string username,
         string password,
@@ -83,19 +87,19 @@ public sealed class SS14Accounts(
                 "ss14.accounts-unavailable",
                 "The launcher account module is not installed; install the 'accounts' module first.");
         }
-        SS14AuthSession session;
+        AccountLoginResult login;
         try
         {
-            session = await auth.AuthenticateAsync(username, password, tfaCode, ct)
+            login = await _provider.AuthenticateAsync(username, password, tfaCode, ct)
                 .ConfigureAwait(false);
         }
-        catch (SS14Exception exception)
+        catch (AccountProviderException exception)
         {
             throw new SS14Exception(exception.Code, exception.Message, exception);
         }
         var account = await registrar.AddAsync(
             SS14AuthClient.ProviderId,
-            SS14AccountProvider.ToResult(session),
+            login,
             ct).ConfigureAwait(false);
         await directory!.SelectAsync(account.Id, Consumer, ct).ConfigureAwait(false);
         return account;

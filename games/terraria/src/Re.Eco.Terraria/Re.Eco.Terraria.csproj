@@ -18,9 +18,9 @@
     <ProjectReference Include="$(CoreRoot)\src\Re.Abi\Re.Abi.csproj" />
     <ProjectReference Include="$(CoreRoot)\src\Re.Kernel.Contracts\Re.Kernel.Contracts.csproj" />
     <ProjectReference Include="$(CoreRoot)\src\Re.Vocab.Core\Re.Vocab.Core.csproj" />
-    <!-- Steam discovery, library layout and launch plumbing live in the base launcher's Re.Steam,
+    <!-- Steam discovery, library layout and launch plumbing live in rook-modules' Re.Steam,
          shared by every Steam-backed ecosystem. Keep the reference at the repository boundary. -->
     <ProjectReference Include="$(RookRoot)\src\Re.GameKit\Re.GameKit.csproj" />
-    <ProjectReference Include="$(RookRoot)\src\Re.Steam\Re.Steam.csproj" />
+    <ProjectReference Include="$(ModulesRoot)\libs\Re.Steam\Re.Steam.csproj" />
   </ItemGroup>
 </Project>

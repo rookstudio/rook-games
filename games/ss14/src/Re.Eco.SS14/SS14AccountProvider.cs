@@ -50,34 +50,47 @@ public sealed class SS14AccountProvider(SS14AuthClient auth) : IAccountProvider
         }
         try
         {
-            try
+            return await AuthenticateAsync(
+                credentials.Username,
+                credentials.Password,
+                credentials.Totp,
+                ct).ConfigureAwait(false);
+        }
+        catch (AccountProviderException exception) when (
+            exception.Code == "ss14.auth-tfa-required" && request.AskSecret is not null)
+        {
+            var code = await request.AskSecret(
+                "SS14 two-factor code",
+                "The account requires a current authenticator code.",
+                ct).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(code))
             {
-                var session = await auth.AuthenticateAsync(
-                    credentials.Username,
-                    credentials.Password,
-                    credentials.Totp,
-                    ct).ConfigureAwait(false);
-                return ToResult(session);
+                throw new AccountProviderException(
+                    "login-cancelled", "SS14 two-factor authentication was cancelled.", exception);
             }
-            catch (SS14Exception exception) when (
-                exception.Code == "ss14.auth-tfa-required" && request.AskSecret is not null)
-            {
-                var code = await request.AskSecret(
-                    "SS14 two-factor code",
-                    "The account requires a current authenticator code.",
-                    ct).ConfigureAwait(false);
-                if (string.IsNullOrWhiteSpace(code))
-                {
-                    throw new AccountProviderException(
-                        "login-cancelled", "SS14 two-factor authentication was cancelled.", exception);
-                }
-                var session = await auth.AuthenticateAsync(
-                    credentials.Username,
-                    credentials.Password,
-                    code,
-                    ct).ConfigureAwait(false);
-                return ToResult(session);
-            }
+            return await AuthenticateAsync(
+                credentials.Username,
+                credentials.Password,
+                code,
+                ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Authenticates explicit credentials through the provider's single sign-in path and
+    /// projects the session into the provider-neutral result. Interactive login and the direct
+    /// <c>ss14 account add</c> surface both delegate here; errors keep the stable SS14 codes so a
+    /// caller can prompt for a two-factor code when the server requires one.</summary>
+    public async Task<AccountLoginResult> AuthenticateAsync(
+        string username,
+        string password,
+        string? tfaCode = null,
+        CancellationToken ct = default)
+    {
+        try
+        {
+            var session = await auth.AuthenticateAsync(username, password, tfaCode, ct)
+                .ConfigureAwait(false);
+            return ToResult(session);
         }
         catch (SS14Exception exception)
         {

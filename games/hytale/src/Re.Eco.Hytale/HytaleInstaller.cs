@@ -13,14 +13,6 @@ public sealed record HytaleInstallRequest(
     string? ArchivePath = null,
     bool Force = false);
 
-/// <summary>The short-lived, non-secret part of a device-code sign-in a person needs to see. The
-/// device code itself stays inside the installer and is never returned to a surface.</summary>
-public sealed record HytaleSignIn(
-    string VerificationUri,
-    string VerificationUriComplete,
-    string UserCode,
-    int ExpiresInSeconds);
-
 /// <summary>Coarse install progress; byte counters are zero while a stage has no byte meaning.</summary>
 public sealed record HytaleInstallProgress(
     string Stage,
@@ -88,11 +80,7 @@ public sealed record HytaleClientRelease(
 /// instead, which is the supported route for a mirror or an already-downloaded package.</summary>
 public sealed class HytaleInstaller
 {
-    private const string DefaultOAuthBase = "https://oauth.accounts.hytale.com";
     private const string DefaultAssetBase = "https://account-data.hytale.com";
-    private const string DeviceClientId = "hytale-downloader";
-    private const string DeviceScope = "offline auth:downloader";
-    private static readonly TimeSpan PollSlack = TimeSpan.FromSeconds(5);
 
     private readonly HttpClient _http;
     private readonly HttpClient _downloadHttp;
@@ -100,10 +88,9 @@ public sealed class HytaleInstaller
     private readonly HytaleButler _butler;
     private readonly HytalePatches _patches;
     private readonly ContentFetcher _content;
+    private readonly IHytaleInstallerAuth _installerAuth;
     private readonly string _officialRoot;
-    private readonly string _oauthBase;
     private readonly string _assetBase;
-    private readonly Func<TimeSpan, CancellationToken, Task> _delay;
     private readonly ArtifactCache _artifactCache = new();
     private readonly ArtifactSpeedTester _speedTester;
 
@@ -111,14 +98,16 @@ public sealed class HytaleInstaller
     public HytaleInstaller(
         HttpClient httpClient,
         string? officialRoot = null,
-        HttpClient? downloadHttpClient = null)
+        HttpClient? downloadHttpClient = null,
+        IHytaleInstallerAuth? auth = null)
         : this(
             httpClient,
             officialRoot ?? HytaleLayout.OfficialRoot(),
-            DefaultOAuthBase,
+            HytaleDownloaderAuth.DefaultOAuthBase,
             DefaultAssetBase,
             static (delay, ct) => Task.Delay(delay, ct),
-            downloadHttpClient)
+            downloadHttpClient,
+            auth)
     {
     }
 
@@ -128,7 +117,8 @@ public sealed class HytaleInstaller
         string oauthBase,
         string assetBase,
         Func<TimeSpan, CancellationToken, Task> delay,
-        HttpClient? downloadHttpClient = null)
+        HttpClient? downloadHttpClient = null,
+        IHytaleInstallerAuth? auth = null)
     {
         _http = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
         _downloadHttp = downloadHttpClient ?? new HttpClient(new HytaleDownloadRedirects(
@@ -151,9 +141,8 @@ public sealed class HytaleInstaller
             assetBase,
             Path.Combine(_officialRoot, "downloads", "patches"));
         _content = new ContentFetcher(_downloadHttp);
-        _oauthBase = oauthBase.TrimEnd('/');
+        _installerAuth = auth ?? new HytaleDownloaderAuth(_http, oauthBase, delay);
         _assetBase = assetBase.TrimEnd('/');
-        _delay = delay ?? throw new ArgumentNullException(nameof(delay));
     }
 
     /// <summary>Installs from a local ZIP or downloads through the official device-code flow.</summary>
@@ -208,13 +197,7 @@ public sealed class HytaleInstaller
                 }
 
                 progress?.Report(new HytaleInstallProgress("sign-in", 0, 0));
-                var authorization = await BeginDeviceAuthorizationAsync(ct).ConfigureAwait(false);
-                await presentSignIn(new HytaleSignIn(
-                    authorization.VerificationUri,
-                    authorization.VerificationUriComplete,
-                    authorization.UserCode,
-                    authorization.ExpiresInSeconds)).ConfigureAwait(false);
-                var token = await WaitForTokenAsync(authorization, ct).ConfigureAwait(false);
+                var token = await _installerAuth.SignInAsync(presentSignIn, ct).ConfigureAwait(false);
                 release = await ResolveLatestAsync(patchline, token, ct).ConfigureAwait(false);
             }
 
@@ -1018,92 +1001,6 @@ public sealed class HytaleInstaller
 
     private string Target(string patchline) => GameDirectory(patchline);
 
-    private async Task<DeviceAuthorization> BeginDeviceAuthorizationAsync(CancellationToken ct)
-    {
-        using var response = await _http.PostAsync(
-            new Uri($"{_oauthBase}/oauth2/device/auth"),
-            new FormUrlEncodedContent(new Dictionary<string, string>
-            {
-                ["client_id"] = DeviceClientId,
-                ["scope"] = DeviceScope,
-            }),
-            ct).ConfigureAwait(false);
-        using var document = await ReadJsonAsync(response, "start Hytale sign-in", ct)
-            .ConfigureAwait(false);
-        var root = document.RootElement;
-        var deviceCode = RequiredString(root, "device_code", "Hytale sign-in");
-        var userCode = RequiredString(root, "user_code", "Hytale sign-in");
-        var verification = RequiredString(root, "verification_uri", "Hytale sign-in");
-        var complete = OptionalString(root, "verification_uri_complete") ?? verification;
-        var expires = OptionalInt(root, "expires_in") ?? 600;
-        var interval = OptionalInt(root, "interval") ?? 5;
-        return new DeviceAuthorization(
-            deviceCode,
-            verification,
-            complete,
-            userCode,
-            Math.Max(1, expires),
-            Math.Max(1, interval));
-    }
-
-    private async Task<string> WaitForTokenAsync(
-        DeviceAuthorization authorization,
-        CancellationToken ct)
-    {
-        var deadline = DateTimeOffset.UtcNow.AddSeconds(authorization.ExpiresInSeconds);
-        var interval = TimeSpan.FromSeconds(authorization.IntervalSeconds);
-        string? lastError = null;
-        while (DateTimeOffset.UtcNow < deadline)
-        {
-            ct.ThrowIfCancellationRequested();
-            await _delay(interval, ct).ConfigureAwait(false);
-
-            using var response = await _http.PostAsync(
-                new Uri($"{_oauthBase}/oauth2/token"),
-                new FormUrlEncodedContent(new Dictionary<string, string>
-                {
-                    ["client_id"] = DeviceClientId,
-                    ["grant_type"] = "urn:ietf:params:oauth:grant-type:device_code",
-                    ["device_code"] = authorization.DeviceCode,
-                }),
-                ct).ConfigureAwait(false);
-            using var document = await ReadJsonAsync(
-                response,
-                "complete Hytale sign-in",
-                ct,
-                allowError: true).ConfigureAwait(false);
-            var root = document.RootElement;
-            if (response.IsSuccessStatusCode)
-            {
-                return RequiredString(root, "access_token", "Hytale sign-in");
-            }
-
-            var error = OptionalString(root, "error") ?? "authorization_failed";
-            lastError = OptionalString(root, "error_description");
-            if (string.Equals(error, "authorization_pending", StringComparison.Ordinal))
-                continue;
-            if (string.Equals(error, "slow_down", StringComparison.Ordinal))
-            {
-                interval += PollSlack;
-                continue;
-            }
-            if (string.Equals(error, "access_denied", StringComparison.Ordinal))
-            {
-                throw new HytaleInstallException(
-                    "Hytale sign-in was denied; run the command again and approve the device.");
-            }
-            if (string.Equals(error, "expired_token", StringComparison.Ordinal))
-                break;
-
-            throw new HytaleInstallException(
-                "Hytale sign-in failed"
-                + (string.IsNullOrWhiteSpace(lastError) ? "." : $": {lastError}"));
-        }
-
-        throw new HytaleInstallException(
-            "Hytale sign-in expired before it was approved; run the command again.");
-    }
-
     private async Task<HytaleClientRelease> ResolvePackageAsync(
         string patchline,
         string token,
@@ -1336,11 +1233,9 @@ public sealed class HytaleInstaller
     private static async Task<JsonDocument> ReadJsonAsync(
         HttpResponseMessage response,
         string action,
-        CancellationToken ct,
-        bool allowError = false)
+        CancellationToken ct)
     {
-        if (!allowError)
-            EnsureSuccess(response, action);
+        EnsureSuccess(response, action);
         try
         {
             return await JsonDocument.ParseAsync(
@@ -1615,14 +1510,6 @@ public sealed class HytaleInstaller
         {
         }
     }
-
-    private sealed record DeviceAuthorization(
-        string DeviceCode,
-        string VerificationUri,
-        string VerificationUriComplete,
-        string UserCode,
-        int ExpiresInSeconds,
-        int IntervalSeconds);
 }
 
 /// <summary>One actionable install failure, never containing an access token or device code.</summary>

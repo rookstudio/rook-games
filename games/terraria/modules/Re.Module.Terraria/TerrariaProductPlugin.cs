@@ -137,7 +137,7 @@ internal sealed class TerrariaOperations(
                 "Steam",
                 [
                     ProductPresentation.Fact(
-                        FetchIcon.Steam,
+                        FetchIcon.Store,
                         "Root",
                         SteamRoot(status),
                         status.SteamFound ? Emphasis.Neutral : Emphasis.Negative),

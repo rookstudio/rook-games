@@ -134,7 +134,7 @@ public sealed class HonkaiPlayTests
         var steamStatus = await fixture.Host.Games.Single().InspectAsync();
         steamStatus.OwningStore.Should().Be("steam");
         steamStatus.ExternalIdentity.Should().Be(new GameExternalIdentity(
-            GameExternalIdentityKinds.SteamApp, HonkaiGame.Descriptor.SteamAppId!));
+            HoYoGameStatus.SteamAppKind, HonkaiGame.Descriptor.SteamAppId!));
 
         var update = fixture.Host.Games.Single().Should().BeAssignableTo<IGameUpdate>().Subject;
         var exception = await Assert.ThrowsAsync<GameUpdateException>(() =>

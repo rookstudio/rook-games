@@ -6,6 +6,7 @@ using Re.Eco.Drg;
 using Re.Module.Sdk;
 using Re.Module.Testing;
 using Re.Product;
+using Re.Steam;
 
 namespace Re.Module.Drg.Tests;
 
@@ -162,7 +163,7 @@ public sealed class DrgModuleHostTests
         status.Source.Should().Be(GameCardSources.Module);
         status.Kind.Should().Be(ModuleKinds.Game);
         status.ExternalIdentity.Should().Be(new GameExternalIdentity(
-            GameExternalIdentityKinds.SteamApp, "548430"));
+            SteamIdentity.AppKind, "548430"));
         status.Capabilities.HasMods.Should().BeTrue();
         status.Capabilities.CanLaunch.Should().BeTrue();
         status.Capabilities.SupervisesProcess.Should().BeFalse(

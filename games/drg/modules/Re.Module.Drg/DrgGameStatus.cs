@@ -1,6 +1,7 @@
 using Re.Eco.Drg;
 using Re.Module.Sdk;
 using Re.Product;
+using Re.Steam;
 
 namespace Re.Module.Drg;
 
@@ -253,7 +254,7 @@ internal sealed class DrgGameStatus(
             Source = GameCardSources.Module,
             Kind = ModuleKinds.Game,
             ExternalIdentity = new GameExternalIdentity(
-                GameExternalIdentityKinds.SteamApp,
+                SteamIdentity.AppKind,
                 DrgSteam.AppId.ToString(System.Globalization.CultureInfo.InvariantCulture)),
             InstallState = install.State,
             InstallDetail = install.Detail,

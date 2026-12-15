@@ -2,6 +2,7 @@ using System.Globalization;
 using Re.Eco.RimWorld;
 using Re.Module.Sdk;
 using Re.Product;
+using Re.Steam;
 
 namespace Re.Module.RimWorld;
 
@@ -285,7 +286,7 @@ internal sealed class RimWorldGameStatus(
             Source = GameCardSources.Module,
             Kind = ModuleKinds.Game,
             ExternalIdentity = new GameExternalIdentity(
-                GameExternalIdentityKinds.SteamApp,
+                SteamIdentity.AppKind,
                 RimWorldDiscovery.SteamAppId.ToString(CultureInfo.InvariantCulture)),
             InstallState = status.Found
                 ? LauncherGameInstallState.Installed

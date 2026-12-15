@@ -7,6 +7,7 @@ using Re.Module.Sdk;
 using Re.Module.Testing;
 using Re.Platform.Local;
 using Re.Product;
+using Re.Steam;
 
 namespace Re.Module.RimWorld.Tests;
 
@@ -258,7 +259,7 @@ public sealed class RimWorldModuleTests
         status.Kind.Should().Be(ModuleKinds.Game);
         status.OwningStore.Should().BeNull();
         status.ExternalIdentity.Should().Be(new GameExternalIdentity(
-            GameExternalIdentityKinds.SteamApp,
+            SteamIdentity.AppKind,
             RimWorldDiscovery.SteamAppId.ToString(System.Globalization.CultureInfo.InvariantCulture)));
         var external = new RimWorldGameStatus(workspace)
             .Should().BeAssignableTo<IExternalStoreGame>().Subject;

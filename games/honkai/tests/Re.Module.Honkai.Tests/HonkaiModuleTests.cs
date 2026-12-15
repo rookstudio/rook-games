@@ -99,7 +99,7 @@ public sealed class HonkaiModuleTests
         status.Source.Should().Be(GameCardSources.Module);
         status.Kind.Should().Be("game");
         status.ExternalIdentity.Should().Be(new GameExternalIdentity(
-            GameExternalIdentityKinds.SteamApp, HonkaiGame.Descriptor.SteamAppId!));
+            HoYoGameStatus.SteamAppKind, HonkaiGame.Descriptor.SteamAppId!));
         game.Should().BeAssignableTo<IExternalStoreGame>()
             .Which.ExternalStores.Should().Equal("hoyoplay", "steam");
         game.Should().BeAssignableTo<IGameUpdate>();

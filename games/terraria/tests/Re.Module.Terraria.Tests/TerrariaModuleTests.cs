@@ -9,6 +9,7 @@ using Re.Module.Sdk;
 using Re.Module.Testing;
 using Re.Product;
 using Re.Product.Sharing;
+using Re.Steam;
 
 namespace Re.Module.Terraria.Tests;
 
@@ -96,7 +97,7 @@ public sealed class TerrariaModuleTests
         status.Source.Should().Be(GameCardSources.Module);
         status.Kind.Should().Be(ModuleKinds.Game);
         status.ExternalIdentity.Should().Be(new GameExternalIdentity(
-            GameExternalIdentityKinds.SteamApp, "105600"));
+            SteamIdentity.AppKind, "105600"));
         status.Capabilities.HasMods.Should().BeTrue();
         status.Capabilities.CanLaunch.Should().BeTrue();
         status.Capabilities.SupervisesProcess.Should().BeFalse(

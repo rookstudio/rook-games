@@ -2,6 +2,7 @@ using System.Globalization;
 using Re.Eco.Terraria;
 using Re.Module.Sdk;
 using Re.Product;
+using Re.Steam;
 
 namespace Re.Module.Terraria;
 
@@ -251,7 +252,7 @@ internal sealed class TerrariaGameStatus(
             Source = GameCardSources.Module,
             Kind = ModuleKinds.Game,
             ExternalIdentity = new GameExternalIdentity(
-                GameExternalIdentityKinds.SteamApp,
+                SteamIdentity.AppKind,
                 TerrariaSteam.VanillaAppId.ToString(CultureInfo.InvariantCulture)),
             InstallState = install.State,
             InstallDetail = install.Detail,

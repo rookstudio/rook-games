@@ -166,7 +166,7 @@ internal sealed class DrgOperations(
                 "Steam",
                 [
                     ProductPresentation.Fact(
-                        FetchIcon.Steam,
+                        FetchIcon.Store,
                         "Root",
                         DisplayText.Home(status.SteamRoot) ?? "not found",
                         status.SteamFound ? Emphasis.Neutral : Emphasis.Negative),

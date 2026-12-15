@@ -18,6 +18,9 @@ public sealed class HoYoGameStatus(
     : IGameStatus, IGameUpdate, IGameVerify, IDiagnostics, ICaptureSource,
         IExternalStoreGame
 {
+    /// <summary>The provider-owned external identity kind for a Steam app id.</summary>
+    internal const string SteamAppKind = "steam-app";
+
     private readonly HoYoGameDescriptor _game =
         game ?? throw new ArgumentNullException(nameof(game));
     private readonly HoYoDiscovery _discovery =
@@ -141,7 +144,7 @@ public sealed class HoYoGameStatus(
             ExternalIdentity = steamAppId is null
                 ? null
                 : new GameExternalIdentity(
-                    GameExternalIdentityKinds.SteamApp,
+                    SteamAppKind,
                     steamAppId.ToString(CultureInfo.InvariantCulture)),
             InstallState = install is null
                 ? LauncherGameInstallState.NotInstalled

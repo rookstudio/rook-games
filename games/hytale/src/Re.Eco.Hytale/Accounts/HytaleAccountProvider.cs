@@ -47,7 +47,7 @@ public sealed class HytaleAccountProvider : IAccountProvider, IAccountSessionPro
     }
 
     /// <inheritdoc />
-    public string Id => "hytale";
+    public string Id => HytaleAccounts.ProviderId;
 
     /// <inheritdoc />
     public string DisplayName => "Hytale";

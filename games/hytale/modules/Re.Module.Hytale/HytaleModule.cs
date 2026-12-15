@@ -59,7 +59,8 @@ public sealed class HytaleModule : ILauncherModule
             state, discovery, javaProbe, processes: processes, stats: playStats);
         var installer = new HytaleInstaller(
             http,
-            options.Setting("RL_HYTALE_ROOT") ?? HytaleLayout.OfficialRoot());
+            options.Setting("RL_HYTALE_ROOT") ?? HytaleLayout.OfficialRoot(),
+            auth: new HytaleDownloaderAuth(http));
         var mirrors = new HytaleMirrors(store);
 
         var accounts = new HytaleAccounts(

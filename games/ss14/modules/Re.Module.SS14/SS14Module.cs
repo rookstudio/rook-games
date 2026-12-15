@@ -90,11 +90,13 @@ public sealed class SS14Module : ILauncherModule
             Rid = options.Setting("RL_SS14_RID"),
             PublicKeyPem = publicKey,
         });
+        var accountProvider = new SS14AccountProvider(auth);
         var accounts = new SS14Accounts(
             services.Find<IAccountDirectory>(),
             services.Find<IAccountSessionBroker>(),
             auth,
-            services.Find<IAccountRegistrar>());
+            services.Find<IAccountRegistrar>(),
+            accountProvider);
         var state = new SS14State(services.Require<IStore>(), root);
         var netplay = services.Find<NetplayGameRegistry>();
         if (netplay is not null)
@@ -142,7 +144,7 @@ public sealed class SS14Module : ILauncherModule
                 options.MachineReadable,
                 options.GameProgress,
                 services.Find<IGameLaunchGate>()));
-        builder.AddAccountProvider(new SS14AccountProvider(auth));
+        builder.AddAccountProvider(accountProvider);
         builder.AddShareGame(new SS14ShareGame(state));
         if (services.Find<ServerBrowserRegistry>() is { } browsers)
         {
