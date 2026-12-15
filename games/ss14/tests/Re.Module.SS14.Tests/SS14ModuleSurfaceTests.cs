@@ -323,6 +323,92 @@ public sealed class SS14ModuleSurfaceTests
     }
 
     [Fact]
+    public async Task PlayRefusesWhenTheComposedLaunchGateBlocks()
+    {
+        var gate = new ScriptedLaunchGate(new LaunchGateDecision(
+            false,
+            "The interrupted content deployment could not be recovered.",
+            "rl content status --instance default"));
+        await using var fixture = await SS14ModuleFixture.StartAsync(
+            options => options with { NoDefaultHubs = true, LaunchGate = gate });
+        fixture.MapServer("ss14://play.example:1212");
+
+        var run = await fixture.Host.RunAsync(
+            "--json", "ss14", "play", "ss14://play.example:1212", "--allow-launch");
+
+        run.Succeeded.Should().BeFalse();
+        var error = SS14ModuleFixture.Error(run.StandardOutput);
+        error.GetProperty("code").GetString().Should().Be("ss14.launch-blocked");
+        error.GetProperty("message").GetString().Should()
+            .Contain("could not be recovered");
+        error.GetProperty("next").GetString().Should().Be("rl content status --instance default");
+        gate.Calls.Should().Be(1);
+        gate.GameIds.Should().Equal("eco:ss14");
+        gate.InstanceIds.Should().Equal(new string?[] { null });
+    }
+
+    [Fact]
+    public async Task PlayPreviewDoesNotCallTheLaunchGate()
+    {
+        var gate = new ScriptedLaunchGate(new LaunchGateDecision(
+            false, "The launch must be blocked.", "rl ss14 status"));
+        await using var fixture = await SS14ModuleFixture.StartAsync(
+            options => options with { NoDefaultHubs = true, LaunchGate = gate });
+        fixture.MapServer("ss14://play.example:1212");
+
+        var run = await fixture.Ok(
+            "--json", "ss14", "play", "ss14://play.example:1212");
+
+        SS14ModuleFixture.Payload(run.StandardOutput).GetProperty("preview").GetBoolean()
+            .Should().BeTrue();
+        gate.Calls.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task BundleLaunchesAndSurfacesWarningsWhenTheComposedLaunchGateAllows()
+    {
+        if (!OperatingSystem.IsLinux())
+            return;
+        var gate = new ScriptedLaunchGate(new LaunchGateDecision(true)
+        {
+            Warnings = ["The interrupted deployment was completed."],
+        });
+        var scratch = Path.Combine(
+            Path.GetTempPath(), "re-ss14-loader-tests", Guid.NewGuid().ToString("n"));
+        Directory.CreateDirectory(scratch);
+        var marker = Path.Combine(scratch, "launched");
+        var loader = Path.Combine(scratch, "loader.sh");
+        File.WriteAllText(loader, $"#!/bin/sh\nprintf started > '{marker}'\nexit 0\n");
+        File.SetUnixFileMode(
+            loader,
+            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        try
+        {
+            await using var fixture = await SS14ModuleFixture.StartAsync(
+                options => options with { LaunchGate = gate, LoaderPath = loader });
+            SeedEngine(fixture, "298.0.0");
+            var path = CreateBundle(fixture, "texture.png");
+
+            var run = await fixture.Ok(
+                "--json", "ss14", "bundle", path, "--allow-launch");
+
+            var payload = SS14ModuleFixture.Payload(run.StandardOutput);
+            payload.GetProperty("started").GetBoolean().Should().BeTrue();
+            payload.GetProperty("successful").GetBoolean().Should().BeTrue();
+            Field(run.StandardOutput, "Warning").Should()
+                .Contain("interrupted deployment was completed");
+            File.Exists(marker).Should().BeTrue();
+            gate.Calls.Should().Be(1);
+            gate.GameIds.Should().Equal("eco:ss14");
+            gate.InstanceIds.Should().Equal(new string?[] { null });
+        }
+        finally
+        {
+            Directory.Delete(scratch, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task RedialRefusesAnInvalidEngineCommandQueue()
     {
         await using var fixture = await SS14ModuleFixture.StartAsync();
@@ -553,6 +639,39 @@ public sealed class SS14ModuleSurfaceTests
         return Directory.Exists(engines)
             ? Directory.GetFiles(engines)
             : [];
+    }
+
+
+    private static string? Field(string output, string label)
+    {
+        using var document = JsonDocument.Parse(output.Trim());
+        foreach (var field in document.RootElement
+            .GetProperty("data").GetProperty("fields").EnumerateArray())
+        {
+            if (string.Equals(field.GetProperty("label").GetString(), label, StringComparison.Ordinal))
+                return field.GetProperty("value").GetString();
+        }
+        return null;
+    }
+
+    private sealed class ScriptedLaunchGate(LaunchGateDecision decision) : IGameLaunchGate
+    {
+        public int Calls { get; private set; }
+
+        public List<string> GameIds { get; } = [];
+
+        public List<string?> InstanceIds { get; } = [];
+
+        public Task<LaunchGateDecision> PrepareLaunchAsync(
+            string gameId,
+            string? instanceId,
+            CancellationToken ct = default)
+        {
+            Calls++;
+            GameIds.Add(gameId);
+            InstanceIds.Add(instanceId);
+            return Task.FromResult(decision);
+        }
     }
 
     private static string CreateBundle(

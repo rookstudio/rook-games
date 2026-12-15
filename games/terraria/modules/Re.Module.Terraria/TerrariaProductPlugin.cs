@@ -18,14 +18,15 @@ internal sealed class TerrariaProductPlugin(
     TerrariaMods mods,
     TerrariaModCatalog catalog,
     IProgress<OperationProgress>? operationProgress,
-    IExternalPlaySessions? externalPlays = null) : IPlugin
+    IExternalPlaySessions? externalPlays = null,
+    IGameLaunchGate? launchGate = null) : IPlugin
 {
     internal static readonly PluginId Id = new("re.product.terraria");
 
     public void Configure(IPluginBuilder builder)
     {
         builder.Export<ITerrariaOperations>(_ => new TerrariaOperations(
-            game, mods, catalog, operationProgress, externalPlays));
+            game, mods, catalog, operationProgress, externalPlays, launchGate));
         builder.AddCommandsFromAssembly(
             typeof(TerrariaProductPlugin).Assembly, typeof(ITerrariaOperations));
     }
@@ -42,7 +43,8 @@ internal sealed class TerrariaOperations(
     TerrariaMods mods,
     TerrariaModCatalog catalog,
     IProgress<OperationProgress>? operationProgress,
-    IExternalPlaySessions? externalPlays = null) : ITerrariaOperations
+    IExternalPlaySessions? externalPlays = null,
+    IGameLaunchGate? launchGate = null) : ITerrariaOperations
 {
     public async Task<ProductCommandResult> ExecuteAsync(
         string operation,
@@ -234,9 +236,39 @@ internal sealed class TerrariaOperations(
     {
         var status = await game.StatusAsync(ct).ConfigureAwait(false);
         var edition = input.Edition ?? status.PreferredEdition;
+        var warnings = new List<string>();
+        if (launchGate is not null && input.AllowLaunch)
+        {
+            var gate = await TerrariaLaunchGate
+                .PrepareAsync(launchGate, "rl terraria status", ct)
+                .ConfigureAwait(false);
+            if (gate.Decision is not null)
+                warnings.AddRange(gate.Decision.Warnings);
+            if (gate.Failure is { } failure)
+            {
+                if (failure.Code == TerrariaLaunchGate.FailedCode)
+                    return ProductCommandResult.Failed(failure);
+                var blocked = TerrariaActionResult.Refuse(
+                    edition, "play", failure.Message, failure.Next);
+                var blockedFields = ResultFields(blocked);
+                blockedFields.Add(new ResultField("Error code", failure.Code));
+                blockedFields.AddRange(warnings.Select(
+                    warning => new ResultField("Warning", warning)));
+                blockedFields.Add(new ResultField("Next", failure.Next!));
+                return new RichProductResult(
+                    false,
+                    blockedFields,
+                    ProductPresentation.Panel("Terraria launch refused", blockedFields),
+                    blocked)
+                {
+                    Error = failure,
+                };
+            }
+        }
         var result = await game.LaunchAsync(edition, input.AllowLaunch, null, ct)
             .ConfigureAwait(false);
         var fields = ResultFields(result);
+        fields.AddRange(warnings.Select(warning => new ResultField("Warning", warning)));
         if (result.Preview)
         {
             fields.Add(new ResultField(
@@ -769,6 +801,44 @@ internal sealed class TerrariaOperations(
     }
 }
 
+
+/// <summary>The one launch-gate composition Terraria uses for both direct Play and netplay joins:
+/// the same ecosystem id and single-install instance id, one failure code, and a refused outcome
+/// that preserves the gate's blocking reason and next command.</summary>
+internal static class TerrariaLaunchGate
+{
+    internal const string FailedCode = "terraria.launch-gate-failed";
+    internal const string BlockedCode = "terraria.launch-blocked";
+
+    internal static async Task<(LaunchGateDecision? Decision, ProductError? Failure)> PrepareAsync(
+        IGameLaunchGate gate,
+        string fallbackNext,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(gate);
+        LaunchGateDecision decision;
+        try
+        {
+            decision = await gate
+                .PrepareLaunchAsync(
+                    TerrariaGameStatus.EcosystemId, ContentInstanceIds.Single, ct)
+                .ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            return (null, new ProductError(FailedCode, exception.Message, Next: fallbackNext));
+        }
+
+        if (decision.Allowed)
+            return (decision, null);
+
+        var next = string.IsNullOrWhiteSpace(decision.Next) ? fallbackNext : decision.Next;
+        var reason = string.IsNullOrWhiteSpace(decision.BlockingReason)
+            ? "The platform launch gate blocked this launch."
+            : decision.BlockingReason;
+        return (decision, new ProductError(BlockedCode, $"{reason} Run: {next}", next));
+    }
+}
 
 /// <summary>Starts the external play watch after Steam accepts a launch handoff. Steam owns the
 /// process, so the watcher only observes the known edition process and never claims supervision.</summary>

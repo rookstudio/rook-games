@@ -711,6 +711,84 @@ public sealed class SunriseModuleTests
     }
 
     [Fact]
+    public async Task PlayStopsWhenTheComposedLaunchGateBlocks()
+    {
+        var gate = new ScriptedLaunchGate(new LaunchGateDecision(
+            false,
+            "The interrupted content deployment could not be recovered.",
+            "rl content status --instance default"));
+        await using var fixture = await SunriseModuleFixture.StartAsync(launchGate: gate);
+        await fixture.SelectOnlineAccountAsync();
+        await fixture.Ok("sunrise", "create", "Demo");
+
+        var run = await fixture.Fails(
+            "--json", "sunrise", "play", "--offline", "--allow-launch");
+
+        SunriseModuleFixture.ErrorCode(run.StandardOutput)
+            .Should().Be("sunrise.launch-blocked");
+        SunriseModuleFixture.Field(run.StandardOutput, "Error")
+            .Should().Contain("could not be recovered");
+        SunriseModuleFixture.Field(run.StandardOutput, "Next")
+            .Should().Be("rl content status --instance default");
+        gate.Calls.Should().Be(1);
+        gate.GameIds.Should().Equal("eco:sunrise");
+        gate.InstanceIds.Should().Equal("demo");
+        File.Exists(Path.Combine(fixture.SunriseRoot, "instances", "demo", "launched"))
+            .Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task PlayLaunchesAndSurfacesWarningsWhenTheComposedLaunchGateAllows()
+    {
+        if (!OperatingSystem.IsLinux())
+            return; // The shipping Sunrise game and its archive are Linux-only.
+
+        var gate = new ScriptedLaunchGate(new LaunchGateDecision(true)
+        {
+            Warnings = ["The interrupted deployment was completed."],
+        });
+        await using var fixture = await SunriseModuleFixture.StartAsync(launchGate: gate);
+        await fixture.SelectOnlineAccountAsync();
+        await fixture.Ok("sunrise", "create", "Demo");
+        fixture.WriteFakeBuild(clientScript: """
+            #!/bin/sh
+            printf started > "$SUNRISE_HOME/launched"
+            exit 0
+            """);
+        await fixture.Ok("sunrise", "select", "Demo");
+
+        var run = await fixture.Ok(
+            "--json", "sunrise", "play", "--offline", "--allow-launch");
+
+        SunriseModuleFixture.Field(run.StandardOutput, "Launch").Should().Be("approved");
+        SunriseModuleFixture.Field(run.StandardOutput, "Started").Should().Be("yes");
+        SunriseModuleFixture.Field(run.StandardOutput, "Warning")
+            .Should().Contain("interrupted deployment was completed");
+        File.ReadAllText(Path.Combine(fixture.SunriseRoot, "instances", "demo", "launched"))
+            .Should().Be("started");
+        gate.Calls.Should().Be(1);
+        gate.GameIds.Should().Equal("eco:sunrise");
+        gate.InstanceIds.Should().Equal("demo");
+    }
+
+    [Fact]
+    public async Task PlayPreviewDoesNotCallTheLaunchGate()
+    {
+        var gate = new ScriptedLaunchGate(new LaunchGateDecision(
+            false, "The launch must be blocked.", "rl sunrise status"));
+        await using var fixture = await SunriseModuleFixture.StartAsync(launchGate: gate);
+        await fixture.SelectOnlineAccountAsync();
+        await fixture.Ok("sunrise", "create", "Demo");
+        fixture.WriteFakeBuild();
+        await fixture.Ok("sunrise", "select", "Demo");
+
+        var run = await fixture.Ok("--json", "sunrise", "play", "--offline");
+
+        SunriseModuleFixture.Field(run.StandardOutput, "Launch").Should().Be("preview");
+        gate.Calls.Should().Be(0);
+    }
+
+    [Fact]
     public async Task AccountsReportsOfflinePlayWithoutASelection()
     {
         await using var fixture = await SunriseModuleFixture.StartAsync();
@@ -827,4 +905,25 @@ public sealed class SunriseModuleTests
             _ => SunriseModuleFixture.Bytes(asset));
         return manifestSha;
     }
+
+    private sealed class ScriptedLaunchGate(LaunchGateDecision decision) : IGameLaunchGate
+    {
+        public int Calls { get; private set; }
+
+        public List<string> GameIds { get; } = [];
+
+        public List<string?> InstanceIds { get; } = [];
+
+        public Task<LaunchGateDecision> PrepareLaunchAsync(
+            string gameId,
+            string? instanceId,
+            CancellationToken ct = default)
+        {
+            Calls++;
+            GameIds.Add(gameId);
+            InstanceIds.Add(instanceId);
+            return Task.FromResult(decision);
+        }
+    }
+
 }

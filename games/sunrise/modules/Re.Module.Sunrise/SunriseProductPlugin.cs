@@ -24,7 +24,8 @@ internal sealed class SunriseProductPlugin(
     SunriseState? state = null,
     IProgress<OperationProgress>? operationProgress = null,
     Action<IStore>? activateStore = null,
-    IPlayStats? stats = null) : IPlugin
+    IPlayStats? stats = null,
+    IGameLaunchGate? launchGate = null) : IPlugin
 {
     internal static readonly PluginId Id = new("re.product.sunrise");
 
@@ -33,7 +34,7 @@ internal sealed class SunriseProductPlugin(
         builder.Export<ISunriseOperations>(_ =>
             new SunriseOperationsAdapter(
                 launcher, launch, sessions, installer, preparation, state, operationProgress,
-                stats));
+                stats, launchGate));
         builder.Export<ISunriseInstanceListing>(_ => new SunriseInstanceListing(launcher));
         builder.AddCommandsFromAssembly(
             typeof(SunriseProductPlugin).Assembly, typeof(ISunriseOperations));
@@ -60,7 +61,8 @@ internal sealed class SunriseOperationsAdapter(
     SunrisePreparation? preparation = null,
     SunriseState? state = null,
     IProgress<OperationProgress>? operationProgress = null,
-    IPlayStats? stats = null) : ISunriseOperations
+    IPlayStats? stats = null,
+    IGameLaunchGate? launchGate = null) : ISunriseOperations
 {
     public async Task<ProductCommandResult> ExecuteAsync(
         string operation,
@@ -244,6 +246,48 @@ internal sealed class SunriseOperationsAdapter(
                 + "online account. Offline form: " + SunriseGameStatus.OfflinePlayCommand);
         }
         var instance = await SunriseResolver.ResolveAsync(launcher, input.Instance, ct);
+        var warnings = new List<string>();
+        if (launchGate is not null && input.AllowLaunch)
+        {
+            LaunchGateDecision decision;
+            try
+            {
+                decision = await launchGate
+                    .PrepareLaunchAsync(SunriseIds.Ecosystem, instance.Id, ct)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                return ProductCommandResult.Failed(new ProductError(
+                    "sunrise.launch-gate-failed",
+                    exception.Message,
+                    await NextAfterPlayAsync(ct).ConfigureAwait(false)));
+            }
+            warnings.AddRange(decision.Warnings);
+            if (!decision.Allowed)
+            {
+                var next = string.IsNullOrWhiteSpace(decision.Next)
+                    ? await NextAfterPlayAsync(ct).ConfigureAwait(false)
+                    : decision.Next;
+                var reason = string.IsNullOrWhiteSpace(decision.BlockingReason)
+                    ? "The platform launch gate blocked this launch."
+                    : decision.BlockingReason;
+                var failure = new ProductError(
+                    "sunrise.launch-blocked", $"{reason} Run: {next}", next);
+                return new ProductCommandResult(
+                    false,
+                    [
+                        new ResultField("Instance", $"{instance.Name} ({instance.Id})"),
+                        new ResultField("Error code", failure.Code),
+                        new ResultField("Error", failure.Message),
+                        .. warnings.Select(warning => new ResultField("Warning", warning)),
+                        new ResultField("Next", next),
+                    ])
+                {
+                    Error = failure,
+                };
+            }
+        }
         var result = await launch.LaunchAsync(
             new ApplicationLaunchRequest(
                 new LaunchTarget(instance.Id, SunrisePlugin.Kind),
@@ -283,6 +327,8 @@ internal sealed class SunriseOperationsAdapter(
             fields.Add(new ResultField("Consent", result.Consent));
         if (result.Recovered.Count > 0)
             fields.Add(new ResultField("Recovered", string.Join("; ", result.Recovered)));
+        foreach (var warning in warnings)
+            fields.Add(new ResultField("Warning", warning));
         if (result.Refusal is not null || !result.Approved)
             fields.Add(new ResultField("Next", await NextAfterPlayAsync(ct)));
 

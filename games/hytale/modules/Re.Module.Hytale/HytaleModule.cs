@@ -47,6 +47,7 @@ public sealed class HytaleModule : ILauncherModule
         var playStats = services.Find<IPlayStats>();
         var launchOutputs = services.Find<ILaunchSessionOutputs>();
         var daemon = services.Find<DaemonGateway>();
+        var launchGate = services.Find<IGameLaunchGate>();
 
         var discovery = new HytaleDiscovery(new HytaleDiscoveryOptions(
             Root: options.Setting("RL_HYTALE_ROOT"),
@@ -118,7 +119,8 @@ public sealed class HytaleModule : ILauncherModule
                 options.Progress,
                 playStats,
                 accounts,
-                daemon));
+                daemon,
+                launchGate));
         builder.AddPlugin(
             HytaleCatalogPlugin.Id,
             new HytaleCatalogPlugin(

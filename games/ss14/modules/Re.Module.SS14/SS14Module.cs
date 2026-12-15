@@ -136,7 +136,12 @@ public sealed class SS14Module : ILauncherModule
         builder.AddPlugin(SS14Kinds.PluginId, new SS14Plugin(game));
         builder.AddPlugin(
             SS14ProductPlugin.Id,
-            new SS14ProductPlugin(game, launch, options.MachineReadable, options.GameProgress));
+            new SS14ProductPlugin(
+                game,
+                launch,
+                options.MachineReadable,
+                options.GameProgress,
+                services.Find<IGameLaunchGate>()));
         builder.AddAccountProvider(new SS14AccountProvider(auth));
         builder.AddShareGame(new SS14ShareGame(state));
         if (services.Find<ServerBrowserRegistry>() is { } browsers)

@@ -18,7 +18,8 @@ internal sealed class SS14Operations(
     LaunchWorkflow? launchWorkflow,
     bool machineReadable = false,
     IProgress<GameProgress>? progress = null,
-    SS14LauncherJournal? journal = null) : ISS14Operations
+    SS14LauncherJournal? journal = null,
+    IGameLaunchGate? launchGate = null) : ISS14Operations
 {
     private readonly IProgress<SS14Progress>? _progress =
         progress is null ? null : new ProgressAdapter(progress, machineReadable);
@@ -660,6 +661,47 @@ internal sealed class SS14Operations(
 
         if (launchWorkflow is null)
             return ProductCommandResult.Failure("The launch workflow is unavailable.");
+        var warnings = new List<string>();
+        if (launchGate is not null)
+        {
+            var nextFallback = $"rl ss14 play {parsed.Value} --allow-launch";
+            LaunchGateDecision decision;
+            try
+            {
+                decision = await launchGate
+                    .PrepareLaunchAsync(SS14GameStatus.EcosystemId, null, ct)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                return ProductCommandResult.Failed(new ProductError(
+                    "ss14.launch-gate-failed", exception.Message, nextFallback));
+            }
+            warnings.AddRange(decision.Warnings);
+            if (!decision.Allowed)
+            {
+                var gateNext = string.IsNullOrWhiteSpace(decision.Next)
+                    ? nextFallback
+                    : decision.Next;
+                var reason = string.IsNullOrWhiteSpace(decision.BlockingReason)
+                    ? "The platform launch gate blocked this launch."
+                    : decision.BlockingReason;
+                var failure = new ProductError(
+                    "ss14.launch-blocked", $"{reason} Run: {gateNext}", gateNext);
+                journal?.Append(failure.Code, failure.Message, gateNext);
+                return new ProductCommandResult(
+                    false,
+                    [
+                        new ResultField("Error code", failure.Code),
+                        new ResultField("Error", failure.Message),
+                        .. warnings.Select(warning => new ResultField("Warning", warning)),
+                        new ResultField("Next", gateNext),
+                    ])
+                {
+                    Error = failure,
+                };
+            }
+        }
         launch.SetRedialReason(input.RedialReason);
         var planForLaunch = await launch.PlanAsync(
             parsed.Value,
@@ -737,6 +779,8 @@ internal sealed class SS14Operations(
             fields.Add(new ResultField("Error code", refusal.Code));
             fields.Add(new ResultField("Refusal", refusal.Message));
         }
+        foreach (var warning in warnings)
+            fields.Add(new ResultField("Warning", warning));
         return new ProductCommandResult(result.Succeeded || result.Started, fields, view);
     }
 
@@ -775,6 +819,47 @@ internal sealed class SS14Operations(
         }
         if (launchWorkflow is null)
             return ProductCommandResult.Failure("The launch workflow is unavailable.");
+        var warnings = new List<string>();
+        if (launchGate is not null)
+        {
+            var nextFallback = "rl ss14 bundle " + inspection.Path + " --allow-launch";
+            LaunchGateDecision decision;
+            try
+            {
+                decision = await launchGate
+                    .PrepareLaunchAsync(SS14GameStatus.EcosystemId, null, ct)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                return ProductCommandResult.Failed(new ProductError(
+                    "ss14.launch-gate-failed", exception.Message, nextFallback));
+            }
+            warnings.AddRange(decision.Warnings);
+            if (!decision.Allowed)
+            {
+                var gateNext = string.IsNullOrWhiteSpace(decision.Next)
+                    ? nextFallback
+                    : decision.Next;
+                var reason = string.IsNullOrWhiteSpace(decision.BlockingReason)
+                    ? "The platform launch gate blocked this launch."
+                    : decision.BlockingReason;
+                var failure = new ProductError(
+                    "ss14.launch-blocked", $"{reason} Run: {gateNext}", gateNext);
+                journal?.Append(failure.Code, failure.Message, gateNext);
+                return new ProductCommandResult(
+                    false,
+                    [
+                        new ResultField("Error code", failure.Code),
+                        new ResultField("Error", failure.Message),
+                        .. warnings.Select(warning => new ResultField("Warning", warning)),
+                        new ResultField("Next", gateNext),
+                    ])
+                {
+                    Error = failure,
+                };
+            }
+        }
         var plan = await launch.PlanAsync(
             SS14Kinds.BundlePrefix + inspection.Path,
             string.IsNullOrWhiteSpace(input.Account)
@@ -815,7 +900,8 @@ internal sealed class SS14Operations(
             result.Succeeded || result.Started,
             [new ResultField("Bundle", inspection.Path),
                 new ResultField("Started", result.Started ? "yes" : "no"),
-                new ResultField("Successful", result.Successful ? "yes" : "no")],
+                new ResultField("Successful", result.Successful ? "yes" : "no"),
+                .. warnings.Select(warning => new ResultField("Warning", warning))],
             bundle);
     }
 

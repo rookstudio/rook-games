@@ -15,7 +15,7 @@ internal sealed class TerrariaNetplayGame(
 {
     internal const string Id = "terraria";
 
-    private const string PlayNext = "rl terraria play --allow-launch";
+    internal const string PlayNext = "rl terraria play --allow-launch";
 
     /// <inheritdoc />
     public string GameId => Id;

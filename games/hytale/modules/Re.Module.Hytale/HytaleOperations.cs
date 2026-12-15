@@ -23,7 +23,8 @@ internal sealed class HytaleOperations(
     bool machineReadable = false,
     IProgress<OperationProgress>? progress = null,
     IPlayStats? stats = null,
-    HytaleAccounts? accounts = null) : IHytaleOperations
+    HytaleAccounts? accounts = null,
+    IGameLaunchGate? launchGate = null) : IHytaleOperations
 {
     private readonly HytaleMods _mods = new(game);
     private readonly HytaleWorlds _worlds = new(game);
@@ -670,6 +671,60 @@ internal sealed class HytaleOperations(
                 + "start through the supervised process path.");
         }
 
+        var warnings = new List<string>();
+        if (launchGate is not null && input.AllowLaunch)
+        {
+            LaunchGateDecision decision;
+            try
+            {
+                decision = await launchGate
+                    .PrepareLaunchAsync(HytaleGameStatus.EcosystemId, instance.Id, ct)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                return ProductCommandResult.Failed(new ProductError(
+                    "hytale.launch-gate-failed",
+                    exception.Message,
+                    Next: "rl hytale status"));
+            }
+            warnings.AddRange(decision.Warnings);
+            if (!decision.Allowed)
+            {
+                var gateNext = string.IsNullOrWhiteSpace(decision.Next)
+                    ? "rl hytale status"
+                    : decision.Next;
+                var reason = string.IsNullOrWhiteSpace(decision.BlockingReason)
+                    ? "The platform launch gate blocked this launch."
+                    : decision.BlockingReason;
+                var failure = new ProductError(
+                    "hytale.launch-blocked", $"{reason} Run: {gateNext}", gateNext);
+                List<ResultField> blockedFields =
+                [
+                    new("Error code", failure.Code),
+                    new("Error", failure.Message),
+                    .. warnings.Select(warning => new ResultField("Warning", warning)),
+                    new("Next", gateNext),
+                ];
+                return new RichProductResult(
+                    false,
+                    blockedFields,
+                    ProductPresentation.Panel("Hytale launch refused", blockedFields),
+                    new HytalePlayView(
+                        instance.Id,
+                        profile?.Id ?? account!.Id,
+                        Preview: false,
+                        Started: false,
+                        ExitCode: null,
+                        Launch: "refused",
+                        Online: online,
+                        AccountId: account?.Id))
+                {
+                    Error = failure,
+                };
+            }
+        }
+
         launch.SetOverrides(HytaleArguments.Split(input.Args), javaOverride);
         AccountSessionLease? sessionLease = null;
         try
@@ -736,6 +791,8 @@ internal sealed class HytaleOperations(
                 fields.Add(new ResultField("Consent", result.Consent));
             if (result.Recovered.Count > 0)
                 fields.Add(new ResultField("Recovered", string.Join("; ", result.Recovered)));
+            foreach (var warning in warnings)
+                fields.Add(new ResultField("Warning", warning));
             fields.Add(new ResultField(
                 "Next",
                 result.Refusal?.Next

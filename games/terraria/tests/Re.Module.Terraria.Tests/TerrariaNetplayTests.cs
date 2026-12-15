@@ -1,6 +1,7 @@
 using FluentAssertions;
 using Re.Eco.Terraria;
 using Re.Module.Sdk;
+using Re.Product;
 using Re.Steam;
 
 namespace Re.Module.Terraria.Tests;
@@ -193,6 +194,52 @@ public sealed class TerrariaNetplayTests
     }
 
     [Fact]
+    public async Task ModuleNetplayJoinRefusesWhenTheComposedLaunchGateBlocks()
+    {
+        var gate = new ScriptedLaunchGate(new LaunchGateDecision(
+            false,
+            "The interrupted content deployment could not be recovered."));
+        await using var fixture = await TerrariaModuleFixture.StartAsync(
+            bootstrapReady: true, launchGate: gate);
+        var adapter = fixture.Host.Services.Find<NetplayGameRegistry>()!
+            .Find("terraria")!;
+
+        var result = await adapter.LaunchJoinAsync(
+            "tmodloader", "127.0.0.1", 7777, null!, CancellationToken.None);
+
+        result.Started.Should().BeFalse();
+        result.Error.Should().Contain("could not be recovered");
+        result.Next.Should().Be("rl terraria play --allow-launch");
+        gate.Calls.Should().Be(1);
+        gate.GameIds.Should().Equal("eco:terraria");
+        gate.InstanceIds.Should().Equal(ContentInstanceIds.Single);
+        fixture.Plays.Started.Should().BeEmpty(
+            "the blocked gate must not hand the netplay join to Steam");
+    }
+
+    [Fact]
+    public async Task ModuleNetplayJoinProceedsWhenTheComposedLaunchGateAllows()
+    {
+        var gate = new ScriptedLaunchGate(new LaunchGateDecision(true)
+        {
+            Warnings = ["The interrupted deployment was completed."],
+        });
+        await using var fixture = await TerrariaModuleFixture.StartAsync(
+            bootstrapReady: true, launchGate: gate);
+        var adapter = fixture.Host.Services.Find<NetplayGameRegistry>()!
+            .Find("terraria")!;
+
+        var result = await adapter.LaunchJoinAsync(
+            "tmodloader", "127.0.0.1", 7777, null!, CancellationToken.None);
+
+        result.Started.Should().BeTrue(result.Error);
+        gate.Calls.Should().Be(1);
+        gate.GameIds.Should().Equal("eco:terraria");
+        gate.InstanceIds.Should().Equal(ContentInstanceIds.Single);
+        fixture.Plays.Started.Should().ContainSingle();
+    }
+
+    [Fact]
     public async Task ModuleRegistersTheAdapterForTerraria()
     {
         await using var fixture = await TerrariaModuleFixture.StartAsync();
@@ -267,5 +314,25 @@ public sealed class TerrariaNetplayTests
             {
                 LaunchOutcome = TerrariaLaunchOutcome.ExternalHandoff,
             };
+    }
+
+    private sealed class ScriptedLaunchGate(LaunchGateDecision decision) : IGameLaunchGate
+    {
+        public int Calls { get; private set; }
+
+        public List<string> GameIds { get; } = [];
+
+        public List<string?> InstanceIds { get; } = [];
+
+        public Task<LaunchGateDecision> PrepareLaunchAsync(
+            string gameId,
+            string? instanceId,
+            CancellationToken ct = default)
+        {
+            Calls++;
+            GameIds.Add(gameId);
+            InstanceIds.Add(instanceId);
+            return Task.FromResult(decision);
+        }
     }
 }

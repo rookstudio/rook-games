@@ -64,7 +64,8 @@ internal sealed class TerrariaModuleFixture : IAsyncDisposable
         bool appsInstalled = true,
         bool bootstrapReady = false,
         bool catalogAvailable = true,
-        string? tmodLoaderBetaKey = null)
+        string? tmodLoaderBetaKey = null,
+        IGameLaunchGate? launchGate = null)
     {
         var root = Path.Combine(
             Path.GetTempPath(), "re-terraria-module-tests", Guid.NewGuid().ToString("n"));
@@ -85,6 +86,8 @@ internal sealed class TerrariaModuleFixture : IAsyncDisposable
         services.Provide(http.CreateClient());
         var plays = new FakeTerrariaExternalPlays();
         services.Provide<IExternalPlaySessions>(plays);
+        if (launchGate is not null)
+            services.Provide<IGameLaunchGate>(launchGate);
 
         var steamRoot = Path.Combine(root, "steam");
         if (withSteam)

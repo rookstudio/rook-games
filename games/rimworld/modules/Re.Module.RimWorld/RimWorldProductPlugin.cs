@@ -21,7 +21,8 @@ internal sealed class RimWorldProductPlugin(
     RimWorldPlan plan,
     RimWorldLaunch launch,
     LaunchWorkflow? launchWorkflow = null,
-    RimWorldWorkshopCatalog? workshopCatalog = null) : IPlugin
+    RimWorldWorkshopCatalog? workshopCatalog = null,
+    IGameLaunchGate? launchGate = null) : IPlugin
 {
     internal static readonly PluginId Id = new("re.product.rimworld");
 
@@ -39,7 +40,7 @@ internal sealed class RimWorldProductPlugin(
                 DisplayName: "RimWorld install"));
 
         builder.Export<IRimWorldOperations>(_ =>
-            new RimWorldOperations(workspace, launch, launchWorkflow, workshopCatalog));
+            new RimWorldOperations(workspace, launch, launchWorkflow, workshopCatalog, launchGate));
         builder.Export<IStorageBoundaryProvider>(_ => storage);
         builder.Export<IReconcilable>(_ => plan);
         builder.Export<ILaunchable>(_ => launch);
@@ -59,7 +60,8 @@ internal sealed class RimWorldOperations(
     RimWorldWorkspace workspace,
     RimWorldLaunch launch,
     LaunchWorkflow? launchWorkflow = null,
-    RimWorldWorkshopCatalog? workshopCatalog = null) : IRimWorldOperations
+    RimWorldWorkshopCatalog? workshopCatalog = null,
+    IGameLaunchGate? launchGate = null) : IRimWorldOperations
 {
     public async Task<ProductCommandResult> ExecuteAsync(
         string operation,
@@ -299,6 +301,51 @@ internal sealed class RimWorldOperations(
         // the install overload keeps the working area and entrypoint on the same layout.
         var executable = RimWorldLaunch.FindExecutable(install);
 
+        var warnings = new List<string>();
+        if (launchGate is not null && input.AllowLaunch)
+        {
+            LaunchGateDecision decision;
+            try
+            {
+                decision = await launchGate
+                    .PrepareLaunchAsync(
+                        RimWorldGameStatus.EcosystemId, ContentInstanceIds.Single, ct)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                return PlayFailure("rimworld.launch-gate-failed", exception.Message);
+            }
+            warnings.AddRange(decision.Warnings);
+            if (!decision.Allowed)
+            {
+                var gateNext = string.IsNullOrWhiteSpace(decision.Next)
+                    ? "rl rimworld status"
+                    : decision.Next;
+                var reason = string.IsNullOrWhiteSpace(decision.BlockingReason)
+                    ? "The platform launch gate blocked this launch."
+                    : decision.BlockingReason;
+                var failure = new ProductError(
+                    "rimworld.launch-blocked", $"{reason} Run: {gateNext}", gateNext);
+                return PlayResult(
+                    new RimWorldPlayResult(
+                        "play",
+                        Preview: false,
+                        Launched: false,
+                        Program: null,
+                        arguments,
+                        SteamFallback: null,
+                        Error: failure.Message)
+                    {
+                        Next = gateNext,
+                    },
+                    warnings) with
+                {
+                    Error = failure,
+                };
+            }
+        }
+
         // A Steam-owned install can be handed to the client on request, and must be when no native
         // executable exists. That handoff is external; every native start goes through the shared
         // workflow below.
@@ -307,14 +354,17 @@ internal sealed class RimWorldOperations(
             var steam = await workspace
                 .LaunchViaSteamAsync(input.AllowLaunch, arguments, ct)
                 .ConfigureAwait(false);
-            return PlayResult(steam);
+            return PlayResult(steam, warnings);
         }
 
         launch.SetArguments(arguments);
         try
         {
             if (launchWorkflow is null)
-                return await UnsupervisedPlayAsync(input.AllowLaunch, ct).ConfigureAwait(false);
+            {
+                return await UnsupervisedPlayAsync(input.AllowLaunch, warnings, ct)
+                    .ConfigureAwait(false);
+            }
 
             ApplicationLaunchResult launched;
             try
@@ -330,7 +380,7 @@ internal sealed class RimWorldOperations(
                 return PlayFailure("rimworld.launch-failed", exception.Message);
             }
 
-            return PlayResult(launched);
+            return PlayResult(launched, warnings);
         }
         finally
         {
@@ -343,6 +393,7 @@ internal sealed class RimWorldOperations(
     /// rather than bypassing the kernel.</summary>
     private async Task<ProductCommandResult> UnsupervisedPlayAsync(
         bool allowLaunch,
+        IReadOnlyList<string> warnings,
         CancellationToken ct)
     {
         LaunchDescription description;
@@ -373,10 +424,12 @@ internal sealed class RimWorldOperations(
             description.Executable,
             description.Arguments,
             SteamFallback: null,
-            Error: null));
+            Error: null), warnings);
     }
 
-    private static ProductCommandResult PlayResult(ApplicationLaunchResult launched)
+    private static ProductCommandResult PlayResult(
+        ApplicationLaunchResult launched,
+        IReadOnlyList<string>? warnings = null)
     {
         ArgumentNullException.ThrowIfNull(launched);
         var description = launched.Preview?.Description;
@@ -394,7 +447,7 @@ internal sealed class RimWorldOperations(
             arguments,
             SteamFallback: null,
             error);
-        var rendered = PlayResult(result);
+        var rendered = PlayResult(result, warnings);
         if (error is null)
             return rendered;
         return rendered with
@@ -405,7 +458,9 @@ internal sealed class RimWorldOperations(
         };
     }
 
-    private static ProductCommandResult PlayResult(RimWorldPlayResult result)
+    private static ProductCommandResult PlayResult(
+        RimWorldPlayResult result,
+        IReadOnlyList<string>? warnings = null)
     {
         ArgumentNullException.ThrowIfNull(result);
         var view = new RimWorldPlayView(
@@ -428,6 +483,8 @@ internal sealed class RimWorldOperations(
             fields.Add(new ResultField("Steam fallback", result.SteamFallback));
         if (!string.IsNullOrWhiteSpace(result.Error))
             fields.Add(new ResultField("Error", result.Error));
+        if (warnings is { Count: > 0 })
+            fields.AddRange(warnings.Select(warning => new ResultField("Warning", warning)));
         fields.Add(new ResultField("Next", result.Next));
         var succeeded = result.Preview ? result.Error is null : result.Launched;
         return new ProductCommandResult(succeeded, fields, view);

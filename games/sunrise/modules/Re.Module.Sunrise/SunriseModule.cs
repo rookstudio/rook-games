@@ -7,6 +7,7 @@ using Re.Eco.Sunrise;
 using Re.Module.Sdk;
 using Re.Platform;
 using Re.Platform.Local;
+using Re.Product;
 
 [assembly: LauncherModuleContract(ModuleContract.Version)]
 
@@ -85,6 +86,7 @@ public sealed class SunriseModule : ILauncherModule
                 state,
                 options.Progress,
                 store => activeStore = store,
-                playStats));
+                playStats,
+                services.Find<IGameLaunchGate>()));
     }
 }

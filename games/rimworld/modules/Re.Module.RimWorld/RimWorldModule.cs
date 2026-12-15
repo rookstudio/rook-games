@@ -5,6 +5,7 @@ using Re.Platform;
 using Re.Kernel;
 using Re.Module.Sdk;
 using Re.Platform.Local;
+using Re.Product;
 using Re.Product.Sharing;
 using Re.Steam;
 
@@ -73,7 +74,8 @@ public sealed class RimWorldModule : ILauncherModule
                 new RimWorldPlan(workspace),
                 new RimWorldLaunch(workspace),
                 services.Find<LaunchWorkflow>(),
-                workshopCatalog));
+                workshopCatalog,
+                services.Find<IGameLaunchGate>()));
         builder.AddContentSortProvider(new RimWorldSortProvider(workspace));
         builder.AddShareGame(new RimWorldShareGame(workspace));
         builder.AddDoctorProbe(new RimWorldDoctorProbe(workspace));

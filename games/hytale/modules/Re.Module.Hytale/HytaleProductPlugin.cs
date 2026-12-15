@@ -21,7 +21,8 @@ internal sealed class HytaleProductPlugin(
     IProgress<Re.Application.OperationProgress>? progress = null,
     IPlayStats? stats = null,
     HytaleAccounts? accounts = null,
-    DaemonGateway? daemon = null) : IPlugin
+    DaemonGateway? daemon = null,
+    IGameLaunchGate? launchGate = null) : IPlugin
 {
     internal static readonly PluginId Id = new("re.product.hytale");
 
@@ -29,7 +30,7 @@ internal sealed class HytaleProductPlugin(
     {
         builder.Export<IHytaleOperations>(_ => new HytaleOperations(
             game, launch, installer, mirrors, launchWorkflow, machineReadable, progress, stats,
-            accounts));
+            accounts, launchGate));
         builder.Export<IHytaleInstanceListing>(_ => new HytaleInstanceListing(game));
         builder.Export<IHytaleProfileListing>(_ => new HytaleProfileListing(game));
         builder.Export<IHytaleWorldOperations>(_ => new HytaleWorldOperations(game));

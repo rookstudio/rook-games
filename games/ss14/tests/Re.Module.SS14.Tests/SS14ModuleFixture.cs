@@ -6,6 +6,7 @@ using Re.Eco.SS14;
 using Re.Module.Sdk;
 using Re.Module.Testing;
 using Re.Platform.Local;
+using Re.Product;
 using Re.Testing;
 
 namespace Re.Module.SS14.Tests;
@@ -38,6 +39,12 @@ internal sealed record SS14ModuleFixtureOptions
     /// <summary>Overrides the broker's account-health answer while keeping the real account
     /// directory and registrar.</summary>
     public Func<Account, string?, AccountHealth>? Health { get; init; }
+
+    /// <summary>Supplies the platform launch gate the module composes into Play.</summary>
+    public IGameLaunchGate? LaunchGate { get; init; }
+
+    /// <summary>Overrides <c>RL_SS14_LOADER</c>, for example a script that records a launch.</summary>
+    public string? LoaderPath { get; init; }
 }
 
 /// <summary>A real module host over a temp data root and a canned HTTP transport. Every command
@@ -114,6 +121,8 @@ internal sealed class SS14ModuleFixture : IAsyncDisposable
         services.Provide<IStore>(
             options.NonAtomicStore ? new NonAtomicStore() : new InMemoryStore());
         services.Provide(http.CreateClient());
+        if (options.LaunchGate is not null)
+            services.Provide<IGameLaunchGate>(options.LaunchGate);
 
         var prompt = new TestPrompt { IsInteractive = options.Interactive };
         TestAccounts? accounts = null;
@@ -148,6 +157,8 @@ internal sealed class SS14ModuleFixture : IAsyncDisposable
             configuration["RL_SS14_MODULES_URL"] = modulesUrl;
         if (options.Rid is { Length: > 0 } rid)
             configuration["RL_SS14_RID"] = rid;
+        if (options.LoaderPath is { Length: > 0 } loader)
+            configuration["RL_SS14_LOADER"] = loader;
 
         var host = await ModuleTestHost.StartAsync(
             new SS14Module(),

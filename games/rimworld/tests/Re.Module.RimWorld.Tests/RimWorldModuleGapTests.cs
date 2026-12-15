@@ -208,6 +208,75 @@ public sealed class RimWorldModuleGapTests
     }
 
     [Fact]
+    public async Task PlayStopsWhenTheComposedLaunchGateBlocks()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+        var gate = new ScriptedLaunchGate(new LaunchGateDecision(
+            false,
+            "The interrupted content deployment could not be recovered.",
+            "rl content status --instance install"));
+        using var fixture = new RimWorldFixture(gate);
+        fixture.WriteConfig(["ludeon.rimworld"]);
+        var marker = Path.Combine(fixture.Root, "launched");
+        var executable = Path.Combine(fixture.Game, "RimWorldLinux");
+        File.WriteAllText(executable, $"#!/bin/sh\necho launched > '{marker}'\nexit 0\n");
+        File.SetUnixFileMode(
+            executable,
+            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        await using var host = await fixture.StartAsync();
+
+        var play = await host.RunAsync("--json", "rimworld", "play", "--allow-launch");
+
+        play.Succeeded.Should().BeFalse();
+        using var document = JsonDocument.Parse(play.StandardOutput.Trim());
+        var data = document.RootElement.GetProperty("data");
+        data.GetProperty("error").GetProperty("code").GetString()
+            .Should().Be("rimworld.launch-blocked");
+        data.GetProperty("error").GetProperty("message").GetString()
+            .Should().Contain("could not be recovered");
+        data.GetProperty("error").GetProperty("next").GetString()
+            .Should().Be("rl content status --instance install");
+        gate.Calls.Should().Be(1);
+        gate.GameIds.Should().Equal("eco:rimworld");
+        gate.InstanceIds.Should().Equal(ContentInstanceIds.Single);
+        File.Exists(marker).Should().BeFalse("the blocked gate must not start RimWorld");
+    }
+
+    [Fact]
+    public async Task PlayLaunchesAndSurfacesWarningsWhenTheComposedLaunchGateAllows()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+        var gate = new ScriptedLaunchGate(new LaunchGateDecision(true)
+        {
+            Warnings = ["The interrupted deployment was completed."],
+        });
+        using var fixture = new RimWorldFixture(gate);
+        fixture.WriteConfig(["ludeon.rimworld"]);
+        var executable = Path.Combine(fixture.Game, "RimWorldLinux");
+        File.WriteAllText(executable, "#!/bin/sh\nexit 0\n");
+        File.SetUnixFileMode(
+            executable,
+            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        await using var host = await fixture.StartAsync();
+
+        var play = await host.RunAsync("--json", "rimworld", "play", "--allow-launch");
+
+        play.Succeeded.Should().BeTrue(play.StandardOutput + play.StandardError);
+        using var document = JsonDocument.Parse(play.StandardOutput.Trim());
+        var data = document.RootElement.GetProperty("data");
+        data.GetProperty("payload").GetProperty("launched").GetBoolean().Should().BeTrue();
+        data.GetProperty("fields").EnumerateArray().Should().Contain(field =>
+            field.GetProperty("label").GetString() == "Warning"
+            && field.GetProperty("value").GetString()!.Contains(
+                "interrupted deployment was completed"));
+        gate.Calls.Should().Be(1);
+        gate.GameIds.Should().Equal("eco:rimworld");
+        gate.InstanceIds.Should().Equal(ContentInstanceIds.Single);
+    }
+
+    [Fact]
     public async Task RulesImportListAndSortRunThroughTheCli()
     {
         using var fixture = new RimWorldFixture();
@@ -678,5 +747,25 @@ public sealed class RimWorldModuleGapTests
             .Elements("li")
             .Select(element => element.Value)
             .ToArray();
+    }
+
+    private sealed class ScriptedLaunchGate(LaunchGateDecision decision) : IGameLaunchGate
+    {
+        public int Calls { get; private set; }
+
+        public List<string> GameIds { get; } = [];
+
+        public List<string?> InstanceIds { get; } = [];
+
+        public Task<LaunchGateDecision> PrepareLaunchAsync(
+            string gameId,
+            string? instanceId,
+            CancellationToken ct = default)
+        {
+            Calls++;
+            GameIds.Add(gameId);
+            InstanceIds.Add(instanceId);
+            return Task.FromResult(decision);
+        }
     }
 }

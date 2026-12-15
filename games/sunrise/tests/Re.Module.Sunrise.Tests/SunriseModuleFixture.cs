@@ -73,7 +73,8 @@ internal sealed class SunriseModuleFixture : IAsyncDisposable
 
     public static async Task<SunriseModuleFixture> StartAsync(
         IPlayStats? stats = null,
-        Func<IAccountSessionBroker, IAccountSessionBroker>? wrapBroker = null)
+        Func<IAccountSessionBroker, IAccountSessionBroker>? wrapBroker = null,
+        IGameLaunchGate? launchGate = null)
     {
         SunriseInstaller.ReleaseKeys = [TestPublicKey];
         var root = Path.Combine(
@@ -105,6 +106,8 @@ internal sealed class SunriseModuleFixture : IAsyncDisposable
         services.Provide(new TestJavaRuntimeProbe());
         if (stats is not null)
             services.Provide(stats);
+        if (launchGate is not null)
+            services.Provide<IGameLaunchGate>(launchGate);
 
         var fixture = new SunriseModuleFixture(root, paths, accounts, http);
         fixture.Host = await ModuleTestHost.StartAsync(

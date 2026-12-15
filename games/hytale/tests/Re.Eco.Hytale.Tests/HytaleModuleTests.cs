@@ -188,6 +188,99 @@ public sealed class HytaleModuleTests
     }
 
     [Fact]
+    public async Task PlayStopsWhenTheComposedLaunchGateBlocks()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+        var root = TestTree.NewRoot();
+        try
+        {
+            var game = Path.Combine(root, "game");
+            TestTree.Client(game);
+            var client = HytaleLayout.ClientExecutable(game);
+            var marker = Path.Combine(root, "launched");
+            File.WriteAllText(client, $"#!/bin/sh\necho launched > '{marker}'\nexit 0\n");
+            File.SetUnixFileMode(
+                client,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            var javaHome = Path.Combine(root, "jre");
+            TestTree.Java(javaHome);
+            var gate = new ScriptedLaunchGate(new LaunchGateDecision(
+                false,
+                "The interrupted content deployment could not be recovered.",
+                "rl content status --instance default"));
+            await using var host = await StartAsync(root, game, launchGate: gate);
+            await host.RunAsync(
+                "hytale", "setup", "--name", "Player", "--java", HytaleLayout.JavaIn(javaHome));
+
+            var run = await host.RunAsync("--json", "hytale", "play", "--allow-launch");
+
+            run.Succeeded.Should().BeFalse();
+            using var document = JsonDocument.Parse(run.StandardOutput.Trim());
+            var data = document.RootElement.GetProperty("data");
+            data.GetProperty("error").GetProperty("code").GetString()
+                .Should().Be("hytale.launch-blocked");
+            data.GetProperty("error").GetProperty("message").GetString()
+                .Should().Contain("could not be recovered");
+            data.GetProperty("error").GetProperty("next").GetString()
+                .Should().Be("rl content status --instance default");
+            gate.Calls.Should().Be(1);
+            gate.GameIds.Should().Equal("eco:hytale");
+            gate.InstanceIds.Should().Equal("default");
+            File.Exists(marker).Should().BeFalse("the blocked gate must not start the client");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task PlayLaunchesAndSurfacesWarningsWhenTheComposedLaunchGateAllows()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+        var root = TestTree.NewRoot();
+        try
+        {
+            var game = Path.Combine(root, "game");
+            TestTree.Client(game);
+            var client = HytaleLayout.ClientExecutable(game);
+            File.WriteAllText(client, "#!/bin/sh\nexit 0\n");
+            File.SetUnixFileMode(
+                client,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            var javaHome = Path.Combine(root, "jre");
+            TestTree.Java(javaHome);
+            var gate = new ScriptedLaunchGate(new LaunchGateDecision(true)
+            {
+                Warnings = ["The interrupted deployment was completed."],
+            });
+            await using var host = await StartAsync(root, game, launchGate: gate);
+            await host.RunAsync(
+                "hytale", "setup", "--name", "Player", "--java", HytaleLayout.JavaIn(javaHome));
+
+            var run = await host.RunAsync("--json", "hytale", "play", "--allow-launch");
+
+            run.Succeeded.Should().BeTrue(run.StandardOutput + run.StandardError);
+            using var document = JsonDocument.Parse(run.StandardOutput.Trim());
+            var data = document.RootElement.GetProperty("data");
+            data.GetProperty("payload").GetProperty("started").GetBoolean().Should().BeTrue();
+            data.GetProperty("fields").EnumerateArray().Should().Contain(field =>
+                field.GetProperty("label").GetString() == "Warning"
+                && field.GetProperty("value").GetString()!.Contains(
+                    "interrupted deployment was completed"));
+            gate.Calls.Should().Be(1);
+            gate.GameIds.Should().Equal("eco:hytale");
+            gate.InstanceIds.Should().Equal("default");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task AFakeClientOfflineTokenRefusalIsReportedAsAFailedPlay()
     {
         if (OperatingSystem.IsWindows())
@@ -611,12 +704,17 @@ public sealed class HytaleModuleTests
         }
     }
 
-    private static ModuleServices Services(string root, bool provideOptions = true)
+    private static ModuleServices Services(
+        string root,
+        bool provideOptions = true,
+        IGameLaunchGate? launchGate = null)
     {
         var services = new ModuleServices();
         services.Provide<IStore>(new InMemoryStore());
         services.Provide<IJavaRuntimeProbe>(TestTree.Probe());
         services.Provide(new HttpClient());
+        if (launchGate is not null)
+            services.Provide<IGameLaunchGate>(launchGate);
         services.Provide(new ProductPaths(
             Path.Combine(root, "rook-data"),
             Path.Combine(root, "rook-config"),
@@ -635,7 +733,8 @@ public sealed class HytaleModuleTests
     private static async Task<ModuleTestHost> StartAsync(
         string root,
         string? gameDirectory,
-        string? rootSetting = null)
+        string? rootSetting = null,
+        IGameLaunchGate? launchGate = null)
     {
         var configuration = new Dictionary<string, string>(StringComparer.Ordinal);
         if (gameDirectory is not null)
@@ -646,7 +745,7 @@ public sealed class HytaleModuleTests
             new HytaleModule(),
             new ModuleTestHostOptions
             {
-                Services = Services(root, provideOptions: false),
+                Services = Services(root, provideOptions: false, launchGate: launchGate),
                 Configuration = configuration,
                 Settings = Settings,
                 TrustLevel = TrustLevel.Unsigned,
@@ -723,6 +822,26 @@ public sealed class HytaleModuleTests
         finally
         {
             Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private sealed class ScriptedLaunchGate(LaunchGateDecision decision) : IGameLaunchGate
+    {
+        public int Calls { get; private set; }
+
+        public List<string> GameIds { get; } = [];
+
+        public List<string?> InstanceIds { get; } = [];
+
+        public Task<LaunchGateDecision> PrepareLaunchAsync(
+            string gameId,
+            string? instanceId,
+            CancellationToken ct = default)
+        {
+            Calls++;
+            GameIds.Add(gameId);
+            InstanceIds.Add(instanceId);
+            return Task.FromResult(decision);
         }
     }
 }

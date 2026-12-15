@@ -39,6 +39,7 @@ public sealed class TerrariaModule : ILauncherModule
         var reconciliation = services.Require<ReconciliationWorkflow>();
         var processes = services.Find<IProcessQuery>();
         var externalPlays = services.Find<IExternalPlaySessions>();
+        var launchGate = services.Find<IGameLaunchGate>();
 
         var steamRoot = options.Setting("RELIB_STEAM_ROOT")
             ?? options.Setting("RL_STEAM_ROOT");
@@ -80,6 +81,17 @@ public sealed class TerrariaModule : ILauncherModule
                     game.StatusAsync,
                     async (edition, arguments, ct) =>
                     {
+                        if (launchGate is not null)
+                        {
+                            var gate = await TerrariaLaunchGate
+                                .PrepareAsync(launchGate, TerrariaNetplayGame.PlayNext, ct)
+                                .ConfigureAwait(false);
+                            if (gate.Failure is { } failure)
+                            {
+                                return TerrariaActionResult.Refuse(
+                                    edition, "play", failure.Message, failure.Next);
+                            }
+                        }
                         var result = await game.LaunchAsync(
                             edition, allowLaunch: true, arguments, ct).ConfigureAwait(false);
                         await TerrariaExternalPlays.RecordAsync(
@@ -114,6 +126,7 @@ public sealed class TerrariaModule : ILauncherModule
         builder.AddDoctorProbe(new TerrariaDoctorProbe(game));
         builder.AddPlugin(
             TerrariaProductPlugin.Id,
-            new TerrariaProductPlugin(game, mods, catalog, options.Progress, externalPlays));
+            new TerrariaProductPlugin(
+                game, mods, catalog, options.Progress, externalPlays, launchGate));
     }
 }

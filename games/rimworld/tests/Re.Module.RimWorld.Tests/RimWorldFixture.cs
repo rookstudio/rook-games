@@ -2,6 +2,7 @@ using Re.Kernel;
 using Re.Module.Sdk;
 using Re.Module.Testing;
 using Re.Platform.Local;
+using Re.Product;
 
 namespace Re.Module.RimWorld.Tests;
 
@@ -12,7 +13,7 @@ internal sealed class RimWorldFixture : IDisposable
     private static readonly string[] SettingNames =
         ["RL_RIMWORLD_DIR", "RL_RIMWORLD_CONFIG", "RELIB_STEAM_ROOT", "RL_STEAM_ROOT"];
 
-    public RimWorldFixture()
+    public RimWorldFixture(IGameLaunchGate? launchGate = null)
     {
         Root = Path.Combine(Path.GetTempPath(), "re-rimworld-module-tests", Guid.NewGuid().ToString("n"));
         Paths = new ProductPaths(
@@ -39,6 +40,8 @@ internal sealed class RimWorldFixture : IDisposable
         Services.Provide(Paths);
         Services.Provide(new KernelWorkspace(Path.Combine(Root, "kernel")));
         Services.Provide<Re.Platform.IProcessQuery>(Processes);
+        if (launchGate is not null)
+            Services.Provide<IGameLaunchGate>(launchGate);
         Services.Provide(new ModuleOptions(false, null, Configuration)
             .WithSettings(SettingNames));
     }

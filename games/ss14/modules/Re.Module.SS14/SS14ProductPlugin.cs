@@ -14,7 +14,8 @@ internal sealed class SS14ProductPlugin(
     SS14Game game,
     LaunchWorkflow? launchWorkflow,
     bool machineReadable = false,
-    IProgress<GameProgress>? progress = null) : IPlugin
+    IProgress<GameProgress>? progress = null,
+    IGameLaunchGate? launchGate = null) : IPlugin
 {
     internal static readonly PluginId Id = new("re.product.ss14");
 
@@ -26,7 +27,8 @@ internal sealed class SS14ProductPlugin(
             launchWorkflow,
             machineReadable,
             progress,
-            new SS14LauncherJournal(game.Root)));
+            new SS14LauncherJournal(game.Root),
+            launchGate));
         builder.Export<ISS14ServerListing>(_ => new SS14ServerListing(game));
         builder.Export<ISS14AccountListing>(_ => new SS14AccountListing(game));
         builder.Export<ISS14EngineListing>(_ => new SS14EngineListing(game));
