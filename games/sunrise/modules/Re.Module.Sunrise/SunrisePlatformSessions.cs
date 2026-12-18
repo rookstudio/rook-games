@@ -94,9 +94,7 @@ internal sealed class SunrisePlatformSessions(
         catch (AccountProviderException exception)
         {
             throw new InvalidOperationException(
-                "The selected account cannot be used for online Sunrise: " + exception.Message
-                + " Refresh it with: rl account refresh "
-                + account.Username);
+                "The selected account cannot be used for online Sunrise: " + exception.Message);
         }
     }
 

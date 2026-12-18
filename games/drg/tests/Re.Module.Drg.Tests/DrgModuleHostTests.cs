@@ -39,7 +39,7 @@ public sealed class DrgModuleHostTests
             ["re.product/drg.mods.gc"] = "DrgGcView",
             ["re.product/drg.mods.backups"] = "DrgBackupsView",
             ["re.product/drg.mods.rollback"] = "DrgRollbackView",
-            ["re.product/drg.install"] = null,
+            ["re.product/drg.install"] = "DrgInstallView",
             ["re.product/drg.play"] = "DrgPlayView",
             ["re.product/drg.mods.add"] = "DrgModsView",
             ["re.product/drg.mods.install"] = "DrgIntegrationView",
@@ -210,8 +210,6 @@ public sealed class DrgModuleHostTests
         await using var fixture = await DrgModuleFixture.StartAsync(steam: false);
 
         var run = await fixture.Ok("--json", "drg", "status");
-        var data = DrgModuleFixture.Data(run);
-        data.GetProperty("payloadType").GetString().Should().Be("DrgStatusView");
         var payload = DrgModuleFixture.Payload(run);
         var status = payload.GetProperty("status");
         status.GetProperty("steamFound").GetBoolean().Should().BeFalse();
@@ -261,8 +259,9 @@ public sealed class DrgModuleHostTests
 
         var run = await fixture.Ok("--json", "drg", "install");
 
-        DrgModuleFixture.Field(run, "Action").Should().Be("preview");
-        DrgModuleFixture.Field(run, "Command").Should().Contain("steam://install/548430");
+        var payload = DrgModuleFixture.Payload(run);
+        payload.GetProperty("action").GetString().Should().Be("preview");
+        payload.GetProperty("command").GetString().Should().Contain("steam://install/548430");
         fixture.Http.Requests.Should().BeEmpty();
     }
 
@@ -674,7 +673,10 @@ public sealed class DrgModuleHostTests
         var run = await fixture.Host.RunAsync("--json", "drg", "play");
         run.Succeeded.Should().BeFalse();
         DrgModuleFixture.ErrorCode(run).Should().Be("drg.pak-stale");
-        DrgModuleFixture.Data(run).GetProperty("error").GetProperty("next").GetString()
+        DrgModuleFixture.ErrorMessage(run).Should()
+            .Contain("mods_P.pak was built")
+            .And.NotContain("rl drg play");
+        DrgModuleFixture.Payload(run).GetProperty("next").GetString()
             .Should().Be("rl drg play --allow-launch --allow-write");
         File.Exists(fixture.ModsPak).Should().BeTrue("a refusal must not touch the pak");
     }
@@ -691,9 +693,9 @@ public sealed class DrgModuleHostTests
 
         run.Succeeded.Should().BeFalse();
         DrgModuleFixture.ErrorCode(run).Should().Be("drg.pak-rebuild-failed");
-        DrgModuleFixture.Data(run).GetProperty("error").GetProperty("next").GetString()
-            .Should().Be("rl drg mods apply --allow-write");
         var payload = DrgModuleFixture.Payload(run);
+        payload.GetProperty("next").GetString()
+            .Should().Be("rl drg mods apply --allow-write");
         payload.GetProperty("action").GetString().Should().Be("refused");
         payload.GetProperty("error").GetString().Should()
             .Contain("FSD-WindowsNoEditor.pak is missing");
@@ -829,12 +831,38 @@ public sealed class DrgModuleHostTests
 
         run.Succeeded.Should().BeFalse();
         DrgModuleFixture.ErrorCode(run).Should().Be("drg.launch-blocked");
-        DrgModuleFixture.Data(run).GetProperty("error").GetProperty("message").GetString()
-            .Should().Contain("could not be recovered");
-        DrgModuleFixture.Data(run).GetProperty("error").GetProperty("next").GetString()
+        DrgModuleFixture.ErrorMessage(run).Should()
+            .Contain("could not be recovered")
+            .And.NotContain("rl content status");
+        var payload = DrgModuleFixture.Payload(run);
+        payload.GetProperty("next").GetString()
             .Should().Be("rl content status --instance default");
+        payload.GetProperty("action").GetString().Should().Be("refused");
         gate.Calls.Should().Be(1);
         gate.InstanceIds.Should().Equal("default");
+    }
+
+    [Fact]
+    public async Task PlayBlockedCarriesGateWarningsInTypedPayload()
+    {
+        var gate = new ScriptedLaunchGate(new LaunchGateDecision(
+            false,
+            "The interrupted content deployment could not be recovered.",
+            "rl content status --instance default")
+        {
+            Warnings = ["The interrupted deployment was recovered."],
+        });
+        await using var fixture = await DrgModuleFixture.StartAsync(launchGate: gate);
+
+        var run = await fixture.Host.RunAsync("--json", "drg", "play", "--allow-launch");
+
+        run.Succeeded.Should().BeFalse();
+        DrgModuleFixture.ErrorCode(run).Should().Be("drg.launch-blocked");
+        var payload = DrgModuleFixture.Payload(run);
+        payload.GetProperty("warning").GetString().Should()
+            .Contain("interrupted deployment was recovered");
+        payload.GetProperty("next").GetString()
+            .Should().Be("rl content status --instance default");
     }
 
     [Fact]

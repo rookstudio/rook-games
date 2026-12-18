@@ -192,7 +192,11 @@ public sealed record SS14PlayView(
     string? Caveat,
     string? Next,
     IReadOnlyList<string> EngineArguments,
-    SS14PlayEnvironmentView Environment);
+    SS14PlayEnvironmentView Environment)
+{
+    /// <summary>Non-fatal warnings from the launch gate or workflow.</summary>
+    public IReadOnlyList<string> Warnings { get; init; } = [];
+}
 
 /// <summary>The resolved build and content a launch will use.</summary>
 public sealed record SS14PlayEnvironmentView(
@@ -219,10 +223,18 @@ public sealed record SS14BundleView(
     bool Successful,
     int? ExitCode,
     string? Error,
-    string? Next);
+    string? Next)
+{
+    /// <summary>Non-fatal warnings from the launch gate or workflow.</summary>
+    public IReadOnlyList<string> Warnings { get; init; } = [];
+}
 
 /// <summary>The redial handoff result.</summary>
-public sealed record SS14RedialView(Uri? Connect, string Reason, bool Spawned);
+public sealed record SS14RedialView(Uri? Connect, string Reason, bool Spawned)
+{
+    /// <summary>The continuation command when redial was refused before spawning.</summary>
+    public string? Next { get; init; }
+}
 
 /// <summary>The built-in engine host result.</summary>
 public sealed record SS14ClientView(int ExitCode, string? Error);

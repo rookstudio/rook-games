@@ -45,7 +45,11 @@ public sealed record HoYoPlayView(
     bool Started,
     string? Version,
     string? Next,
-    string? Detail);
+    string? Detail)
+{
+    /// <summary>Non-fatal gate warnings observed while preparing a launch.</summary>
+    public IReadOnlyList<string> Warnings { get; init; } = [];
+}
 
 /// <summary>The official launcher or Steam hand-off the update-open command started.</summary>
 public sealed record HoYoOpenView(
@@ -312,19 +316,21 @@ public sealed class HoYoOperations(
         var install = result.Install;
         if (install is null)
         {
-            return ProductCommandResult.Refusal(
+            var error = new ProductError(
                 $"{_game.ModuleId}.not-installed",
-                $"{_game.DisplayName} was not found. Point Rook at the install first: "
-                + _game.SetupCommand);
+                $"{_game.DisplayName} was not found. Point Rook at the install first.",
+                _game.SetupCommand);
+            return PlayRefusal(version: null, error);
         }
 
         if (!install.IsSteam && !install.IsUsable)
         {
-            return ProductCommandResult.Refusal(
+            var error = new ProductError(
                 $"{_game.ModuleId}.install-incomplete",
                 $"The install at '{install.Root}' is incomplete: "
-                + string.Join(" ", install.Problems)
-                + " Run: " + _game.VerifyCommand);
+                + string.Join(" ", install.Problems) + ".",
+                _game.VerifyCommand);
+            return PlayRefusal(install.Version, error);
         }
 
         if (!input.AllowLaunch)
@@ -355,7 +361,7 @@ public sealed class HoYoOperations(
                         : "The mandatory update gate runs only with --allow-launch."));
         }
 
-        var (gateRefusal, gateWarnings) = await GateAsync(ct).ConfigureAwait(false);
+        var (gateRefusal, gateWarnings) = await GateAsync(install, ct).ConfigureAwait(false);
         if (gateRefusal is not null)
             return gateRefusal;
 
@@ -369,10 +375,11 @@ public sealed class HoYoOperations(
             ShellExecute: target.ShellExecute));
         if (!start.Started)
         {
-            return ProductCommandResult.Failed(new ProductError(
+            var error = new ProductError(
                 $"{_game.ModuleId}.launch-failed",
                 start.Error ?? $"The host did not start '{target.Command}'.",
-                NextCommand(result)));
+                NextCommand(result));
+            return PlayRefusal(install.Version, error, gateWarnings);
         }
 
         var sessionWarning = await RecordExternalSessionAsync(
@@ -416,7 +423,10 @@ public sealed class HoYoOperations(
                     : input.Direct
                         ? "Started the game executable directly; HoYoPlay's ACE/media setup was "
                             + "bypassed."
-                        : "HoYoPlay owns the launch and applies its own update before the game."));
+                        : "HoYoPlay owns the launch and applies its own update before the game.")
+            {
+                Warnings = gateWarnings.ToArray(),
+            });
     }
 
     private async Task<ProductCommandResult> OpenAsync(CancellationToken ct)
@@ -472,7 +482,7 @@ public sealed class HoYoOperations(
                 $"{_game.ModuleId}.launcher-missing",
                 $"Neither HYP.exe nor Launcher.exe was found under the documented HoYoPlay roots "
                 + $"({string.Join(", ", _discovery.LauncherRoots())}). Install the official HoYoPlay "
-                + "launcher, or use a Steam install so rl can hand the update to Steam.");
+                + "launcher, or use a Steam install so Rook can hand the update to Steam.");
         }
 
         if (!_launcher.Supported)
@@ -509,6 +519,7 @@ public sealed class HoYoOperations(
     }
 
     private async Task<(ProductCommandResult? Refusal, List<string> Warnings)> GateAsync(
+        HoYoInstall install,
         CancellationToken ct)
     {
         var warnings = new List<string>();
@@ -527,10 +538,10 @@ public sealed class HoYoOperations(
             var reason = string.IsNullOrWhiteSpace(decision.BlockingReason)
                 ? $"The installed {_game.DisplayName} client is not the required version."
                 : decision.BlockingReason;
-            return (ProductCommandResult.Failed(new ProductError(
+            return (PlayRefusal(install.Version, new ProductError(
                 $"{_game.ModuleId}.update-required",
-                $"{reason} Run: {next}",
-                next)), warnings);
+                reason,
+                next), warnings), warnings);
         }
 
         if (_updateGate is not null)
@@ -548,19 +559,48 @@ public sealed class HoYoOperations(
                 var reason = string.IsNullOrWhiteSpace(gate.BlockingReason)
                     ? $"The installed {_game.DisplayName} client is not the required version."
                     : gate.BlockingReason;
-                return (ProductCommandResult.Failed(new ProductError(
+                return (PlayRefusal(install.Version, new ProductError(
                     $"{_game.ModuleId}.update-required",
-                    $"{reason} Run: {next}",
+                    reason,
                     next,
                     new Dictionary<string, string>(StringComparer.Ordinal)
                     {
                         ["installed"] = gate.InstalledVersion ?? "unknown",
                         ["required"] = gate.RequiredVersion ?? "unknown",
-                    })), warnings);
+                    }), warnings), warnings);
             }
         }
 
         return (null, warnings);
+    }
+
+    /// <summary>A refused Play result with a typed view whose Next names the continuation and
+    /// a command-free diagnostic message.</summary>
+    private static ProductCommandResult PlayRefusal(
+        string? version,
+        ProductError error,
+        IReadOnlyList<string>? warnings = null)
+    {
+        var view = new HoYoPlayView(
+            "refused",
+            string.Empty,
+            Started: false,
+            version,
+            error.Next,
+            error.Message)
+        {
+            Warnings = warnings?.ToArray() ?? [],
+        };
+        var fields = new List<ResultField>
+        {
+            new("Error code", error.Code),
+            new("Error", error.Message),
+        };
+        if (warnings is not null)
+            fields.AddRange(warnings.Select(warning => new ResultField("Warning", warning)));
+        if (!string.IsNullOrWhiteSpace(error.Next))
+            fields.Add(new ResultField("Next", error.Next));
+        return new ProductCommandResult(false, fields, view) { Error = error };
     }
 
     private async Task<string?> RecordExternalSessionAsync(
@@ -616,10 +656,10 @@ public sealed class HoYoOperations(
         if (install.IsSteam)
         {
             if (direct)
-                return SteamDirectRefusal();
+                return SteamDirectRefusal(install);
             return _game.SteamRunUrl is { } steamUrl
                 ? new LaunchTarget(steamUrl, null, true, Steam: true, null)
-                : Unsupported("Steam hand-off is not available for this game.");
+                : Unsupported(install, "Steam hand-off is not available for this game.");
         }
 
         if (direct)
@@ -628,6 +668,7 @@ public sealed class HoYoOperations(
                 ? new LaunchTarget(
                     install.Executable!, install.Root, false, Steam: false, null)
                 : Unsupported(
+                    install,
                     $"{_game.ExecutableName} is a Windows client and cannot run on this host.");
         }
 
@@ -642,10 +683,10 @@ public sealed class HoYoOperations(
         if (install.IsSteam)
         {
             if (direct)
-                return SteamDirectRefusal();
+                return SteamDirectRefusal(install);
             return _game.SteamRunUrl is { } steamUrl
                 ? new LaunchTarget(steamUrl, null, true, Steam: true, null)
-                : Unsupported("Steam hand-off is not available for this game.");
+                : Unsupported(install, "Steam hand-off is not available for this game.");
         }
 
         if (direct)
@@ -654,60 +695,70 @@ public sealed class HoYoOperations(
                 ? new LaunchTarget(
                     install.Executable!, install.Root, false, Steam: false, null)
                 : Unsupported(
+                    install,
                     $"{_game.ExecutableName} is a Windows client and cannot run on this host. "
-                    + "Use a Windows host, or install the game through Steam so rl can hand the "
+                    + "Use a Windows host, or install the game through Steam so Rook can hand the "
                     + "launch to Steam.");
         }
 
         var found = _launcher.Find();
         if (found is null)
         {
+            var next = $"rl {_game.ModuleId} play --allow-launch --direct";
+            var error = new ProductError(
+                $"{_game.ModuleId}.launcher-missing",
+                "Neither HYP.exe nor Launcher.exe was found under the documented HoYoPlay "
+                + $"roots ({string.Join(", ", _discovery.LauncherRoots())}). Install the "
+                + "official launcher, or use the direct launch on a supported host.",
+                next);
             return new LaunchTarget(
                 string.Empty,
                 null,
                 false,
                 Steam: false,
-                ProductCommandResult.Refusal(
-                    $"{_game.ModuleId}.launcher-missing",
-                    "Neither HYP.exe nor Launcher.exe was found under the documented HoYoPlay "
-                    + $"roots ({string.Join(", ", _discovery.LauncherRoots())}). Install the "
-                    + "official launcher, or run play --direct to start the game executable "
-                    + "itself."));
+                PlayRefusal(install.Version, error));
         }
 
         if (!_launcher.Supported)
         {
             return Unsupported(
+                install,
                 $"The official HoYoPlay launcher '{found.Path}' is a Windows program and cannot be "
-                + "started on this host. Use a Windows host or play --direct on a supported host.");
+                + "started on this host. Use a Windows host or direct launch on a supported host.");
         }
 
         return new LaunchTarget(found.Path, found.Root, false, Steam: false, null);
     }
 
-    private LaunchTarget SteamDirectRefusal()
+    private LaunchTarget SteamDirectRefusal(HoYoInstall install)
     {
         var next = _game.PlayCommand;
         var message = $"Steam owns this {_game.DisplayName} install, so --direct cannot start a "
-            + "game executable Rook does not own. Run: " + next
-            + " to hand the launch to Steam, or " + _game.UpdateCommand + " to open Steam.";
+            + "game executable Rook does not own. Use the Steam hand-off instead.";
+        var error = new ProductError(
+            $"{_game.ModuleId}.steam-direct-unsupported",
+            message,
+            next);
         return new LaunchTarget(
             string.Empty,
             null,
             false,
             Steam: true,
-            ProductCommandResult.Failed(new ProductError(
-                $"{_game.ModuleId}.steam-direct-unsupported",
-                message,
-                next)));
+            PlayRefusal(install.Version, error));
     }
 
-    private LaunchTarget Unsupported(string message) => new(
-        string.Empty,
-        null,
-        false,
-        Steam: false,
-        ProductCommandResult.Refusal($"{_game.ModuleId}.platform-unsupported", message));
+    private LaunchTarget Unsupported(HoYoInstall install, string message)
+    {
+        var error = new ProductError(
+            $"{_game.ModuleId}.platform-unsupported",
+            message);
+        return new LaunchTarget(
+            string.Empty,
+            null,
+            false,
+            Steam: false,
+            PlayRefusal(install.Version, error));
+    }
 
     private string NextCommand(HoYoDiscoveryResult result)
     {

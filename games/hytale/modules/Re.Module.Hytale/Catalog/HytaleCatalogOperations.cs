@@ -105,7 +105,7 @@ internal sealed class HytaleCatalogOperations(
         fields.Add(new ResultField("Page", search.Page.ToString(CultureInfo.InvariantCulture)));
         fields.Add(new ResultField("More", search.HasMore ? "yes" : "no"));
         fields.Add(new ResultField("Next", "rl hytale mods info <project>"));
-        return new ProductCommandResult(true, fields);
+        return new ProductCommandResult(true, fields, search);
     }
 
     private async Task<ProductCommandResult> InfoAsync(
@@ -131,7 +131,7 @@ internal sealed class HytaleCatalogOperations(
             new("Files", project.Files.Count.ToString(CultureInfo.InvariantCulture)),
             new("Next", $"rl hytale mods files {project.Key}"),
         };
-        return new ProductCommandResult(true, fields);
+        return new ProductCommandResult(true, fields, project);
     }
 
     private async Task<ProductCommandResult> FilesAsync(
@@ -152,7 +152,10 @@ internal sealed class HytaleCatalogOperations(
         fields.Add(new ResultField(
             "Next",
             $"rl hytale mods plan --select {source}:{projectId} --instance INSTANCE"));
-        return new ProductCommandResult(true, fields);
+        return new ProductCommandResult(
+            true,
+            fields,
+            new HytaleCatalogFileList($"{source}:{projectId}", files));
     }
 
     private async Task<ProductCommandResult> PlanAsync(
@@ -181,7 +184,7 @@ internal sealed class HytaleCatalogOperations(
                 ? $"rl hytale mods install --select {input.Select} "
                     + "--allow-download --yes"
                 : "Resolve the conflicts and plan again."));
-        return new ProductCommandResult(true, fields);
+        return new ProductCommandResult(true, fields, plan);
     }
 
     private async Task<ProductCommandResult> InstallAsync(
@@ -232,7 +235,10 @@ internal sealed class HytaleCatalogOperations(
             new("Mods", mods.Count.ToString(CultureInfo.InvariantCulture)),
             new("Next", "rl hytale mods list"),
         };
-        return new ProductCommandResult(true, fields);
+        return new ProductCommandResult(
+            true,
+            fields,
+            new HytaleModsToggleView(instance.Id, enabled, mods));
     }
 
     private async Task<ProductCommandResult> CheckAsync(
@@ -277,7 +283,7 @@ internal sealed class HytaleCatalogOperations(
             fields.Add(new ResultField("Changed", "none"));
         fields.AddRange(result.Warnings.Select(warning => new ResultField("Warning", warning)));
         fields.Add(new ResultField("Next", "rl hytale mods list"));
-        return new ProductCommandResult(true, fields);
+        return new ProductCommandResult(true, fields, result);
     }
 
     private IProgress<HytaleModProgress>? ModProgress() =>

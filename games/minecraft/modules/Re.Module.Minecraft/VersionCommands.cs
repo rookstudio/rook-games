@@ -28,7 +28,21 @@ public sealed record VersionListInput(
         "Include versions this launcher does not support launching.")]
     bool IncludeUnsupported = false);
 
+/// <summary>The typed detail of one Minecraft or loader version.</summary>
+public sealed record MinecraftVersionShowView(
+    string Kind,
+    LauncherVersionView? Vanilla,
+    LauncherLoaderVersionView? Loader);
+
+/// <summary>The typed result of refreshing the governed version catalog.</summary>
+public sealed record MinecraftVersionRefreshView(
+    int Versions,
+    bool CatalogStored,
+    string? RefreshedUtc,
+    bool IndexCacheCleared);
+
 /// <summary>Shows one Minecraft or loader version.</summary>
+[Payload(typeof(MinecraftVersionShowView))]
 [Command("re.product/minecraft.version.show", Summary = "Show a Minecraft or loader version",
     Examples = new[] { "rl minecraft version show 1.20.1" })]
 public sealed class VersionShowCommand(IVersionOperations service)
@@ -42,6 +56,7 @@ public sealed record VersionShowInput(
     LoaderKind? Loader = null);
 
 /// <summary>Refreshes the governed version catalog.</summary>
+[Payload(typeof(MinecraftVersionRefreshView))]
 [Command("re.product/minecraft.version.refresh", Summary = "Refresh the version catalog",
     Examples = new[] { "rl minecraft version refresh --allow-sources all" })]
 public sealed class VersionRefreshCommand(IVersionOperations service)

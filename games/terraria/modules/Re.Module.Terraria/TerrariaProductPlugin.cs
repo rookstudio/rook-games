@@ -219,7 +219,13 @@ internal sealed class TerrariaOperations(
                 false,
                 fields,
                 ProductPresentation.Panel("Terraria install refused", fields),
-                result);
+                result)
+            {
+                Error = new ProductError(
+                    "terraria.install-refused",
+                    result.Error ?? "Steam refused the install request.",
+                    result.InstallCommand ?? TerrariaGame.InstallCommand(edition)),
+            };
         }
         fields.Add(new ResultField("Download", "Steam owns the download and its queue."));
         fields.Add(new ResultField("Next", "rl terraria status"));
@@ -249,7 +255,10 @@ internal sealed class TerrariaOperations(
                 if (failure.Code == TerrariaLaunchGate.FailedCode)
                     return ProductCommandResult.Failed(failure);
                 var blocked = TerrariaActionResult.Refuse(
-                    edition, "play", failure.Message, failure.Next);
+                    edition, "play", failure.Message, failure.Next) with
+                {
+                    Warnings = warnings.ToArray(),
+                };
                 var blockedFields = ResultFields(blocked);
                 blockedFields.Add(new ResultField("Error code", failure.Code));
                 blockedFields.AddRange(warnings.Select(
@@ -267,6 +276,8 @@ internal sealed class TerrariaOperations(
         }
         var result = await game.LaunchAsync(edition, input.AllowLaunch, null, ct)
             .ConfigureAwait(false);
+        if (warnings.Count > 0)
+            result = result with { Warnings = warnings.ToArray() };
         var fields = ResultFields(result);
         fields.AddRange(warnings.Select(warning => new ResultField("Warning", warning)));
         if (result.Preview)
@@ -288,7 +299,13 @@ internal sealed class TerrariaOperations(
                 false,
                 fields,
                 ProductPresentation.Panel("Terraria launch refused", fields),
-                result);
+                result)
+            {
+                Error = new ProductError(
+                    "terraria.launch-refused",
+                    result.Error ?? "Steam did not accept the launch request.",
+                    result.InstallCommand),
+            };
         }
         var sessionWarning = await TerrariaExternalPlays.RecordAsync(
             game, externalPlays, edition, result, ct).ConfigureAwait(false);
@@ -382,12 +399,21 @@ internal sealed class TerrariaOperations(
     private ProductCommandResult DeleteLocal(string kind, string name, bool confirmed)
     {
         if (!confirmed)
-            return ProductCommandResult.Failure(
-                $"Deleting a {kind} is destructive. Re-run with --yes.");
+        {
+            const string message = "Deleting local data requires --yes.";
+            return new ProductCommandResult(
+                false,
+                [new ResultField("Error code", "terraria.delete-consent"), new ResultField("Error", message)],
+                new TerrariaLocalDeleteView(kind, name, Deleted: false))
+            {
+                Error = new ProductError("terraria.delete-consent", message),
+            };
+        }
         TerrariaLocalData.Delete(game.Layout, kind, name);
         return new ProductCommandResult(
             true,
-            [new ResultField("Kind", kind), new ResultField("Deleted", name)]);
+            [new ResultField("Kind", kind), new ResultField("Deleted", name)],
+            new TerrariaLocalDeleteView(kind, name, Deleted: true));
     }
 
     private ProductCommandResult ServerConfig()
@@ -421,7 +447,8 @@ internal sealed class TerrariaOperations(
                 new ResultField("Command", command),
                 new ResultField("Working directory", install!),
                 new ResultField("Started", "no (manual server start is intentionally not a launcher effect)"),
-            ]);
+            ],
+            new TerrariaServerCommandView(command, install!));
     }
 
     private async Task<ProductCommandResult> LogsAsync(
@@ -437,7 +464,7 @@ internal sealed class TerrariaOperations(
             .ToList();
         if (fields.Count == 0)
             fields.Add(new ResultField("Logs", "none"));
-        return new ProductCommandResult(true, fields);
+        return new ProductCommandResult(true, fields, new TerrariaLogsView(lines));
     }
 
     private async Task<ProductCommandResult> ExportModsAsync(
@@ -594,12 +621,10 @@ internal sealed class TerrariaOperations(
         if (!input.AllowSources || !input.AllowLaunch)
         {
             var missing = !input.AllowSources ? "--allow-sources" : "--allow-launch";
-            return ProductCommandResult.Failure(
-                $"Installing mods downloads from Steam Workshop and starts the Steam client. "
-                + $"Re-run with both --allow-sources and --allow-launch (missing {missing}). "
-                + "For example: rl terraria mods install "
-                + string.Join(',', specs)
-                + " --allow-sources --allow-launch");
+            var message = "Installing mods downloads from Steam Workshop and starts the Steam "
+                + $"client; pass both --allow-sources and --allow-launch (missing {missing}).";
+            return ProductCommandResult.Failed(new ProductError(
+                "terraria.mods.install-consent", message, "rl terraria mods install " + input.Mods));
         }
 
         var progress = operationProgress is null
@@ -649,8 +674,15 @@ internal sealed class TerrariaOperations(
         var changed = await mods.SetEnabledAsync(name, enabled, ct).ConfigureAwait(false);
         if (!changed)
         {
-            return ProductCommandResult.Failure(
-                $"No installed tModLoader mod is named '{name}'. Run: rl terraria mods list");
+            const string next = "rl terraria mods list";
+            const string message = "No installed tModLoader mod matches the requested name.";
+            return new ProductCommandResult(
+                false,
+                [new ResultField("Error code", "terraria.mod.missing"), new ResultField("Error", message)],
+                new TerrariaModToggle(name, enabled) { Next = next })
+            {
+                Error = new ProductError("terraria.mod.missing", message, next),
+            };
         }
         var fields = new List<ResultField>
         {
@@ -836,7 +868,7 @@ internal static class TerrariaLaunchGate
         var reason = string.IsNullOrWhiteSpace(decision.BlockingReason)
             ? "The platform launch gate blocked this launch."
             : decision.BlockingReason;
-        return (decision, new ProductError(BlockedCode, $"{reason} Run: {next}", next));
+        return (decision, new ProductError(BlockedCode, reason, next));
     }
 }
 

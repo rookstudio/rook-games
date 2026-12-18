@@ -1,6 +1,5 @@
 using System.Globalization;
 using Re.Abi;
-using Re.Application.Operations;
 using Re.Vocab.Core;
 using Re.Contracts.Commands;
 using Re.Eco.Minecraft.Diagnostics;
@@ -57,17 +56,17 @@ public sealed record LogsShowInput(
     string? Cursor = null);
 
 /// <summary>Streams newly appended lines from one log until interrupted.</summary>
+[Payload(typeof(MinecraftLogFollowView))]
 [Command("re.product/minecraft.logs.follow", Summary = "Follow a Minecraft log",
     Execution = CommandExecution.LongRunning,
     Description =
         "Streams new complete lines from one plain log, redacted and level-filtered, until Ctrl-C. "
-        + "With no --cursor it starts at the current end. --background hosts the stream in the "
-        + "daemon; take its operation id to 'rl attach', and Ctrl-C detaches without stopping it.",
+        + "With no --cursor it starts at the current end. Background follow is not available in "
+        + "this build and is refused when requested.",
     Examples = new[]
     {
         "rl minecraft logs follow --level error",
-        "rl minecraft logs follow --background --instance MyPack",
-        "rl --json attach logs:minecraft:MyPack:latest --follow",
+        "rl minecraft logs follow --instance MyPack",
     })]
 internal sealed class LogsFollowCommand(IDiagnosticOperations service)
     : ProductCommand<IDiagnosticOperations, LogsFollowInput>(service, "logs.follow");
@@ -92,7 +91,7 @@ public sealed record LogsFollowInput(
         "Poll interval in seconds, 1-60; defaults to 1.")]
     int Interval = 1,
     [property: Flag("--background", help:
-        "Host the follow in the daemon and print its operation id so it survives the CLI.")]
+        "Not available in this build; background follow is refused.")]
     bool Background = false);
 
 /// <summary>Lists crash reports.</summary>
@@ -126,7 +125,6 @@ public sealed record CrashShowInput(
 
 internal sealed class DiagnosticProductPlugin(
     KernelWorkspace? workspace,
-    DaemonGateway? daemon = null,
     bool machineReadable = false) : IPlugin
 {
     internal static readonly PluginId Id = new("re.product.diagnostics");
@@ -135,7 +133,7 @@ internal sealed class DiagnosticProductPlugin(
     public void Configure(IPluginBuilder builder)
     {
         builder.Export<IDiagnosticOperations>(_ =>
-            new DiagnosticOperationsAdapter(Store(), workspace, daemon, machineReadable));
+            new DiagnosticOperationsAdapter(Store(), workspace, machineReadable));
         builder.Export<ICrashListing>(_ => new CrashListing(Store(), workspace));
         builder.AddCommandsFromAssembly(
             typeof(DiagnosticProductPlugin).Assembly, typeof(IDiagnosticOperations));
@@ -201,7 +199,6 @@ internal sealed class CrashListing(IStore store, KernelWorkspace? workspace) : I
 internal sealed class DiagnosticOperationsAdapter(
     IStore store,
     KernelWorkspace? workspace,
-    DaemonGateway? daemon = null,
     bool machineReadable = false) : IDiagnosticOperations
 {
     private readonly MinecraftInstanceRegistry _instances = new(store);
@@ -273,34 +270,9 @@ internal sealed class DiagnosticOperationsAdapter(
         var interval = TimeSpan.FromSeconds(Math.Clamp(input.Interval, 1, 60));
         if (input.Background)
         {
-            if (await DaemonBackground.UnavailableAsync(daemon, ct).ConfigureAwait(false)
-                is { } unavailable)
-            {
-                return unavailable;
-            }
-
-            var argv = new List<string> { "minecraft", "logs", "follow" };
-            if (!string.IsNullOrWhiteSpace(input.Instance))
-                argv.AddRange(["--instance", input.Instance]);
-            if (!string.IsNullOrWhiteSpace(input.File))
-                argv.AddRange(["--file", input.File]);
-            if (!string.IsNullOrWhiteSpace(input.Grep))
-                argv.AddRange(["--grep", input.Grep]);
-            if (!string.IsNullOrWhiteSpace(input.Level))
-                argv.AddRange(["--level", input.Level]);
-            if (!string.IsNullOrWhiteSpace(input.Cursor))
-                argv.AddRange(["--cursor", input.Cursor]);
-            argv.AddRange(["--interval", interval.TotalSeconds.ToString(
-                CultureInfo.InvariantCulture)]);
-            var operationId = "logs:minecraft:"
-                + OperationToken(input.Instance, "selected")
-                + ":" + OperationToken(input.File, "latest");
-            return await DaemonBackground.SubmitCommandAsync(
-                daemon!,
-                argv,
-                operationId,
-                TimeSpan.FromHours(24),
-                ct).ConfigureAwait(false);
+            return ProductCommandResult.Failed(new ProductError(
+                "minecraft.background-unavailable",
+                "Background operations are not available in this build."));
         }
 
         long? cursor = null;
@@ -350,7 +322,10 @@ internal sealed class DiagnosticOperationsAdapter(
             // Ctrl-C closes the view; the log file and its cursor remain untouched.
         }
 
-        return ProductCommandResult.Success("Log", $"follow stopped ({instance.Id})");
+        return new ProductCommandResult(
+            true,
+            [new ResultField("Log", $"follow stopped ({instance.Id})")],
+            new MinecraftLogFollowView(instance.Id, Stopped: true));
     }
 
     private async Task<ProductCommandResult> ShowLogAsync(
@@ -360,12 +335,15 @@ internal sealed class DiagnosticOperationsAdapter(
         var (instance, root) = await ResolveAsync(input.Instance, ct);
         if (input.Level is { } level && !LogLevelParser.TryParse(level, out _))
         {
+            const string message = "--level must be TRACE, DEBUG, INFO, WARN, ERROR or FATAL.";
             return new ProductCommandResult(false,
             [
                 new ResultField("Error code", "minecraft.logs.level"),
-                new ResultField("Error",
-                    "--level must be TRACE, DEBUG, INFO, WARN, ERROR or FATAL."),
-            ]);
+                new ResultField("Error", message),
+            ])
+            {
+                Error = new ProductError("minecraft.logs.level", message),
+            };
         }
         long? cursor = null;
         if (!string.IsNullOrWhiteSpace(input.Cursor))
@@ -505,19 +483,6 @@ internal sealed class DiagnosticOperationsAdapter(
         instance, report.File, report.Description, report.Time, report.MinecraftVersion,
         report.Cause, report.TopFrame, report.SizeBytes, report.ModifiedUtc, null);
 
-    private static string OperationToken(string? value, string fallback)
-    {
-        if (string.IsNullOrWhiteSpace(value))
-            return fallback;
-        var token = new string(value.Trim()
-            .Select(character => char.IsAsciiLetterOrDigit(character)
-                ? char.ToLowerInvariant(character)
-                : '-')
-            .ToArray())
-            .Trim('-');
-        return token.Length == 0 ? fallback : token;
-    }
-
     private static string Human(long bytes) => bytes switch
     {
         < 1024 => $"{bytes} B",
@@ -526,6 +491,9 @@ internal sealed class DiagnosticOperationsAdapter(
         _ => $"{bytes / (1024.0 * 1024 * 1024):0.#} GiB",
     };
 }
+
+/// <summary>The typed payload of one log follow until interrupted.</summary>
+internal sealed record MinecraftLogFollowView(string Instance, bool Stopped);
 
 /// <summary>One log file in the typed listing.</summary>
 public sealed record MinecraftLogFileView(string Name, long SizeBytes, DateTimeOffset ModifiedUtc);

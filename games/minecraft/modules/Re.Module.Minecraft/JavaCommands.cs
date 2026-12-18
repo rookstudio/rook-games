@@ -18,6 +18,7 @@ public sealed class JavaListCommand(IJavaOperations service)
 public sealed record JavaListInput();
 
 /// <summary>Selects the Java policy or runtime for an instance.</summary>
+[Payload(typeof(LauncherJavaRuntimeView))]
 [Command("re.product/minecraft.java.select", Summary = "Select Java for an instance",
     Examples = new[] { "rl minecraft java select MyPack automatic", "rl minecraft java select MyPack managed" })]
 public sealed class JavaSelectCommand(IJavaOperations service)
@@ -35,6 +36,7 @@ public sealed record JavaSelectInput(
     string Runtime);
 
 /// <summary>Installs a managed Java runtime.</summary>
+[Payload(typeof(LauncherJavaInstallView))]
 [Command("re.product/minecraft.java.install", Summary = "Install a managed Java runtime",
     Execution = CommandExecution.LongRunning,
     Examples = new[] { "rl minecraft java install 17" })]
@@ -52,11 +54,11 @@ public sealed record JavaInstallInput(
         + "is refused without consent.", Effect = ParamEffect.Network)]
     string? AllowSources = null,
     [property: Flag("--background", help:
-        "Run the runtime fetch in the daemon so it survives this command exiting; requires a running "
-        + "daemon (rl daemon start). Without --json the command attaches a live view.")]
+        "Not available in this build; background operations are refused.")]
     bool Background = false);
 
 /// <summary>Checks Java compatibility and executable state.</summary>
+[Payload(typeof(LauncherJavaRuntimeView))]
 [Command("re.product/minecraft.java.doctor", Summary = "Check Java runtime health",
     Examples = new[] { "rl minecraft java doctor --instance MyPack" })]
 public sealed class JavaDoctorCommand(IJavaOperations service)

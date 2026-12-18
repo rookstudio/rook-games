@@ -47,19 +47,34 @@ public sealed class MinecraftWorldDiagnosticContentTests
         await fixture.Ok("minecraft", "world", "backup", "Alpha");
         var backupDirectory = Path.Combine(fixture.Paths.Data, "minecraft", "backups", "demo");
         Directory.EnumerateFiles(backupDirectory, "Alpha-*.zip").Should().ContainSingle();
-        (await fixture.Ok("minecraft", "world", "backups"))
-            .StandardOutput.Should().Contain("Alpha-");
+        var backups = await fixture.Ok("--json", "minecraft", "world", "backups");
+        var backupPayload = MinecraftModuleFixture.Payload(backups.StandardOutput);
+        backupPayload.GetProperty("instance").GetString().Should().Be("demo");
+        var backup = backupPayload.GetProperty("backups").EnumerateArray()
+            .Should().ContainSingle().Subject;
+        backup.GetProperty("name").GetString().Should().StartWith("Alpha-");
+        backup.GetProperty("bytes").GetInt64().Should().BeGreaterThan(0);
 
         await fixture.Ok(
             "minecraft", "world", "import", export, "--name", "Imported");
         Directory.Exists(Path.Combine(storage, "saves", "Imported")).Should().BeTrue();
 
-        var refused = await fixture.Host.RunAsync(
-            "minecraft", "world", "delete", "Imported");
-        refused.Succeeded.Should().BeFalse();
+        var refused = await fixture.Fails(
+            "--json", "minecraft", "world", "delete", "Imported");
+        MinecraftModuleFixture.Error(refused.StandardOutput)
+            .GetProperty("code").GetString()
+            .Should().Be("minecraft.world.delete-consent");
+        var refusedPayload = MinecraftModuleFixture.Payload(refused.StandardOutput);
+        refusedPayload.GetProperty("instance").GetString().Should().Be("demo");
+        refusedPayload.GetProperty("world").GetString().Should().Be("Imported");
+        refusedPayload.GetProperty("deleted").GetBoolean().Should().BeFalse();
         Directory.Exists(Path.Combine(storage, "saves", "Imported")).Should().BeTrue();
 
-        await fixture.Ok("minecraft", "world", "delete", "Imported", "--yes");
+        var deleted = await fixture.Ok(
+            "--json", "minecraft", "world", "delete", "Imported", "--yes");
+        var deletedPayload = MinecraftModuleFixture.Payload(deleted.StandardOutput);
+        deletedPayload.GetProperty("world").GetString().Should().Be("Imported");
+        deletedPayload.GetProperty("deleted").GetBoolean().Should().BeTrue();
         Directory.Exists(Path.Combine(storage, "saves", "Imported")).Should().BeFalse();
         fixture.Http.Requests.Should().BeEmpty();
     }
@@ -250,7 +265,12 @@ public sealed class MinecraftWorldDiagnosticContentTests
         packs[0].GetProperty("name").GetString().Should().Be("Better.zip");
         packs[0].GetProperty("enabled").GetBoolean().Should().BeFalse();
 
-        await fixture.Ok("minecraft", "resourcepack", "enable", "Better.zip");
+        var enabledRun = await fixture.Ok(
+            "--json", "minecraft", "resourcepack", "enable", "Better.zip");
+        var enabledAction = MinecraftModuleFixture.Payload(enabledRun.StandardOutput);
+        enabledAction.GetProperty("instanceId").GetString().Should().Be("demo");
+        enabledAction.GetProperty("name").GetString().Should().Be("Better.zip");
+        enabledAction.GetProperty("enabled").GetBoolean().Should().BeTrue();
         var options = File.ReadAllText(Path.Combine(storage, "options.txt"));
         options.Should().Contain("fov:70")
             .And.Contain("resourcePacks:[\"file/Better.zip\"]");
@@ -259,16 +279,28 @@ public sealed class MinecraftWorldDiagnosticContentTests
         MinecraftModuleFixture.Payload(enabled.StandardOutput)
             .GetProperty("packs")[0].GetProperty("enabled").GetBoolean().Should().BeTrue();
 
-        await fixture.Ok("minecraft", "resourcepack", "disable", "Better.zip");
+        var disabledRun = await fixture.Ok(
+            "--json", "minecraft", "resourcepack", "disable", "Better.zip");
+        var disabledAction = MinecraftModuleFixture.Payload(disabledRun.StandardOutput);
+        disabledAction.GetProperty("name").GetString().Should().Be("Better.zip");
+        disabledAction.GetProperty("enabled").GetBoolean().Should().BeFalse();
         File.ReadAllText(Path.Combine(storage, "options.txt"))
             .Should().Contain("resourcePacks:[]");
 
-        var refused = await fixture.Host.RunAsync(
-            "minecraft", "resourcepack", "remove", "Better.zip");
-        refused.Succeeded.Should().BeFalse();
+        var refused = await fixture.Fails(
+            "--json", "minecraft", "resourcepack", "remove", "Better.zip");
+        MinecraftModuleFixture.Error(refused.StandardOutput)
+            .GetProperty("code").GetString().Should().Be("minecraft.contentpack.consent");
+        var refusedRemoval = MinecraftModuleFixture.Payload(refused.StandardOutput);
+        refusedRemoval.GetProperty("name").GetString().Should().Be("Better.zip");
+        refusedRemoval.GetProperty("removed").GetBoolean().Should().BeFalse();
         File.Exists(Path.Combine(storage, "resourcepacks", "Better.zip")).Should().BeTrue();
 
-        await fixture.Ok("minecraft", "resourcepack", "remove", "Better.zip", "--yes");
+        var removed = await fixture.Ok(
+            "--json", "minecraft", "resourcepack", "remove", "Better.zip", "--yes");
+        var removedPayload = MinecraftModuleFixture.Payload(removed.StandardOutput);
+        removedPayload.GetProperty("name").GetString().Should().Be("Better.zip");
+        removedPayload.GetProperty("removed").GetBoolean().Should().BeTrue();
         File.Exists(Path.Combine(storage, "resourcepacks", "Better.zip")).Should().BeFalse();
     }
 
@@ -291,7 +323,12 @@ public sealed class MinecraftWorldDiagnosticContentTests
         await fixture.Ok("minecraft", "resourcepack", "enable", "First.zip");
         await fixture.Ok("minecraft", "resourcepack", "enable", "Second.zip");
 
-        await fixture.Ok("minecraft", "resourcepack", "order", "Second.zip", "--index", "0");
+        var ordered = await fixture.Ok(
+            "--json", "minecraft", "resourcepack", "order", "Second.zip", "--index", "0");
+        var orderPayload = MinecraftModuleFixture.Payload(ordered.StandardOutput);
+        orderPayload.GetProperty("instanceId").GetString().Should().Be("demo");
+        orderPayload.GetProperty("name").GetString().Should().Be("Second.zip");
+        orderPayload.GetProperty("index").GetInt32().Should().Be(0);
 
         File.ReadAllText(options).Should().Be(
             "fov:70\nresourcePacks:[\"file/Second.zip\",\"file/First.zip\"]\n");
@@ -349,8 +386,8 @@ public sealed class MinecraftWorldDiagnosticContentTests
         var refused = await fixture.Host.RunAsync(
             "--json", "minecraft", "shaderpack", "select", "Complementary.zip");
         refused.Succeeded.Should().BeFalse();
-        MinecraftModuleFixture.Payload(refused.StandardOutput)
-            .GetProperty("error").GetProperty("code").GetString()
+        MinecraftModuleFixture.Error(refused.StandardOutput)
+            .GetProperty("code").GetString()
             .Should().Be("minecraft.shader.selection");
         File.Exists(Path.Combine(storage, "config", "iris.properties")).Should().BeFalse();
         File.Exists(Path.Combine(storage, "optionsshaders.txt")).Should().BeFalse();
@@ -359,7 +396,11 @@ public sealed class MinecraftWorldDiagnosticContentTests
         var iris = Path.Combine(storage, "config", "iris.properties");
         File.WriteAllText(iris, "shaderPack=\nenableShaders=false\n");
 
-        await fixture.Ok("minecraft", "shaderpack", "select", "Complementary.zip");
+        var selectedRun = await fixture.Ok(
+            "--json", "minecraft", "shaderpack", "select", "Complementary.zip");
+        var selectedAction = MinecraftModuleFixture.Payload(selectedRun.StandardOutput);
+        selectedAction.GetProperty("instanceId").GetString().Should().Be("demo");
+        selectedAction.GetProperty("name").GetString().Should().Be("Complementary.zip");
         File.ReadAllText(iris).Should()
             .Contain("shaderPack=Complementary.zip")
             .And.Contain("enableShaders=true");
@@ -367,7 +408,11 @@ public sealed class MinecraftWorldDiagnosticContentTests
         MinecraftModuleFixture.Payload(selected.StandardOutput)
             .GetProperty("packs")[0].GetProperty("enabled").GetBoolean().Should().BeTrue();
 
-        await fixture.Ok("minecraft", "shaderpack", "disable");
+        var disabledRun = await fixture.Ok(
+            "--json", "minecraft", "shaderpack", "disable");
+        var disabledAction = MinecraftModuleFixture.Payload(disabledRun.StandardOutput);
+        disabledAction.GetProperty("instanceId").GetString().Should().Be("demo");
+        disabledAction.GetProperty("disabled").GetBoolean().Should().BeTrue();
         File.ReadAllText(iris).Should()
             .Contain("shaderPack=Complementary.zip")
             .And.Contain("enableShaders=false");

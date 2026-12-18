@@ -3,7 +3,6 @@ using System.Text.Json;
 using FluentAssertions;
 using Re.Abi;
 using Re.Application.Launching;
-using Re.Application.Operations;
 using Re.Application.Reconciliation;
 using Re.Host;
 using Re.Kernel;
@@ -167,10 +166,6 @@ public sealed class ModuleManifestTests
         var reconciliation = new ReconciliationWorkflow(host, workspace);
         services.Provide(reconciliation);
         services.Provide(new LaunchWorkflow(host, workspace, reconciliation));
-        services.Provide(new DaemonGateway(
-            Path.Combine(root, "daemon.sock"),
-            Path.Combine(root, "daemon.pid"),
-            new UnlaunchedDaemon()));
         new TestAccounts().ProvideTo(services);
         return services;
     }
@@ -252,9 +247,4 @@ public sealed class ModuleManifestTests
     }
 
     private sealed record DiscoveredModule(string Game, string Directory, string ManifestPath);
-
-    private sealed class UnlaunchedDaemon : IDaemonLauncher
-    {
-        public Task<int?> StartAsync(CancellationToken ct) => Task.FromResult<int?>(null);
-    }
 }

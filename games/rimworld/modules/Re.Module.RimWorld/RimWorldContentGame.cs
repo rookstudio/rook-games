@@ -451,10 +451,7 @@ internal sealed class RimWorldContentGame(RimWorldWorkspace workspace)
                         dependency.PackageId,
                         RimWorldDiagnosticCodes.MissingDependency,
                         $"'{dependent.PackageId}' requires '{dependency.PackageId}', which is not "
-                        + "installed."
-                        + (dependency.WorkshopId is { } workshop
-                            ? $" Install it with: rl rimworld mods install {workshop}"
-                            : string.Empty)));
+                        + "installed."));
                     continue;
                 }
                 var required = byId[satisfied];

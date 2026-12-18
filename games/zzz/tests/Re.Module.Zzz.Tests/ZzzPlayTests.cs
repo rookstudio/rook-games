@@ -18,8 +18,12 @@ public sealed class ZzzPlayTests
         var run = await fixture.Fails("--json", "zzz", "play", "--allow-launch");
 
         ZzzModuleFixture.ErrorCode(run).Should().Be("zzz.update-required");
-        ZzzModuleFixture.ErrorMessage(run).Should().Contain("rl zzz update open");
-        ZzzModuleFixture.ErrorNext(run).Should().Be("rl zzz update open");
+        ZzzModuleFixture.ErrorMessage(run).Should().Contain("3.4.0")
+            .And.NotContain("rl zzz update open")
+            .And.NotContain("Run:");
+        var payload = ZzzModuleFixture.Payload(run);
+        payload.GetProperty("action").GetString().Should().Be("refused");
+        payload.GetProperty("next").GetString().Should().Be("rl zzz update open");
         fixture.Gate.LastGameId.Should().Be("eco:zzz");
         fixture.Gate.LastInstanceId.Should().BeNull();
         fixture.Platform.Started.Should().BeEmpty("the gate must block before any process starts");
@@ -74,7 +78,10 @@ public sealed class ZzzPlayTests
 
         var missing = await fixture.Fails("--json", "zzz", "play", "--allow-launch");
         ZzzModuleFixture.ErrorCode(missing).Should().Be("zzz.launcher-missing");
-        ZzzModuleFixture.ErrorMessage(missing).Should().Contain("HYP.exe");
+        ZzzModuleFixture.ErrorMessage(missing).Should().Contain("HYP.exe")
+            .And.NotContain("rl ");
+        ZzzModuleFixture.Payload(missing).GetProperty("next").GetString()
+            .Should().Be("rl zzz play --allow-launch --direct");
         fixture.Plays.Started.Should().BeEmpty("a refused hand-off must not begin a session");
 
         var direct = ZzzModuleFixture.Payload(

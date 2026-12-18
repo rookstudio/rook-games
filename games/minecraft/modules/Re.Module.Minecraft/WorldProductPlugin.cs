@@ -266,14 +266,24 @@ internal sealed class WorldOperationsAdapter(
         var (instance, _) = await ResolveAsync(input.Instance, ct);
         var directory = BackupDirectory(instance);
         if (!Directory.Exists(directory))
-            return ProductCommandResult.Success("Backups", "none");
+        {
+            return new ProductCommandResult(
+                true,
+                [new ResultField("Backups", "none")],
+                new MinecraftWorldBackupList(instance.Id, []));
+        }
         var files = Directory.EnumerateFiles(directory, "*.zip")
             .Select(file => new FileInfo(file))
             .OrderByDescending(file => file.LastWriteTimeUtc)
             .ThenBy(file => file.Name, StringComparer.Ordinal)
             .ToArray();
         if (files.Length == 0)
-            return ProductCommandResult.Success("Backups", "none");
+        {
+            return new ProductCommandResult(
+                true,
+                [new ResultField("Backups", "none")],
+                new MinecraftWorldBackupList(instance.Id, []));
+        }
         var fields = files
             .Select(file => new ResultField(
                 file.Name,
@@ -288,7 +298,14 @@ internal sealed class WorldOperationsAdapter(
                 ProductPresentation.Cell(Human(file.Length), Emphasis.Muted),
                 ProductPresentation.Cell($"{file.LastWriteTimeUtc:yyyy-MM-dd HH:mm} UTC", Emphasis.Muted),
             }));
-        return new RichProductResult(true, fields, view);
+        return new RichProductResult(
+            true,
+            fields,
+            view,
+            new MinecraftWorldBackupList(
+                instance.Id,
+                files.Select(file => new MinecraftWorldBackupView(
+                    file.Name, file.Length, file.LastWriteTimeUtc)).ToArray()));
     }
 
     private async Task<ProductCommandResult> ImportAsync(
@@ -338,10 +355,23 @@ internal sealed class WorldOperationsAdapter(
             throw new DirectoryNotFoundException(
                 $"Instance '{instance.Id}' has no world '{input.World}'.");
         if (!input.Confirmed)
-            return ProductCommandResult.Failure(
-                $"Deleting world '{input.World}' is permanent; re-run with --yes to proceed.");
+        {
+            var message =
+                $"Deleting world '{input.World}' is permanent; re-run with --yes to proceed.";
+            return new ProductCommandResult(
+                false,
+                [new ResultField("Error code", "minecraft.world.delete-consent"),
+                    new ResultField("Error", message)],
+                new MinecraftWorldDeleteView(instance.Id, input.World, Deleted: false))
+            {
+                Error = new ProductError("minecraft.world.delete-consent", message),
+            };
+        }
         MinecraftWorlds.Delete(saves, input.World);
-        return ProductCommandResult.Success("Deleted", input.World);
+        return new ProductCommandResult(
+            true,
+            [new ResultField("Deleted", input.World)],
+            new MinecraftWorldDeleteView(instance.Id, input.World, Deleted: true));
     }
 
     private async Task<(MinecraftInstance Instance, string Saves)> ResolveAsync(
@@ -641,3 +671,14 @@ public sealed record MinecraftWorldImportView(
     string World,
     string Source,
     string Path);
+
+/// <summary>One launcher-managed world backup.</summary>
+public sealed record MinecraftWorldBackupView(string Name, long Bytes, DateTimeOffset WrittenUtc);
+
+/// <summary>The launcher-managed backups of one instance.</summary>
+public sealed record MinecraftWorldBackupList(
+    string Instance,
+    IReadOnlyList<MinecraftWorldBackupView> Backups);
+
+/// <summary>The typed outcome of deleting one world directory.</summary>
+public sealed record MinecraftWorldDeleteView(string Instance, string World, bool Deleted);

@@ -131,7 +131,11 @@ public sealed record HytaleInstallResultView(
     string ArchivePath,
     long ArchiveBytes,
     string? Mirror = null,
-    IReadOnlyList<string>? Skipped = null);
+    IReadOnlyList<string>? Skipped = null)
+{
+    /// <summary>The exact command that continues after an install refusal or success.</summary>
+    public string? Next { get; init; }
+}
 
 /// <summary>One user-managed mirror as a machine surface reads it.</summary>
 public sealed record HytaleMirrorView(
@@ -161,7 +165,11 @@ public sealed record HytaleMirrorSpeedView(
     DateTimeOffset TestedAt);
 
 /// <summary>The mirror speed results.</summary>
-public sealed record HytaleMirrorSpeedList(IReadOnlyList<HytaleMirrorSpeedView> Mirrors);
+public sealed record HytaleMirrorSpeedList(IReadOnlyList<HytaleMirrorSpeedView> Mirrors)
+{
+    /// <summary>The exact command that continues after a refusal.</summary>
+    public string? Next { get; init; }
+}
 
 /// <summary>One removed mirror.</summary>
 public sealed record HytaleMirrorRemoveView(string MirrorId, bool Removed);
@@ -201,10 +209,37 @@ public sealed record HytalePlayView(
     bool Online = false,
     string? AccountId = null,
     string? SessionId = null,
-    bool Detached = false);
+    bool Detached = false)
+{
+    /// <summary>Non-fatal warnings from the launch gate or workflow.</summary>
+    public IReadOnlyList<string> Warnings { get; init; } = [];
+
+    /// <summary>The exact command that continues the launch workflow, when one is known.</summary>
+    public string? Next { get; init; }
+
+    /// <summary>The launch failure message, when the process or workflow did not succeed.</summary>
+    public string? Error { get; init; }
+
+    /// <summary>The captured process diagnostics, when the launch produced any.</summary>
+    public string? Diagnostics { get; init; }
+}
+
+/// <summary>The typed payload of one Hytale log follow until interrupted.</summary>
+public sealed record HytaleLogFollowView(string? Instance, bool Stopped);
 
 /// <summary>The mods of one instance.</summary>
 public sealed record HytaleModList(string InstanceId, IReadOnlyList<HytaleModInfo> Mods);
+
+/// <summary>The typed payload for one catalog project's published files.</summary>
+public sealed record HytaleCatalogFileList(
+    string Project,
+    IReadOnlyList<HytaleCatalogFile> Files);
+
+/// <summary>The typed result of enabling or disabling managed mods.</summary>
+public sealed record HytaleModsToggleView(
+    string InstanceId,
+    bool Enabled,
+    IReadOnlyList<HytaleInstalledMod> Mods);
 
 /// <summary>The local worlds of one instance.</summary>
 public sealed record HytaleWorldList(string InstanceId, IReadOnlyList<HytaleWorldInfo> Worlds);

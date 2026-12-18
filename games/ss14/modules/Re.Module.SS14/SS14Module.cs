@@ -29,6 +29,7 @@ public sealed class SS14Module : ILauncherModule
     public void Register(IModuleBuilder builder)
     {
         ArgumentNullException.ThrowIfNull(builder);
+        PayloadMetadata.Register(SS14PayloadJsonContext.Default);
         var services = builder.Services;
         var paths = services.Require<ProductPaths>();
         var options = services.Require<ModuleOptions>();
@@ -152,9 +153,6 @@ public sealed class SS14Module : ILauncherModule
             builder.Attach(SS14ProductPlugin.Id, browser);
         }
         builder.AddDoctorProbe(new SS14DoctorProbe(game));
-        builder.AddDaemonHandler(
-            "ss14.install",
-            (request, ct) => SS14Daemon.InstallAsync(game, request, ct));
     }
 
     private static bool IsTrue(string? value) =>

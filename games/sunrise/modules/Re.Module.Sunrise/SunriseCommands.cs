@@ -65,6 +65,7 @@ public sealed record SunriseShowInput(
     string Instance);
 
 /// <summary>Describes or starts the installed Sunrise game binary directly.</summary>
+[Payload(typeof(SunrisePlayView))]
 [Command("re.product/sunrise.play", Summary = "Play a Sunrise instance",
     Execution = CommandExecution.ExternalHandoff,
     Description =
@@ -203,6 +204,7 @@ public sealed record SunriseSetupInput(
     bool AllowWrite = false);
 
 /// <summary>Creates a named Sunrise game folder and selects it.</summary>
+[Payload(typeof(SunriseInstanceView))]
 [Command("re.product/sunrise.create", Summary = "Create a Sunrise instance",
     Examples = new[] { "rl sunrise create Survival" })]
 public sealed class SunriseCreateCommand(ISunriseOperations service)
@@ -233,6 +235,7 @@ public sealed record SunriseImportInput(
     string? Kind = null);
 
 /// <summary>Shows the installed Sunrise server entrypoint without starting it.</summary>
+[Payload(typeof(SunriseServerCommandView))]
 [Command("re.product/sunrise.server.command", Summary = "Show the Sunrise server command",
     Execution = CommandExecution.ReadOnly,
     Examples = new[] { "rl sunrise server command" })]
@@ -244,6 +247,7 @@ public sealed class SunriseServerCommandCommand(ISunriseOperations service)
 public sealed record SunriseServerCommandInput();
 
 /// <summary>Selects the instance Play uses by default.</summary>
+[Payload(typeof(SunriseInstanceView))]
 [Command("re.product/sunrise.select", Summary = "Select a Sunrise instance",
     Examples = new[] { "rl sunrise select Survival" })]
 public sealed class SunriseSelectCommand(ISunriseOperations service)
@@ -256,6 +260,7 @@ public sealed record SunriseSelectInput(
     string Instance);
 
 /// <summary>Removes an instance record; its game folder stays.</summary>
+[Payload(typeof(SunriseRemoveView))]
 [Command("re.product/sunrise.remove", Summary = "Remove a Sunrise instance",
     Examples = new[] { "rl sunrise remove Survival" })]
 public sealed class SunriseRemoveCommand(ISunriseOperations service)

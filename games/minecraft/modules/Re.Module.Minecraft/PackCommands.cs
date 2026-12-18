@@ -51,9 +51,7 @@ public sealed record PackImportInput(
         "Allow the pack to place files under user-owned data paths (e.g. saves, options).")]
     bool AllowUserData = false,
     [property: Flag("--background", help:
-        "Run the download-heavy apply in the daemon so it survives this command exiting; requires a "
-        + "running daemon (rl daemon start). Overrides are staged locally first. Without --json the "
-        + "command attaches a live view.")]
+        "Not available in this build; background operations are refused.")]
     bool Background = false);
 
 /// <summary>Exports an instance as a deterministic modpack.</summary>
@@ -141,7 +139,7 @@ public sealed record PackInstallInput(
         "Allow the pack to place files under user-owned data paths (e.g. saves, options).")]
     bool AllowUserData = false,
     [property: Flag("--background", help:
-        "Run the download-heavy apply in the daemon so it survives this command exiting.")]
+        "Not available in this build; background operations are refused.")]
     bool Background = false);
 
 /// <summary>Updates an instance to a newer version of the Modrinth modpack it was installed from.</summary>

@@ -287,34 +287,24 @@ internal sealed class HonkaiModuleFixture : IAsyncDisposable
         return document.RootElement.GetProperty("data").Clone();
     }
 
-    public static JsonElement Payload(ModuleRun run)
-    {
-        var data = Data(run);
-        return data.TryGetProperty("payload", out var payload) ? payload.Clone() : data.Clone();
-    }
+    public static JsonElement Payload(ModuleRun run) => Data(run);
 
-    public static string? PayloadType(ModuleRun run)
+    /// <summary>The primary error diagnostic from the envelope.</summary>
+    public static JsonElement Error(ModuleRun run)
     {
-        var data = Data(run);
-        return data.TryGetProperty("payloadType", out var type) ? type.GetString() : null;
+        using var document = JsonDocument.Parse(run.StandardOutput.Trim());
+        return document.RootElement.GetProperty("diagnostics").EnumerateArray()
+            .FirstOrDefault(diagnostic =>
+                diagnostic.TryGetProperty("severity", out var severity)
+                && string.Equals(severity.GetString(), "Error", StringComparison.Ordinal))
+            .Clone();
     }
 
     public static string? ErrorCode(ModuleRun run) =>
-        Data(run).GetProperty("error").GetProperty("code").GetString();
+        Error(run).GetProperty("code").GetString();
 
     public static string? ErrorMessage(ModuleRun run) =>
-        Data(run).GetProperty("error").GetProperty("message").GetString();
-
-    public static string? ErrorNext(ModuleRun run) =>
-        Data(run).GetProperty("error").TryGetProperty("next", out var next)
-            ? next.GetString()
-            : null;
-
-    public static string Field(ModuleRun run, string label) =>
-        Data(run).GetProperty("fields").EnumerateArray()
-            .Single(field => field.GetProperty("label").GetString() == label)
-            .GetProperty("value")
-            .GetString()!;
+        Error(run).GetProperty("message").GetString();
 
     public async ValueTask DisposeAsync()
     {

@@ -181,10 +181,17 @@ internal sealed class TerrariaModuleFixture : IAsyncDisposable
     public static System.Text.Json.JsonElement Payload(string output)
     {
         using var document = System.Text.Json.JsonDocument.Parse(output.Trim());
-        var data = document.RootElement.GetProperty("data");
-        return data.TryGetProperty("payload", out var payload)
-            ? payload.Clone()
-            : data.Clone();
+        return document.RootElement.GetProperty("data").Clone();
+    }
+
+    public static System.Text.Json.JsonElement Error(string output)
+    {
+        using var document = System.Text.Json.JsonDocument.Parse(output.Trim());
+        return document.RootElement.GetProperty("diagnostics").EnumerateArray()
+            .FirstOrDefault(diagnostic =>
+                diagnostic.TryGetProperty("severity", out var severity)
+                && string.Equals(severity.GetString(), "Error", StringComparison.Ordinal))
+            .Clone();
     }
 
     public async ValueTask DisposeAsync()

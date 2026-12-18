@@ -9,60 +9,15 @@ using Org.BouncyCastle.Crypto.Parameters;
 using Org.BouncyCastle.Crypto.Signers;
 using Org.BouncyCastle.Security;
 using Org.BouncyCastle.X509;
-using Re.Application.Operations;
 using Re.Eco.SS14;
 using Re.Module.Testing;
 using Re.Testing;
 
 namespace Re.Module.SS14.Tests;
 
-/// <summary>Direct tests for the module's daemon handler and the ecosystem seams the command
-/// surface delegates to.</summary>
+/// <summary>Direct tests for the ecosystem seams the command surface delegates to.</summary>
 public sealed class SS14ModuleServiceTests
 {
-    [Fact]
-    public async Task DaemonInstallRefusesWithoutSourceConsentBeforeResolving()
-    {
-        await using var fixture = await Ecosystem.CreateAsync();
-
-        var resolution = await SS14Daemon.InstallAsync(
-            fixture.Game,
-            new DaemonRequest(
-                DaemonProtocol.Submit,
-                Kind: "ss14.install",
-                Target: "ss14://play.example:1212"),
-            CancellationToken.None);
-
-        resolution.Spec.Should().BeNull();
-        resolution.Error.Should().Contain("allow-sources");
-        fixture.Http.Requests.Should().BeEmpty();
-    }
-
-    [Fact]
-    public async Task DaemonInstallRefusesMissingAndMalformedTargets()
-    {
-        await using var fixture = await Ecosystem.CreateAsync();
-
-        var missing = await SS14Daemon.InstallAsync(
-            fixture.Game,
-            new DaemonRequest(DaemonProtocol.Submit, Kind: "ss14.install"),
-            CancellationToken.None);
-        missing.Spec.Should().BeNull();
-        missing.Error.Should().Contain("server address");
-
-        var malformed = await SS14Daemon.InstallAsync(
-            fixture.Game,
-            new DaemonRequest(
-                DaemonProtocol.Submit,
-                Kind: "ss14.install",
-                Target: "https://not-an-ss14-address",
-                AllowSources: "all"),
-            CancellationToken.None);
-        malformed.Spec.Should().BeNull();
-        malformed.Error.Should().Contain("not an ss14");
-        fixture.Http.Requests.Should().BeEmpty();
-    }
-
     [Fact]
     public void ModuleDirectoriesRefuseTraversalNames()
     {

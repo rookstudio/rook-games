@@ -80,3 +80,26 @@ public sealed record SunriseResultView(
     string? Directory,
     string? Resources,
     string? Next);
+
+/// <summary>The typed outcome of a Sunrise Play preview, launch or refusal.</summary>
+public sealed record SunrisePlayView(
+    string Instance,
+    string Launch,
+    bool Preview,
+    bool Started,
+    int? ExitCode,
+    string? Consent,
+    string? RefusalCode,
+    string? Refusal,
+    string? RefusalDetail,
+    string? Error,
+    string? Diagnostics,
+    string? Caveat,
+    string? Next,
+    IReadOnlyList<string> Warnings);
+
+/// <summary>The resolved Sunrise server command without starting it.</summary>
+public sealed record SunriseServerCommandView(string Command, string Build);
+
+/// <summary>The outcome of removing one Sunrise instance record.</summary>
+public sealed record SunriseRemoveView(string Instance, bool Removed);

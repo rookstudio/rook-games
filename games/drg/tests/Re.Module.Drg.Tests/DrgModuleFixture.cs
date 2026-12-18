@@ -247,28 +247,32 @@ internal sealed class DrgModuleFixture : IAsyncDisposable
         File.WriteAllText(Path.Combine(LayoutRoot, "active-profile"), name + "\n");
     }
 
-    /// <summary>The machine envelope's data node.</summary>
+    /// <summary>The machine envelope's data node, which is the command's typed payload.</summary>
     public static JsonElement Data(ModuleRun run)
     {
         using var document = JsonDocument.Parse(run.StandardOutput.Trim());
         return document.RootElement.GetProperty("data").Clone();
     }
 
-    /// <summary>The typed payload, or the data node when a command has no payload.</summary>
-    public static JsonElement Payload(ModuleRun run)
+    /// <summary>The typed payload carried by the command result.</summary>
+    public static JsonElement Payload(ModuleRun run) => Data(run);
+
+    /// <summary>The primary error diagnostic from the envelope.</summary>
+    public static JsonElement Error(ModuleRun run)
     {
-        var data = Data(run);
-        return data.TryGetProperty("payload", out var payload) ? payload.Clone() : data.Clone();
+        using var document = JsonDocument.Parse(run.StandardOutput.Trim());
+        return document.RootElement.GetProperty("diagnostics").EnumerateArray()
+            .FirstOrDefault(diagnostic =>
+                diagnostic.TryGetProperty("severity", out var severity)
+                && string.Equals(severity.GetString(), "Error", StringComparison.Ordinal))
+            .Clone();
     }
 
     public static string ErrorCode(ModuleRun run) =>
-        Data(run).GetProperty("error").GetProperty("code").GetString()!;
+        Error(run).GetProperty("code").GetString()!;
 
-    public static string Field(ModuleRun run, string label) =>
-        Data(run).GetProperty("fields").EnumerateArray()
-            .Single(field => field.GetProperty("label").GetString() == label)
-            .GetProperty("value")
-            .GetString()!;
+    public static string ErrorMessage(ModuleRun run) =>
+        Error(run).GetProperty("message").GetString()!;
 
     public async ValueTask DisposeAsync()
     {

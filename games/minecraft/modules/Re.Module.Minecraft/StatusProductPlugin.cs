@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Reflection;
 using Re.Abi;
 using Re.Contracts.Commands;
@@ -18,11 +19,47 @@ namespace Re.Module.Minecraft;
         + "instances exist and whether the selected one is installed. It also names the next "
         + "command that moves the setup forward. Nothing here reaches the network.",
     Examples = new[] { "rl minecraft status" })]
-internal sealed class StatusCommand(IStatusSource source) : ICommand<StatusInput, StatusView>
+internal sealed class StatusCommand(IStatusSource source)
+    : ICommand<StatusInput, ProductCommandResult>
 {
     /// <inheritdoc />
-    public Task<StatusView> HandleAsync(StatusInput input, IExecutionContext context, CancellationToken ct) =>
-        source.GatherAsync(ct);
+    public async Task<ProductCommandResult> HandleAsync(
+        StatusInput input,
+        IExecutionContext context,
+        CancellationToken ct)
+    {
+        var view = await source.GatherAsync(ct).ConfigureAwait(false);
+        return new FetchProductResult(true, Fields(view), view.Fetch(), view);
+    }
+
+    private static IReadOnlyList<ResultField> Fields(StatusView view)
+    {
+        var fields = new List<ResultField>
+        {
+            new("Launcher", view.Version),
+            new("Account", view.Account ?? "none"),
+            new("Instances", view.InstanceCount.ToString(CultureInfo.InvariantCulture)),
+            new("Accounts", view.AccountCount.ToString(CultureInfo.InvariantCulture)),
+            new("Data", view.DataDir),
+        };
+        if (view.Instance is { } instance)
+        {
+            fields.Add(new ResultField("Instance", instance.Name));
+            fields.Add(new ResultField("Minecraft", instance.MinecraftVersion));
+            if (instance.Loader is { } loader)
+                fields.Add(new ResultField("Loader", loader));
+            fields.Add(new ResultField("Java", instance.Java));
+            fields.Add(new ResultField(
+                "Mods",
+                instance.Mods == 0
+                    ? "none"
+                    : instance.Mods.ToString(CultureInfo.InvariantCulture)));
+        }
+        fields.Add(new ResultField("Installed", view.Installed ? "yes" : "no"));
+        fields.Add(new ResultField("Notice", view.Notice));
+        fields.Add(new ResultField("Next", view.Next));
+        return fields;
+    }
 }
 
 /// <summary>Input for the status overview: it takes none.</summary>

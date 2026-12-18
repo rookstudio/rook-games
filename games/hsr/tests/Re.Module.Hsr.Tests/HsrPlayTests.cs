@@ -18,8 +18,12 @@ public sealed class HsrPlayTests
         var run = await fixture.Fails("--json", "hsr", "play", "--allow-launch");
 
         HsrModuleFixture.ErrorCode(run).Should().Be("hsr.update-required");
-        HsrModuleFixture.ErrorMessage(run).Should().Contain("rl hsr update open");
-        HsrModuleFixture.ErrorNext(run).Should().Be("rl hsr update open");
+        HsrModuleFixture.ErrorMessage(run).Should().Contain("4.7.0")
+            .And.NotContain("rl hsr update open")
+            .And.NotContain("Run:");
+        var payload = HsrModuleFixture.Payload(run);
+        payload.GetProperty("action").GetString().Should().Be("refused");
+        payload.GetProperty("next").GetString().Should().Be("rl hsr update open");
         fixture.Gate.LastGameId.Should().Be("eco:hsr");
         fixture.Gate.LastInstanceId.Should().BeNull();
         fixture.Platform.Started.Should().BeEmpty("the gate must block before any process starts");
@@ -74,7 +78,10 @@ public sealed class HsrPlayTests
 
         var missing = await fixture.Fails("--json", "hsr", "play", "--allow-launch");
         HsrModuleFixture.ErrorCode(missing).Should().Be("hsr.launcher-missing");
-        HsrModuleFixture.ErrorMessage(missing).Should().Contain("HYP.exe");
+        HsrModuleFixture.ErrorMessage(missing).Should().Contain("HYP.exe")
+            .And.NotContain("rl ");
+        HsrModuleFixture.Payload(missing).GetProperty("next").GetString()
+            .Should().Be("rl hsr play --allow-launch --direct");
         fixture.Plays.Started.Should().BeEmpty("a refused hand-off must not begin a session");
 
         var direct = HsrModuleFixture.Payload(

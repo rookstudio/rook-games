@@ -147,18 +147,18 @@ public sealed class MinecraftServerBrowserTests
 
         var unknown = () => join.ResolveJoinAsync(new ServerBrowserJoinRequest(
             MinecraftPlugin.EcosystemId, "demo:missing"));
-        var unknownFailure = await unknown.Should().ThrowAsync<InvalidOperationException>();
-        unknownFailure.Which.Message.Should().Contain(ServerBrowserErrorCodes.JoinUnknown);
+        var unknownFailure = await unknown.Should().ThrowAsync<ServerBrowserException>();
+        unknownFailure.Which.Code.Should().Be(ServerBrowserErrorCodes.JoinUnknown);
 
         var wrongGame = () => join.ResolveJoinAsync(new ServerBrowserJoinRequest(
             "eco:other", "demo:V6"));
-        var wrongFailure = await wrongGame.Should().ThrowAsync<InvalidOperationException>();
-        wrongFailure.Which.Message.Should().Contain(ServerBrowserErrorCodes.JoinUnavailable);
+        var wrongFailure = await wrongGame.Should().ThrowAsync<ServerBrowserException>();
+        wrongFailure.Which.Code.Should().Be(ServerBrowserErrorCodes.JoinUnavailable);
 
         var malformed = () => join.ResolveJoinAsync(new ServerBrowserJoinRequest(
             MinecraftPlugin.EcosystemId, "demo:V6", Address: "not a server"));
-        var malformedFailure = await malformed.Should().ThrowAsync<InvalidOperationException>();
-        malformedFailure.Which.Message.Should().Contain(ServerBrowserErrorCodes.JoinRefused);
+        var malformedFailure = await malformed.Should().ThrowAsync<ServerBrowserException>();
+        malformedFailure.Which.Code.Should().Be(ServerBrowserErrorCodes.JoinRefused);
     }
 
     private static IServerBrowser Browser(MinecraftModuleFixture fixture) =>

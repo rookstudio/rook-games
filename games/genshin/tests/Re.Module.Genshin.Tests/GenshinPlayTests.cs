@@ -18,8 +18,12 @@ public sealed class GenshinPlayTests
         var run = await fixture.Fails("--json", "genshin", "play", "--allow-launch");
 
         GenshinModuleFixture.ErrorCode(run).Should().Be("genshin.update-required");
-        GenshinModuleFixture.ErrorMessage(run).Should().Contain("rl genshin update open");
-        GenshinModuleFixture.ErrorNext(run).Should().Be("rl genshin update open");
+        GenshinModuleFixture.ErrorMessage(run).Should().Contain("7.2.0")
+            .And.NotContain("rl genshin update open")
+            .And.NotContain("Run:");
+        var payload = GenshinModuleFixture.Payload(run);
+        payload.GetProperty("action").GetString().Should().Be("refused");
+        payload.GetProperty("next").GetString().Should().Be("rl genshin update open");
         fixture.Gate.LastGameId.Should().Be("eco:genshin");
         fixture.Gate.LastInstanceId.Should().BeNull();
         fixture.Platform.Started.Should().BeEmpty("the gate must block before any process starts");
@@ -74,7 +78,10 @@ public sealed class GenshinPlayTests
 
         var missing = await fixture.Fails("--json", "genshin", "play", "--allow-launch");
         GenshinModuleFixture.ErrorCode(missing).Should().Be("genshin.launcher-missing");
-        GenshinModuleFixture.ErrorMessage(missing).Should().Contain("HYP.exe");
+        GenshinModuleFixture.ErrorMessage(missing).Should().Contain("HYP.exe")
+            .And.NotContain("rl ");
+        GenshinModuleFixture.Payload(missing).GetProperty("next").GetString()
+            .Should().Be("rl genshin play --allow-launch --direct");
         fixture.Plays.Started.Should().BeEmpty("a refused hand-off must not begin a session");
 
         var direct = GenshinModuleFixture.Payload(

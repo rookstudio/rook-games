@@ -321,10 +321,10 @@ internal sealed class SS14Operations(
             return AccountsUnavailable();
         if (!context.CanPrompt)
         {
-            return ProductCommandResult.Refusal(
+            return ProductCommandResult.Failed(new ProductError(
                 "ss14.interactive-required",
-                "SS14 sign-in needs an interactive password prompt. "
-                + "Run: rl account login ss14");
+                "SS14 sign-in needs an interactive password prompt.",
+                "rl account login ss14"));
         }
         var password = await context.Prompt.AskSecretAsync(
             $"SS14 password for {input.Username}:", null, ct).ConfigureAwait(false);
@@ -566,7 +566,7 @@ internal sealed class SS14Operations(
                     + $"'{info.PrivacyPolicy!.Identifier}' version {info.PrivacyPolicy.Version}.";
                 var next = $"rl ss14 play {parsed.Value} --accept-policy";
                 journal?.Append("ss14.privacy-policy", message, next);
-                return ProductCommandResult.Failed(new ProductError(
+                var failure = new ProductError(
                     "ss14.privacy-policy",
                     message,
                     next,
@@ -574,7 +574,33 @@ internal sealed class SS14Operations(
                     {
                         ["link"] = info.PrivacyPolicy.Link,
                         ["version"] = info.PrivacyPolicy.Version,
-                    }));
+                    });
+                var privacyView = new SS14PlayView(
+                    parsed.Value,
+                    info.Name,
+                    "server",
+                    Preview: true,
+                    Started: false,
+                    Successful: false,
+                    ExitCode: null,
+                    Error: message,
+                    Consent: null,
+                    Caveat: null,
+                    Next: next,
+                    EngineArguments: [],
+                    Environment: new SS14PlayEnvironmentView(
+                        info.Build?.EngineVersion ?? "unknown", 0, [], false, false));
+                return new ProductCommandResult(
+                    false,
+                    [
+                        new ResultField("Error code", failure.Code),
+                        new ResultField("Error", failure.Message),
+                        new ResultField("Next", next),
+                    ],
+                    privacyView)
+                {
+                    Error = failure,
+                };
             }
             await game.State.AcceptPolicyAsync(info.PrivacyPolicy!, ct).ConfigureAwait(false);
         }
@@ -687,8 +713,26 @@ internal sealed class SS14Operations(
                     ? "The platform launch gate blocked this launch."
                     : decision.BlockingReason;
                 var failure = new ProductError(
-                    "ss14.launch-blocked", $"{reason} Run: {gateNext}", gateNext);
+                    "ss14.launch-blocked", reason, gateNext);
                 journal?.Append(failure.Code, failure.Message, gateNext);
+                var blocked = new SS14PlayView(
+                    parsed.Value,
+                    info.Name,
+                    "server",
+                    Preview: false,
+                    Started: false,
+                    Successful: false,
+                    ExitCode: null,
+                    Error: reason,
+                    Consent: null,
+                    Caveat: null,
+                    Next: gateNext,
+                    EngineArguments: [],
+                    Environment: new SS14PlayEnvironmentView(
+                        info.Build?.EngineVersion ?? "unknown", 0, [], false, false))
+                {
+                    Warnings = warnings.ToArray(),
+                };
                 return new ProductCommandResult(
                     false,
                     [
@@ -696,7 +740,8 @@ internal sealed class SS14Operations(
                         new ResultField("Error", failure.Message),
                         .. warnings.Select(warning => new ResultField("Warning", warning)),
                         new ResultField("Next", gateNext),
-                    ])
+                    ],
+                    blocked)
                 {
                     Error = failure,
                 };
@@ -761,7 +806,10 @@ internal sealed class SS14Operations(
                 planForLaunch.EnvironmentInfo?.ContentVersion ?? 0,
                 planForLaunch.EnvironmentInfo?.EnginesModulesSafe() ?? [],
                 planForLaunch.EnvironmentInfo?.ContentDownloaded ?? false,
-                planForLaunch.EnvironmentInfo?.EngineDownloaded ?? false));
+                planForLaunch.EnvironmentInfo?.EngineDownloaded ?? false))
+        {
+            Warnings = warnings.ToArray(),
+        };
         var fields = new List<ResultField>
         {
             new("Server", info.Name ?? parsed.Value),
@@ -845,8 +893,28 @@ internal sealed class SS14Operations(
                     ? "The platform launch gate blocked this launch."
                     : decision.BlockingReason;
                 var failure = new ProductError(
-                    "ss14.launch-blocked", $"{reason} Run: {gateNext}", gateNext);
+                    "ss14.launch-blocked", reason, gateNext);
                 journal?.Append(failure.Code, failure.Message, gateNext);
+                var blocked = new SS14BundleView(
+                    inspection.Path,
+                    inspection.Sha256,
+                    inspection.HasManifest,
+                    inspection.Metadata.EngineVersion,
+                    inspection.Metadata.BaseBuild?.ForkId,
+                    inspection.Metadata.BaseBuild?.Version,
+                    inspection.Metadata.ServerGc,
+                    existing?.Id,
+                    [],
+                    null,
+                    Preview: false,
+                    Started: false,
+                    Successful: false,
+                    ExitCode: null,
+                    Error: reason,
+                    Next: gateNext)
+                {
+                    Warnings = warnings.ToArray(),
+                };
                 return new ProductCommandResult(
                     false,
                     [
@@ -854,7 +922,8 @@ internal sealed class SS14Operations(
                         new ResultField("Error", failure.Message),
                         .. warnings.Select(warning => new ResultField("Warning", warning)),
                         new ResultField("Next", gateNext),
-                    ])
+                    ],
+                    blocked)
                 {
                     Error = failure,
                 };
@@ -895,7 +964,10 @@ internal sealed class SS14Operations(
             Successful: result.Successful,
             ExitCode: result.ExitCode,
             Error: result.Error ?? result.Refusal?.Message,
-            Next: result.Started ? null : "rl ss14 bundle " + inspection.Path + " --allow-launch");
+            Next: result.Started ? null : "rl ss14 bundle " + inspection.Path + " --allow-launch")
+        {
+            Warnings = warnings.ToArray(),
+        };
         return new ProductCommandResult(
             result.Succeeded || result.Started,
             [new ResultField("Bundle", inspection.Path),
@@ -938,7 +1010,7 @@ internal sealed class SS14Operations(
                 + "redial cannot prompt.";
             var next = $"rl ss14 play {connect} --accept-policy";
             journal?.Append("ss14.privacy-policy", message, next);
-            return ProductCommandResult.Failed(new ProductError(
+            var failure = new ProductError(
                 "ss14.privacy-policy",
                 message,
                 next,
@@ -946,7 +1018,18 @@ internal sealed class SS14Operations(
                 {
                     ["link"] = info.PrivacyPolicy.Link,
                     ["version"] = info.PrivacyPolicy.Version,
-                }));
+                });
+            return new ProductCommandResult(
+                false,
+                [
+                    new ResultField("Error code", failure.Code),
+                    new ResultField("Error", failure.Message),
+                    new ResultField("Next", next),
+                ],
+                new SS14RedialView(connect, reason, Spawned: false) { Next = next })
+            {
+                Error = failure,
+            };
         }
         await Task.Delay(TimeSpan.FromSeconds(1), ct).ConfigureAwait(false);
         var spawned = SS14Redial.SpawnPlay(
@@ -1019,8 +1102,10 @@ internal sealed class SS14Operations(
         var log = await game.ReadLogAsync(input.Name, input.Tail, ct).ConfigureAwait(false);
         if (log is null)
         {
-            return ProductCommandResult.Failure(
-                "No SS14 client log exists yet. Run: rl ss14 play ADDRESS --allow-launch");
+            return ProductCommandResult.Failed(new ProductError(
+                "ss14.logs.missing",
+                "No SS14 client log exists yet.",
+                "rl ss14 play ADDRESS --allow-launch"));
         }
         var (path, text) = log.Value;
         var lines = text.Length == 0 ? 0 : text.Count(character => character == '\n') + 1;

@@ -151,8 +151,7 @@ internal sealed class RimWorldShareGame(RimWorldWorkspace workspace)
         {
             throw new ShareException(
                 ShareCodes.ProfileNotFound,
-                $"RimWorld has no saved profile '{request.Target.Id}'. Run: rl rimworld "
-                + "profiles list");
+                $"RimWorld has no saved profile '{request.Target.Id}'.");
         }
 
         var installed = InstalledMods();

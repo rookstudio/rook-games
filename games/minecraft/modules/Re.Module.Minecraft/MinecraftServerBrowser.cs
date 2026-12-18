@@ -60,7 +60,10 @@ internal sealed class MinecraftServerBrowser(
             .ThenBy(row => row.Facts.GetValueOrDefault("instance"), StringComparer.Ordinal)
             .Take(limit)
             .ToArray();
-        return new LauncherServerBrowserList(ordered, warning);
+        return new LauncherServerBrowserList(ordered, warning)
+        {
+            Warnings = warning is null ? [] : [warning],
+        };
     }
 
     /// <inheritdoc />
@@ -275,10 +278,6 @@ internal sealed class MinecraftServerBrowser(
         CanJoin = true,
     };
 
-    private static InvalidOperationException Refuse(string code, string message)
-    {
-        var exception = new InvalidOperationException($"{code}: {message}");
-        exception.Data["code"] = code;
-        return exception;
-    }
+    private static ServerBrowserException Refuse(string code, string message) =>
+        new(code, message);
 }

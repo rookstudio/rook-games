@@ -55,8 +55,13 @@ public sealed class SunriseModuleTests
             ["re.product/sunrise.status"] = "SunriseStatusView",
             ["re.product/sunrise.instances"] = "SunriseInstanceList",
             ["re.product/sunrise.show"] = "SunriseInstanceView",
+            ["re.product/sunrise.create"] = "SunriseInstanceView",
+            ["re.product/sunrise.select"] = "SunriseInstanceView",
+            ["re.product/sunrise.remove"] = "SunriseRemoveView",
+            ["re.product/sunrise.server.command"] = "SunriseServerCommandView",
             ["re.product/sunrise.install"] = "SunriseResultView",
             ["re.product/sunrise.prepare"] = "SunriseResultView",
+            ["re.product/sunrise.play"] = "SunrisePlayView",
             ["re.product/sunrise.setup"] = "SunriseResultView",
             ["re.product/sunrise.import"] = "SunriseImportView",
             ["re.product/sunrise.versions"] = "SunriseVersionList",
@@ -97,7 +102,6 @@ public sealed class SunriseModuleTests
 
         var run = await fixture.Ok("--json", "sunrise", "status");
 
-        SunriseModuleFixture.PayloadType(run.StandardOutput).Should().Be("SunriseStatusView");
         var payload = SunriseModuleFixture.Payload(run.StandardOutput);
         payload.GetProperty("installation").GetString()
             .Should().Be(fixture.SunriseRoot);
@@ -285,7 +289,6 @@ public sealed class SunriseModuleTests
             "--json", "sunrise", "install", "--build", SunriseModuleFixture.Tag,
             "--allow-network", "--allow-write");
 
-        SunriseModuleFixture.PayloadType(run.StandardOutput).Should().Be("SunriseResultView");
         var payload = SunriseModuleFixture.Payload(run.StandardOutput);
         payload.GetProperty("operation").GetString().Should().Be("install");
         payload.GetProperty("tag").GetString().Should().Be(SunriseModuleFixture.Tag);
@@ -315,8 +318,7 @@ public sealed class SunriseModuleTests
             "--allow-network", "--allow-write");
 
         SunriseModuleFixture.ErrorCode(run.StandardOutput).Should().Be("sunrise.install-failed");
-        var error = SunriseModuleFixture.Data(run.StandardOutput).GetProperty("error");
-        error.GetProperty("message").GetString().Should().Contain("SHA256SUMS.sig");
+        SunriseModuleFixture.ErrorMessage(run.StandardOutput).Should().Contain("SHA256SUMS.sig");
         fixture.Http.Requests.Select(request => request.RequestUri!.ToString())
             .Should().NotContain(uri => uri.EndsWith(
                 "/" + SunriseInstaller.GameAsset(), StringComparison.Ordinal));
@@ -336,11 +338,12 @@ public sealed class SunriseModuleTests
             "--allow-network", "--allow-write");
 
         SunriseModuleFixture.ErrorCode(run.StandardOutput).Should().Be("sunrise.install-failed");
-        var error = SunriseModuleFixture.Data(run.StandardOutput).GetProperty("error");
-        error.GetProperty("message").GetString().Should().Contain("SHA256");
+        var error = SunriseModuleFixture.Error(run.StandardOutput);
+        error.GetProperty("message").GetString().Should().Contain("SHA256")
+            .And.NotContain("rl sunrise install");
         error.GetProperty("details").GetProperty("cause").GetString()
             .Should().Be("content.checksum-mismatch");
-        error.GetProperty("next").GetString()
+        SunriseModuleFixture.Payload(run.StandardOutput).GetProperty("next").GetString()
             .Should().Be($"rl sunrise install --build {SunriseModuleFixture.Tag} "
                 + "--allow-network --allow-write");
         Directory.Exists(Path.Combine(fixture.VersionsRoot, SunriseModuleFixture.Tag))
@@ -397,7 +400,6 @@ public sealed class SunriseModuleTests
             "--json", "sunrise", "prepare", "--build", SunriseModuleFixture.Tag,
             "--java-home", fixture.FakeJavaHome(), "--allow-network", "--allow-write");
 
-        SunriseModuleFixture.PayloadType(run.StandardOutput).Should().Be("SunriseResultView");
         var payload = SunriseModuleFixture.Payload(run.StandardOutput);
         payload.GetProperty("operation").GetString().Should().Be("prepare");
         payload.GetProperty("tag").GetString().Should().Be(SunriseModuleFixture.Tag);
@@ -429,9 +431,7 @@ public sealed class SunriseModuleTests
             "--java-home", fixture.FakeJavaHome(), "--allow-network", "--allow-write");
 
         SunriseModuleFixture.ErrorCode(run.StandardOutput).Should().Be("sunrise.prepare-failed");
-        SunriseModuleFixture.Data(run.StandardOutput)
-            .GetProperty("error").GetProperty("message").GetString()
-            .Should().Contain("is not safe");
+        SunriseModuleFixture.ErrorMessage(run.StandardOutput).Should().Contain("is not safe");
         var cache = Path.Combine(fixture.SunriseRoot, "cache", "minecraft", "26.3");
         File.Exists(Path.Combine(cache, "escape.jar")).Should().BeFalse();
         Directory.Exists(Path.Combine(cache, "libraries")).Should().BeFalse(
@@ -490,11 +490,15 @@ public sealed class SunriseModuleTests
         // First-run status seeds the default instance, as the README's flow does.
         await fixture.Ok("sunrise", "status");
 
-        await fixture.Ok("sunrise", "create", "Survival");
-        await fixture.Ok("sunrise", "create", "Creative");
+        var created = await fixture.Ok("--json", "sunrise", "create", "Survival");
+        var createdPayload = SunriseModuleFixture.Payload(created.StandardOutput);
+        createdPayload.GetProperty("name").GetString().Should().Be("Survival");
+        createdPayload.GetProperty("selected").GetBoolean().Should().BeTrue();
+        var creative = await fixture.Ok("--json", "sunrise", "create", "Creative");
+        SunriseModuleFixture.Payload(creative.StandardOutput)
+            .GetProperty("name").GetString().Should().Be("Creative");
 
         var listed = await fixture.Ok("--json", "sunrise", "instances");
-        SunriseModuleFixture.PayloadType(listed.StandardOutput).Should().Be("SunriseInstanceList");
         var instances = SunriseModuleFixture.Payload(listed.StandardOutput)
             .GetProperty("instances");
         instances.GetArrayLength().Should().Be(3);
@@ -508,14 +512,19 @@ public sealed class SunriseModuleTests
         view.GetProperty("kind").GetString().Should().Be("own");
         view.GetProperty("version").GetString().Should().Be("latest");
 
-        await fixture.Ok("sunrise", "select", "Survival");
+        var selected = await fixture.Ok("--json", "sunrise", "select", "Survival");
+        var selectedPayload = SunriseModuleFixture.Payload(selected.StandardOutput);
+        selectedPayload.GetProperty("name").GetString().Should().Be("Survival");
+        selectedPayload.GetProperty("selected").GetBoolean().Should().BeTrue();
         var reselected = await fixture.Ok("--json", "sunrise", "instances");
         SunriseModuleFixture.Payload(reselected.StandardOutput)
             .GetProperty("instances").EnumerateArray()
             .Single(item => item.GetProperty("id").GetString() == "survival")
             .GetProperty("selected").GetBoolean().Should().BeTrue();
 
-        await fixture.Ok("sunrise", "remove", "Survival");
+        var removed = await fixture.Ok("--json", "sunrise", "remove", "Survival");
+        SunriseModuleFixture.Payload(removed.StandardOutput)
+            .GetProperty("removed").GetBoolean().Should().BeTrue();
         var remaining = await fixture.Ok("--json", "sunrise", "instances");
         SunriseModuleFixture.Payload(remaining.StandardOutput)
             .GetProperty("instances").GetArrayLength().Should().Be(2);
@@ -524,6 +533,22 @@ public sealed class SunriseModuleTests
         var last = await fixture.Fails("--json", "sunrise", "remove", "Sunrise");
         (last.StandardOutput + last.StandardError)
             .Should().Contain("The last Sunrise instance cannot be removed");
+    }
+
+    [Fact]
+    public async Task ServerCommandExposesTypedPayloadWithoutStartingTheServer()
+    {
+        await using var fixture = await SunriseModuleFixture.StartAsync();
+        var version = fixture.WriteFakeBuild();
+        var server = Path.Combine(version, "sunrise-server");
+        await File.WriteAllTextAsync(server, "#!/bin/sh\nexit 1\n");
+
+        var run = await fixture.Ok("--json", "sunrise", "server", "command");
+
+        var payload = SunriseModuleFixture.Payload(run.StandardOutput);
+        payload.GetProperty("command").GetString().Should().Be(server);
+        payload.GetProperty("build").GetString().Should().Be(SunriseModuleFixture.Tag);
+        File.ReadAllText(server).Should().Contain("exit 1");
     }
 
     [Fact]
@@ -538,8 +563,6 @@ public sealed class SunriseModuleTests
         var imported = await fixture.Ok(
             "--json", "sunrise", "import", "Packed", "--from", source, "--kind", "pack");
 
-        SunriseModuleFixture.PayloadType(imported.StandardOutput)
-            .Should().Be("SunriseImportView");
         var payload = SunriseModuleFixture.Payload(imported.StandardOutput);
         payload.GetProperty("id").GetString().Should().Be("packed");
         payload.GetProperty("kind").GetString().Should().Be("pack");
@@ -576,12 +599,10 @@ public sealed class SunriseModuleTests
         File.WriteAllText(Path.Combine(home, "sunrise-mods", "zoom.smod"), "mod");
 
         var packs = await fixture.Ok("--json", "sunrise", "packs");
-        SunriseModuleFixture.PayloadType(packs.StandardOutput).Should().Be("SunrisePackList");
         SunriseModuleFixture.Payload(packs.StandardOutput)
             .GetProperty("packs").GetArrayLength().Should().Be(2);
 
         var mods = await fixture.Ok("--json", "sunrise", "mods");
-        SunriseModuleFixture.PayloadType(mods.StandardOutput).Should().Be("SunriseModList");
         var modPayload = SunriseModuleFixture.Payload(mods.StandardOutput);
         modPayload.GetProperty("instanceId").GetString().Should().Be("sunrise");
         modPayload.GetProperty("mods").GetArrayLength().Should().Be(1);
@@ -633,18 +654,20 @@ public sealed class SunriseModuleTests
         await fixture.SelectOnlineAccountAsync();
 
         var noBuild = await fixture.Fails("--json", "sunrise", "play", "--offline");
-        SunriseModuleFixture.Field(noBuild.StandardOutput, "Refusal code")
+        var noBuildView = SunriseModuleFixture.Payload(noBuild.StandardOutput);
+        noBuildView.GetProperty("refusalCode").GetString()
             .Should().Be("launch.undescribable");
-        SunriseModuleFixture.Field(noBuild.StandardOutput, "Refusal detail")
+        noBuildView.GetProperty("refusalDetail").GetString()
             .Should().Contain("No Sunrise version is selected");
-        SunriseModuleFixture.Field(noBuild.StandardOutput, "Next")
+        noBuildView.GetProperty("next").GetString()
             .Should().Be("rl sunrise setup --allow-network --allow-write");
 
         fixture.WriteFakeBuild(prepared: false);
         var unprepared = await fixture.Fails("--json", "sunrise", "play", "--offline");
-        SunriseModuleFixture.Field(unprepared.StandardOutput, "Refusal detail")
+        var unpreparedView = SunriseModuleFixture.Payload(unprepared.StandardOutput);
+        unpreparedView.GetProperty("refusalDetail").GetString()
             .Should().Contain("not prepared");
-        SunriseModuleFixture.Field(unprepared.StandardOutput, "Next").Should().Be(
+        unpreparedView.GetProperty("next").GetString().Should().Be(
             $"rl sunrise prepare --build {SunriseModuleFixture.Tag} --allow-network --allow-write");
     }
 
@@ -660,10 +683,11 @@ public sealed class SunriseModuleTests
 
         var run = await fixture.Ok("--json", "sunrise", "play", "--offline");
 
-        SunriseModuleFixture.Field(run.StandardOutput, "Launch").Should().Be("preview");
-        SunriseModuleFixture.Field(run.StandardOutput, "Instance")
-            .Should().Be("Demo (demo)");
-        SunriseModuleFixture.Field(run.StandardOutput, "Consent").Should().NotBeNullOrWhiteSpace();
+        var payload = SunriseModuleFixture.Payload(run.StandardOutput);
+        payload.GetProperty("launch").GetString().Should().Be("preview");
+        payload.GetProperty("instance").GetString().Should().Be("Demo (demo)");
+        payload.GetProperty("consent").GetString().Should().NotBeNullOrWhiteSpace();
+        payload.GetProperty("preview").GetBoolean().Should().BeTrue();
         File.Exists(Path.Combine(home, "launched")).Should().BeFalse();
     }
 
@@ -678,9 +702,12 @@ public sealed class SunriseModuleTests
 
         SunriseModuleFixture.ErrorCode(run.StandardOutput)
             .Should().Be("sunrise.license-required");
-        SunriseModuleFixture.Field(run.StandardOutput, "Refusal")
-            .Should().Contain("Minecraft: Java Edition licence");
-        SunriseModuleFixture.Field(run.StandardOutput, "Next")
+        SunriseModuleFixture.ErrorMessage(run.StandardOutput)
+            .Should().Contain("Minecraft: Java Edition licence")
+            .And.NotContain("rl account login-capability");
+        var payload = SunriseModuleFixture.Payload(run.StandardOutput);
+        payload.GetProperty("refusalCode").GetString().Should().Be("sunrise.license-required");
+        payload.GetProperty("next").GetString()
             .Should().Be("rl account login-capability minecraft:java-session");
         File.Exists(Path.Combine(fixture.SunriseRoot, "game", "launched"))
             .Should().BeFalse();
@@ -703,9 +730,10 @@ public sealed class SunriseModuleTests
         var run = await fixture.Ok(
             "--json", "sunrise", "play", "--offline", "--allow-launch");
 
-        SunriseModuleFixture.Field(run.StandardOutput, "Launch").Should().Be("approved");
-        SunriseModuleFixture.Field(run.StandardOutput, "Started").Should().Be("yes");
-        SunriseModuleFixture.Field(run.StandardOutput, "Exit code").Should().Be("0");
+        var payload = SunriseModuleFixture.Payload(run.StandardOutput);
+        payload.GetProperty("launch").GetString().Should().Be("approved");
+        payload.GetProperty("started").GetBoolean().Should().BeTrue();
+        payload.GetProperty("exitCode").GetInt32().Should().Be(0);
         File.ReadAllText(Path.Combine(fixture.SunriseRoot, "game", "launched"))
             .Should().Be("started");
     }
@@ -726,9 +754,12 @@ public sealed class SunriseModuleTests
 
         SunriseModuleFixture.ErrorCode(run.StandardOutput)
             .Should().Be("sunrise.launch-blocked");
-        SunriseModuleFixture.Field(run.StandardOutput, "Error")
-            .Should().Contain("could not be recovered");
-        SunriseModuleFixture.Field(run.StandardOutput, "Next")
+        SunriseModuleFixture.ErrorMessage(run.StandardOutput)
+            .Should().Contain("could not be recovered")
+            .And.NotContain("rl content status");
+        var blocked = SunriseModuleFixture.Payload(run.StandardOutput);
+        blocked.GetProperty("launch").GetString().Should().Be("refused");
+        blocked.GetProperty("next").GetString()
             .Should().Be("rl content status --instance default");
         gate.Calls.Should().Be(1);
         gate.GameIds.Should().Equal("eco:sunrise");
@@ -760,10 +791,13 @@ public sealed class SunriseModuleTests
         var run = await fixture.Ok(
             "--json", "sunrise", "play", "--offline", "--allow-launch");
 
-        SunriseModuleFixture.Field(run.StandardOutput, "Launch").Should().Be("approved");
-        SunriseModuleFixture.Field(run.StandardOutput, "Started").Should().Be("yes");
-        SunriseModuleFixture.Field(run.StandardOutput, "Warning")
-            .Should().Contain("interrupted deployment was completed");
+        var payload = SunriseModuleFixture.Payload(run.StandardOutput);
+        payload.GetProperty("launch").GetString().Should().Be("approved");
+        payload.GetProperty("started").GetBoolean().Should().BeTrue();
+        payload.GetProperty("warnings").EnumerateArray()
+            .Select(warning => warning.GetString())
+            .Should().Contain(warning =>
+                warning!.Contains("interrupted deployment was completed"));
         File.ReadAllText(Path.Combine(fixture.SunriseRoot, "instances", "demo", "launched"))
             .Should().Be("started");
         gate.Calls.Should().Be(1);
@@ -784,7 +818,8 @@ public sealed class SunriseModuleTests
 
         var run = await fixture.Ok("--json", "sunrise", "play", "--offline");
 
-        SunriseModuleFixture.Field(run.StandardOutput, "Launch").Should().Be("preview");
+        SunriseModuleFixture.Payload(run.StandardOutput)
+            .GetProperty("launch").GetString().Should().Be("preview");
         gate.Calls.Should().Be(0);
     }
 
@@ -795,7 +830,6 @@ public sealed class SunriseModuleTests
 
         var run = await fixture.Ok("--json", "sunrise", "accounts");
 
-        SunriseModuleFixture.PayloadType(run.StandardOutput).Should().Be("SunriseAccountView");
         var payload = SunriseModuleFixture.Payload(run.StandardOutput);
         payload.GetProperty("onlineReady").GetBoolean().Should().BeFalse();
         payload.GetProperty("accountId").ValueKind
@@ -824,7 +858,8 @@ public sealed class SunriseModuleTests
 
         var run = await fixture.Ok("--json", "sunrise", "play", "--allow-launch");
 
-        SunriseModuleFixture.Field(run.StandardOutput, "Started").Should().Be("yes");
+        SunriseModuleFixture.Payload(run.StandardOutput)
+            .GetProperty("started").GetBoolean().Should().BeTrue();
         using var session = System.Text.Json.JsonDocument.Parse(File.ReadAllText(
             Path.Combine(fixture.SunriseRoot, "game", "session.json")));
         session.RootElement.GetProperty("name").GetString()

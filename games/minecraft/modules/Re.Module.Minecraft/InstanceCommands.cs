@@ -110,6 +110,7 @@ public sealed record InstanceRenameInput(
     [property: Argument("name", help: "The new name.")] string Name);
 
 /// <summary>Deletes a named instance.</summary>
+[Payload(typeof(MinecraftInstanceDeleteView))]
 [Command("re.product/minecraft.instance.delete", Summary = "Delete a Minecraft instance",
     Description =
         "Permanently delete an instance and its files. Refuses to run without --yes.",
@@ -173,9 +174,7 @@ public sealed record InstanceInstallInput(
         + "--demo.")]
     bool Demo = false,
     [property: Flag("--background", help:
-        "Run the install in the daemon so it survives this command exiting; requires a running "
-        + "daemon (rl daemon start). Without --json the command attaches a live view. A demo "
-        + "install cannot run in the daemon.")]
+        "Not available in this build; background operations are refused.")]
     bool Background = false);
 
 /// <summary>Launches a named instance through the application launch pipeline.</summary>
@@ -231,7 +230,7 @@ public sealed record InstanceLaunchInput(
         "Port paired with --server (default 25565) for this launch only.")]
     int? Port = null,
     [property: Flag("--detach", help:
-        "Return as soon as the process starts and keep the session durable in the daemon. "
+        "Return as soon as the process starts and leave the session running under the host. "
         + "Refused when the instance declares a post-exit hook.")]
     bool Detach = false);
 
@@ -267,9 +266,7 @@ public sealed record InstanceRepairInput(
         + "Java Edition is selected.")]
     bool Demo = false,
     [property: Flag("--background", help:
-        "Run the repair in the daemon so it survives this command exiting; requires a running "
-        + "daemon (rl daemon start). Without --json the command attaches a live view. A demo "
-        + "repair cannot run in the daemon.")]
+        "Not available in this build; background operations are refused.")]
     bool Background = false);
 
 /// <summary>Changes the Minecraft version or loader an instance pins.</summary>
@@ -390,6 +387,7 @@ public sealed record InstanceConfigureInput(
     string? Notes = null);
 
 /// <summary>Lists the groups the local instance set uses.</summary>
+[Payload(typeof(MinecraftInstanceGroupList))]
 [Command("re.product/minecraft.instance.group.list", Summary = "List instance groups",
     Examples = new[] { "rl minecraft instance group list" })]
 internal sealed class InstanceGroupListCommand(IInstanceOperations service)
@@ -399,6 +397,7 @@ internal sealed class InstanceGroupListCommand(IInstanceOperations service)
 public sealed record InstanceGroupListInput();
 
 /// <summary>Assigns an instance to a group.</summary>
+[Payload(typeof(LauncherInstanceView))]
 [Command("re.product/minecraft.instance.group.assign", Summary = "Assign an instance to a group",
     Examples = new[] { "rl minecraft instance group assign MyPack Survival" })]
 internal sealed class InstanceGroupAssignCommand(IInstanceOperations service)
@@ -413,6 +412,7 @@ public sealed record InstanceGroupAssignInput(
     string Group);
 
 /// <summary>Clears an instance's group label.</summary>
+[Payload(typeof(LauncherInstanceView))]
 [Command("re.product/minecraft.instance.group.clear", Summary = "Clear an instance's group",
     Examples = new[] { "rl minecraft instance group clear MyPack" })]
 internal sealed class InstanceGroupClearCommand(IInstanceOperations service)
@@ -425,6 +425,7 @@ public sealed record InstanceGroupClearInput(
     string Instance);
 
 /// <summary>Renames a group, moving every instance that uses it.</summary>
+[Payload(typeof(MinecraftInstanceGroupRenameView))]
 [Command("re.product/minecraft.instance.group.rename", Summary = "Rename an instance group",
     Description =
         "Rename a group label across every instance that uses it. Renaming onto an existing group "
@@ -439,6 +440,7 @@ public sealed record InstanceGroupRenameInput(
     [property: Argument("to", help: "The new group label.")] string To);
 
 /// <summary>Sets an instance's notes.</summary>
+[Payload(typeof(LauncherInstanceView))]
 [Command("re.product/minecraft.instance.note.set", Summary = "Set instance notes",
     Examples = new[] { "rl minecraft instance note set MyPack \"keep this world on 1.20.1\"" })]
 internal sealed class InstanceNoteSetCommand(IInstanceOperations service)
@@ -452,6 +454,7 @@ public sealed record InstanceNoteSetInput(
     [property: Argument("text", help: "Free-form note text.")] string Text);
 
 /// <summary>Clears an instance's notes.</summary>
+[Payload(typeof(LauncherInstanceView))]
 [Command("re.product/minecraft.instance.note.clear", Summary = "Clear instance notes",
     Examples = new[] { "rl minecraft instance note clear MyPack" })]
 internal sealed class InstanceNoteClearCommand(IInstanceOperations service)

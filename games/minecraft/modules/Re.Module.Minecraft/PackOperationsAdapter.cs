@@ -2,7 +2,6 @@ using System.Security.Cryptography;
 using Re.Abi;
 using Re.Application;
 using Re.Application.Execution;
-using Re.Application.Operations;
 using Re.Application.Reconciliation;
 using Re.Eco.Minecraft;
 using Re.Eco.Minecraft.Instances;
@@ -27,8 +26,6 @@ internal sealed class PackProductPlugin(
     KernelWorkspace? workspace = null,
     IProgress<OperationProgress>? progress = null,
     InstanceIconStore? icons = null,
-    DaemonGateway? daemon = null,
-    bool machineReadable = false,
     ModrinthPackBrowser? browser = null,
     string? browserCache = null,
     MinecraftContentDeployment? deployment = null,
@@ -53,9 +50,6 @@ internal sealed class PackProductPlugin(
                 : new ReconciliationOperationWorkflow(
                     new OperationOrchestrator(_jobs, progress: progress), reconciliation),
             icons,
-            daemon,
-            machineReadable,
-            progress,
             browser,
             browserCache,
             deployment,
@@ -112,9 +106,6 @@ internal sealed class PackOperationsAdapter(
     Re.Eco.Minecraft.Mods.MinecraftModRegistry? mods = null,
     ReconciliationOperationWorkflow? operations = null,
     InstanceIconStore? icons = null,
-    DaemonGateway? daemon = null,
-    bool machineReadable = false,
-    IProgress<OperationProgress>? progress = null,
     ModrinthPackBrowser? browser = null,
     string? browserCache = null,
     MinecraftContentDeployment? deployment = null,
@@ -152,7 +143,10 @@ internal sealed class PackOperationsAdapter(
             [
                 new ResultField("Error code", "pack.resolution"),
                 new ResultField("Error", exception.Message),
-            ]);
+            ])
+            {
+                Error = new ProductError("pack.resolution", exception.Message),
+            };
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -532,12 +526,14 @@ internal sealed class PackOperationsAdapter(
         if (reconciliation is null)
             return ProductCommandResult.Failure("Pack import is not available in this build.");
 
-        // Refuse a background submit up front, before the import records a pending revision and stages
-        // overrides into the content store that would otherwise linger unapplied without a daemon.
-        if (input.Background
-            && await DaemonBackground.UnavailableAsync(daemon, ct).ConfigureAwait(false)
-                is { } unavailable)
-            return unavailable;
+        // Refuse a background request up front, before the import records a pending revision and
+        // stages overrides into the content store that would otherwise linger unapplied.
+        if (input.Background)
+        {
+            return ProductCommandResult.Failed(new ProductError(
+                "minecraft.background-unavailable",
+                "Background operations are not available in this build."));
+        }
 
         var archivePath = Path.GetFullPath(input.File);
         var pack = await InspectPackAsync(archivePath, input.AllowSources, ct);
@@ -578,40 +574,32 @@ internal sealed class PackOperationsAdapter(
                 new ReconciliationTarget(instance, MinecraftPlugin.Kind),
                 archivePath, overrideSteps, ct).ConfigureAwait(false);
             if (!staged.Succeeded)
+            {
+                var failed = staged.Failed.Count == 0
+                    ? "none"
+                    : string.Join("; ", staged.Failed.Select(failure =>
+                        $"{failure.Step.Value}: {failure.Code}"));
+                var message = failed == "none"
+                    ? "The pack override staging did not complete."
+                    : $"The pack override staging failed: {failed}";
                 return new ProductCommandResult(false,
                 [
                     new ResultField("Instance", instance),
                     new ResultField("Operation", "pack import"),
                     new ResultField("Status", staged.Status.ToString()),
                     new ResultField("Stage", "overrides"),
-                    new ResultField("Failed", staged.Failed.Count == 0
-                        ? "none"
-                        : string.Join("; ", staged.Failed.Select(failure =>
-                            $"{failure.Step.Value}: {failure.Code}"))),
-                ]);
+                    new ResultField("Failed", failed),
+                ])
+                {
+                    Error = new ProductError("minecraft.pack.overrides-failed", message),
+                };
+            }
         }
 
         var request = new ReconciliationApplyRequest(
             new ReconciliationTarget(instance, MinecraftPlugin.Kind),
             SourceConsent.Parse(input.AllowSources),
             []);
-        // The overrides now live in the content store and the pending revision is durable, so a
-        // background submit hands the download-heavy reconcile and the confirm to the daemon: it
-        // re-materializes those overrides from the store and promotes this exact revision on success.
-        if (input.Background)
-        {
-            var submit = new DaemonRequest(
-                DaemonProtocol.Submit,
-                Kind: "pack",
-                Target: instance,
-                // Carry the same consent across the socket so the daemon's declared-download fetches
-                // are neither widened nor refused relative to the inline path.
-                AllowSources: SourceConsent.Wire(input.AllowSources),
-                Revision: pending.State.Revision,
-                Generation: pending.Recipe.Generation);
-            return await DaemonBackground.SubmitAsync(daemon!, machineReadable, submit, ct, progress)
-                .ConfigureAwait(false);
-        }
         // An import materializes the pack's declared downloads — a full game plus every mod. Route it
         // through the operation workflow so its speed and ETA draw live on stderr, exactly as instance
         // install does; fall back to the plain workflow only in a build that wired no jobs service.
@@ -622,12 +610,18 @@ internal sealed class PackOperationsAdapter(
             var outcome = await operations.InstallAsync(
                 $"pack:import:{instance}", request, ct).ConfigureAwait(false);
             if (outcome.Value is not { } value)
+            {
+                var message = $"The pack import operation did not complete ({outcome.Status}).";
                 return new ProductCommandResult(false,
                 [
                     new ResultField("Instance", instance),
                     new ResultField("Operation", "pack import"),
                     new ResultField("Status", outcome.Status.ToString()),
-                ]);
+                ])
+                {
+                    Error = new ProductError("minecraft.operation-failed", message),
+                };
+            }
             applied = value;
             operationId = outcome.OperationId;
         }
@@ -637,6 +631,13 @@ internal sealed class PackOperationsAdapter(
         }
         if (!applied.Succeeded)
         {
+            var failed = applied.Failed.Count == 0
+                ? "none"
+                : string.Join("; ", applied.Failed.Select(failure =>
+                    $"{failure.Step.Value}: {failure.Code}"));
+            var message = failed == "none"
+                ? $"The pack import did not complete ({applied.Status})."
+                : $"The pack import failed: {failed}";
             return new ProductCommandResult(false,
             [
                 new ResultField("Instance", instance),
@@ -644,11 +645,11 @@ internal sealed class PackOperationsAdapter(
                 new ResultField("Status", applied.Status.ToString()),
                 new ResultField("Outcome", applied.Outcome.ToString()),
                 new ResultField("Applied", applied.Applied.ToString()),
-                new ResultField("Failed", applied.Failed.Count == 0
-                    ? "none"
-                    : string.Join("; ", applied.Failed.Select(failure =>
-                        $"{failure.Step.Value}: {failure.Code}"))),
-            ]);
+                new ResultField("Failed", failed),
+            ])
+            {
+                Error = new ProductError("minecraft.pack.import-failed", message),
+            };
         }
 
         if (deployment is not null)
@@ -676,7 +677,10 @@ internal sealed class PackOperationsAdapter(
                     new ResultField("Stage", "file deployment"),
                     new ResultField("Error code", ContentErrorCodes.NoApply),
                     new ResultField("Error", exception.Message),
-                ]);
+                ])
+                {
+                    Error = new ProductError(ContentErrorCodes.NoApply, exception.Message),
+                };
             }
         }
         var active = await registry.ConfirmAppliedAsync(
@@ -726,12 +730,17 @@ internal sealed class PackOperationsAdapter(
         var registry = Registry();
         var instance = await instances.GetAsync(input.Instance, ct).ConfigureAwait(false);
         if (instance is null)
+        {
+            var message = $"Minecraft instance '{input.Instance}' does not exist.";
             return new ProductCommandResult(false,
             [
                 new ResultField("Error code", "pack.export.instance"),
-                new ResultField("Error",
-                    $"Minecraft instance '{input.Instance}' does not exist."),
-            ]);
+                new ResultField("Error", message),
+            ])
+            {
+                Error = new ProductError("pack.export.instance", message),
+            };
+        }
 
         // An imported pack re-exports the exact generation it was applied from, name and all. An
         // instance built by hand (create then mod add) has no such generation, so its game, loader
@@ -799,21 +808,26 @@ internal sealed class PackOperationsAdapter(
             [
                 new ResultField("Error code", "pack.export.unrepresentable"),
                 new ResultField("Error", exception.Message),
-            ]);
+            ])
+            {
+                Error = new ProductError("pack.export.unrepresentable", exception.Message),
+            };
         }
 
         var path = Path.GetFullPath(input.File);
         if (File.Exists(path) && !input.Replace)
         {
+            var message = $"'{path}' already exists; choose a new path or pass --replace to overwrite it.";
+            var next = $"rl minecraft pack export {instance.Id} {input.File} --replace";
             return new ProductCommandResult(false,
             [
                 new ResultField("Error code", "pack.export.exists"),
-                new ResultField("Error",
-                    $"'{path}' already exists; choose a new path or pass --replace to overwrite it."),
-                new ResultField(
-                    "Next",
-                    $"rl minecraft pack export {instance.Id} {input.File} --replace"),
-            ]);
+                new ResultField("Error", message),
+                new ResultField("Next", next),
+            ])
+            {
+                Error = new ProductError("pack.export.exists", message, next),
+            };
         }
 
         // A pack is a file a person may hand to someone else. The confined set writes through a

@@ -31,6 +31,7 @@ public sealed class SunriseModule : ILauncherModule
     public void Register(IModuleBuilder builder)
     {
         ArgumentNullException.ThrowIfNull(builder);
+        PayloadMetadata.Register(SunrisePayloadJsonContext.Default);
         var services = builder.Services;
         var paths = services.Require<ProductPaths>();
         var http = services.Require<HttpClient>();

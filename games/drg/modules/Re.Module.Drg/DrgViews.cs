@@ -2,6 +2,12 @@ using Re.Eco.Drg;
 
 namespace Re.Module.Drg;
 
+/// <summary>The typed payload of a Steam install preview or handoff.</summary>
+public sealed record DrgInstallView(
+    string Action,
+    string? Command,
+    string? Detail);
+
 /// <summary>The typed payload of a play preview or Steam handoff.</summary>
 public sealed record DrgPlayView(
     bool Accepted,

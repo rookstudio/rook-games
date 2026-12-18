@@ -36,8 +36,7 @@ internal sealed class MinecraftGameVersions(
             {
                 throw new GameUpdateException(
                     GameUpdateErrorCodes.NoInstance,
-                    $"Minecraft instance '{instanceId}' does not exist. "
-                    + "Run: rl minecraft instance list");
+                    $"Minecraft instance '{instanceId}' does not exist.");
             }
         }
         else

@@ -583,7 +583,14 @@ public sealed record RimWorldPlayView(
     string? Program,
     IReadOnlyList<string> Arguments,
     string? SteamFallback,
-    string? Error);
+    string? Error)
+{
+    /// <summary>Non-fatal warnings from the launch gate or workflow.</summary>
+    public IReadOnlyList<string> Warnings { get; init; } = [];
+
+    /// <summary>The exact command that continues a stopped play, when one is known.</summary>
+    public string? Next { get; init; }
+}
 
 /// <summary>The result of importing one mod directory or archive.</summary>
 public sealed record RimWorldImportResult(

@@ -88,7 +88,8 @@ public sealed class SS14ModuleTests
         fixture.Host.Commands.Select(command => command.Route)
             .Should().BeEquivalentTo(declared, "every attributed route is scanned exactly once");
         fixture.Host.Commands.Should().HaveCount(declared.Count);
-        fixture.Host.DaemonKinds.Should().BeEquivalentTo("ss14.install");
+        fixture.Host.DaemonKinds.Should().BeEmpty(
+            "the module registers no daemon submit handlers");
 
         var payloadTypes = fixture.Host.Commands.ToDictionary(
             command => command.Route,

@@ -156,13 +156,35 @@ internal sealed class ContentPackOperationsAdapter(
         var (instance, root) = await ResolveAsync(input.Instance, ct);
         if (MinecraftContentPacks.List(root, kind)
                 .All(pack => !string.Equals(pack.Name, input.Name, StringComparison.OrdinalIgnoreCase)))
-            return ProductCommandResult.Failure(
-                $"Instance '{instance.Id}' has no {(kind == ContentPackKind.Resource ? "resource" : "shader")} pack '{input.Name}'.");
+        {
+            var message = $"Instance '{instance.Id}' has no "
+                + $"{(kind == ContentPackKind.Resource ? "resource" : "shader")} pack '{input.Name}'.";
+            return new ProductCommandResult(
+                false,
+                [new ResultField("Error code", "minecraft.contentpack.not-found"),
+                    new ResultField("Error", message)],
+                new MinecraftContentPackRemovalView(instance.Id, input.Name, Removed: false))
+            {
+                Error = new ProductError("minecraft.contentpack.not-found", message),
+            };
+        }
         if (!input.Confirmed)
-            return ProductCommandResult.Failure(
-                $"Deleting pack '{input.Name}' is permanent; re-run with --yes to proceed.");
+        {
+            var message = $"Deleting pack '{input.Name}' is permanent; re-run with --yes to proceed.";
+            return new ProductCommandResult(
+                false,
+                [new ResultField("Error code", "minecraft.contentpack.consent"),
+                    new ResultField("Error", message)],
+                new MinecraftContentPackRemovalView(instance.Id, input.Name, Removed: false))
+            {
+                Error = new ProductError("minecraft.contentpack.consent", message),
+            };
+        }
         MinecraftContentPacks.Remove(root, kind, input.Name);
-        return ProductCommandResult.Success("Removed", input.Name);
+        return new ProductCommandResult(
+            true,
+            [new ResultField("Instance", instance.Id), new ResultField("Removed", input.Name)],
+            new MinecraftContentPackRemovalView(instance.Id, input.Name, Removed: true));
     }
 
     private async Task<ProductCommandResult> ToggleAsync(
@@ -180,7 +202,8 @@ internal sealed class ContentPackOperationsAdapter(
         };
         return new RichProductResult(
             true, fields, ProductPresentation.Panel(
-                enabled ? "Resource pack enabled" : "Resource pack disabled", fields));
+                enabled ? "Resource pack enabled" : "Resource pack disabled", fields),
+            new MinecraftContentPackToggleView(instance.Id, input.Name, enabled));
     }
 
     private async Task<ProductCommandResult> OrderAsync(
@@ -199,7 +222,8 @@ internal sealed class ContentPackOperationsAdapter(
             new ResultField("Index", index.ToString()),
         };
         return new RichProductResult(
-            true, fields, ProductPresentation.Panel("Resource pack reordered", fields));
+            true, fields, ProductPresentation.Panel("Resource pack reordered", fields),
+            new MinecraftContentPackOrderView(instance.Id, input.Name, index));
     }
 
     private async Task<ProductCommandResult> SelectShaderAsync(
@@ -215,7 +239,8 @@ internal sealed class ContentPackOperationsAdapter(
             new ResultField("Selected", "yes"),
         };
         return new RichProductResult(
-            true, fields, ProductPresentation.Panel("Shader pack selected", fields));
+            true, fields, ProductPresentation.Panel("Shader pack selected", fields),
+            new MinecraftShaderSelectionView(instance.Id, input.Name));
     }
 
     private async Task<ProductCommandResult> DisableShaderAsync(
@@ -230,7 +255,8 @@ internal sealed class ContentPackOperationsAdapter(
             new ResultField("Shaders", "disabled"),
         };
         return new RichProductResult(
-            true, fields, ProductPresentation.Panel("Shaders disabled", fields));
+            true, fields, ProductPresentation.Panel("Shaders disabled", fields),
+            new MinecraftShaderDisableView(instance.Id, Disabled: true));
     }
 
     private async Task<(MinecraftInstance Instance, string Root)> ResolveAsync(
@@ -285,3 +311,18 @@ internal sealed record MinecraftContentPackListView(
     string Instance,
     string Kind,
     IReadOnlyList<MinecraftContentPackView> Packs);
+
+/// <summary>The typed result of removing one content pack file.</summary>
+public sealed record MinecraftContentPackRemovalView(string InstanceId, string Name, bool Removed);
+
+/// <summary>The typed result of enabling or disabling one content pack.</summary>
+public sealed record MinecraftContentPackToggleView(string InstanceId, string Name, bool Enabled);
+
+/// <summary>The typed result of reordering one resource pack.</summary>
+public sealed record MinecraftContentPackOrderView(string InstanceId, string Name, int Index);
+
+/// <summary>The typed result of selecting a shader pack.</summary>
+public sealed record MinecraftShaderSelectionView(string InstanceId, string Name);
+
+/// <summary>The typed result of disabling shaders.</summary>
+public sealed record MinecraftShaderDisableView(string InstanceId, bool Disabled);

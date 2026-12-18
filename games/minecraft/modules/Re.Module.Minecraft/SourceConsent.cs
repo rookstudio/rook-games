@@ -24,7 +24,7 @@ internal static class SourceConsent
             false, tokens.Select(Canonical).Distinct(StringComparer.Ordinal).ToArray());
     }
 
-    /// <summary>The same value in the daemon wire form: <c>all</c>, a comma list of canonical
+    /// <summary>The same value in the host wire form: <c>all</c>, a comma list of canonical
     /// prefixes, or an empty string for no consent.</summary>
     public static string Wire(string? value)
     {

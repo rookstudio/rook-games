@@ -5,6 +5,7 @@ using Re.GameKit;
 using Re.Module.Sdk;
 using Re.Platform;
 using Re.Platform.Local;
+using Re.Product;
 using Re.Steam;
 
 [assembly: LauncherModuleContract(ModuleContract.Version)]
@@ -28,6 +29,7 @@ public sealed class DrgModule : ILauncherModule
     public void Register(IModuleBuilder builder)
     {
         ArgumentNullException.ThrowIfNull(builder);
+        PayloadMetadata.Register(DrgPayloadJsonContext.Default);
         var services = builder.Services;
         var http = services.Require<HttpClient>();
         var paths = services.Require<ProductPaths>();

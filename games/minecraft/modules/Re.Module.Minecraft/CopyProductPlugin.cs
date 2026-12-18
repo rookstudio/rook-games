@@ -12,6 +12,7 @@ namespace Re.Module.Minecraft;
 internal interface IInstanceCopyOperations : IProductOperations;
 
 /// <summary>Copies a Minecraft instance.</summary>
+[Payload(typeof(MinecraftInstanceCopyView))]
 [Command("re.product/minecraft.instance.copy", Summary = "Copy a Minecraft instance",
     Execution = CommandExecution.LongRunning,
     Description =

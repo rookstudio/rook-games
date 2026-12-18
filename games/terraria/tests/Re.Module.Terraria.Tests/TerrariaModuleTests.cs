@@ -303,13 +303,14 @@ public sealed class TerrariaModuleTests
         var run = await fixture.Fails(
             "--json", "terraria", "play", "--edition", "tmodloader", "--allow-launch");
 
-        using var document = JsonDocument.Parse(run.StandardOutput.Trim());
-        var data = document.RootElement.GetProperty("data");
-        data.GetProperty("error").GetProperty("code").GetString()
+        var error = TerrariaModuleFixture.Error(run.StandardOutput);
+        error.GetProperty("code").GetString()
             .Should().Be("terraria.launch-blocked");
-        data.GetProperty("error").GetProperty("message").GetString()
-            .Should().Contain("could not be recovered");
-        data.GetProperty("error").GetProperty("next").GetString()
+        error.GetProperty("message").GetString()
+            .Should().Contain("could not be recovered")
+            .And.NotContain("rl content status");
+        TerrariaModuleFixture.Payload(run.StandardOutput)
+            .GetProperty("installCommand").GetString()
             .Should().Be("rl content status --instance install");
         gate.Calls.Should().Be(1);
         gate.GameIds.Should().Equal("eco:terraria");
@@ -331,15 +332,14 @@ public sealed class TerrariaModuleTests
         var run = await fixture.Ok(
             "--json", "terraria", "play", "--edition", "tmodloader", "--allow-launch");
 
-        using var document = JsonDocument.Parse(run.StandardOutput.Trim());
-        var data = document.RootElement.GetProperty("data");
-        data.GetProperty("payload").GetProperty("accepted").GetBoolean().Should().BeTrue();
-        data.GetProperty("payload").GetProperty("launchOutcome").GetString()
+        var payload = TerrariaModuleFixture.Payload(run.StandardOutput);
+        payload.GetProperty("accepted").GetBoolean().Should().BeTrue();
+        payload.GetProperty("launchOutcome").GetString()
             .Should().Be("external-handoff");
-        data.GetProperty("fields").EnumerateArray().Should().Contain(field =>
-            field.GetProperty("label").GetString() == "Warning"
-            && field.GetProperty("value").GetString()!.Contains(
-                "interrupted deployment was completed"));
+        payload.GetProperty("warnings").EnumerateArray()
+            .Select(warning => warning.GetString())
+            .Should().Contain(warning =>
+                warning!.Contains("interrupted deployment was completed"));
         gate.Calls.Should().Be(1);
         gate.GameIds.Should().Equal("eco:terraria");
         gate.InstanceIds.Should().Equal(ContentInstanceIds.Single);
@@ -506,8 +506,13 @@ public sealed class TerrariaModuleTests
 
         var run = await fixture.Fails("--json", "terraria", "mods", "enable", "Nope");
 
-        run.StandardError.Should().Contain("No installed tModLoader mod is named 'Nope'");
-        run.StandardError.Should().Contain("rl terraria mods list");
+        var error = TerrariaModuleFixture.Error(run.StandardOutput);
+        error.GetProperty("code").GetString().Should().Be("terraria.mod.missing");
+        error.GetProperty("message").GetString()
+            .Should().Contain("tModLoader mod")
+            .And.NotContain("rl terraria mods list");
+        TerrariaModuleFixture.Payload(run.StandardOutput).GetProperty("next").GetString()
+            .Should().Be("rl terraria mods list");
         File.Exists(fixture.Layout.EnabledFile).Should().BeFalse();
     }
 
@@ -558,13 +563,19 @@ public sealed class TerrariaModuleTests
         await using var fixture = await TerrariaModuleFixture.StartAsync(withSteam: false);
         fixture.WriteLocalMod("CalamityMod");
 
-        await fixture.Ok("terraria", "mods", "enable", "CalamityMod");
-
+        var enabled = await fixture.Ok(
+            "--json", "terraria", "mods", "enable", "CalamityMod");
+        var enabledPayload = TerrariaModuleFixture.Payload(enabled.StandardOutput);
+        enabledPayload.GetProperty("mod").GetString().Should().Be("CalamityMod");
+        enabledPayload.GetProperty("enabled").GetBoolean().Should().BeTrue();
         (await File.ReadAllBytesAsync(fixture.Layout.EnabledFile))
             .Should().Equal(TerrariaEnabledFile.Render(["CalamityMod"]));
 
-        await fixture.Ok("terraria", "mods", "disable", "CalamityMod");
-
+        var disabled = await fixture.Ok(
+            "--json", "terraria", "mods", "disable", "CalamityMod");
+        var disabledPayload = TerrariaModuleFixture.Payload(disabled.StandardOutput);
+        disabledPayload.GetProperty("mod").GetString().Should().Be("CalamityMod");
+        disabledPayload.GetProperty("enabled").GetBoolean().Should().BeFalse();
         (await File.ReadAllBytesAsync(fixture.Layout.EnabledFile))
             .Should().Equal(TerrariaEnabledFile.Render([]));
     }
@@ -844,11 +855,20 @@ public sealed class TerrariaModuleTests
         File.Exists(Path.Combine(fixture.Layout.TModLoaderRoot, "escape.wld")).Should().BeFalse();
 
         var unconfirmed = await fixture.Fails(
-            "terraria", "worlds", "delete", "Other");
+            "--json", "terraria", "worlds", "delete", "Other");
         unconfirmed.StandardOutput.Should().Contain("--yes");
+        var unconfirmedPayload = TerrariaModuleFixture.Payload(unconfirmed.StandardOutput);
+        unconfirmedPayload.GetProperty("kind").GetString().Should().Be("world");
+        unconfirmedPayload.GetProperty("name").GetString().Should().Be("Other");
+        unconfirmedPayload.GetProperty("deleted").GetBoolean().Should().BeFalse();
         File.Exists(Path.Combine(worlds, "Other.wld")).Should().BeTrue();
 
-        await fixture.Ok("terraria", "worlds", "delete", "Other", "--yes");
+        var deleted = await fixture.Ok(
+            "--json", "terraria", "worlds", "delete", "Other", "--yes");
+        var deletedPayload = TerrariaModuleFixture.Payload(deleted.StandardOutput);
+        deletedPayload.GetProperty("kind").GetString().Should().Be("world");
+        deletedPayload.GetProperty("name").GetString().Should().Be("Other");
+        deletedPayload.GetProperty("deleted").GetBoolean().Should().BeTrue();
         File.Exists(Path.Combine(worlds, "Other.wld")).Should().BeFalse();
     }
 
@@ -871,8 +891,102 @@ public sealed class TerrariaModuleTests
         payload.GetProperty("warnings").GetArrayLength().Should().Be(0);
         config.StandardOutput.Should().NotContain("super-secret");
 
-        var command = await fixture.Fails("terraria", "server", "command");
+        var command = await fixture.Fails("--json", "terraria", "server", "command");
         command.StandardOutput.Should().Contain("server entrypoint was not found");
+    }
+
+    [Fact]
+    public async Task ServerCommandAndLogsExposeTypedPayloads()
+    {
+        await using var fixture = await TerrariaModuleFixture.StartAsync(bootstrapReady: true);
+        var install = Path.Combine(fixture.SteamRoot, "steamapps", "common", "tModLoader");
+        var script = Path.Combine(
+            install,
+            OperatingSystem.IsWindows()
+                ? "start-tModLoaderServer.bat"
+                : "start-tModLoaderServer.sh");
+        await File.WriteAllTextAsync(script, string.Empty);
+        fixture.WriteLog("client.log", "line one\nline two\nline three\n");
+
+        var command = await fixture.Ok("--json", "terraria", "server", "command");
+        var commandPayload = TerrariaModuleFixture.Payload(command.StandardOutput);
+        commandPayload.GetProperty("command").GetString().Should().Be(script);
+        commandPayload.GetProperty("workingDirectory").GetString().Should().Be(install);
+
+        var logs = await fixture.Ok("--json", "terraria", "logs", "--lines", "2");
+        var logPayload = TerrariaModuleFixture.Payload(logs.StandardOutput);
+        logPayload.GetProperty("lines").EnumerateArray().Select(line => line.GetString())
+            .Should().Equal("line two", "line three");
+    }
+
+    [Fact]
+    public async Task LocalPlayersAndModpackRoundTripExposeTypedPayloads()
+    {
+        await using var fixture = await TerrariaModuleFixture.StartAsync(withSteam: false);
+        Directory.CreateDirectory(fixture.Layout.Players);
+        await File.WriteAllTextAsync(Path.Combine(fixture.Layout.Players, "Alex.plr"), "player");
+
+        var listed = await fixture.Ok("--json", "terraria", "players", "list");
+        var listPayload = TerrariaModuleFixture.Payload(listed.StandardOutput);
+        listPayload.GetProperty("kind").GetString().Should().Be("player");
+        listPayload.GetProperty("files").EnumerateArray()
+            .Should().ContainSingle().Which.GetProperty("name").GetString().Should().Be("Alex");
+
+        var renamed = await fixture.Ok(
+            "--json", "terraria", "players", "rename", "Alex", "--to", "Steve");
+        TerrariaModuleFixture.Payload(renamed.StandardOutput)
+            .GetProperty("name").GetString().Should().Be("Steve");
+        File.Exists(Path.Combine(fixture.Layout.Players, "Steve.plr")).Should().BeTrue();
+
+        var deleted = await fixture.Ok(
+            "--json", "terraria", "players", "delete", "Steve", "--yes");
+        var deletedPayload = TerrariaModuleFixture.Payload(deleted.StandardOutput);
+        deletedPayload.GetProperty("kind").GetString().Should().Be("player");
+        deletedPayload.GetProperty("name").GetString().Should().Be("Steve");
+        deletedPayload.GetProperty("deleted").GetBoolean().Should().BeTrue();
+
+        fixture.WriteLocalMod("CalamityMod");
+        fixture.WriteEnabled("CalamityMod");
+        Directory.CreateDirectory(fixture.Layout.DataRoot);
+        var packFile = Path.Combine(fixture.Layout.DataRoot, "mods.tmodpack");
+        var exported = await fixture.Ok(
+            "--json", "terraria", "mods", "export", packFile, "--allow-write");
+        var exportPayload = TerrariaModuleFixture.Payload(exported.StandardOutput);
+        exportPayload.GetProperty("format").GetString().Should().Be(TerrariaModpack.CurrentFormat);
+        exportPayload.GetProperty("mods").EnumerateArray().Select(mod =>
+                mod.GetProperty("name").GetString())
+            .Should().Equal("CalamityMod");
+
+        File.Delete(fixture.Layout.EnabledFile);
+        var imported = await fixture.Ok(
+            "--json", "terraria", "mods", "import", packFile, "--allow-write");
+        var importPayload = TerrariaModuleFixture.Payload(imported.StandardOutput);
+        importPayload.GetProperty("enabled").EnumerateArray().Select(name => name.GetString())
+            .Should().Equal("CalamityMod");
+        importPayload.GetProperty("missing").GetArrayLength().Should().Be(0);
+        (await File.ReadAllBytesAsync(fixture.Layout.EnabledFile))
+            .Should().Equal(TerrariaEnabledFile.Render(["CalamityMod"]));
+    }
+
+    [Fact]
+    public async Task ModsInstallWithInstalledWorkshopContentExposesTypedPayload()
+    {
+        await using var fixture = await TerrariaModuleFixture.StartAsync();
+        fixture.WriteWorkshopMod(2562953970, "CalamityMod", "2.0.3");
+        fixture.WriteWorkshopMod(2562953971, "CalamityModMusic", "2.0.3");
+
+        var run = await fixture.Ok(
+            "--json", "terraria", "mods", "install", "2562953970",
+            "--allow-sources", "--allow-launch");
+        var payload = TerrariaModuleFixture.Payload(run.StandardOutput);
+        payload.GetProperty("requested").EnumerateArray()
+            .Should().ContainSingle().Which.GetProperty("internalName").GetString()
+            .Should().Be("CalamityMod");
+        payload.GetProperty("enabled").EnumerateArray().Select(name => name.GetString())
+            .Should().Contain("CalamityMod")
+            .And.Contain("CalamityModMusic");
+        (await File.ReadAllBytesAsync(fixture.Layout.EnabledFile))
+            .Should().Equal(TerrariaEnabledFile.Render(["CalamityMod", "CalamityModMusic"]));
     }
 
     private static ShareProfileDocument Profile(string json) => new(

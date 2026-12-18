@@ -229,13 +229,13 @@ public sealed class RimWorldModuleGapTests
         var play = await host.RunAsync("--json", "rimworld", "play", "--allow-launch");
 
         play.Succeeded.Should().BeFalse();
-        using var document = JsonDocument.Parse(play.StandardOutput.Trim());
-        var data = document.RootElement.GetProperty("data");
-        data.GetProperty("error").GetProperty("code").GetString()
-            .Should().Be("rimworld.launch-blocked");
-        data.GetProperty("error").GetProperty("message").GetString()
-            .Should().Contain("could not be recovered");
-        data.GetProperty("error").GetProperty("next").GetString()
+        var error = Error(play.StandardOutput);
+        error.GetProperty("code").GetString().Should().Be("rimworld.launch-blocked");
+        error.GetProperty("message").GetString()
+            .Should().Contain("could not be recovered")
+            .And.NotContain("rl content status");
+        var payload = Payload(play.StandardOutput);
+        payload.GetProperty("next").GetString()
             .Should().Be("rl content status --instance install");
         gate.Calls.Should().Be(1);
         gate.GameIds.Should().Equal("eco:rimworld");
@@ -264,13 +264,12 @@ public sealed class RimWorldModuleGapTests
         var play = await host.RunAsync("--json", "rimworld", "play", "--allow-launch");
 
         play.Succeeded.Should().BeTrue(play.StandardOutput + play.StandardError);
-        using var document = JsonDocument.Parse(play.StandardOutput.Trim());
-        var data = document.RootElement.GetProperty("data");
-        data.GetProperty("payload").GetProperty("launched").GetBoolean().Should().BeTrue();
-        data.GetProperty("fields").EnumerateArray().Should().Contain(field =>
-            field.GetProperty("label").GetString() == "Warning"
-            && field.GetProperty("value").GetString()!.Contains(
-                "interrupted deployment was completed"));
+        var payload = Payload(play.StandardOutput);
+        payload.GetProperty("launched").GetBoolean().Should().BeTrue();
+        payload.GetProperty("warnings").EnumerateArray()
+            .Select(warning => warning.GetString())
+            .Should().Contain(warning =>
+                warning!.Contains("interrupted deployment was completed"));
         gate.Calls.Should().Be(1);
         gate.GameIds.Should().Equal("eco:rimworld");
         gate.InstanceIds.Should().Equal(ContentInstanceIds.Single);
@@ -736,7 +735,17 @@ public sealed class RimWorldModuleGapTests
     private static JsonElement Payload(string output)
     {
         using var document = JsonDocument.Parse(output.Trim());
-        return document.RootElement.GetProperty("data").GetProperty("payload").Clone();
+        return document.RootElement.GetProperty("data").Clone();
+    }
+
+    private static JsonElement Error(string output)
+    {
+        using var document = JsonDocument.Parse(output.Trim());
+        return document.RootElement.GetProperty("diagnostics").EnumerateArray()
+            .FirstOrDefault(diagnostic =>
+                diagnostic.TryGetProperty("severity", out var severity)
+                && string.Equals(severity.GetString(), "Error", StringComparison.Ordinal))
+            .Clone();
     }
 
     private static IReadOnlyList<string> ReadActive(string path)

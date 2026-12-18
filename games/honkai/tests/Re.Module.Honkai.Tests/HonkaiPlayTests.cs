@@ -20,8 +20,12 @@ public sealed class HonkaiPlayTests
         var run = await fixture.Fails("--json", "honkai", "play", "--allow-launch");
 
         HonkaiModuleFixture.ErrorCode(run).Should().Be("honkai.update-required");
-        HonkaiModuleFixture.ErrorMessage(run).Should().Contain("rl honkai update open");
-        HonkaiModuleFixture.ErrorNext(run).Should().Be("rl honkai update open");
+        HonkaiModuleFixture.ErrorMessage(run).Should().Contain("9.1.0")
+            .And.NotContain("rl honkai update open")
+            .And.NotContain("Run:");
+        var payload = HonkaiModuleFixture.Payload(run);
+        payload.GetProperty("action").GetString().Should().Be("refused");
+        payload.GetProperty("next").GetString().Should().Be("rl honkai update open");
         fixture.Gate.LastGameId.Should().Be("eco:honkai");
         fixture.Gate.LastInstanceId.Should().BeNull();
         fixture.Platform.Started.Should().BeEmpty("the gate must block before any process starts");
@@ -91,13 +95,17 @@ public sealed class HonkaiPlayTests
         var preview = await fixture.Fails("--json", "honkai", "play", "--direct");
         HonkaiModuleFixture.ErrorCode(preview).Should().Be(
             "honkai.steam-direct-unsupported");
-        HonkaiModuleFixture.ErrorNext(preview).Should().Be("rl honkai play --allow-launch");
-        HonkaiModuleFixture.ErrorMessage(preview).Should().Contain("Steam");
+        HonkaiModuleFixture.ErrorMessage(preview).Should().Contain("Steam")
+            .And.NotContain("rl honkai play --allow-launch");
+        HonkaiModuleFixture.Payload(preview).GetProperty("next").GetString().Should()
+            .Be(HonkaiGame.Descriptor.PlayCommand);
 
         var launched = await fixture.Fails(
             "--json", "honkai", "play", "--allow-launch", "--direct");
         HonkaiModuleFixture.ErrorCode(launched).Should().Be(
             "honkai.steam-direct-unsupported");
+        HonkaiModuleFixture.Payload(launched).GetProperty("next").GetString().Should()
+            .Be(HonkaiGame.Descriptor.PlayCommand);
         fixture.Platform.Started.Should().BeEmpty(
             "Rook does not own the Steam executable, so it must not start one");
         fixture.Plays.Started.Should().BeEmpty(

@@ -3,9 +3,7 @@ using Re.Abi;
 using Re.Accounts;
 using Re.Application;
 using Re.Application.Doctor;
-using Re.Application.Execution;
 using Re.Application.Launching;
-using Re.Application.Operations;
 using Re.Application.Reconciliation;
 using Re.Eco.Minecraft;
 using Re.Eco.Minecraft.Instances;
@@ -23,8 +21,8 @@ using ReLib.Meta.Abstractions;
 namespace Re.Module.Minecraft;
 
 /// <summary>Minecraft's product module: its ecosystem plugin, instances, Java, mods, packs,
-/// snapshots, content-store maintenance, doctor probes and daemon submit handling. Accounts are
-/// consumed through the shared broker and are owned by the account modules, not by this game.</summary>
+/// snapshots, content-store maintenance and doctor probes. Accounts are consumed through the
+/// shared broker and are owned by the account modules, not by this game.</summary>
 public sealed class MinecraftModule : ILauncherModule
 {
     /// <inheritdoc />
@@ -40,13 +38,12 @@ public sealed class MinecraftModule : ILauncherModule
     public void Register(IModuleBuilder builder)
     {
         ArgumentNullException.ThrowIfNull(builder);
+        PayloadMetadata.Register(MinecraftPayloadJsonContext.Default);
         var services = builder.Services;
         var paths = services.Require<ProductPaths>();
-        var jobs = services.Require<IJobs>();
         var workspace = services.Require<KernelWorkspace>();
         var reconciliation = services.Require<ReconciliationWorkflow>();
         var launch = services.Require<LaunchWorkflow>();
-        var daemon = services.Require<DaemonGateway>();
         var http = services.Require<HttpClient>();
         var options = services.Require<ModuleOptions>();
         // Platform save snapshots are durable references the ecosystem cannot enumerate itself.
@@ -88,8 +85,7 @@ public sealed class MinecraftModule : ILauncherModule
             packCache,
             icons);
         var mods = new ModProductPlugin(
-            minecraft, reconciliation, options.Progress, daemon, options.MachineReadable,
-            deployment);
+            minecraft, reconciliation, options.Progress, deployment);
         var content = new MinecraftContentGame(minecraft, mods);
         var diagnostics = new MinecraftDiagnosticGame(minecraft, workspace);
         var captures = new MinecraftCaptureSource(minecraft, workspace);
@@ -154,7 +150,6 @@ public sealed class MinecraftModule : ILauncherModule
             java: storeArg => minecraft.JavaRuntimeFacade(storeArg),
             progress: options.Progress,
             icons: icons,
-            daemon: daemon,
             machineReadable: options.MachineReadable,
             promptBridge: options.PromptBridge,
             deleteStorage: DeleteStorage,
@@ -187,8 +182,7 @@ public sealed class MinecraftModule : ILauncherModule
         builder.AddPlugin(
             PackProductPlugin.Id,
             new PackProductPlugin(
-                minecraft, reconciliation, workspace, options.Progress, icons, daemon,
-                options.MachineReadable,
+                minecraft, reconciliation, workspace, options.Progress, icons,
                 packBrowser,
                 packCache,
                 deployment,
@@ -205,7 +199,7 @@ public sealed class MinecraftModule : ILauncherModule
             new WorldProductPlugin(workspace, paths.Data));
         builder.AddPlugin(
             DiagnosticProductPlugin.Id,
-            new DiagnosticProductPlugin(workspace, daemon, options.MachineReadable));
+            new DiagnosticProductPlugin(workspace, options.MachineReadable));
         builder.AddPlugin(
             CopyProductPlugin.Id,
             new CopyProductPlugin(workspace, icons));
@@ -236,289 +230,5 @@ public sealed class MinecraftModule : ILauncherModule
         builder.AddDoctorProbe(new JavaRuntimeDoctorProbe(inventory));
         builder.AddDoctorProbe(new ContentGenerationDoctorProbe(inventory));
 
-        Func<DaemonRequest, CancellationToken, Task<SubmitResolution>> submit =
-            (request, ct) => SubmitAsync(
-                request, minecraft, () => minecraft.ActiveStore, accounts, accountSessions,
-                reconciliation, jobs, options.Progress, deployment, ct);
-        builder.AddDaemonHandler("install", submit);
-        builder.AddDaemonHandler("repair", submit);
-        builder.AddDaemonHandler("mod", submit);
-        builder.AddDaemonHandler("pack", submit);
-        builder.AddDaemonHandler("java", submit);
-        Func<DaemonRequest, CancellationToken, Task<SubmitResolution>> launchSubmit =
-            (request, ct) => LaunchSubmitAsync(
-                request, () => minecraft.ActiveStore, accounts, accountSessions, launch, jobs, ct);
-        builder.AddDaemonHandler("launch", launchSubmit);
     }
-
-    private static async Task<SubmitResolution> SubmitAsync(
-        DaemonRequest request,
-        MinecraftPlugin minecraft,
-        Func<IStore> storeAccessor,
-        IAccountDirectory accounts,
-        IAccountSessionBroker accountSessions,
-        ReconciliationWorkflow reconciliation,
-        IJobs jobs,
-        IProgress<OperationProgress>? progress,
-        MinecraftContentDeployment deployment,
-        CancellationToken token)
-    {
-        var repair = request.Kind == "repair";
-        var install = request.Kind == "install";
-        var confirmKind = request.Kind is "mod" or "pack" or "java";
-        if (!repair && !install && !confirmKind)
-            return SubmitResolution.Refuse($"unknown operation kind '{request.Kind}'");
-        if (string.IsNullOrWhiteSpace(request.Target))
-            return SubmitResolution.Refuse("a submit needs a target instance");
-        if (confirmKind && request is not { Revision: not null, Generation: not null })
-            return SubmitResolution.Refuse(
-                $"a {request.Kind} submit needs the pending revision and generation");
-
-        var store = storeAccessor();
-        var instances = new MinecraftInstanceRegistry(store);
-        var subject = await instances.GetAsync(request.Target, token).ConfigureAwait(false);
-        if (subject is null)
-            return SubmitResolution.Refuse($"no instance '{request.Target}'");
-
-        if ((install || repair)
-            && !MinecraftLicense.Owns(
-                accountSessions,
-                await MinecraftLicense.AccountForAsync(accounts, subject, token)
-                    .ConfigureAwait(false)))
-        {
-            return SubmitResolution.Refuse(
-                "Minecraft game files can only be downloaded for a Microsoft account that owns "
-                + "Minecraft: Java Edition. Run '" + MinecraftLicense.CapabilityLoginCommand
-                + "' and select the account for Minecraft, then submit again. The account-free "
-                + "demo cannot run in the daemon.");
-        }
-
-        var applyRequest = new ReconciliationApplyRequest(
-            new ReconciliationTarget(subject.Id, MinecraftPlugin.Kind),
-            DaemonSourceConsent(request.AllowSources),
-            []);
-        var (operationId, title) = request.Kind switch
-        {
-            "repair" => ($"instance:repair:{subject.Id}", "Repair " + subject.DisplayName),
-            "install" => ($"instance:install:{subject.Id}", "Install " + subject.DisplayName),
-            "mod" => ($"mod:apply:{subject.Id}", "Update mods on " + subject.DisplayName),
-            "pack" => ($"pack:import:{subject.Id}", "Import pack into " + subject.DisplayName),
-            _ => ($"java:install:{subject.Id}", "Install Java for " + subject.DisplayName),
-        };
-
-        return SubmitResolution.Accept(new SubmitSpec(operationId, title, async (operationProgress, runToken) =>
-        {
-            if (install || repair)
-            {
-                await MinecraftInstallSeal.BeginAsync(store, subject.Id, runToken)
-                    .ConfigureAwait(false);
-            }
-            var orchestrator = new OperationOrchestrator(jobs, progress: operationProgress);
-            var workflow = new ReconciliationOperationWorkflow(orchestrator, reconciliation);
-            var result = repair
-                ? await workflow.RepairAsync(operationId, applyRequest, runToken).ConfigureAwait(false)
-                : await workflow.InstallAsync(operationId, applyRequest, runToken).ConfigureAwait(false);
-
-            if (result.IsSuccess
-                && result.Value is { Succeeded: true }
-                && (install || repair || request.Kind is "pack" or "mod"))
-            {
-                try
-                {
-                    var plan = await deployment.PlanAsync(
-                            subject.Id, ContentDeploymentMethods.Copy, runToken)
-                        .ConfigureAwait(false);
-                    await deployment.ApplyAsync(
-                        new ContentDeploymentRequest(
-                            subject.Id,
-                            Confirmed: true,
-                            Method: ContentDeploymentMethods.Copy,
-                            ExpectedPlanHash: plan.PlanHash),
-                        progress: null,
-                        runToken).ConfigureAwait(false);
-                }
-                catch (Exception exception) when (exception is not OperationCanceledException)
-                {
-                    return new OperationTerminal(OperationStatus.Failed, exception.Message);
-                }
-            }
-
-            if (confirmKind
-                && result.IsSuccess
-                && result.Value is { Succeeded: true }
-                && request is { Revision: { } revision, Generation: { } generation })
-            {
-                switch (request.Kind)
-                {
-                    case "mod":
-                        await minecraft.CreateModRegistry(store)
-                            .ConfirmAppliedAsync(subject.Id, revision, generation, runToken)
-                            .ConfigureAwait(false);
-                        break;
-                    case "pack":
-                        var activated = await minecraft.PackRegistry()
-                            .ConfirmAppliedAsync(subject.Id, revision, generation, runToken)
-                            .ConfigureAwait(false);
-                        var provenance = activated.Provenance;
-                        await new MinecraftInstanceRegistry(store).SetPackAsync(
-                            subject.Id,
-                            new MinecraftPackProvenance(
-                                provenance.Format,
-                                provenance.ProjectId,
-                                provenance.Version,
-                                provenance.Digest,
-                                provenance.Name),
-                            runToken).ConfigureAwait(false);
-                        break;
-                    default:
-                        await minecraft.JavaRuntimeFacade(store)
-                            .ConfirmManagedAsync(subject.Id, revision, generation, runToken)
-                            .ConfigureAwait(false);
-                        break;
-                }
-            }
-
-            var summary = result.Diagnostics.Count == 0
-                ? null
-                : string.Join("; ", result.Diagnostics.Select(d => $"{d.Code}: {d.Message}"));
-            if ((install || repair) && result.IsSuccess && result.Value is { Succeeded: true })
-            {
-                await MinecraftInstallSeal
-                    .StampAsync(store, subject.Id, runToken)
-                    .ConfigureAwait(false);
-            }
-            return new OperationTerminal(result.Status, summary);
-        }));
-    }
-
-    /// <summary>Resolves a daemon <c>launch</c> submit: the target instance and the account it will
-    /// play as are settled before the operation is acked, so a missing instance or account is a
-    /// refusal rather than a failed operation. The accepted work streams through the daemon's
-    /// progress sink while the supervised game process runs, and ends with a truthful terminal.</summary>
-    private static async Task<SubmitResolution> LaunchSubmitAsync(
-        DaemonRequest request,
-        Func<IStore> storeAccessor,
-        IAccountDirectory accounts,
-        IAccountSessionBroker accountSessions,
-        LaunchWorkflow launch,
-        IJobs jobs,
-        CancellationToken token)
-    {
-        if (string.IsNullOrWhiteSpace(request.Target))
-            return SubmitResolution.Refuse("a launch submit needs a target instance");
-
-        var instances = new MinecraftInstanceRegistry(storeAccessor());
-        var instance = await instances.GetAsync(request.Target, token).ConfigureAwait(false);
-        if (instance is null)
-            return SubmitResolution.Refuse($"no instance '{request.Target}'");
-
-        var account = await MinecraftLicense.AccountForAsync(accounts, instance, token)
-            .ConfigureAwait(false);
-        if (account is null)
-        {
-            return SubmitResolution.Refuse(
-                $"no Microsoft account that owns Minecraft: Java Edition is selected for "
-                + $"'{instance.Id}'; run '{MinecraftLicense.CapabilityLoginCommand}' and select "
-                + "that account, or use the explicit demo route via 'rl minecraft play --demo'");
-        }
-        if (account.IsOffline)
-        {
-            return SubmitResolution.Refuse(
-                $"offline account '{account.Username}' cannot start Minecraft; sign in with a "
-                + "Microsoft account that owns Minecraft: Java Edition, or use the explicit demo "
-                + "route via 'rl minecraft play --demo'");
-        }
-        if (!accountSessions.Supports(account, MinecraftLaunch.SessionCapability))
-        {
-            return SubmitResolution.Refuse(
-                $"account '{account.Username}' cannot start Minecraft because its provider does not "
-                + $"advertise a Minecraft launch session ({MinecraftLaunch.SessionCapability}); "
-                + "sign in with an account provider that supports Minecraft: Java Edition, or use "
-                + "the explicit demo route via 'rl minecraft play --demo'");
-        }
-
-        // A fresh id per submit lets a completed launch run again; reusing the instance id would
-        // hand back the finished operation instead of starting another game.
-        var operationId = $"launch:{instance.Id}:{Guid.NewGuid():N}";
-        var title = "Launch " + instance.DisplayName;
-        return SubmitResolution.Accept(new SubmitSpec(operationId, title, async (progress, runToken) =>
-        {
-            try
-            {
-                await using var session = await MinecraftSession.AcquireAsync(
-                    accountSessions, account, runToken).ConfigureAwait(false);
-                var launchRequest = new ApplicationLaunchRequest(
-                    new LaunchTarget(instance.Id, MinecraftPlugin.Kind),
-                    Identity: LaunchIdentity.Named(session.LaunchIdentity),
-                    Executable: instance.Java.Mode == MinecraftJavaMode.Explicit
-                        ? instance.Java.Target
-                        : null,
-                    AllowLaunch: true);
-                var workflow = new LaunchOperationWorkflow(
-                    new OperationOrchestrator(jobs, progress: progress), launch);
-                var result = await workflow.LaunchAsync(
-                    operationId,
-                    launchRequest,
-                    [session.AccessToken],
-                    runToken).ConfigureAwait(false);
-                return LaunchTerminal(result);
-            }
-            catch (AccountProviderException exception)
-            {
-                return new OperationTerminal(OperationStatus.Failed, exception.Message);
-            }
-        }));
-    }
-
-    // The domain result is authoritative: a refused or failed process keeps a failed terminal, and
-    // a launch blocked on journal recovery keeps the recovery decision rather than pretending fail.
-    private static OperationTerminal LaunchTerminal(
-        OperationResult<ApplicationLaunchResult> operation)
-    {
-        if (operation.Value is not { } result)
-        {
-            var diagnostic = operation.Diagnostics.Count == 0
-                ? null
-                : string.Join("; ", operation.Diagnostics.Select(item => item.Message));
-            return new OperationTerminal(operation.Status, diagnostic);
-        }
-
-        var status = result.Succeeded
-            ? OperationStatus.Succeeded
-            : result.RecoveryRequired
-                ? OperationStatus.RecoveryRequired
-                : OperationStatus.Failed;
-        var summary = new List<string>();
-        if (result.Refusal is { } refusal)
-            summary.Add(refusal.Message);
-        else
-        {
-            if (!result.Started)
-                summary.Add("The game process was not started.");
-            else if (!result.Successful)
-                summary.Add("The game process exited unsuccessfully.");
-        }
-        if (result.ExitCode is { } exitCode)
-            summary.Add($"exit code {exitCode}");
-        if (result.Error is not null)
-            summary.Add(result.Error);
-        if (result.Diagnostics is not null)
-            summary.Add(result.Diagnostics);
-        if (result.Caveat is not null)
-            summary.Add(result.Caveat);
-        if (result.Recovered.Count > 0)
-            summary.Add("recovery: " + string.Join("; ", result.Recovered));
-        return new OperationTerminal(
-            status, summary.Count == 0 ? null : string.Join("; ", summary));
-    }
-
-    private static ReconciliationSourceConsent DaemonSourceConsent(string? value)
-    {
-        var prefixes = (value ?? string.Empty).Split(
-            ',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        return prefixes.Any(prefix => string.Equals(prefix, "all", StringComparison.OrdinalIgnoreCase))
-            ? ReconciliationSourceConsent.All
-            : new ReconciliationSourceConsent(false, prefixes);
-    }
-
 }

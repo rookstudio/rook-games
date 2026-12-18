@@ -33,6 +33,7 @@ public sealed class RimWorldModule : ILauncherModule
     public void Register(IModuleBuilder builder)
     {
         ArgumentNullException.ThrowIfNull(builder);
+        PayloadMetadata.Register(RimWorldPayloadJsonContext.Default);
         var services = builder.Services;
         var paths = services.Require<ProductPaths>();
         var options = services.Require<ModuleOptions>();

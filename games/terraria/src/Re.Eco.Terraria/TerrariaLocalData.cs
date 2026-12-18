@@ -16,6 +16,15 @@ public sealed record TerrariaLocalListView(
     string Kind,
     IReadOnlyList<TerrariaLocalFile> Files);
 
+/// <summary>The typed outcome of deleting one local world or player file.</summary>
+public sealed record TerrariaLocalDeleteView(string Kind, string Name, bool Deleted);
+
+/// <summary>The resolved tModLoader server command without starting it.</summary>
+public sealed record TerrariaServerCommandView(string Command, string WorkingDirectory);
+
+/// <summary>The tail of the newest tModLoader log.</summary>
+public sealed record TerrariaLogsView(IReadOnlyList<string> Lines);
+
 /// <summary>One mod pinned in an exported tModLoader modpack.</summary>
 public sealed record TerrariaModpackEntry(
     string Name,

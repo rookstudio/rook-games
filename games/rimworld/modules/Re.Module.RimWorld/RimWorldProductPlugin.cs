@@ -326,7 +326,7 @@ internal sealed class RimWorldOperations(
                     ? "The platform launch gate blocked this launch."
                     : decision.BlockingReason;
                 var failure = new ProductError(
-                    "rimworld.launch-blocked", $"{reason} Run: {gateNext}", gateNext);
+                    "rimworld.launch-blocked", reason, gateNext);
                 return PlayResult(
                     new RimWorldPlayResult(
                         "play",
@@ -470,7 +470,11 @@ internal sealed class RimWorldOperations(
             result.Program,
             result.Arguments,
             result.SteamFallback,
-            result.Error);
+            result.Error)
+        {
+            Warnings = warnings?.ToArray() ?? [],
+            Next = result.Next,
+        };
         var fields = new List<ResultField>
         {
             new("Launch", result.Preview ? "preview" : result.Launched ? "started" : "refused"),

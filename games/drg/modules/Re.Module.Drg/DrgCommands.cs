@@ -123,6 +123,7 @@ public sealed record DrgModsRollbackInput(
     bool AllowWrite = false);
 
 /// <summary>Opens Steam's direct-install deep link for the game.</summary>
+[Payload(typeof(DrgInstallView))]
 [Command("re.product/drg.install", Summary = "Install Deep Rock Galactic through Steam",
     Execution = CommandExecution.ExternalHandoff,
     Description =

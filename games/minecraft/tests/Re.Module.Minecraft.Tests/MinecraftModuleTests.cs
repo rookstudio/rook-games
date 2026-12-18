@@ -44,10 +44,38 @@ public sealed class MinecraftModuleTests
         routes.Should().BeEquivalentTo(
             DeclaredRoutes(),
             "assembly scanning must register exactly the attributed commands");
-        fixture.Host.DaemonKinds.Should().BeEquivalentTo(
-            ["install", "repair", "mod", "pack", "java", "launch"]);
+        fixture.Host.DaemonKinds.Should().BeEmpty(
+            "the module registers no daemon submit handlers");
         fixture.Host.ShareGames.Find("eco:minecraft").Should().NotBeNull();
         fixture.Host.Services.Find<NetplayGameRegistry>()!.Find("minecraft").Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task BackgroundLogFollowIsRefusedWithATypedCode()
+    {
+        await using var fixture = await MinecraftModuleFixture.StartAsync();
+
+        var run = await fixture.Host.RunAsync(
+            "--json", "minecraft", "logs", "follow", "--background");
+
+        run.Succeeded.Should().BeFalse();
+        var error = MinecraftModuleFixture.Error(run.StandardOutput);
+        error.GetProperty("code").GetString().Should().Be("minecraft.background-unavailable");
+        error.GetProperty("message").GetString().Should().Contain("Background operations");
+    }
+
+    [Fact]
+    public void StatusViewKeepsItsFetchPageEmblemAndNext()
+    {
+        var view = new StatusView(
+            "1.0", "/data", null, null, 0, 0, false, "rl minecraft play");
+
+        var fetch = view.Fetch();
+
+        fetch.Heading.Should().Be("Rook");
+        fetch.Emblem.Should().Be(new FetchEmblem("Minecraft", "minecraft"));
+        fetch.Next.Should().Be("rl minecraft play");
+        fetch.Sections.Should().Contain(section => section.Title == "Rook");
     }
 
     [Fact]
@@ -165,8 +193,11 @@ public sealed class MinecraftModuleTests
         refused.Succeeded.Should().BeFalse();
         Directory.Exists(demoRoot).Should().BeTrue();
 
-        var deleted = await fixture.Ok("minecraft", "instance", "delete", "Demo", "--yes");
-        deleted.StandardOutput.Should().Contain("demo");
+        var deleted = await fixture.Ok(
+            "--json", "minecraft", "instance", "delete", "Demo", "--yes");
+        var deletedPayload = MinecraftModuleFixture.Payload(deleted.StandardOutput);
+        deletedPayload.GetProperty("instance").GetString().Should().Be("demo");
+        deletedPayload.GetProperty("removed").GetBoolean().Should().BeTrue();
         Directory.Exists(demoRoot).Should().BeFalse();
     }
 
@@ -266,20 +297,42 @@ public sealed class MinecraftModuleTests
             .And.Contain("modded")
             .And.Contain("server build");
 
-        var groups = await fixture.Ok("minecraft", "instance", "group", "list");
-        groups.StandardOutput.Should().Contain("modded");
+        var groups = await fixture.Ok("--json", "minecraft", "instance", "group", "list");
+        var groupsPayload = MinecraftModuleFixture.Payload(groups.StandardOutput);
+        groupsPayload.GetProperty("groups").GetArrayLength().Should().Be(1);
+        groupsPayload.GetProperty("groups")[0].GetProperty("name").GetString()
+            .Should().Be("modded");
+        groupsPayload.GetProperty("ungrouped").GetInt32().Should().Be(0);
 
-        await fixture.Ok("minecraft", "instance", "group", "rename", "modded", "vanilla+");
-        (await fixture.Ok("minecraft", "instance", "show", "Demo")).StandardOutput
-            .Should().Contain("vanilla+");
+        var renamed = await fixture.Ok(
+            "--json", "minecraft", "instance", "group", "rename", "modded", "vanilla+");
+        var renamePayload = MinecraftModuleFixture.Payload(renamed.StandardOutput);
+        renamePayload.GetProperty("from").GetString().Should().Be("modded");
+        renamePayload.GetProperty("to").GetString().Should().Be("vanilla+");
+        renamePayload.GetProperty("instances").GetInt32().Should().Be(1);
+        var shownRenamed = await fixture.Ok("--json", "minecraft", "instance", "show", "Demo");
+        MinecraftModuleFixture.Payload(shownRenamed.StandardOutput)
+            .GetProperty("facts").GetProperty("group").GetString()
+            .Should().Be("vanilla+");
 
-        await fixture.Ok("minecraft", "instance", "group", "clear", "Demo");
-        (await fixture.Ok("minecraft", "instance", "show", "Demo")).StandardOutput
-            .Should().Contain("ungrouped");
+        var clearedGroup = await fixture.Ok(
+            "--json", "minecraft", "instance", "group", "clear", "Demo");
+        var groupPayload = MinecraftModuleFixture.Payload(clearedGroup.StandardOutput);
+        groupPayload.GetProperty("id").GetString().Should().Be("demo");
+        groupPayload.GetProperty("facts").GetProperty("group").GetString()
+            .Should().Be("ungrouped");
 
-        await fixture.Ok("minecraft", "instance", "note", "clear", "Demo");
-        var cleared = await fixture.Ok("minecraft", "instance", "show", "Demo");
-        cleared.StandardOutput.Should().Contain("none");
+        var noteSet = await fixture.Ok(
+            "--json", "minecraft", "instance", "note", "set", "Demo", "roundtrip note");
+        MinecraftModuleFixture.Payload(noteSet.StandardOutput)
+            .GetProperty("facts").GetProperty("notes").GetString()
+            .Should().Be("roundtrip note");
+
+        var noteCleared = await fixture.Ok(
+            "--json", "minecraft", "instance", "note", "clear", "Demo");
+        MinecraftModuleFixture.Payload(noteCleared.StandardOutput)
+            .GetProperty("facts").GetProperty("notes").GetString()
+            .Should().Be("none");
         fixture.Http.Requests.Should().BeEmpty();
     }
 
@@ -480,6 +533,146 @@ public sealed class MinecraftModuleTests
         var payload = MinecraftModuleFixture.Payload(run.StandardOutput);
         payload.GetProperty("runtimes").GetArrayLength().Should().Be(0);
         fixture.Http.Requests.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task JavaSelectAndDoctorExposeTypedPayloads()
+    {
+        await using var fixture = await MinecraftModuleFixture.StartAsync();
+        await fixture.CreateInstanceAsync("Demo");
+        MapJavaMetadata(fixture);
+
+        var javaHome = Path.Combine(fixture.Paths.Data, "fake-jdk");
+        Directory.CreateDirectory(Path.Combine(javaHome, "bin"));
+        var javaExe = Path.Combine(
+            javaHome, "bin", OperatingSystem.IsWindows() ? "java.exe" : "java");
+        await File.WriteAllTextAsync(javaExe, string.Empty);
+        await File.WriteAllTextAsync(
+            Path.Combine(javaHome, "release"), "JAVA_VERSION=\"17.0.1\"\n");
+
+        var select = await fixture.Ok(
+            "--json", "minecraft", "java", "select", "Demo", javaExe);
+        var selected = MinecraftModuleFixture.Payload(select.StandardOutput);
+        selected.GetProperty("instanceId").GetString().Should().Be("demo");
+        selected.GetProperty("mode").GetString().Should().Be("Explicit");
+        selected.GetProperty("executable").GetString().Should().Be(javaExe);
+
+        var doctor = await fixture.Ok(
+            "--json", "minecraft", "java", "doctor", "--instance", "Demo");
+        var inspected = MinecraftModuleFixture.Payload(doctor.StandardOutput);
+        inspected.GetProperty("instanceId").GetString().Should().Be("demo");
+        inspected.GetProperty("mode").GetString().Should().Be("Explicit");
+    }
+
+    private static void MapJavaMetadata(MinecraftModuleFixture fixture)
+    {
+        var versionJson = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            id = "1.20.1",
+            type = "release",
+            mainClass = "net.minecraft.client.main.Main",
+            arguments = new
+            {
+                game = new object[]
+                {
+                    "--username", "${auth_player_name}",
+                    "--uuid", "${auth_uuid}",
+                    "--accessToken", "${auth_access_token}",
+                    "--userType", "${user_type}",
+                },
+                jvm = Array.Empty<object>(),
+            },
+            libraries = Array.Empty<object>(),
+            javaVersion = new { component = "jdk", majorVersion = 17 },
+            releaseTime = "2023-06-12T00:00:00Z",
+            time = "2023-06-12T00:00:00Z",
+        });
+        var manifest = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            latest = new { release = "1.20.1", snapshot = "1.20.1" },
+            versions = new[]
+            {
+                new
+                {
+                    id = "1.20.1",
+                    type = "release",
+                    url = "https://piston-meta.mojang.com/v1/versions/1.20.1.json",
+                    sha1 = Convert.ToHexStringLower(
+                        System.Security.Cryptography.SHA1.HashData(versionJson)),
+                    time = "2023-06-12T00:00:00Z",
+                    releaseTime = "2023-06-12T00:00:00Z",
+                },
+            },
+        });
+        fixture.Http.Map(
+            request => request.RequestUri!.AbsolutePath == "/v1/index.json"
+                && request.RequestUri.Host == "meta.prismlauncher.org",
+            _ => JavaBytes("{\"packages\":[]}"));
+        fixture.Http.Map(
+            request => request.RequestUri!.AbsolutePath
+                == "/mc/game/version_manifest_v2.json",
+            _ => JavaBytes(manifest));
+        fixture.Http.Map(
+            request => request.RequestUri!.AbsolutePath == "/v1/versions/1.20.1.json",
+            _ => JavaBytes(versionJson));
+    }
+
+    private static HttpResponseMessage JavaBytes(byte[] body) =>
+        new(System.Net.HttpStatusCode.OK) { Content = new ByteArrayContent(body) };
+
+    private static HttpResponseMessage JavaBytes(string body) =>
+        new(System.Net.HttpStatusCode.OK) { Content = new StringContent(body) };
+
+    [Fact]
+    public async Task VersionShowAndRefreshExposeTypedPayloads()
+    {
+        await using var fixture = await MinecraftModuleFixture.StartAsync();
+        fixture.Http.Map(
+            request => request.RequestUri!.AbsolutePath == "/mc/game/version_manifest_v2.json",
+            _ => MinecraftBytes("""
+                {
+                  "latest": {"release": "1.20.1", "snapshot": "1.20.1"},
+                  "versions": [{
+                    "id": "1.20.1",
+                    "type": "release",
+                    "url": "https://piston-meta.mojang.com/v1/versions/1.20.1.json",
+                    "sha1": "0000000000000000000000000000000000000000",
+                    "time": "2023-06-12T00:00:00Z",
+                    "releaseTime": "2023-06-12T00:00:00Z"
+                  }]
+                }
+                """));
+        fixture.Http.Map(
+            request => request.RequestUri!.AbsolutePath == "/v1/index.json"
+                && request.RequestUri.Host == "meta.prismlauncher.org",
+            _ => MinecraftBytes("""{"packages":[]}"""));
+
+        var shown = await fixture.Ok("--json", "minecraft", "version", "show", "1.20.1");
+        var showPayload = MinecraftModuleFixture.Payload(shown.StandardOutput);
+        showPayload.GetProperty("kind").GetString().Should().Be("vanilla");
+        showPayload.GetProperty("vanilla").GetProperty("version").GetString()
+            .Should().Be("1.20.1");
+        showPayload.GetProperty("vanilla").GetProperty("supported").GetBoolean().Should().BeTrue();
+        showPayload.GetProperty("loader").ValueKind.Should().Be(JsonValueKind.Null);
+
+        var refreshed = await fixture.Ok(
+            "--json", "minecraft", "version", "refresh", "--allow-sources", "all");
+        var refreshPayload = MinecraftModuleFixture.Payload(refreshed.StandardOutput);
+        refreshPayload.GetProperty("versions").GetInt32().Should().Be(1);
+        refreshPayload.GetProperty("catalogStored").GetBoolean().Should().BeTrue();
+        refreshPayload.GetProperty("refreshedUtc").GetString().Should().NotBeNullOrWhiteSpace();
+        refreshPayload.GetProperty("indexCacheCleared").GetBoolean().Should().BeFalse();
+    }
+
+    private static HttpResponseMessage MinecraftBytes(string content)
+    {
+        var response = new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+        {
+            Content = new StringContent(content),
+        };
+        response.Content.Headers.ContentType =
+            new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+        return response;
     }
 
     [Fact]

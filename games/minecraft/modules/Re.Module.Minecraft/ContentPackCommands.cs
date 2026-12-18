@@ -51,12 +51,14 @@ public sealed record ContentPackAddInput(
         Completer(typeof(InstanceCompleter))]
     string? Instance = null);
 
+[Payload(typeof(MinecraftContentPackRemovalView))]
 [Command("re.product/minecraft.resourcepack.remove", Summary = "Remove a resource pack",
     Description = "Delete a resource pack file. Refuses to run without --yes.",
     Examples = new[] { "rl minecraft resourcepack remove MyPack.zip --yes" })]
 internal sealed class ResourcePackRemoveCommand(IContentPackOperations service)
     : ProductCommand<IContentPackOperations, ContentPackRemoveInput>(service, "resourcepack.remove");
 
+[Payload(typeof(MinecraftContentPackRemovalView))]
 [Command("re.product/minecraft.shaderpack.remove", Summary = "Remove a shader pack",
     Description = "Delete a shader pack file. Refuses to run without --yes.",
     Examples = new[] { "rl minecraft shaderpack remove Complementary.zip --yes" })]
@@ -74,11 +76,13 @@ public sealed record ContentPackRemoveInput(
         Effect = ParamEffect.Delete)]
     bool Confirmed = false);
 
+[Payload(typeof(MinecraftContentPackToggleView))]
 [Command("re.product/minecraft.resourcepack.enable", Summary = "Enable a resource pack",
     Examples = new[] { "rl minecraft resourcepack enable MyPack.zip" })]
 internal sealed class ResourcePackEnableCommand(IContentPackOperations service)
     : ProductCommand<IContentPackOperations, ContentPackToggleInput>(service, "resourcepack.enable");
 
+[Payload(typeof(MinecraftContentPackToggleView))]
 [Command("re.product/minecraft.resourcepack.disable", Summary = "Disable a resource pack",
     Examples = new[] { "rl minecraft resourcepack disable MyPack.zip" })]
 internal sealed class ResourcePackDisableCommand(IContentPackOperations service)
@@ -92,6 +96,7 @@ public sealed record ContentPackToggleInput(
         Completer(typeof(InstanceCompleter))]
     string? Instance = null);
 
+[Payload(typeof(MinecraftContentPackOrderView))]
 [Command("re.product/minecraft.resourcepack.order", Summary = "Set resource-pack priority",
     Description = "Move an enabled resource pack to a position in the options.txt resourcePacks "
         + "array. Index 0 is the highest priority; other entries keep their relative order.",
@@ -110,6 +115,7 @@ public sealed record ResourcePackOrderInput(
         Completer(typeof(InstanceCompleter))]
     string? Instance = null);
 
+[Payload(typeof(MinecraftShaderSelectionView))]
 [Command("re.product/minecraft.shaderpack.select", Summary = "Select a shader pack",
     Description = "Write the pack name into Iris or OptiFine's shader options file. The instance "
         + "must have launched once with that shader mod.",
@@ -117,6 +123,7 @@ public sealed record ResourcePackOrderInput(
 internal sealed class ShaderPackSelectCommand(IContentPackOperations service)
     : ProductCommand<IContentPackOperations, ContentPackToggleInput>(service, "shaderpack.select");
 
+[Payload(typeof(MinecraftShaderDisableView))]
 [Command("re.product/minecraft.shaderpack.disable", Summary = "Disable shaders",
     Description = "Turn shaders off in Iris or OptiFine's options file while keeping the selected "
         + "pack where the format stores it.",

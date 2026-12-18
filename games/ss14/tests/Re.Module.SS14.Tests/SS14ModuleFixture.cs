@@ -257,13 +257,17 @@ internal sealed class SS14ModuleFixture : IAsyncDisposable
     public static JsonElement Payload(string output)
     {
         using var document = JsonDocument.Parse(output.Trim());
-        return document.RootElement.GetProperty("data").GetProperty("payload").Clone();
+        return document.RootElement.GetProperty("data").Clone();
     }
 
     public static JsonElement Error(string output)
     {
         using var document = JsonDocument.Parse(output.Trim());
-        return document.RootElement.GetProperty("data").GetProperty("error").Clone();
+        return document.RootElement.GetProperty("diagnostics").EnumerateArray()
+            .FirstOrDefault(diagnostic =>
+                diagnostic.TryGetProperty("severity", out var severity)
+                && string.Equals(severity.GetString(), "Error", StringComparison.Ordinal))
+            .Clone();
     }
 
     public async ValueTask DisposeAsync()

@@ -238,7 +238,23 @@ internal sealed class SunriseOperationsAdapter(
         CancellationToken ct)
     {
         if (!await LicensedAsync(ct).ConfigureAwait(false))
-            return Unlicensed();
+        {
+            return Unlicensed(error => new SunrisePlayView(
+                input.Instance ?? "selected",
+                "refused",
+                Preview: false,
+                Started: false,
+                ExitCode: null,
+                Consent: null,
+                RefusalCode: error.Code,
+                Refusal: error.Message,
+                RefusalDetail: null,
+                Error: error.Message,
+                Diagnostics: null,
+                Caveat: null,
+                Next: error.Next,
+                Warnings: []));
+        }
         if (!input.Offline && !string.IsNullOrWhiteSpace(input.Username))
         {
             return ProductCommandResult.Failure(
@@ -266,14 +282,29 @@ internal sealed class SunriseOperationsAdapter(
             warnings.AddRange(decision.Warnings);
             if (!decision.Allowed)
             {
-                var next = string.IsNullOrWhiteSpace(decision.Next)
+                var gateNext = string.IsNullOrWhiteSpace(decision.Next)
                     ? await NextAfterPlayAsync(ct).ConfigureAwait(false)
                     : decision.Next;
                 var reason = string.IsNullOrWhiteSpace(decision.BlockingReason)
                     ? "The platform launch gate blocked this launch."
                     : decision.BlockingReason;
                 var failure = new ProductError(
-                    "sunrise.launch-blocked", $"{reason} Run: {next}", next);
+                    "sunrise.launch-blocked", reason, gateNext);
+                var blocked = new SunrisePlayView(
+                    $"{instance.Name} ({instance.Id})",
+                    "refused",
+                    Preview: false,
+                    Started: false,
+                    ExitCode: null,
+                    Consent: null,
+                    RefusalCode: failure.Code,
+                    Refusal: reason,
+                    RefusalDetail: null,
+                    Error: reason,
+                    Diagnostics: null,
+                    Caveat: null,
+                    Next: gateNext,
+                    Warnings: warnings.ToArray());
                 return new ProductCommandResult(
                     false,
                     [
@@ -281,8 +312,9 @@ internal sealed class SunriseOperationsAdapter(
                         new ResultField("Error code", failure.Code),
                         new ResultField("Error", failure.Message),
                         .. warnings.Select(warning => new ResultField("Warning", warning)),
-                        new ResultField("Next", next),
-                    ])
+                        new ResultField("Next", gateNext),
+                    ],
+                    blocked)
                 {
                     Error = failure,
                 };
@@ -329,12 +361,40 @@ internal sealed class SunriseOperationsAdapter(
             fields.Add(new ResultField("Recovered", string.Join("; ", result.Recovered)));
         foreach (var warning in warnings)
             fields.Add(new ResultField("Warning", warning));
+        string? playNext = null;
         if (result.Refusal is not null || !result.Approved)
-            fields.Add(new ResultField("Next", await NextAfterPlayAsync(ct)));
+        {
+            playNext = await NextAfterPlayAsync(ct);
+            fields.Add(new ResultField("Next", playNext));
+        }
 
-        if (result.Refusal is not null || (result.Approved && !result.Successful))
-            return new ProductCommandResult(false, fields);
-        return new RichProductResult(true, fields, ProductPresentation.Panel("Sunrise Play", fields));
+        var succeeded = result.Refusal is null && (!result.Approved || result.Successful);
+        var view = new SunrisePlayView(
+            $"{instance.Name} ({instance.Id})",
+            result.Approved ? "approved" : "preview",
+            Preview: !result.Approved,
+            result.Started,
+            result.ExitCode,
+            result.Approved ? null : result.Consent,
+            result.Refusal?.Code,
+            result.Refusal?.Message,
+            result.Refusal?.Next,
+            result.Error,
+            result.Diagnostics,
+            result.Caveat ?? SunrisePlugin.LaunchCaveat,
+            playNext,
+            warnings.ToArray());
+        if (!succeeded)
+        {
+            var failure = result.Refusal is { } launchRefusal
+                ? new ProductError(launchRefusal.Code, launchRefusal.Message, launchRefusal.Next)
+                : new ProductError(
+                    "sunrise.launch-failed",
+                    result.Error ?? "The Sunrise launch did not succeed.");
+            return new ProductCommandResult(false, fields, view) { Error = failure };
+        }
+        return new RichProductResult(
+            true, fields, ProductPresentation.Panel("Sunrise Play", fields), view);
     }
 
     private async Task<ProductCommandResult> InstallAsync(
@@ -365,7 +425,9 @@ internal sealed class SunriseOperationsAdapter(
                 "sunrise.install-failed", exception,
                 input.Version is { } requested
                     ? $"rl sunrise install --build {requested} --allow-network --allow-write"
-                    : "rl sunrise install --allow-network --allow-write");
+                    : "rl sunrise install --allow-network --allow-write",
+                "install",
+                tag: input.Version);
         }
         var next = $"rl sunrise prepare --build {result.Tag} --allow-network --allow-write";
         var fields = new List<ResultField>
@@ -388,7 +450,10 @@ internal sealed class SunriseOperationsAdapter(
         CancellationToken ct)
     {
         if (!await LicensedAsync(ct).ConfigureAwait(false))
-            return Unlicensed();
+        {
+            return Unlicensed(error => new SunriseResultView(
+                "prepare", input.Version ?? string.Empty, null, null, null, error.Next));
+        }
         if (preparation is null)
             return ProductCommandResult.Failure("This build has no Sunrise preparation pipeline.");
         if (!input.AllowNetwork || !input.AllowWrite)
@@ -402,9 +467,24 @@ internal sealed class SunriseOperationsAdapter(
         if (string.IsNullOrWhiteSpace(tag))
             tag = (await launcher.VersionsAsync(includeAvailable: false, ct)).Selected;
         if (string.IsNullOrWhiteSpace(tag))
-            return ProductCommandResult.Failure(
-                "No Sunrise build is installed. Run: rl sunrise install "
-                + "--allow-network --allow-write");
+        {
+            var error = new ProductError(
+                "sunrise.no-build",
+                "No Sunrise build is installed.",
+                "rl sunrise install --allow-network --allow-write");
+            return new ProductCommandResult(
+                false,
+                [
+                    new ResultField("Error code", error.Code),
+                    new ResultField("Error", error.Message),
+                    new ResultField("Next", error.Next!),
+                ],
+                new SunriseResultView(
+                    "prepare", input.Version ?? string.Empty, null, null, null, error.Next))
+            {
+                Error = error,
+            };
+        }
         var sink = new SunriseProgress<SunrisePrepareProgress>(
             operationProgress, "sunrise.prepare", value => (value.Message, value.Fraction));
         SunrisePrepareResult result;
@@ -418,7 +498,9 @@ internal sealed class SunriseOperationsAdapter(
             sink.Fail(exception.Message);
             return OperationFailed(
                 "sunrise.prepare-failed", exception,
-                $"rl sunrise prepare --build {tag} --allow-network --allow-write");
+                $"rl sunrise prepare --build {tag} --allow-network --allow-write",
+                "prepare",
+                tag: tag);
         }
         var next = await PlayHintAsync(ct);
         var fields = new List<ResultField>
@@ -440,7 +522,10 @@ internal sealed class SunriseOperationsAdapter(
         CancellationToken ct)
     {
         if (!await LicensedAsync(ct).ConfigureAwait(false))
-            return Unlicensed();
+        {
+            return Unlicensed(error => new SunriseResultView(
+                "setup", input.Version ?? string.Empty, null, null, null, error.Next));
+        }
         if (installer is null || preparation is null)
             return ProductCommandResult.Failure(
                 "This build has no Sunrise installer. Reinstall rl with the shipping Sunrise "
@@ -465,7 +550,9 @@ internal sealed class SunriseOperationsAdapter(
             installSink.Fail(exception.Message);
             return OperationFailed(
                 "sunrise.setup-failed", exception,
-                SunriseGameStatus.SetupCommand + " --allow-network --allow-write");
+                SunriseGameStatus.SetupCommand + " --allow-network --allow-write",
+                "setup",
+                tag: input.Version);
         }
 
         var prepareSink = new SunriseProgress<SunrisePrepareProgress>(
@@ -481,7 +568,9 @@ internal sealed class SunriseOperationsAdapter(
             prepareSink.Fail(exception.Message);
             return OperationFailed(
                 "sunrise.setup-failed", exception,
-                $"rl sunrise prepare --build {installed.Tag} --allow-network --allow-write");
+                $"rl sunrise prepare --build {installed.Tag} --allow-network --allow-write",
+                "setup",
+                tag: installed.Tag);
         }
 
         var next = await PlayHintAsync(ct);
@@ -512,24 +601,26 @@ internal sealed class SunriseOperationsAdapter(
     /// <summary>The refusal every licence-gated Sunrise step returns. Sunrise itself and its
     /// preparation consume Minecraft: Java Edition files, so the upstream ownership rule applies
     /// to this launcher too.</summary>
-    private static ProductCommandResult Unlicensed()
+    private static ProductCommandResult Unlicensed(Func<ProductError, object> payload)
     {
-        var error = new ProductError(
-            "sunrise.license-required",
-            "Preparing or playing Sunrise needs a Minecraft: Java Edition licence. Sign in with a "
-            + "Microsoft account that owns the game, then select it for Sunrise.",
-            SunriseNotices.LicenseCommand);
+        var error = LicenseError();
         return new ProductCommandResult(false,
         [
             new ResultField("Error code", error.Code),
             new ResultField("Refusal", error.Message),
             new ResultField("Next", SunriseNotices.LicenseCommand),
             new ResultField("Then", "rl account use NAME --for sunrise"),
-        ])
+        ], payload(error))
         {
             Error = error,
         };
     }
+
+    private static ProductError LicenseError() => new(
+        "sunrise.license-required",
+        "Preparing or playing Sunrise needs a Minecraft: Java Edition licence. Sign in with a "
+        + "Microsoft account that owns the game, then select it for Sunrise.",
+        SunriseNotices.LicenseCommand);
 
     /// <summary>What to run next after a refused or unapproved Play: the first missing setup step,
     /// or the same Play with the consent flag. A status read failure never hides the refusal.</summary>
@@ -561,7 +652,9 @@ internal sealed class SunriseOperationsAdapter(
             new("Home", instance.Home),
             new("Selected", "yes"),
         };
-        return new RichProductResult(true, fields, ProductPresentation.Panel("Sunrise instance created", fields));
+        return new RichProductResult(
+            true, fields, ProductPresentation.Panel("Sunrise instance created", fields),
+            LocalView(instance));
     }
 
     private async Task<ProductCommandResult> ImportAsync(
@@ -590,19 +683,46 @@ internal sealed class SunriseOperationsAdapter(
         var status = await launcher.StatusAsync(ct);
         var tag = status.Versions.Selected;
         if (string.IsNullOrWhiteSpace(tag))
-            return ProductCommandResult.Failure("No Sunrise build is installed; run `sunrise install`.");
+        {
+            var error = new ProductError(
+                "sunrise.no-build",
+                "No Sunrise build is installed.",
+                "rl sunrise install --allow-network --allow-write");
+            return new ProductCommandResult(
+                false,
+                [
+                    new ResultField("Error code", error.Code),
+                    new ResultField("Error", error.Message),
+                    new ResultField("Next", error.Next!),
+                ],
+                new SunriseServerCommandView(string.Empty, string.Empty))
+            {
+                Error = error,
+            };
+        }
         var executable = Path.Combine(
             launcher.Executable, "versions", tag, "sunrise-server");
         if (!File.Exists(executable))
-            return ProductCommandResult.Failure(
+        {
+            var error = new ProductError(
+                "sunrise.server-missing",
                 $"Sunrise server entrypoint '{executable}' is not installed.");
+            return new ProductCommandResult(
+                false,
+                [new ResultField("Error code", error.Code), new ResultField("Error", error.Message)],
+                new SunriseServerCommandView(executable, tag))
+            {
+                Error = error,
+            };
+        }
         return new ProductCommandResult(
             true,
             [
                 new ResultField("Command", executable),
                 new ResultField("Build", tag),
                 new ResultField("Started", "no (server start is a manual action)"),
-            ]);
+            ],
+            new SunriseServerCommandView(executable, tag));
     }
 
     private async Task<ProductCommandResult> SelectAsync(
@@ -612,8 +732,10 @@ internal sealed class SunriseOperationsAdapter(
         if (state is null)
             return ProductCommandResult.Failure("This build has no local Sunrise instance state.");
         var instance = await state.SelectAsync(input.Instance, ct);
-        return ProductCommandResult.Success(
-            "Selected", $"{instance.Name} ({instance.Id})");
+        return new ProductCommandResult(
+            true,
+            [new ResultField("Selected", $"{instance.Name} ({instance.Id})")],
+            LocalView(instance));
     }
 
     private async Task<ProductCommandResult> RemoveAsync(
@@ -624,8 +746,13 @@ internal sealed class SunriseOperationsAdapter(
             return ProductCommandResult.Failure("This build has no local Sunrise instance state.");
         var removed = await state.RemoveAsync(input.Instance, ct);
         return removed
-            ? ProductCommandResult.Success("Removed", input.Instance)
-            : ProductCommandResult.Failure($"No Sunrise instance '{input.Instance}'.");
+            ? new ProductCommandResult(
+                true,
+                [new ResultField("Removed", input.Instance)],
+                new SunriseRemoveView(input.Instance, true))
+            : ProductCommandResult.Failed(new ProductError(
+                "sunrise.instance-not-found",
+                $"No Sunrise instance '{input.Instance}'."));
     }
 
     private async Task<ProductCommandResult> VersionsAsync(
@@ -759,6 +886,26 @@ internal sealed class SunriseOperationsAdapter(
                     mod.Title, mod.Slug, mod.Version, mod.Source, mod.File)).ToArray()));
     }
 
+    /// <summary>Projects a launcher-owned local instance record onto the shared payload shape.</summary>
+    private static SunriseInstanceView LocalView(SunriseLocalInstance instance) => new(
+        instance.Id,
+        instance.Name,
+        instance.Kind,
+        instance.Home,
+        Icon: null,
+        Group: null,
+        instance.Selected,
+        Version: string.Empty,
+        VersionLabel: null,
+        Minecraft: null,
+        Loader: null,
+        JavaHome: null,
+        MemoryMiB: null,
+        JvmArguments: null,
+        Window: null,
+        PlayedSeconds: 0,
+        LastPlayedMilliseconds: null);
+
     /// <summary>Projects one local Sunrise instance onto the payload shape every Sunrise surface
     /// reads. <c>Version</c> is the display version the flat fields already show; the pinned tag and
     /// its human label keep their own source properties.</summary>
@@ -840,13 +987,28 @@ internal sealed class SunriseOperationsAdapter(
     private static ProductCommandResult OperationFailed(
         string code,
         Exception exception,
-        string next)
+        string next,
+        string operation,
+        string? tag = null,
+        string? minecraft = null,
+        string? directory = null,
+        string? resources = null)
     {
         IReadOnlyDictionary<string, string>? details = exception is ContentException content
             ? new Dictionary<string, string>(StringComparer.Ordinal) { ["cause"] = content.Code }
             : null;
-        return ProductCommandResult.Failed(
-            new ProductError(code, exception.Message, next, details));
+        var error = new ProductError(code, exception.Message, next, details);
+        return new ProductCommandResult(
+            false,
+            [
+                new ResultField("Error code", error.Code),
+                new ResultField("Error", error.Message),
+                new ResultField("Next", next),
+            ],
+            new SunriseResultView(operation, tag ?? string.Empty, minecraft, directory, resources, next))
+        {
+            Error = error,
+        };
     }
 
     private static string Played(LauncherInstanceActivity? activity) =>

@@ -96,7 +96,7 @@ internal sealed class MinecraftShareGame(
         var instance = await Instances().GetAsync(request.Target.Id, ct).ConfigureAwait(false)
             ?? throw new ShareException(
                 ShareCodes.ProfileNotFound,
-                $"Minecraft instance '{request.Target.Id}' no longer exists; run: rl share targets");
+                $"Minecraft instance '{request.Target.Id}' no longer exists.");
 
         var packs = Packs();
         var state = await packs.GetAsync(instance.Id, ct).ConfigureAwait(false);

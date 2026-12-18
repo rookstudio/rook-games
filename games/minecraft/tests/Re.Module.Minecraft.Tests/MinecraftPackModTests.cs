@@ -85,6 +85,14 @@ public sealed class MinecraftPackModTests
         update.Succeeded.Should().BeFalse();
         (update.StandardOutput + update.StandardError).Should().Contain("No mods are requested");
 
+        var background = await fixture.Host.RunAsync(
+            "--json", "minecraft", "mod", "add", "Demo", "modrinth:sodium",
+            "--allow-sources", "all", "--background");
+        background.Succeeded.Should().BeFalse();
+        MinecraftModuleFixture.Error(background.StandardOutput)
+            .GetProperty("code").GetString()
+            .Should().Be("minecraft.background-unavailable");
+
         var enable = await fixture.Host.RunAsync(
             "minecraft", "mod", "enable", "Demo", "modrinth:sodium");
         enable.Succeeded.Should().BeFalse();

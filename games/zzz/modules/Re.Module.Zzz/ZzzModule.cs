@@ -1,5 +1,6 @@
 using Re.Eco.HoYo;
 using Re.Module.Sdk;
+using Re.Product;
 
 [assembly: LauncherModuleContract(ModuleContract.Version)]
 
@@ -23,6 +24,7 @@ public sealed class ZzzModule : ILauncherModule
     public void Register(IModuleBuilder builder)
     {
         ArgumentNullException.ThrowIfNull(builder);
+        PayloadMetadata.Register(HoYoPayloadJsonContext.Default);
         HoYoComposition.Register(ZzzGame.Descriptor, builder, typeof(ZzzModule).Assembly);
     }
 }

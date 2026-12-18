@@ -117,7 +117,7 @@ internal sealed class HytaleContentGame(
             {
                 throw new ContentCapabilityException(
                     ContentErrorCodes.InvalidPackage,
-                    $"No installed Hytale mod has entry id '{id}'. Run: rl hytale mods list");
+                    $"No installed Hytale mod has entry id '{id}'.");
             }
 
             if (matches.Length > 1)

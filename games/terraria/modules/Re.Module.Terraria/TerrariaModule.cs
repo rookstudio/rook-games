@@ -31,6 +31,7 @@ public sealed class TerrariaModule : ILauncherModule
     public void Register(IModuleBuilder builder)
     {
         ArgumentNullException.ThrowIfNull(builder);
+        PayloadMetadata.Register(TerrariaPayloadJsonContext.Default);
         var services = builder.Services;
         var http = services.Require<HttpClient>();
         var paths = services.Require<ProductPaths>();

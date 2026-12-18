@@ -326,7 +326,10 @@ internal sealed class HytaleOperations(
                     result.ClientExecutable,
                     result.HasAssets,
                     result.ArchivePath,
-                    result.ArchiveBytes));
+                    result.ArchiveBytes)
+                {
+                    Next = "rl hytale setup --name <name>",
+                });
         }
         catch (HytaleInstallException exception)
         {
@@ -379,9 +382,24 @@ internal sealed class HytaleOperations(
             var stored = await mirrors.ListAsync(ct).ConfigureAwait(false);
             if (stored.Count == 0)
             {
-                return ProductCommandResult.Refusal(
-                    "hytale.mirror-none",
-                    "No Hytale mirror is configured. Run: rl hytale mirror add");
+                var error = new ProductError(
+                    "hytale.mirror-none", "No Hytale mirror is configured.", "rl hytale mirror add");
+                return new ProductCommandResult(
+                    false,
+                    [
+                        new ResultField("Error code", error.Code),
+                        new ResultField("Error", error.Message),
+                        new ResultField("Next", error.Next!),
+                    ],
+                    new HytaleInstallResultView(
+                        string.Empty, input.Patchline, string.Empty, string.Empty,
+                        false, string.Empty, 0)
+                    {
+                        Next = error.Next,
+                    })
+                {
+                    Error = error,
+                };
             }
 
             var choice = await installer.InstallFromMirrorsAsync(
@@ -430,7 +448,10 @@ internal sealed class HytaleOperations(
                 result.ArchivePath,
                 result.ArchiveBytes,
                 $"{mirror.Name} ({mirror.Id})",
-                skipped.Count == 0 ? null : skipped));
+                skipped.Count == 0 ? null : skipped)
+            {
+                Next = "rl hytale setup --name <name>",
+            });
     }
 
     private async Task<ProductCommandResult> AddMirrorAsync(
@@ -513,8 +534,22 @@ internal sealed class HytaleOperations(
         }
         if (source.Count == 0)
         {
-            return ProductCommandResult.Failure(
-                "No Hytale mirror is configured. Run: rl hytale mirror add");
+            var error = new ProductError(
+                "hytale.mirror-none", "No Hytale mirror is configured.", "rl hytale mirror add");
+            return new ProductCommandResult(
+                false,
+                [
+                    new ResultField("Error code", error.Code),
+                    new ResultField("Error", error.Message),
+                    new ResultField("Next", error.Next!),
+                ],
+                new HytaleMirrorSpeedList([])
+                {
+                    Next = error.Next,
+                })
+            {
+                Error = error,
+            };
         }
 
         var results = await installer.SpeedTestMirrorsAsync(
@@ -612,9 +647,10 @@ internal sealed class HytaleOperations(
         var online = input.Online || !string.IsNullOrWhiteSpace(input.Account);
         if (online && !string.IsNullOrWhiteSpace(input.Profile))
         {
-            return ProductCommandResult.Refusal(
+            var error = new ProductError(
                 "hytale.identity-conflict",
                 "Choose either an offline profile or an official account, not both.");
+            return RefusedPlay(instance, profileId: input.Profile, online, error);
         }
 
         Re.Accounts.Account? account = null;
@@ -623,10 +659,11 @@ internal sealed class HytaleOperations(
         {
             if (accounts is null || !accounts.Available)
             {
-                return ProductCommandResult.Refusal(
+                var error = new ProductError(
                     "hytale.accounts-unavailable",
-                    "Online play needs the launcher account module. Install the 'accounts' module, "
-                    + "then run: rl account login hytale");
+                    "Online play needs the launcher account module; install the 'accounts' module "
+                    + "and sign in.");
+                return RefusedPlay(instance, profileId: null, online, error);
             }
 
             account = string.IsNullOrWhiteSpace(input.Account)
@@ -634,10 +671,11 @@ internal sealed class HytaleOperations(
                 : await accounts.ResolveAsync(input.Account, ct).ConfigureAwait(false);
             if (account is null)
             {
-                return ProductCommandResult.Refusal(
+                var error = new ProductError(
                     "hytale.account-missing",
-                    "No Hytale account is selected. Run: rl account login hytale, then "
-                    + "rl account use NAME --for hytale");
+                    "No Hytale account is selected.",
+                    "rl account login hytale");
+                return RefusedPlay(instance, profileId: null, online, error, accountId: null);
             }
         }
         else
@@ -649,7 +687,18 @@ internal sealed class HytaleOperations(
             ? null
             : Path.GetFullPath(input.Java.Trim());
         if (javaOverride is not null && !File.Exists(javaOverride))
-            return ProductCommandResult.Failure($"Java executable '{javaOverride}' does not exist.");
+        {
+            var error = new ProductError(
+                "hytale.java-missing",
+                $"Java executable '{javaOverride}' does not exist.",
+                "rl hytale java install --allow-download");
+            return RefusedPlay(
+                instance,
+                profile?.Id,
+                online,
+                error,
+                accountId: account?.Id);
+        }
 
         var java = javaOverride ?? await game.JavaForAsync(instance, ct).ConfigureAwait(false);
         if (input.AllowLaunch)
@@ -657,18 +706,31 @@ internal sealed class HytaleOperations(
             var info = await game.Java.InspectAsync(java, ct).ConfigureAwait(false);
             if (!info.Compatible)
             {
-                return ProductCommandResult.Failure(
-                    $"Hytale needs Java 25 or newer; {info.Detail ?? "no usable Java was found"}. "
-                    + "Run: rl hytale java install --allow-download");
+                var error = new ProductError(
+                    "hytale.java.incompatible",
+                    $"Hytale needs Java 25 or newer; {info.Detail ?? "no usable Java was found"}.",
+                    "rl hytale java install --allow-download");
+                return RefusedPlay(
+                    instance,
+                    profile?.Id,
+                    online,
+                    error,
+                    accountId: account?.Id);
             }
         }
 
         if (launchWorkflow is null)
         {
-            return ProductCommandResult.Refusal(
+            var error = new ProductError(
                 "hytale.launch-unavailable",
                 "The platform launch workflow is not available in this build, so Hytale cannot "
                 + "start through the supervised process path.");
+            return RefusedPlay(
+                instance,
+                profile?.Id,
+                online,
+                error,
+                accountId: account?.Id);
         }
 
         var warnings = new List<string>();
@@ -683,10 +745,17 @@ internal sealed class HytaleOperations(
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
-                return ProductCommandResult.Failed(new ProductError(
+                var error = new ProductError(
                     "hytale.launch-gate-failed",
                     exception.Message,
-                    Next: "rl hytale status"));
+                    Next: "rl hytale status");
+                return RefusedPlay(
+                    instance,
+                    profile?.Id,
+                    online,
+                    error,
+                    warnings,
+                    account?.Id);
             }
             warnings.AddRange(decision.Warnings);
             if (!decision.Allowed)
@@ -698,7 +767,7 @@ internal sealed class HytaleOperations(
                     ? "The platform launch gate blocked this launch."
                     : decision.BlockingReason;
                 var failure = new ProductError(
-                    "hytale.launch-blocked", $"{reason} Run: {gateNext}", gateNext);
+                    "hytale.launch-blocked", reason, gateNext);
                 List<ResultField> blockedFields =
                 [
                     new("Error code", failure.Code),
@@ -718,7 +787,12 @@ internal sealed class HytaleOperations(
                         ExitCode: null,
                         Launch: "refused",
                         Online: online,
-                        AccountId: account?.Id))
+                        AccountId: account?.Id)
+                    {
+                        Warnings = warnings.ToArray(),
+                        Next = gateNext,
+                        Error = failure.Message,
+                    })
                 {
                     Error = failure,
                 };
@@ -793,14 +867,13 @@ internal sealed class HytaleOperations(
                 fields.Add(new ResultField("Recovered", string.Join("; ", result.Recovered)));
             foreach (var warning in warnings)
                 fields.Add(new ResultField("Warning", warning));
-            fields.Add(new ResultField(
-                "Next",
-                result.Refusal?.Next
-                    ?? (result.SessionId is { } launchedSession
-                        ? $"rl session logs {launchedSession}"
-                        : result.Approved
-                            ? "rl hytale status"
-                            : "rl hytale play --allow-launch")));
+            var next = result.Refusal?.Next
+                ?? (result.SessionId is { } launchedSession
+                    ? $"rl session logs {launchedSession}"
+                    : result.Approved
+                        ? "rl hytale status"
+                        : "rl hytale play --allow-launch");
+            fields.Add(new ResultField("Next", next));
 
             var succeed = result.Succeeded;
             var title = online ? "Hytale online launch" : "Hytale offline launch";
@@ -821,13 +894,35 @@ internal sealed class HytaleOperations(
                     online,
                     account?.Id,
                     result.SessionId,
-                    result.Detached));
-            return result.Refusal is { } launchRefusal
-                ? commandResult with
+                    result.Detached)
+                {
+                    Warnings = warnings.ToArray(),
+                    Next = next,
+                    Error = result.Error ?? result.Refusal?.Message,
+                    Diagnostics = result.Diagnostics,
+                });
+            if (result.Refusal is { } launchRefusal)
+            {
+                return commandResult with
                 {
                     Error = new ProductError(launchRefusal.Code, launchRefusal.Message, launchRefusal.Next),
-                }
-                : commandResult;
+                };
+            }
+            if (succeed)
+                return commandResult;
+            var details = result.Diagnostics is null
+                ? null
+                : new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["diagnostics"] = result.Diagnostics,
+                };
+            return commandResult with
+            {
+                Error = new ProductError(
+                    "hytale.launch-failed",
+                    result.Error ?? "The Hytale launch did not succeed.",
+                    Details: details),
+            };
         }
         finally
         {
@@ -835,6 +930,46 @@ internal sealed class HytaleOperations(
                 await sessionLease.DisposeAsync().ConfigureAwait(false);
             launch.ClearOverrides();
         }
+    }
+
+    /// <summary>A refused play result with the typed view and its continuation.</summary>
+    private static ProductCommandResult RefusedPlay(
+        HytaleInstance instance,
+        string? profileId,
+        bool online,
+        ProductError error,
+        IReadOnlyList<string>? warnings = null,
+        string? accountId = null)
+    {
+        warnings ??= [];
+        var fields = new List<ResultField>
+        {
+            new("Error code", error.Code),
+            new("Error", error.Message),
+        };
+        if (!string.IsNullOrWhiteSpace(error.Next))
+            fields.Add(new ResultField("Next", error.Next));
+        fields.AddRange(warnings.Select(warning => new ResultField("Warning", warning)));
+        return new ProductCommandResult(
+            false,
+            fields,
+            new HytalePlayView(
+                instance.Id,
+                profileId ?? string.Empty,
+                Preview: false,
+                Started: false,
+                ExitCode: null,
+                Launch: "refused",
+                Online: online,
+                AccountId: accountId)
+            {
+                Warnings = warnings.ToArray(),
+                Next = error.Next,
+                Error = error.Message,
+            })
+        {
+            Error = error,
+        };
     }
 
     internal static IReadOnlyList<LaunchSecretMaterial> GameSessionMaterials(

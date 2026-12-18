@@ -329,7 +329,9 @@ public sealed class SS14ModuleCapabilityTests
         run.Succeeded.Should().BeFalse();
         var error = SS14ModuleFixture.Error(run.StandardOutput);
         error.GetProperty("code").GetString().Should().Be("ss14.privacy-policy");
-        error.GetProperty("next").GetString().Should().Contain("--accept-policy");
+        error.GetProperty("message").GetString().Should().NotContain("--accept-policy");
+        SS14ModuleFixture.Payload(run.StandardOutput).GetProperty("next").GetString()
+            .Should().Contain("--accept-policy");
         File.Exists(Path.Combine(fixture.Root, "logs", SS14LauncherJournal.FileName))
             .Should().BeTrue();
     }

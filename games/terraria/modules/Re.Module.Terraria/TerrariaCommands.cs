@@ -18,6 +18,7 @@ public sealed class TerrariaStatusCommand(ITerrariaOperations service)
 public sealed record TerrariaStatusInput();
 
 /// <summary>Opens Steam's direct-install deep link for one edition.</summary>
+[Payload(typeof(TerrariaActionResult))]
 [Command("re.product/terraria.install", Summary = "Install Terraria or tModLoader through Steam",
     Execution = CommandExecution.ExternalHandoff,
     Description =
@@ -43,6 +44,7 @@ public sealed record TerrariaInstallInput(
     bool AllowLaunch = false);
 
 /// <summary>Asks Steam to launch one installed edition.</summary>
+[Payload(typeof(TerrariaActionResult))]
 [Command("re.product/terraria.play", Summary = "Play Terraria or tModLoader through Steam",
     Execution = CommandExecution.ExternalHandoff,
     Description =
@@ -95,6 +97,7 @@ public sealed record TerrariaModsSearchInput(
 
 /// <summary>Downloads and enables Workshop mods plus their dependencies through the Steam
 /// client's undocumented command. It is opt-in and not a subscription.</summary>
+[Payload(typeof(TerrariaModInstallResult))]
 [Command("re.product/terraria.mods.install", Summary = "Install tModLoader Workshop mods",
     Execution = CommandExecution.LongRunning,
     Description =
@@ -141,6 +144,7 @@ public sealed class TerrariaWorldsCommand(ITerrariaOperations service)
 public sealed record TerrariaWorldsInput();
 
 /// <summary>Renames one local Terraria world.</summary>
+[Payload(typeof(TerrariaLocalFile))]
 [Command("re.product/terraria.worlds.rename", Summary = "Rename a local Terraria world",
     Examples = new[] { "rl terraria worlds rename Main --to NewMain" })]
 public sealed class TerrariaWorldRenameCommand(ITerrariaOperations service)
@@ -153,6 +157,7 @@ public sealed record TerrariaWorldRenameInput(
     [property: Option("--to", help: "New file stem.", Effect = ParamEffect.Write)] string To);
 
 /// <summary>Deletes one local Terraria world after --yes.</summary>
+[Payload(typeof(TerrariaLocalDeleteView))]
 [Command("re.product/terraria.worlds.delete", Summary = "Delete a local Terraria world",
     Examples = new[] { "rl terraria worlds delete Main --yes" })]
 public sealed class TerrariaWorldDeleteCommand(ITerrariaOperations service)
@@ -175,6 +180,7 @@ public sealed class TerrariaPlayersCommand(ITerrariaOperations service)
 public sealed record TerrariaPlayersInput();
 
 /// <summary>Renames one local Terraria player.</summary>
+[Payload(typeof(TerrariaLocalFile))]
 [Command("re.product/terraria.players.rename", Summary = "Rename a local Terraria player",
     Examples = new[] { "rl terraria players rename Alex --to Steve" })]
 public sealed class TerrariaPlayerRenameCommand(ITerrariaOperations service)
@@ -187,6 +193,7 @@ public sealed record TerrariaPlayerRenameInput(
     [property: Option("--to", help: "New file stem.", Effect = ParamEffect.Write)] string To);
 
 /// <summary>Deletes one local Terraria player after --yes.</summary>
+[Payload(typeof(TerrariaLocalDeleteView))]
 [Command("re.product/terraria.players.delete", Summary = "Delete a local Terraria player",
     Examples = new[] { "rl terraria players delete Alex --yes" })]
 public sealed class TerrariaPlayerDeleteCommand(ITerrariaOperations service)
@@ -199,6 +206,7 @@ public sealed record TerrariaPlayerDeleteInput(
     [property: Flag("--yes", Effect = ParamEffect.Delete)] bool Yes = false);
 
 /// <summary>Reads tModLoader's server configuration without starting the server.</summary>
+[Payload(typeof(TerrariaServerConfig))]
 [Command("re.product/terraria.server.config", Summary = "Show tModLoader server configuration",
     Examples = new[] { "rl terraria server config" })]
 public sealed class TerrariaServerConfigCommand(ITerrariaOperations service)
@@ -209,6 +217,7 @@ public sealed class TerrariaServerConfigCommand(ITerrariaOperations service)
 public sealed record TerrariaServerConfigInput();
 
 /// <summary>Shows the exact tModLoader server command without starting it.</summary>
+[Payload(typeof(TerrariaServerCommandView))]
 [Command("re.product/terraria.server.command", Summary = "Show the tModLoader server command",
     Execution = CommandExecution.ReadOnly,
     Examples = new[] { "rl terraria server command" })]
@@ -220,6 +229,7 @@ public sealed class TerrariaServerCommandCommand(ITerrariaOperations service)
 public sealed record TerrariaServerCommandInput();
 
 /// <summary>Shows the tail of the most recent tModLoader log.</summary>
+[Payload(typeof(TerrariaLogsView))]
 [Command("re.product/terraria.logs", Summary = "Show recent tModLoader logs",
     Examples = new[] { "rl terraria logs", "rl terraria logs --lines 100" })]
 public sealed class TerrariaLogsCommand(ITerrariaOperations service)
@@ -231,6 +241,7 @@ public sealed record TerrariaLogsInput(
     int? Lines = null);
 
 /// <summary>Exports the enabled mod set as a small JSON modpack.</summary>
+[Payload(typeof(TerrariaModpack))]
 [Command("re.product/terraria.mods.export", Summary = "Export enabled tModLoader mods",
     Execution = CommandExecution.LongRunning,
     Examples = new[] { "rl terraria mods export ./mods.tmodpack --allow-write" })]
@@ -246,6 +257,7 @@ public sealed record TerrariaModsExportInput(
     bool AllowWrite = false);
 
 /// <summary>Enables mods from a modpack when their files are already installed.</summary>
+[Payload(typeof(TerrariaModpackImport))]
 [Command("re.product/terraria.mods.import", Summary = "Import a tModLoader modpack",
     Execution = CommandExecution.LongRunning,
     Examples = new[] { "rl terraria mods import ./mods.tmodpack --allow-write" })]
@@ -261,6 +273,7 @@ public sealed record TerrariaModsImportInput(
     bool AllowWrite = false);
 
 /// <summary>Refreshes every installed Workshop mod through Steam.</summary>
+[Payload(typeof(TerrariaModInstallResult))]
 [Command("re.product/terraria.mods.update", Summary = "Refresh installed tModLoader Workshop mods",
     Execution = CommandExecution.LongRunning,
     Description =
@@ -285,6 +298,7 @@ public sealed record TerrariaModsUpdateInput(
     bool AllowLaunch = false);
 
 /// <summary>Enables one installed mod.</summary>
+[Payload(typeof(TerrariaModToggle))]
 [Command("re.product/terraria.mods.enable", Summary = "Enable a tModLoader mod",
     Examples = new[] { "rl terraria mods enable CalamityMod" })]
 public sealed class TerrariaModsEnableCommand(ITerrariaOperations service)
@@ -297,6 +311,7 @@ public sealed record TerrariaModsEnableInput(
     string Mod);
 
 /// <summary>Disables one installed mod without deleting Steam content.</summary>
+[Payload(typeof(TerrariaModToggle))]
 [Command("re.product/terraria.mods.disable", Summary = "Disable a tModLoader mod",
     Examples = new[] { "rl terraria mods disable CalamityMod" })]
 public sealed class TerrariaModsDisableCommand(ITerrariaOperations service)

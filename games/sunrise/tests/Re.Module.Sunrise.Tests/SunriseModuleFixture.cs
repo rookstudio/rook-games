@@ -140,42 +140,30 @@ internal sealed class SunriseModuleFixture : IAsyncDisposable
         return run;
     }
 
-    /// <summary>The machine <c>data</c> node; typed commands expose the payload under
-    /// <c>payload</c>, flat commands expose their fields directly.</summary>
+    /// <summary>The machine <c>data</c> node, which is the command's typed payload.</summary>
     public static JsonElement Data(string output)
     {
         using var document = JsonDocument.Parse(output.Trim());
         return document.RootElement.GetProperty("data").Clone();
     }
 
-    public static JsonElement Payload(string output)
+    public static JsonElement Payload(string output) => Data(output);
+
+    public static JsonElement Error(string output)
     {
-        var data = Data(output);
-        return data.TryGetProperty("payload", out var payload) ? payload : data;
+        using var document = JsonDocument.Parse(output.Trim());
+        return document.RootElement.GetProperty("diagnostics").EnumerateArray()
+            .FirstOrDefault(diagnostic =>
+                diagnostic.TryGetProperty("severity", out var severity)
+                && string.Equals(severity.GetString(), "Error", StringComparison.Ordinal))
+            .Clone();
     }
 
-    public static string? PayloadType(string output)
-    {
-        var data = Data(output);
-        return data.TryGetProperty("payloadType", out var type) ? type.GetString() : null;
-    }
+    public static string? ErrorCode(string output) =>
+        Error(output).GetProperty("code").GetString();
 
-    public static string? Field(string output, string label)
-    {
-        var data = Data(output);
-        foreach (var field in data.GetProperty("fields").EnumerateArray())
-            if (string.Equals(field.GetProperty("label").GetString(), label, StringComparison.Ordinal))
-                return field.GetProperty("value").GetString();
-        return null;
-    }
-
-    public static string? ErrorCode(string output)
-    {
-        var data = Data(output);
-        return data.TryGetProperty("error", out var error)
-            ? error.GetProperty("code").GetString()
-            : null;
-    }
+    public static string? ErrorMessage(string output) =>
+        Error(output).GetProperty("message").GetString();
 
     /// <summary>Seeds a selected online account whose provider advertises the Minecraft Java
     /// session capability. By default a real vault credential is seeded so material acquisition

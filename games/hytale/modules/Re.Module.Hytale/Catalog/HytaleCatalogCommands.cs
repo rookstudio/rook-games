@@ -9,6 +9,7 @@ namespace Re.Module.Hytale;
 public interface IHytaleCatalogOperations : IProductOperations;
 
 /// <summary>Searches one Hytale catalog.</summary>
+[Payload(typeof(HytaleCatalogSearch))]
 [Command("re.product/hytale.mods.search", Summary = "Search Hytale mods",
     Execution = CommandExecution.ReadOnly,
     Examples = new[]
@@ -34,6 +35,7 @@ public sealed record HytaleModsSearchInput(
     int Limit = 20);
 
 /// <summary>Shows one catalog project.</summary>
+[Payload(typeof(HytaleCatalogProject))]
 [Command("re.product/hytale.mods.info", Summary = "Show a Hytale mod",
     Execution = CommandExecution.ReadOnly,
     Examples = new[] { "rl hytale mods info modifold:example" })]
@@ -50,6 +52,7 @@ public sealed record HytaleModsInfoInput(
     string? Source = null);
 
 /// <summary>Lists the files a catalog project publishes.</summary>
+[Payload(typeof(HytaleCatalogFileList))]
 [Command("re.product/hytale.mods.files", Summary = "List Hytale mod files",
     Execution = CommandExecution.ReadOnly,
     Examples = new[] { "rl hytale mods files modifold:example" })]
@@ -66,6 +69,7 @@ public sealed record HytaleModsFilesInput(
     string? Source = null);
 
 /// <summary>Previews an install closure without writing or downloading.</summary>
+[Payload(typeof(HytaleModPlan))]
 [Command("re.product/hytale.mods.plan", Summary = "Plan Hytale mods",
     Execution = CommandExecution.ReadOnly,
     Description =
@@ -91,6 +95,7 @@ public sealed record HytaleModsPlanInput(
     string? Instance = null);
 
 /// <summary>Installs catalog mods as one consented batch.</summary>
+[Payload(typeof(HytaleModsResult))]
 [Command("re.product/hytale.mods.install", Summary = "Install Hytale mods",
     Execution = CommandExecution.LongRunning,
     Description =
@@ -122,6 +127,7 @@ public sealed record HytaleModsInstallInput(
     bool Yes = false);
 
 /// <summary>Updates managed enabled mods as one consented batch.</summary>
+[Payload(typeof(HytaleModsResult))]
 [Command("re.product/hytale.mods.update", Summary = "Update Hytale mods",
     Execution = CommandExecution.LongRunning,
     Description =
@@ -167,6 +173,7 @@ public sealed record HytaleModsCheckInput(
     bool AllowNetwork = false);
 
 /// <summary>Enables one or more installed mods by renaming their files.</summary>
+[Payload(typeof(HytaleModsToggleView))]
 [Command("re.product/hytale.mods.enable", Summary = "Enable a Hytale mod",
     Examples = new[] { "rl hytale mods enable example.jar --yes" })]
 public sealed class HytaleModsEnableCommand(IHytaleCatalogOperations service)
@@ -174,6 +181,7 @@ public sealed class HytaleModsEnableCommand(IHytaleCatalogOperations service)
         service, "hytale.mods.enable");
 
 /// <summary>Disables one or more installed mods by renaming their files.</summary>
+[Payload(typeof(HytaleModsToggleView))]
 [Command("re.product/hytale.mods.disable", Summary = "Disable a Hytale mod",
     Examples = new[] { "rl hytale mods disable example.jar --yes" })]
 public sealed class HytaleModsDisableCommand(IHytaleCatalogOperations service)

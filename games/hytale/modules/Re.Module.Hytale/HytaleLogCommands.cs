@@ -1,6 +1,5 @@
 using System.Globalization;
 using Re.Abi;
-using Re.Application.Operations;
 using Re.Contracts.Commands;
 using Re.Eco.Hytale;
 using Re.GameKit;
@@ -22,7 +21,6 @@ public sealed record HytaleLogList(
 /// the ecosystem's byte cap and redaction.</summary>
 internal sealed class HytaleLogOperations(
     HytaleGame game,
-    DaemonGateway? daemon = null,
     bool machineReadable = false) : IHytaleLogOperations
 {
     private readonly HytaleLogs _logs = new(game);
@@ -94,34 +92,9 @@ internal sealed class HytaleLogOperations(
         var interval = TimeSpan.FromSeconds(Math.Clamp(input.Interval, 1, 60));
         if (input.Background)
         {
-            if (await DaemonBackground.UnavailableAsync(daemon, ct).ConfigureAwait(false)
-                is { } unavailable)
-            {
-                return unavailable;
-            }
-
-            var argv = new List<string> { "hytale", "logs", "follow" };
-            if (!string.IsNullOrWhiteSpace(input.Instance))
-                argv.AddRange(["--instance", input.Instance]);
-            if (!string.IsNullOrWhiteSpace(input.Source))
-                argv.AddRange(["--source", input.Source]);
-            if (!string.IsNullOrWhiteSpace(input.Filter))
-                argv.AddRange(["--filter", input.Filter]);
-            if (!string.IsNullOrWhiteSpace(input.Level))
-                argv.AddRange(["--level", input.Level]);
-            if (!string.IsNullOrWhiteSpace(input.Cursor))
-                argv.AddRange(["--cursor", input.Cursor]);
-            argv.AddRange(["--interval", interval.TotalSeconds.ToString(
-                CultureInfo.InvariantCulture)]);
-            var operationId = "logs:hytale:"
-                + HytaleIds.Slug(input.Instance ?? "selected")
-                + ":" + HytaleIds.Slug(input.Source ?? "newest");
-            return await DaemonBackground.SubmitCommandAsync(
-                daemon!,
-                argv,
-                operationId,
-                TimeSpan.FromHours(24),
-                ct).ConfigureAwait(false);
+            return ProductCommandResult.Failed(new ProductError(
+                "hytale.background-unavailable",
+                "Background operations are not available in this build."));
         }
 
         long? cursor = null;
@@ -178,7 +151,10 @@ internal sealed class HytaleLogOperations(
             // Ctrl-C closes the view; the source and its cursor remain untouched.
         }
 
-        return ProductCommandResult.Success("Log", "follow stopped");
+        return new ProductCommandResult(
+            true,
+            [new ResultField("Log", "follow stopped")],
+            new HytaleLogFollowView(input.Instance, Stopped: true));
     }
 
     private async Task<ProductCommandResult> TailAsync(
@@ -300,17 +276,17 @@ public sealed class HytaleLogsTailCommand(IHytaleLogOperations service)
     : ProductCommand<IHytaleLogOperations, HytaleLogsTailInput>(service, "hytale.logs.tail");
 
 /// <summary>Streams newly appended lines from one log until interrupted.</summary>
+[Payload(typeof(HytaleLogFollowView))]
 [Command("re.product/hytale.logs.follow", Summary = "Follow a Hytale log",
     Execution = CommandExecution.LongRunning,
     Description =
         "Streams new complete lines from one source, redacted and level-filtered, until Ctrl-C. "
-        + "With no --cursor it starts at the current end. --background hosts the stream in the "
-        + "daemon; take its operation id to 'rl attach', and Ctrl-C detaches without stopping it.",
+        + "With no --cursor it starts at the current end. Background follow is not available in "
+        + "this build and is refused when requested.",
     Examples = new[]
     {
         "rl hytale logs follow --level warn",
-        "rl hytale logs follow --background --instance MyPack",
-        "rl --json attach logs:hytale:mypack:newest --follow",
+        "rl hytale logs follow --instance MyPack",
     })]
 public sealed class HytaleLogsFollowCommand(IHytaleLogOperations service)
     : ProductCommand<IHytaleLogOperations, HytaleLogsFollowInput>(service, "hytale.logs.follow");
@@ -337,7 +313,7 @@ public sealed record HytaleLogsFollowInput(
         "Poll interval in seconds, 1-60; defaults to 1.")]
     int Interval = 1,
     [property: Flag("--background", help:
-        "Host the follow in the daemon and print its operation id so it survives the CLI.")]
+        "Not available in this build; background follow is refused.")]
     bool Background = false);
 
 /// <summary>Input for the bounded tail.</summary>

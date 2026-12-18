@@ -162,6 +162,9 @@ public sealed class SS14ModuleSurfaceTests
         var error = SS14ModuleFixture.Error(refused.StandardOutput);
         error.GetProperty("code").GetString().Should().Be("ss14.privacy-policy");
         error.GetProperty("details").GetProperty("version").GetString().Should().Be("2.0");
+        error.GetProperty("message").GetString().Should().NotContain("rl ss14");
+        SS14ModuleFixture.Payload(refused.StandardOutput).GetProperty("next").GetString()
+            .Should().Contain("--accept-policy");
 
         var accepted = await fixture.Ok(
             "--json", "ss14", "play", "ss14://policy.example:1212", "--accept-policy");
@@ -328,7 +331,10 @@ public sealed class SS14ModuleSurfaceTests
         var gate = new ScriptedLaunchGate(new LaunchGateDecision(
             false,
             "The interrupted content deployment could not be recovered.",
-            "rl content status --instance default"));
+            "rl content status --instance default")
+        {
+            Warnings = ["The interrupted deployment was recovered."],
+        });
         await using var fixture = await SS14ModuleFixture.StartAsync(
             options => options with { NoDefaultHubs = true, LaunchGate = gate });
         fixture.MapServer("ss14://play.example:1212");
@@ -340,8 +346,15 @@ public sealed class SS14ModuleSurfaceTests
         var error = SS14ModuleFixture.Error(run.StandardOutput);
         error.GetProperty("code").GetString().Should().Be("ss14.launch-blocked");
         error.GetProperty("message").GetString().Should()
-            .Contain("could not be recovered");
-        error.GetProperty("next").GetString().Should().Be("rl content status --instance default");
+            .Contain("could not be recovered")
+            .And.NotContain("rl content status");
+        var payload = SS14ModuleFixture.Payload(run.StandardOutput);
+        payload.GetProperty("next").GetString()
+            .Should().Be("rl content status --instance default");
+        payload.GetProperty("warnings").EnumerateArray()
+            .Select(warning => warning.GetString())
+            .Should().Contain(warning =>
+                warning!.Contains("interrupted deployment was recovered"));
         gate.Calls.Should().Be(1);
         gate.GameIds.Should().Equal("eco:ss14");
         gate.InstanceIds.Should().Equal(new string?[] { null });
@@ -362,6 +375,55 @@ public sealed class SS14ModuleSurfaceTests
         SS14ModuleFixture.Payload(run.StandardOutput).GetProperty("preview").GetBoolean()
             .Should().BeTrue();
         gate.Calls.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task PlaySurfacesGateWarningsWhenTheComposedLaunchGateAllows()
+    {
+        if (!OperatingSystem.IsLinux())
+            return;
+        var gate = new ScriptedLaunchGate(new LaunchGateDecision(true)
+        {
+            Warnings = ["The interrupted deployment was completed."],
+        });
+        var scratch = Path.Combine(
+            Path.GetTempPath(), "re-ss14-play-tests", Guid.NewGuid().ToString("n"));
+        Directory.CreateDirectory(scratch);
+        var loader = Path.Combine(scratch, "loader.sh");
+        File.WriteAllText(loader, "#!/bin/sh\nexit 0\n");
+        File.SetUnixFileMode(
+            loader,
+            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        try
+        {
+            await using var fixture = await SS14ModuleFixture.StartAsync(
+                options => options with
+                {
+                    NoDefaultHubs = true,
+                    LaunchGate = gate,
+                    LoaderPath = loader,
+                });
+            SeedEngine(fixture, "298.0.0");
+            await SeedContentAsync(fixture);
+            fixture.MapServer("ss14://play.example:1212");
+
+            var run = await fixture.Ok(
+                "--json", "ss14", "play", "ss14://play.example:1212", "--allow-launch");
+
+            var payload = SS14ModuleFixture.Payload(run.StandardOutput);
+            payload.GetProperty("started").GetBoolean().Should().BeTrue();
+            payload.GetProperty("warnings").EnumerateArray()
+                .Select(warning => warning.GetString())
+                .Should().Contain(warning =>
+                    warning!.Contains("interrupted deployment was completed"));
+            gate.Calls.Should().Be(1);
+            gate.GameIds.Should().Equal("eco:ss14");
+            gate.InstanceIds.Should().Equal(new string?[] { null });
+        }
+        finally
+        {
+            Directory.Delete(scratch, recursive: true);
+        }
     }
 
     [Fact]
@@ -395,8 +457,10 @@ public sealed class SS14ModuleSurfaceTests
             var payload = SS14ModuleFixture.Payload(run.StandardOutput);
             payload.GetProperty("started").GetBoolean().Should().BeTrue();
             payload.GetProperty("successful").GetBoolean().Should().BeTrue();
-            Field(run.StandardOutput, "Warning").Should()
-                .Contain("interrupted deployment was completed");
+            payload.GetProperty("warnings").EnumerateArray()
+                .Select(warning => warning.GetString())
+                .Should().Contain(warning =>
+                    warning!.Contains("interrupted deployment was completed"));
             File.Exists(marker).Should().BeTrue();
             gate.Calls.Should().Be(1);
             gate.GameIds.Should().Equal("eco:ss14");
@@ -601,14 +665,34 @@ public sealed class SS14ModuleSurfaceTests
         var malformed = () => browser.ResolveJoinAsync(new ServerBrowserJoinRequest(
             "eco:ss14", "ss14://missing.example", Address: "https://not-ss14.example"));
 
-        var unknownError = (await unknown.Should().ThrowAsync<InvalidOperationException>()).Which;
-        unknownError.Message.Should().Contain(ServerBrowserErrorCodes.JoinUnknown);
-        unknownError.Data["code"].Should().Be(ServerBrowserErrorCodes.JoinUnknown);
-        (await wrongGame.Should().ThrowAsync<InvalidOperationException>())
-            .Which.Message.Should().Contain(ServerBrowserErrorCodes.JoinUnavailable);
-        (await malformed.Should().ThrowAsync<InvalidOperationException>())
-            .Which.Message.Should().Contain(ServerBrowserErrorCodes.JoinRefused);
+        var unknownError = (await unknown.Should().ThrowAsync<ServerBrowserException>()).Which;
+        unknownError.Code.Should().Be(ServerBrowserErrorCodes.JoinUnknown);
+        unknownError.Message.Should().Contain("cached hub");
+        (await wrongGame.Should().ThrowAsync<ServerBrowserException>())
+            .Which.Code.Should().Be(ServerBrowserErrorCodes.JoinUnavailable);
+        (await malformed.Should().ThrowAsync<ServerBrowserException>())
+            .Which.Code.Should().Be(ServerBrowserErrorCodes.JoinRefused);
         fixture.Http.Requests.Should().BeEmpty();
+    }
+
+    private static async Task SeedContentAsync(SS14ModuleFixture fixture)
+    {
+        using var archiveStream = new MemoryStream();
+        using (var archive = new ZipArchive(archiveStream, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            using var writer = new StreamWriter(archive.CreateEntry("texture.png").Open());
+            writer.Write("content");
+        }
+        archiveStream.Position = 0;
+        var store = new SS14ContentStore(
+            fixture.Http.CreateClient(),
+            new SS14ContentOptions { Root = fixture.Root });
+        await store.InstallZipArchiveAsync(
+            archiveStream,
+            expectedSha256: null,
+            forkId: "test-fork",
+            forkVersion: "10.0.0",
+            engineVersion: "298.0.0");
     }
 
     private static void SeedEngine(SS14ModuleFixture fixture, string version)
@@ -641,18 +725,6 @@ public sealed class SS14ModuleSurfaceTests
             : [];
     }
 
-
-    private static string? Field(string output, string label)
-    {
-        using var document = JsonDocument.Parse(output.Trim());
-        foreach (var field in document.RootElement
-            .GetProperty("data").GetProperty("fields").EnumerateArray())
-        {
-            if (string.Equals(field.GetProperty("label").GetString(), label, StringComparison.Ordinal))
-                return field.GetProperty("value").GetString();
-        }
-        return null;
-    }
 
     private sealed class ScriptedLaunchGate(LaunchGateDecision decision) : IGameLaunchGate
     {

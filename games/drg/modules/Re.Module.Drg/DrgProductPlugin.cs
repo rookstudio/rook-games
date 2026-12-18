@@ -320,7 +320,8 @@ internal sealed class DrgOperations(
         {
             return new ProductCommandResult(
                 true,
-                [new ResultField("Game", "already installed")]);
+                [new ResultField("Game", "already installed")],
+                new DrgInstallView("already-installed", Command: null, Detail: "already installed"));
         }
         if (steam is null)
         {
@@ -334,18 +335,22 @@ internal sealed class DrgOperations(
         {
             return new ProductCommandResult(
                 true,
-                [new ResultField("Action", "preview"), new ResultField("Command", command)]);
+                [new ResultField("Action", "preview"), new ResultField("Command", command)],
+                new DrgInstallView("preview", command, Detail: null));
         }
         var result = await steam.InstallAsync(DrgSteam.AppId, ct).ConfigureAwait(false);
+        var action = result.AwaitingSteam ? "external-handoff" : "refused";
+        var detail = result.AwaitingSteam
+            ? "Steam opened its install flow."
+            : result.Error;
         return new ProductCommandResult(
             result.AwaitingSteam,
             [
-                new ResultField("Action", result.AwaitingSteam ? "external-handoff" : "refused"),
+                new ResultField("Action", action),
                 new ResultField("Command", command),
-                new ResultField("Detail", result.AwaitingSteam
-                    ? "Steam opened its install flow."
-                    : result.Error),
-            ]);
+                new ResultField("Detail", detail),
+            ],
+            new DrgInstallView(action, command, detail));
     }
 
     private async Task<ProductCommandResult> PlayAsync(DrgPlayInput input, CancellationToken ct)
@@ -384,7 +389,7 @@ internal sealed class DrgOperations(
                     ? "The platform launch gate blocked this launch."
                     : decision.BlockingReason;
                 var failure = new ProductError(
-                    "drg.launch-blocked", $"{reason} Run: {gateNext}", gateNext);
+                    "drg.launch-blocked", reason, gateNext);
                 return new ProductCommandResult(
                     false,
                     [
@@ -400,7 +405,7 @@ internal sealed class DrgOperations(
                         null,
                         failure.Message,
                         gateNext,
-                        null,
+                        warnings.Count == 0 ? null : string.Join(' ', warnings),
                         arguments,
                         status.Integration))
                 {
@@ -430,10 +435,31 @@ internal sealed class DrgOperations(
         {
             if (!input.AllowWrite)
             {
-                return ProductCommandResult.Failed(new ProductError(
+                const string pakNext = "rl drg play --allow-launch --allow-write";
+                var failure = new ProductError(
                     "drg.pak-stale",
                     "The active profile changed since mods_P.pak was built.",
-                    Next: "rl drg play --allow-launch --allow-write"));
+                    pakNext);
+                return new ProductCommandResult(
+                    false,
+                    [
+                        new ResultField("Error code", failure.Code),
+                        new ResultField("Error", failure.Message),
+                        new ResultField("Next", pakNext),
+                    ],
+                    new DrgPlayView(
+                        false,
+                        false,
+                        "refused",
+                        null,
+                        failure.Message,
+                        pakNext,
+                        null,
+                        arguments,
+                        status.Integration))
+                {
+                    Error = failure,
+                };
             }
             try
             {
@@ -588,7 +614,8 @@ internal sealed class DrgOperations(
             {
                 pendingFields.Add(new ResultField(
                     "Warning",
-                    $"{audit.ErrorCount} audit error(s) will block the rebuild; run: rl drg mods lint"));
+                    $"{audit.ErrorCount} audit error(s) will block the rebuild; fix the audit "
+                    + "findings before rebuilding."));
             }
             return new ProductCommandResult(
                 true,

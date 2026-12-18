@@ -7,6 +7,7 @@ using System.Text.Json;
 using FluentAssertions;
 using Re.Abi;
 using Re.Eco.Hytale;
+using Re.Eco.Hytale.Tests.Catalog;
 using Re.Module.Hytale;
 using Re.Module.Sdk;
 using Re.Module.Testing;
@@ -17,7 +18,7 @@ using Re.Testing;
 
 namespace Re.Eco.Hytale.Tests;
 
-public sealed class HytaleModuleTests
+public sealed partial class HytaleModuleTests
 {
     [Fact]
     public void ConformancePassesAndEveryCommandIsDeclared()
@@ -155,6 +156,138 @@ public sealed class HytaleModuleTests
     }
 
     [Fact]
+    public async Task LogFollowBackgroundIsRefusedWithATypedCode()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            await using var host = await StartAsync(root, gameDirectory: null);
+
+            var run = await host.RunAsync("--json", "hytale", "logs", "follow", "--background");
+
+            run.Succeeded.Should().BeFalse();
+            var error = Error(run.StandardOutput);
+            error.GetProperty("code").GetString().Should().Be("hytale.background-unavailable");
+            error.GetProperty("message").GetString().Should().Contain("Background operations");
+            run.StandardOutput.Should().NotContain("Run: rl");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task CatalogCommandsReturnTypedPayloads()
+    {
+        var root = TestTree.NewRoot();
+        try
+        {
+            var game = Path.Combine(root, "game");
+            TestTree.Client(game);
+            var javaHome = Path.Combine(root, "jre");
+            TestTree.Java(javaHome);
+            var bytes = CatalogFixtures.Archive("Test", "Alpha", "1.0");
+            var sha = CatalogFixtures.Sha256(bytes);
+            var project = CatalogFixtures.Project(
+                "alpha",
+                "Alpha",
+                CatalogFixtures.File(
+                    "a1",
+                    "1.0",
+                    "alpha.jar",
+                    bytes.Length,
+                    sha256: sha,
+                    downloadUrl: "https://cdn.modifold.com/alpha.jar"));
+            var handler = new FakeHandler(request =>
+            {
+                var path = request.RequestUri!.AbsolutePath;
+                if (path == "/projects")
+                {
+                    return CatalogFixtures.Json(
+                        $$$"""{"projects":[{{{project}}}],"pagination":{"current_page":1,"total_pages":1}}""");
+                }
+                if (path == "/projects/alpha")
+                    return CatalogFixtures.Json(project);
+                if (request.RequestUri.Host == "cdn.modifold.com" && path == "/alpha.jar")
+                    return CatalogFixtures.File(bytes);
+                return CatalogFixtures.Missing();
+            });
+            await using var host = await StartAsync(root, game, httpHandler: handler);
+            var setup = await host.RunAsync(
+                "hytale", "setup", "--name", "Player",
+                "--java", HytaleLayout.JavaIn(javaHome));
+            setup.Succeeded.Should().BeTrue(setup.StandardOutput + setup.StandardError);
+
+            var search = await host.RunAsync(
+                "--json", "hytale", "mods", "search", "alpha");
+            search.Succeeded.Should().BeTrue(search.StandardOutput + search.StandardError);
+            var searchPayload = Payload(search.StandardOutput);
+            searchPayload.GetProperty("page").GetInt32().Should().Be(1);
+            var found = searchPayload.GetProperty("projects").EnumerateArray()
+                .Should().ContainSingle().Subject;
+            found.GetProperty("source").GetString().Should().Be("modifold");
+            found.GetProperty("id").GetString().Should().Be("alpha");
+            found.GetProperty("title").GetString().Should().Be("Alpha");
+
+            var info = await host.RunAsync(
+                "--json", "hytale", "mods", "info", "modifold:alpha");
+            info.Succeeded.Should().BeTrue(info.StandardOutput + info.StandardError);
+            var infoPayload = Payload(info.StandardOutput);
+            infoPayload.GetProperty("id").GetString().Should().Be("alpha");
+            infoPayload.GetProperty("files")[0].GetProperty("id").GetString().Should().Be("a1");
+
+            var files = await host.RunAsync(
+                "--json", "hytale", "mods", "files", "modifold:alpha");
+            files.Succeeded.Should().BeTrue(files.StandardOutput + files.StandardError);
+            var filesPayload = Payload(files.StandardOutput);
+            filesPayload.GetProperty("project").GetString().Should().Be("modifold:alpha");
+            filesPayload.GetProperty("files")[0].GetProperty("fileName").GetString()
+                .Should().Be("alpha.jar");
+
+            var plan = await host.RunAsync(
+                "--json", "hytale", "mods", "plan", "--select", "modifold:alpha",
+                "--instance", "default");
+            plan.Succeeded.Should().BeTrue(plan.StandardOutput + plan.StandardError);
+            var planPayload = Payload(plan.StandardOutput);
+            planPayload.GetProperty("canApply").GetBoolean().Should().BeTrue();
+            planPayload.GetProperty("packages").GetArrayLength().Should().Be(1);
+
+            var install = await host.RunAsync(
+                "--json", "hytale", "mods", "install", "--select", "modifold:alpha",
+                "--instance", "default", "--allow-download", "--yes");
+            install.Succeeded.Should().BeTrue(install.StandardOutput + install.StandardError);
+            var installPayload = Payload(install.StandardOutput);
+            installPayload.GetProperty("mods").GetArrayLength().Should().Be(1);
+            installPayload.GetProperty("changes").GetArrayLength().Should().Be(1);
+
+            var disable = await host.RunAsync(
+                "--json", "hytale", "mods", "disable", "alpha.jar",
+                "--instance", "default", "--yes");
+            disable.Succeeded.Should().BeTrue(disable.StandardOutput + disable.StandardError);
+            var disabledPayload = Payload(disable.StandardOutput);
+            disabledPayload.GetProperty("instanceId").GetString().Should().Be("default");
+            disabledPayload.GetProperty("enabled").GetBoolean().Should().BeFalse();
+
+            var enable = await host.RunAsync(
+                "--json", "hytale", "mods", "enable", "alpha.jar",
+                "--instance", "default", "--yes");
+            enable.Succeeded.Should().BeTrue(enable.StandardOutput + enable.StandardError);
+            Payload(enable.StandardOutput).GetProperty("enabled").GetBoolean().Should().BeTrue();
+
+            var update = await host.RunAsync(
+                "--json", "hytale", "mods", "update", "--instance", "default",
+                "--allow-download", "--yes");
+            update.Succeeded.Should().BeTrue(update.StandardOutput + update.StandardError);
+            Payload(update.StandardOutput).GetProperty("mods").GetArrayLength().Should().Be(1);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task PlayRunsThroughTheSupervisedLaunchWorkflow()
     {
         if (OperatingSystem.IsWindows())
@@ -218,12 +351,14 @@ public sealed class HytaleModuleTests
             run.Succeeded.Should().BeFalse();
             using var document = JsonDocument.Parse(run.StandardOutput.Trim());
             var data = document.RootElement.GetProperty("data");
-            data.GetProperty("error").GetProperty("code").GetString()
-                .Should().Be("hytale.launch-blocked");
-            data.GetProperty("error").GetProperty("message").GetString()
-                .Should().Contain("could not be recovered");
-            data.GetProperty("error").GetProperty("next").GetString()
+            data.GetProperty("launch").GetString().Should().Be("refused");
+            data.GetProperty("next").GetString()
                 .Should().Be("rl content status --instance default");
+            var error = Error(run.StandardOutput);
+            error.GetProperty("code").GetString().Should().Be("hytale.launch-blocked");
+            error.GetProperty("message").GetString()
+                .Should().Contain("could not be recovered")
+                .And.NotContain("rl content status");
             gate.Calls.Should().Be(1);
             gate.GameIds.Should().Equal("eco:hytale");
             gate.InstanceIds.Should().Equal("default");
@@ -265,11 +400,11 @@ public sealed class HytaleModuleTests
             run.Succeeded.Should().BeTrue(run.StandardOutput + run.StandardError);
             using var document = JsonDocument.Parse(run.StandardOutput.Trim());
             var data = document.RootElement.GetProperty("data");
-            data.GetProperty("payload").GetProperty("started").GetBoolean().Should().BeTrue();
-            data.GetProperty("fields").EnumerateArray().Should().Contain(field =>
-                field.GetProperty("label").GetString() == "Warning"
-                && field.GetProperty("value").GetString()!.Contains(
-                    "interrupted deployment was completed"));
+            data.GetProperty("started").GetBoolean().Should().BeTrue();
+            data.GetProperty("warnings").EnumerateArray()
+                .Select(warning => warning.GetString())
+                .Should().Contain(warning =>
+                    warning!.Contains("interrupted deployment was completed"));
             gate.Calls.Should().Be(1);
             gate.GameIds.Should().Equal("eco:hytale");
             gate.InstanceIds.Should().Equal("default");
@@ -312,15 +447,18 @@ public sealed class HytaleModuleTests
                 .And.Contain("process exited with code 3");
             using var document = JsonDocument.Parse(run.StandardOutput.Trim());
             document.RootElement.GetProperty("status").GetString().Should().Be("Failure");
-            var data = document.RootElement.GetProperty("data");
-            data.GetProperty("fields").EnumerateArray().Should().Contain(field =>
-                field.GetProperty("label").GetString() == "Diagnostics"
-                && field.GetProperty("value").GetString()!.Contains(
-                    "offline token", StringComparison.OrdinalIgnoreCase));
-            var payload = data.GetProperty("payload");
+            var error = Error(run.StandardOutput);
+            error.GetProperty("code").GetString().Should().Be("hytale.launch-failed");
+            error.GetProperty("message").GetString().Should().Contain("process exited with code 3");
+            error.GetProperty("details").GetProperty("diagnostics").GetString()!
+                .Contains("offline token", StringComparison.OrdinalIgnoreCase).Should().BeTrue();
+            var payload = document.RootElement.GetProperty("data");
             payload.GetProperty("started").GetBoolean().Should().BeTrue();
             payload.GetProperty("exitCode").GetInt32().Should().Be(3);
             payload.GetProperty("online").GetBoolean().Should().BeFalse();
+            payload.GetProperty("diagnostics").GetString()!
+                .Contains("offline token", StringComparison.OrdinalIgnoreCase).Should().BeTrue();
+            payload.GetProperty("error").GetString().Should().Contain("process exited with code 3");
         }
         finally
         {
@@ -574,6 +712,7 @@ public sealed class HytaleModuleTests
             payload.GetProperty("clientExecutable").GetString().Should().Be(
                 HytaleLayout.ClientExecutable(Path.Combine(
                     data, "install", "release", "package", "game", "latest")));
+            payload.GetProperty("next").GetString().Should().Be("rl hytale setup --name <name>");
 
             var status = await host.Games.Single().InspectAsync();
             status.InstallState.Should().Be(LauncherGameInstallState.Installed);
@@ -707,12 +846,17 @@ public sealed class HytaleModuleTests
     private static ModuleServices Services(
         string root,
         bool provideOptions = true,
-        IGameLaunchGate? launchGate = null)
+        IGameLaunchGate? launchGate = null,
+        HttpMessageHandler? httpHandler = null,
+        int javaMajor = 25,
+        TestAccounts? accounts = null)
     {
         var services = new ModuleServices();
         services.Provide<IStore>(new InMemoryStore());
-        services.Provide<IJavaRuntimeProbe>(TestTree.Probe());
-        services.Provide(new HttpClient());
+        services.Provide<IJavaRuntimeProbe>(TestTree.Probe(javaMajor));
+        if (accounts is not null)
+            accounts.ProvideTo(services);
+        services.Provide(httpHandler is null ? new HttpClient() : new HttpClient(httpHandler));
         if (launchGate is not null)
             services.Provide<IGameLaunchGate>(launchGate);
         services.Provide(new ProductPaths(
@@ -734,7 +878,10 @@ public sealed class HytaleModuleTests
         string root,
         string? gameDirectory,
         string? rootSetting = null,
-        IGameLaunchGate? launchGate = null)
+        IGameLaunchGate? launchGate = null,
+        HttpMessageHandler? httpHandler = null,
+        int javaMajor = 25,
+        TestAccounts? accounts = null)
     {
         var configuration = new Dictionary<string, string>(StringComparer.Ordinal);
         if (gameDirectory is not null)
@@ -745,7 +892,9 @@ public sealed class HytaleModuleTests
             new HytaleModule(),
             new ModuleTestHostOptions
             {
-                Services = Services(root, provideOptions: false, launchGate: launchGate),
+                Services = Services(
+                    root, provideOptions: false, launchGate: launchGate,
+                    httpHandler: httpHandler, javaMajor: javaMajor, accounts: accounts),
                 Configuration = configuration,
                 Settings = Settings,
                 TrustLevel = TrustLevel.Unsigned,
@@ -764,8 +913,16 @@ public sealed class HytaleModuleTests
     private static JsonElement Payload(string output)
     {
         using var document = JsonDocument.Parse(output.Trim());
-        return document.RootElement.GetProperty("data")
-            .GetProperty("payload")
+        return document.RootElement.GetProperty("data").Clone();
+    }
+
+    private static JsonElement Error(string output)
+    {
+        using var document = JsonDocument.Parse(output.Trim());
+        return document.RootElement.GetProperty("diagnostics").EnumerateArray()
+            .FirstOrDefault(diagnostic =>
+                diagnostic.TryGetProperty("severity", out var severity)
+                && string.Equals(severity.GetString(), "Error", StringComparison.Ordinal))
             .Clone();
     }
 

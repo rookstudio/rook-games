@@ -6,9 +6,8 @@ namespace Re.Module.SS14;
 /// <summary>The SS14 server source behind the platform's neutral <c>rl servers</c> command. It
 /// reads the module's own hub/favorite cache and never starts a client or installs content.
 /// It also resolves a join request into the exact <c>rl ss14 play</c> command without starting
-/// a process. Join refusals throw <see cref="InvalidOperationException"/> whose message begins
-/// with one of <see cref="ServerBrowserErrorCodes"/> (also stored in <c>Data["code"]</c>), because
-/// the contract does not define a dedicated refusal exception type.</summary>
+/// a process. Join refusals throw <see cref="ServerBrowserException"/> carrying one of
+/// <see cref="ServerBrowserErrorCodes"/>.</summary>
 internal sealed class SS14ServerBrowser(SS14Game game) : IServerBrowser, IServerBrowserJoin
 {
     public string GameId => SS14GameStatus.EcosystemId;
@@ -30,7 +29,10 @@ internal sealed class SS14ServerBrowser(SS14Game game) : IServerBrowser, IServer
             ct).ConfigureAwait(false);
         return new LauncherServerBrowserList(
             result.Servers.Select(ToView).ToArray(),
-            result.Warnings.FirstOrDefault());
+            result.Warnings.FirstOrDefault())
+        {
+            Warnings = result.Warnings.ToArray(),
+        };
     }
 
     /// <inheritdoc />
@@ -147,12 +149,8 @@ internal sealed class SS14ServerBrowser(SS14Game game) : IServerBrowser, IServer
         }
     }
 
-    private static InvalidOperationException Refuse(string code, string message)
-    {
-        var exception = new InvalidOperationException($"{code}: {message}");
-        exception.Data["code"] = code;
-        return exception;
-    }
+    private static ServerBrowserException Refuse(string code, string message) =>
+        new(code, message);
 
     private static LauncherServerBrowserView ToView(SS14ServerView server) => new(
         server.Address,

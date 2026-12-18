@@ -4,6 +4,7 @@ using Re.Contracts.Commands;
 namespace Re.Module.Minecraft;
 
 /// <summary>Captures an instance's user-owned storage into a restorable snapshot.</summary>
+[Payload(typeof(LauncherSnapshotView))]
 [Command("re.product/minecraft.snapshot.create", Summary = "Snapshot an instance's saves and config",
     Examples = new[] { "rl minecraft snapshot create MyPack --label pre-update" })]
 public sealed class SnapshotCreateCommand(ISnapshotOperations service)

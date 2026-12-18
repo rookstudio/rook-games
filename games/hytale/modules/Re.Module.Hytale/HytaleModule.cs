@@ -36,6 +36,7 @@ public sealed class HytaleModule : ILauncherModule
     public void Register(IModuleBuilder builder)
     {
         ArgumentNullException.ThrowIfNull(builder);
+        PayloadMetadata.Register(HytalePayloadJsonContext.Default);
         var services = builder.Services;
         var paths = services.Require<ProductPaths>();
         var options = services.Require<ModuleOptions>();
@@ -46,7 +47,6 @@ public sealed class HytaleModule : ILauncherModule
         var processes = services.Find<IProcessQuery>();
         var playStats = services.Find<IPlayStats>();
         var launchOutputs = services.Find<ILaunchSessionOutputs>();
-        var daemon = services.Find<DaemonGateway>();
         var launchGate = services.Find<IGameLaunchGate>();
 
         var discovery = new HytaleDiscovery(new HytaleDiscoveryOptions(
@@ -120,7 +120,6 @@ public sealed class HytaleModule : ILauncherModule
                 options.Progress,
                 playStats,
                 accounts,
-                daemon,
                 launchGate));
         builder.AddPlugin(
             HytaleCatalogPlugin.Id,

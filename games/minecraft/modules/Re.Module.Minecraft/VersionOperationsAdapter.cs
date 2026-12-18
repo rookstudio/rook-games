@@ -199,7 +199,7 @@ internal sealed class VersionOperationsAdapter(IMinecraftVersionCatalog catalog)
         return new RichProductResult(
             true, fields,
             ProductPresentation.Panel($"{DisplayLoader(entry.Loader)} {entry.Version}", fields),
-            View(matches[0]));
+            new MinecraftVersionShowView("loader", Vanilla: null, View(matches[0])));
     }
 
     private async Task<ProductCommandResult> RefreshAsync(
@@ -231,7 +231,12 @@ internal sealed class VersionOperationsAdapter(IMinecraftVersionCatalog catalog)
                     : "not present or unwritable; the next operation revalidates on its own lifetime"),
         };
         return new RichProductResult(
-            true, fields, ProductPresentation.Panel("Catalog refresh", fields));
+            true, fields, ProductPresentation.Panel("Catalog refresh", fields),
+            new MinecraftVersionRefreshView(
+                result.VersionCount,
+                result.CatalogStored,
+                result.RefreshedUtc,
+                result.IndexCacheCleared));
     }
 
     // "all", or at least one named prefix. Empty or whitespace is no consent. Mirrors the parse
@@ -255,7 +260,7 @@ internal sealed class VersionOperationsAdapter(IMinecraftVersionCatalog catalog)
         };
         return new RichProductResult(
             true, fields, ProductPresentation.Panel($"Vanilla {entry.Version}", fields),
-            View(entry));
+            new MinecraftVersionShowView("vanilla", View(entry), Loader: null));
     }
 
     private static LauncherVersionView View(MinecraftVersionInfo entry) =>

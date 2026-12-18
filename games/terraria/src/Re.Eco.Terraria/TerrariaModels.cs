@@ -128,7 +128,11 @@ public sealed record TerrariaCatalogSearch(
 public sealed record TerrariaProgress(string Stage, double Fraction);
 
 /// <summary>One result of a mod enable/disable request, in the same shape every surface reads.</summary>
-public sealed record TerrariaModToggle(string Mod, bool Enabled);
+public sealed record TerrariaModToggle(string Mod, bool Enabled)
+{
+    /// <summary>The continuation command when the toggle was refused.</summary>
+    public string? Next { get; init; }
+}
 
 /// <summary>A local .tmod file that was skipped or an identity collision that was observed.</summary>
 public sealed record TerrariaModIssue(string File, string Reason);
@@ -204,6 +208,9 @@ public sealed record TerrariaActionResult(
     /// the request, otherwise <see cref="TerrariaLaunchOutcome.Refused"/>. Null for previews and
     /// install requests. Never a synthetic exit code.</summary>
     public string? LaunchOutcome { get; init; }
+
+    /// <summary>Non-fatal warnings from the launch gate or workflow.</summary>
+    public IReadOnlyList<string> Warnings { get; init; } = [];
 
     /// <summary>A result that describes what would happen without starting Steam.</summary>
     public static TerrariaActionResult Describe(

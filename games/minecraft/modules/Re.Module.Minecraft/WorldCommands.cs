@@ -86,6 +86,7 @@ public sealed record WorldBackupInput(
     string? Instance = null);
 
 /// <summary>Lists backups the launcher wrote for an instance.</summary>
+[Payload(typeof(MinecraftWorldBackupList))]
 [Command("re.product/minecraft.world.backups", Summary = "List world backups",
     Examples = new[] { "rl minecraft world backups" })]
 internal sealed class WorldBackupsCommand(IWorldOperations service)
@@ -148,6 +149,7 @@ public sealed record WorldRestoreInput(
     string? Instance = null);
 
 /// <summary>Deletes one world directory.</summary>
+[Payload(typeof(MinecraftWorldDeleteView))]
 [Command("re.product/minecraft.world.delete", Summary = "Delete a Minecraft world",
     Description = "Permanently delete a world. Refuses to run without --yes.",
     Examples = new[] { "rl minecraft world delete MyWorld --yes" })]

@@ -3,7 +3,6 @@ using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Re.Abi;
 using Re.Accounts;
-using Re.Application.Operations;
 using Re.Eco.Minecraft;
 using Re.Eco.Minecraft.Instances;
 using Re.Kernel;
@@ -59,7 +58,9 @@ internal sealed class MinecraftModuleFixture : IAsyncDisposable
     public static async Task<MinecraftModuleFixture> StartAsync(
         IContentReferences? contentReferences = null,
         IReadOnlyDictionary<string, string>? configuration = null,
-        Func<Account, string?, AccountHealth>? accountHealth = null)
+        Func<Account, string?, AccountHealth>? accountHealth = null,
+        IGameLaunchGate? launchGate = null,
+        IContentUpdateGate? updateGate = null)
     {
         var root = Path.Combine(
             Path.GetTempPath(), "re-minecraft-module-tests", Guid.NewGuid().ToString("n"));
@@ -76,6 +77,10 @@ internal sealed class MinecraftModuleFixture : IAsyncDisposable
 
         var http = new TestHttpHandler();
         services.Provide(http.CreateClient());
+        if (launchGate is not null)
+            services.Provide<IGameLaunchGate>(launchGate);
+        if (updateGate is not null)
+            services.Provide<IContentUpdateGate>(updateGate);
 
         var accounts = new TestAccounts();
         accounts.Providers.Register(new TestAccountProvider(
@@ -97,10 +102,6 @@ internal sealed class MinecraftModuleFixture : IAsyncDisposable
 
         var workspace = new KernelWorkspace(Path.Combine(root, "kernel"));
         services.Provide(workspace);
-        services.Provide(new DaemonGateway(
-            Path.Combine(root, "daemon.sock"),
-            Path.Combine(root, "daemon.pid"),
-            new UnlaunchedDaemon()));
 
         var prompt = new TestPrompt();
         var fixture = new MinecraftModuleFixture(
@@ -183,6 +184,15 @@ internal sealed class MinecraftModuleFixture : IAsyncDisposable
         return run;
     }
 
+    /// <summary>Runs one command line and requires it to fail.</summary>
+    public async Task<ModuleRun> Fails(params string[] args)
+    {
+        var run = await Host.RunAsync(args);
+        run.Succeeded.Should().BeFalse(
+            $"command '{string.Join(' ', args)}' unexpectedly succeeded: {run.StandardOutput}");
+        return run;
+    }
+
     /// <summary>Creates an instance through the real command and returns its canonical id.</summary>
     public async Task<string> CreateInstanceAsync(
         string name,
@@ -233,10 +243,17 @@ internal sealed class MinecraftModuleFixture : IAsyncDisposable
     public static JsonElement Payload(string output)
     {
         using var document = JsonDocument.Parse(output.Trim());
-        var data = document.RootElement.GetProperty("data");
-        return data.TryGetProperty("payload", out var payload)
-            ? payload.Clone()
-            : data.Clone();
+        return document.RootElement.GetProperty("data").Clone();
+    }
+
+    public static JsonElement Error(string output)
+    {
+        using var document = JsonDocument.Parse(output.Trim());
+        return document.RootElement.GetProperty("diagnostics").EnumerateArray()
+            .FirstOrDefault(diagnostic =>
+                diagnostic.TryGetProperty("severity", out var severity)
+                && string.Equals(severity.GetString(), "Error", StringComparison.Ordinal))
+            .Clone();
     }
 
     public async ValueTask DisposeAsync()
@@ -253,11 +270,6 @@ internal sealed class MinecraftModuleFixture : IAsyncDisposable
         catch (UnauthorizedAccessException)
         {
         }
-    }
-
-    private sealed class UnlaunchedDaemon : IDaemonLauncher
-    {
-        public Task<int?> StartAsync(CancellationToken ct) => Task.FromResult<int?>(null);
     }
 
     private sealed class TestAccountProvider(

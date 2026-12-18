@@ -1,7 +1,6 @@
 using Re.Abi;
 using Re.Application;
 using Re.Application.Execution;
-using Re.Application.Operations;
 using Re.Application.Reconciliation;
 using Re.Eco.Minecraft;
 using Re.Eco.Minecraft.Instances;
@@ -12,6 +11,15 @@ using Re.Vocab.Core;
 
 namespace Re.Module.Minecraft;
 
+/// <summary>The typed result of applying one mod desired-state operation.</summary>
+public sealed record MinecraftModApplyView(
+    string Instance,
+    string Operation,
+    long Revision,
+    string Generation,
+    int Mods,
+    int Applied);
+
 /// <summary>Instance-aware mod desired-state operations backed by one Minecraft plugin. Search is
 /// always available; every command is registered from its attribute, while a write refuses at
 /// execution time when this build wired no reconciliation workflow, because every mod change records
@@ -21,8 +29,6 @@ internal sealed class ModProductPlugin(
     MinecraftPlugin minecraft,
     ReconciliationWorkflow? reconciliation = null,
     IProgress<OperationProgress>? progress = null,
-    DaemonGateway? daemon = null,
-    bool machineReadable = false,
     MinecraftContentDeployment? deployment = null) : IPlugin
 {
     internal static readonly PluginId Id = new("re.product.mod");
@@ -55,10 +61,7 @@ internal sealed class ModProductPlugin(
             ? null
             : new ReconciliationOperationWorkflow(
                 new OperationOrchestrator(_jobs, progress: progress), reconciliation),
-        daemon,
-        machineReadable,
-        progress,
-        deployment);
+        deployment: deployment);
 
     public Task ActivateAsync(IActivationContext context, CancellationToken ct)
     {
@@ -84,9 +87,6 @@ internal sealed class ModOperationsAdapter(
     MinecraftModRegistry? mods = null,
     ReconciliationWorkflow? reconciliation = null,
     ReconciliationOperationWorkflow? operations = null,
-    DaemonGateway? daemon = null,
-    bool machineReadable = false,
-    IProgress<OperationProgress>? progress = null,
     MinecraftContentDeployment? deployment = null) : IModOperations
 {
     public async Task<ProductCommandResult> ExecuteAsync(
@@ -116,7 +116,10 @@ internal sealed class ModOperationsAdapter(
             [
                 new ResultField("Error code", "mod.search.unsupported"),
                 new ResultField("Error", exception.Message),
-            ]);
+            ])
+            {
+                Error = new ProductError("mod.search.unsupported", exception.Message),
+            };
         }
         catch (ModResolutionException exception)
         {
@@ -124,7 +127,10 @@ internal sealed class ModOperationsAdapter(
             [
                 new ResultField("Error code", "mod.resolution"),
                 new ResultField("Error", exception.Message),
-            ]);
+            ])
+            {
+                Error = new ProductError("mod.resolution", exception.Message),
+            };
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -314,21 +320,27 @@ internal sealed class ModOperationsAdapter(
             if (localError is not null
                 && await localError().ConfigureAwait(false) is { } local)
                 return ProductCommandResult.Failure(local);
+            const string sourcesMessage =
+                "Mod changes resolve provider metadata and download files over the network; "
+                + "re-run with --allow-sources all (or the provider host prefixes) to permit it.";
             return new ProductCommandResult(false,
             [
                 new ResultField("Error code", "minecraft.sources"),
-                new ResultField("Error",
-                    "Mod changes resolve provider metadata and download files over the network; "
-                    + "re-run with --allow-sources all (or the provider host prefixes) to permit it."),
-            ]);
+                new ResultField("Error", sourcesMessage),
+            ])
+            {
+                Error = new ProductError("minecraft.sources", sourcesMessage),
+            };
         }
 
-        // For a background submit, refuse before recording anything if no daemon can serve it, so a
-        // missing daemon never leaves a pending revision lingering unapplied on the instance.
-        if (background
-            && await DaemonBackground.UnavailableAsync(daemon, ct).ConfigureAwait(false)
-                is { } unavailable)
-            return unavailable;
+        // For a background request, refuse before recording anything so a pending revision never
+        // lingers unapplied without a foreground apply path.
+        if (background)
+        {
+            return ProductCommandResult.Failed(new ProductError(
+                "minecraft.background-unavailable",
+                "Background operations are not available in this build."));
+        }
 
         var pending = await change(registry, ct).ConfigureAwait(false);
 
@@ -346,26 +358,14 @@ internal sealed class ModOperationsAdapter(
                 new ResultField("Revision", confirmed.Revision.ToString()),
                 new ResultField("Generation", pending.Recipe.Generation),
                 new ResultField("Mods", pending.Lock.Mods.Count.ToString()),
-            ]);
-        }
-
-        // A background submit hands the long apply to the daemon: the pending revision is durable in
-        // the store, so the daemon reconciles the instance and confirms this exact revision itself.
-        if (background)
-        {
-            var subject = await instances.GetAsync(instance, ct).ConfigureAwait(false)
-                ?? throw new MinecraftInstanceNotFoundException(instance);
-            var submit = new DaemonRequest(
-                DaemonProtocol.Submit,
-                Kind: "mod",
-                Target: subject.Id,
-                // The inline path reconciles using the caller's --allow-sources; carry the same
-                // across the socket so the daemon's fetches honour the same consent.
-                AllowSources: SourceConsent.Wire(allowSources),
-                Revision: pending.Lock.Revision,
-                Generation: pending.Recipe.Generation);
-            return await DaemonBackground.SubmitAsync(daemon!, machineReadable, submit, ct, progress)
-                .ConfigureAwait(false);
+            ],
+            new MinecraftModApplyView(
+                instance,
+                operation,
+                confirmed.Revision,
+                pending.Recipe.Generation,
+                pending.Lock.Mods.Count,
+                Applied: 0));
         }
 
         var request = new ReconciliationApplyRequest(
@@ -382,12 +382,18 @@ internal sealed class ModOperationsAdapter(
             var outcome = await operations.InstallAsync(
                 $"mod:{operation}:{instance}", request, ct).ConfigureAwait(false);
             if (outcome.Value is not { } value)
+            {
+                var message = $"The mod {operation} operation did not complete ({outcome.Status}).";
                 return new ProductCommandResult(false,
                 [
                     new ResultField("Instance", instance),
                     new ResultField("Operation", $"mod {operation}"),
                     new ResultField("Status", outcome.Status.ToString()),
-                ]);
+                ])
+                {
+                    Error = new ProductError("minecraft.operation-failed", message),
+                };
+            }
             applied = value;
         }
         else
@@ -396,6 +402,13 @@ internal sealed class ModOperationsAdapter(
         }
         if (!applied.Succeeded)
         {
+            var failed = applied.Failed.Count == 0
+                ? "none"
+                : string.Join("; ", applied.Failed.Select(failure =>
+                    $"{failure.Step.Value}: {failure.Code}"));
+            var message = failed == "none"
+                ? $"The mod {operation} operation did not complete ({applied.Status})."
+                : $"The mod {operation} operation failed: {failed}";
             return new ProductCommandResult(false,
             [
                 new ResultField("Instance", instance),
@@ -403,11 +416,11 @@ internal sealed class ModOperationsAdapter(
                 new ResultField("Status", applied.Status.ToString()),
                 new ResultField("Outcome", applied.Outcome.ToString()),
                 new ResultField("Applied", applied.Applied.ToString()),
-                new ResultField("Failed", applied.Failed.Count == 0
-                    ? "none"
-                    : string.Join("; ", applied.Failed.Select(failure =>
-                        $"{failure.Step.Value}: {failure.Code}"))),
-            ]);
+                new ResultField("Failed", failed),
+            ])
+            {
+                Error = new ProductError("minecraft.mod-apply-failed", message),
+            };
         }
 
         // The Forge-family `mods/` directory is engine-owned: once reconciliation has fetched the
@@ -430,14 +443,18 @@ internal sealed class ModOperationsAdapter(
                     ct).ConfigureAwait(false);
                 if (!deployed.Applied)
                 {
+                    const string message = "The mods directory deployment did not apply.";
                     return new ProductCommandResult(false,
                     [
                         new ResultField("Error code", "minecraft.deployment"),
-                        new ResultField("Error", "The mods directory deployment did not apply."),
+                        new ResultField("Error", message),
                         new ResultField("Instance", instance),
                         new ResultField("Operation", $"mod {operation}"),
                         new ResultField("Generation", pending.Recipe.Generation),
-                    ]);
+                    ])
+                    {
+                        Error = new ProductError("minecraft.deployment", message),
+                    };
                 }
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
@@ -449,7 +466,10 @@ internal sealed class ModOperationsAdapter(
                     new ResultField("Instance", instance),
                     new ResultField("Operation", $"mod {operation}"),
                     new ResultField("Generation", pending.Recipe.Generation),
-                ]);
+                ])
+                {
+                    Error = new ProductError("minecraft.deployment", exception.Message),
+                };
             }
         }
 
@@ -463,7 +483,14 @@ internal sealed class ModOperationsAdapter(
             new ResultField("Generation", pending.Recipe.Generation),
             new ResultField("Mods", pending.Lock.Mods.Count.ToString()),
             new ResultField("Applied", applied.Applied.ToString()),
-        ]);
+        ],
+        new MinecraftModApplyView(
+            instance,
+            operation,
+            active.Revision,
+            pending.Recipe.Generation,
+            pending.Lock.Mods.Count,
+            applied.Applied));
     }
 
     /// <summary>True when this build can materialize a mod generation; a content apply delegates

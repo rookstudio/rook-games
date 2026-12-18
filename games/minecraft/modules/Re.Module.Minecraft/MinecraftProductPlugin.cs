@@ -3,7 +3,6 @@ using Re.Accounts;
 using Re.Application;
 using Re.Application.Execution;
 using Re.Application.Launching;
-using Re.Application.Operations;
 using Re.Application.Reconciliation;
 using Re.Module.Sdk;
 using Re.Eco.Minecraft;
@@ -24,7 +23,6 @@ internal sealed class MinecraftProductPlugin(
     Func<IStore, MinecraftJavaRuntimeFacade>? java = null,
     IProgress<OperationProgress>? progress = null,
     InstanceIconStore? icons = null,
-    DaemonGateway? daemon = null,
     bool machineReadable = false,
     bool promptBridge = false,
     Func<MinecraftInstance, CancellationToken, Task>? deleteStorage = null,
@@ -57,10 +55,7 @@ internal sealed class MinecraftProductPlugin(
             reconciliation is null || _jobs is null
                 ? null
                 : new ReconciliationOperationWorkflow(
-                    new OperationOrchestrator(_jobs, progress: progress), reconciliation),
-            daemon,
-            machineReadable,
-            progress));
+                    new OperationOrchestrator(_jobs, progress: progress), reconciliation)));
         // Register through [Command] metadata once per operations service. The instance and Java
         // plugins share this assembly, so the service type is what keeps their routes disjoint.
         builder.AddCommandsFromAssembly(
@@ -94,13 +89,11 @@ internal sealed class MinecraftProductPlugin(
                 : new LaunchOperationWorkflow(
                     new OperationOrchestrator(_jobs, progress: progress), launch),
             icons,
-            daemon,
             machineReadable,
             promptBridge,
             deleteStorage,
             versionCatalog,
             _store,
-            progress,
             launchGate,
             updateGate,
             deployment);
@@ -134,14 +127,8 @@ internal sealed class MinecraftProductPlugin(
             ct).ConfigureAwait(false);
         if (result.Succeeded)
             return new NetplayJoinResult(true);
-        var errorField = result.Fields.FirstOrDefault(field => field.Label == "Error");
-        var nextField = result.Fields.FirstOrDefault(field => field.Label == "Next");
-        var error = result.Error?.Message
-            ?? (errorField.Label is null ? null : errorField.Value)
-            ?? "Minecraft launch failed.";
-        var next = result.Error?.Next
-            ?? (nextField.Label is null ? null : nextField.Value);
-        return new NetplayJoinResult(false, error, next);
+        var error = result.Error?.Message ?? "Minecraft launch failed.";
+        return new NetplayJoinResult(false, error, result.Error?.Next);
     }
 }
 
@@ -153,10 +140,7 @@ internal sealed class JavaOperationsAdapter(
     MinecraftJavaRuntimeFacade java,
     MinecraftInstanceRegistry instances,
     ReconciliationWorkflow? reconciliation = null,
-    ReconciliationOperationWorkflow? operations = null,
-    DaemonGateway? daemon = null,
-    bool machineReadable = false,
-    IProgress<OperationProgress>? progress = null) : IJavaOperations
+    ReconciliationOperationWorkflow? operations = null) : IJavaOperations
 {
     public async Task<ProductCommandResult> ExecuteAsync(
         string operation,
@@ -214,27 +198,31 @@ internal sealed class JavaOperationsAdapter(
                 "Managed Java installation is not available in this build.");
         if (input.Major <= 0)
             return ProductCommandResult.Failure("A Java major version must be positive.");
-        // Refuse a background submit before SetManagedAsync resolves and records a pending generation
-        // that would otherwise linger unapplied when no daemon is running to materialize it.
-        if (input.Background
-            && await DaemonBackground.UnavailableAsync(daemon, ct).ConfigureAwait(false)
-                is { } unavailable)
-            return unavailable;
+        // Refuse a background request before SetManagedAsync resolves and records a pending
+        // generation that no foreground operation would materialize.
+        if (input.Background)
+        {
+            return ProductCommandResult.Failed(new ProductError(
+                "minecraft.background-unavailable",
+                "Background operations are not available in this build."));
+        }
 
         var instanceId = await InstanceIdAsync(input.Instance, ct);
         var inspection = await java.InspectAsync(instanceId, ct);
         if (inspection.RequiredMajor is { } required && required != input.Major)
         {
+            var message = $"Instance '{instanceId}' requires Java {required}, not {input.Major}.";
+            var next = $"rl minecraft java install {required} --instance {instanceId}";
             return new ProductCommandResult(false,
             [
                 new ResultField("Instance", instanceId),
                 new ResultField("Error code", "minecraft.java.major-mismatch"),
-                new ResultField(
-                    "Error",
-                    $"Instance '{instanceId}' requires Java {required}, not {input.Major}."),
-                new ResultField(
-                    "Next", $"rl minecraft java install {required} --instance {instanceId}"),
-            ]);
+                new ResultField("Error", message),
+                new ResultField("Next", next),
+            ])
+            {
+                Error = new ProductError("minecraft.java.major-mismatch", message, next),
+            };
         }
 
         var selected = await java.SetManagedAsync(instanceId, ct);
@@ -247,24 +235,6 @@ internal sealed class JavaOperationsAdapter(
         var pending = await java.PendingManagedAsync(instanceId, ct)
             ?? throw new InvalidOperationException(
                 "No pending managed Java generation was prepared.");
-
-        // The pending generation is durable, so a background submit hands the multi-minute JRE fetch
-        // and the confirm to the daemon: it reconciles the runtime tree and promotes this exact
-        // revision on success, exactly as the inline path below does in-process.
-        if (input.Background)
-        {
-            var submit = new DaemonRequest(
-                DaemonProtocol.Submit,
-                Kind: "java",
-                Target: instanceId,
-                // The inline path reconciles with the caller's --allow-sources; carry the same across
-                // the socket so the daemon's runtime fetch honours the same consent.
-                AllowSources: SourceConsent.Wire(input.AllowSources),
-                Revision: pending.State.Revision,
-                Generation: pending.Generation.Generation);
-            return await DaemonBackground.SubmitAsync(daemon!, machineReadable, submit, ct, progress)
-                .ConfigureAwait(false);
-        }
 
         var request = new ReconciliationApplyRequest(
             new ReconciliationTarget(instanceId, MinecraftPlugin.Kind),
@@ -279,11 +249,18 @@ internal sealed class JavaOperationsAdapter(
             var outcome = await operations.InstallAsync(
                 $"java:install:{instanceId}", request, ct);
             if (outcome.Value is not { } value)
+            {
+                var message = $"The Java runtime installation for '{instanceId}' did not complete "
+                    + $"({outcome.Status}).";
                 return new ProductCommandResult(false,
                 [
                     new ResultField("Instance", instanceId),
                     new ResultField("Status", outcome.Status.ToString()),
-                ]);
+                ])
+                {
+                    Error = new ProductError("minecraft.java.install-failed", message),
+                };
+            }
             applied = value;
         }
         else
@@ -292,17 +269,25 @@ internal sealed class JavaOperationsAdapter(
         }
         if (!applied.Succeeded)
         {
+            var failed = applied.Failed.Count == 0
+                ? "none"
+                : string.Join("; ", applied.Failed.Select(failure =>
+                    $"{failure.Step.Value}: {failure.Code}"));
+            var message = failed == "none"
+                ? $"The Java runtime installation for '{instanceId}' did not complete "
+                    + $"({applied.Status})."
+                : $"The Java runtime installation for '{instanceId}' failed: {failed}";
             return new ProductCommandResult(false,
             [
                 new ResultField("Instance", instanceId),
                 new ResultField("Status", applied.Status.ToString()),
                 new ResultField("Outcome", applied.Outcome.ToString()),
                 new ResultField("Applied", applied.Applied.ToString()),
-                new ResultField("Failed", applied.Failed.Count == 0
-                    ? "none"
-                    : string.Join("; ", applied.Failed.Select(failure =>
-                        $"{failure.Step.Value}: {failure.Code}"))),
-            ]);
+                new ResultField("Failed", failed),
+            ])
+            {
+                Error = new ProductError("minecraft.java.install-failed", message),
+            };
         }
 
         var confirmed = await java.ConfirmManagedAsync(
@@ -424,13 +409,11 @@ internal sealed class InstanceOperationsAdapter(
     ReconciliationOperationWorkflow? reconciliationOperations = null,
     LaunchOperationWorkflow? launchOperations = null,
     InstanceIconStore? icons = null,
-    DaemonGateway? daemon = null,
     bool machineReadable = false,
     bool promptBridge = false,
     Func<MinecraftInstance, CancellationToken, Task>? deleteStorage = null,
     Func<IMinecraftVersionCatalog>? versionCatalog = null,
     IStore? store = null,
-    IProgress<OperationProgress>? progress = null,
     IGameLaunchGate? launchGate = null,
     IContentUpdateGate? updateGate = null,
     MinecraftContentDeployment? deployment = null)
@@ -482,11 +465,9 @@ internal sealed class InstanceOperationsAdapter(
                 ("instance.plan", InstancePlanInput value) when reconciliation is not null =>
                     await PlanAsync(value, ct),
                 ("instance.install", InstanceInstallInput { Background: true } value) =>
-                    await BackgroundAsync(
-                        value.Instance, value.AllowSources, repair: false, value.Demo, ct),
+                    BackgroundRefusal(value.Demo),
                 ("instance.repair", InstanceRepairInput { Background: true } value) =>
-                    await BackgroundAsync(
-                        value.Instance, value.AllowSources, repair: true, value.Demo, ct),
+                    BackgroundRefusal(value.Demo),
                 ("instance.install", InstanceInstallInput value)
                     when reconciliationOperations is not null =>
                     await ApplyAsync(value.Instance, value.AllowSources, repair: false, value.Demo, ct),
@@ -513,7 +494,11 @@ internal sealed class InstanceOperationsAdapter(
                 new ResultField("Error", ex.Message),
                 new ResultField("Next", "rl minecraft play"),
                 new ResultField("See also", "rl minecraft instance list"),
-            ]);
+            ])
+            {
+                Error = new ProductError(
+                    "minecraft.instance.not-found", ex.Message, "rl minecraft play"),
+            };
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -522,8 +507,8 @@ internal sealed class InstanceOperationsAdapter(
     }
 
     /// <summary>A prompt may be asked when the host supplied a usable prompt. A plain
-    /// <c>--json</c> run has no answer channel, but the daemon's prompt bridge does; the host reports
-    /// that explicitly through <c>ModuleOptions.PromptBridge</c>.</summary>
+    /// <c>--json</c> run has no answer channel. The host reports prompt support explicitly through
+    /// <c>ModuleOptions.PromptBridge</c>.</summary>
     private bool CanPrompt(IExecutionContext context) =>
         (!machineReadable || promptBridge) && context.CanPrompt;
 
@@ -582,7 +567,7 @@ internal sealed class InstanceOperationsAdapter(
                 : decision.BlockingReason;
             var error = new ProductError(
                 $"{MinecraftPlugin.EcosystemId}.update-required",
-                $"{reason} Run: {next}",
+                reason,
                 next);
             return new ProductCommandResult(false,
             [
@@ -591,7 +576,13 @@ internal sealed class InstanceOperationsAdapter(
                 new ResultField("Error code", error.Code),
                 new ResultField("Refusal", error.Message),
                 new ResultField("Next", next),
-            ])
+            ],
+            new MinecraftLaunchRefusalView(
+                instance.Id,
+                error.Code,
+                error.Message,
+                next,
+                warnings.ToArray()))
             {
                 Error = error,
             };
@@ -621,16 +612,25 @@ internal sealed class InstanceOperationsAdapter(
                 account = await MinecraftLicense.AccountForAsync(accounts, instance, ct);
                 if (account is null)
                 {
-                    return new ProductCommandResult(false,
-                    [
-                        .. warnings.Select(warning => new ResultField("Warning", warning)),
-                        new ResultField(
-                            "Error", "No Microsoft account that owns Minecraft: Java Edition is "
-                            + "selected."),
-                        new ResultField("Next", MinecraftLicense.CapabilityLoginCommand),
-                        new ResultField("Or", "rl minecraft instance launch " + instance.Id
-                            + " --demo --allow-launch"),
-                    ]);
+                    const string message =
+                        "No Microsoft account that owns Minecraft: Java Edition is selected.";
+                    return WithLaunchRefusal(
+                        new ProductCommandResult(false,
+                        [
+                            .. warnings.Select(warning => new ResultField("Warning", warning)),
+                            new ResultField("Error", message),
+                            new ResultField("Next", MinecraftLicense.CapabilityLoginCommand),
+                            new ResultField("Or", "rl minecraft instance launch " + instance.Id
+                                + " --demo --allow-launch"),
+                        ])
+                        {
+                            Error = new ProductError(
+                                "minecraft.license-required",
+                                message,
+                                MinecraftLicense.CapabilityLoginCommand),
+                        },
+                        instance.Id,
+                        warnings);
                 }
             }
             account ??= await LaunchAccountAsync(input.Account, instance.SelectedAccountId, ct);
@@ -639,7 +639,9 @@ internal sealed class InstanceOperationsAdapter(
             // without --offline. --offline additionally requires the resolved account itself to
             // carry the official Microsoft ownership proof.
             if (input.Offline && !MinecraftLicense.Owns(accountSessions, account))
-                return WithWarnings(MinecraftLicense.OfflineRefusal(), warnings);
+                return WithWarnings(
+                    WithLaunchRefusal(MinecraftLicense.OfflineRefusal(), instance.Id, warnings),
+                    warnings);
             if (!input.Offline && account.IsOffline)
             {
                 var offlineRefusal = new ProductError(
@@ -649,17 +651,20 @@ internal sealed class InstanceOperationsAdapter(
                     + "or start the official demo with --demo.",
                     MinecraftLicense.CapabilityLoginCommand);
                 return WithWarnings(
-                    new ProductCommandResult(false,
-                    [
-                        new ResultField("Error code", offlineRefusal.Code),
-                        new ResultField("Refusal", offlineRefusal.Message),
-                        new ResultField("Next", MinecraftLicense.CapabilityLoginCommand),
-                        new ResultField("Or", "rl minecraft instance launch " + instance.Id
-                            + " --demo --allow-launch"),
-                    ])
-                    {
-                        Error = offlineRefusal,
-                    },
+                    WithLaunchRefusal(
+                        new ProductCommandResult(false,
+                        [
+                            new ResultField("Error code", offlineRefusal.Code),
+                            new ResultField("Refusal", offlineRefusal.Message),
+                            new ResultField("Next", MinecraftLicense.CapabilityLoginCommand),
+                            new ResultField("Or", "rl minecraft instance launch " + instance.Id
+                                + " --demo --allow-launch"),
+                        ])
+                        {
+                            Error = offlineRefusal,
+                        },
+                        instance.Id,
+                        warnings),
                     warnings);
             }
         }
@@ -679,16 +684,19 @@ internal sealed class InstanceOperationsAdapter(
                         + "the official demo with --demo.",
                         MinecraftLicense.DemoCommand);
                     return WithWarnings(
-                        new ProductCommandResult(false,
-                        [
-                            new ResultField("Error code", sessionRefusal.Code),
-                            new ResultField("Refusal", sessionRefusal.Message),
-                            new ResultField("Next", MinecraftLicense.CapabilityLoginCommand),
-                            new ResultField("Or", MinecraftLicense.DemoCommand),
-                        ])
-                        {
-                            Error = sessionRefusal,
-                        },
+                        WithLaunchRefusal(
+                            new ProductCommandResult(false,
+                            [
+                                new ResultField("Error code", sessionRefusal.Code),
+                                new ResultField("Refusal", sessionRefusal.Message),
+                                new ResultField("Next", MinecraftLicense.CapabilityLoginCommand),
+                                new ResultField("Or", MinecraftLicense.DemoCommand),
+                            ])
+                            {
+                                Error = sessionRefusal,
+                            },
+                            instance.Id,
+                            warnings),
                         warnings);
                 }
                 try
@@ -699,7 +707,11 @@ internal sealed class InstanceOperationsAdapter(
                 catch (AccountProviderException exception)
                 {
                     return WithWarnings(
-                        ProductCommandResult.Failure(exception.Message), warnings);
+                        WithLaunchRefusal(
+                            ProductCommandResult.Failure(exception.Message),
+                            instance.Id,
+                            warnings),
+                        warnings);
                 }
             }
 
@@ -797,7 +809,16 @@ internal sealed class InstanceOperationsAdapter(
                 fields.Add(new ResultField("Recovered", string.Join("; ", result.Recovered)));
             // Exit success needs both the domain outcome and the operation status: a declined dry run
             // succeeds domain-side with a successful operation, while a refused launch fails either way.
-            var commandResult = new ProductCommandResult(
+            var launchFailure = result.Refusal is { } launchRefusal
+                ? new ProductError(launchRefusal.Code, launchRefusal.Message, launchRefusal.Next)
+                : !result.Succeeded || !operationResult.IsSuccess
+                    ? FirstOperationError(operationResult.Diagnostics)
+                        ?? new ProductError(
+                            "minecraft.launch-failed",
+                            result.Error
+                                ?? $"The launch did not succeed ({operationResult.Status}).")
+                    : null;
+            return new ProductCommandResult(
                 result.Succeeded && operationResult.IsSuccess,
                 fields,
                 new LauncherLaunchResult(
@@ -814,13 +835,10 @@ internal sealed class InstanceOperationsAdapter(
                     result.Error,
                     result.Diagnostics,
                     result.Caveat,
-                    result.Recovered));
-            return result.Refusal is { } launchRefusal
-                ? commandResult with
-                {
-                    Error = new ProductError(launchRefusal.Code, launchRefusal.Message, launchRefusal.Next),
-                }
-                : commandResult;
+                    result.Recovered))
+            {
+                Error = launchFailure,
+            };
         }
         finally
         {
@@ -840,9 +858,7 @@ internal sealed class InstanceOperationsAdapter(
             return await RequiredAccountAsync(instanceAccount, "instance-selected", ct);
         return await MinecraftLicense.AccountForAsync(accounts, instance: null, ct)
             ?? throw new InvalidOperationException(
-                "No Microsoft account that owns Minecraft: Java Edition is selected. Run '"
-                + MinecraftLicense.CapabilityLoginCommand
-                + "' and select it, or start the official demo with 'rl minecraft play --demo'.");
+                "No Microsoft account that owns Minecraft: Java Edition is selected.");
     }
 
     private async Task<Account?> OptionalAccountAsync(
@@ -933,22 +949,60 @@ internal sealed class InstanceOperationsAdapter(
     {
         if (reconciliationOperations is null || launchOperations is null)
         {
-            return ProductCommandResult.Failure(
-                "Play needs the install and launch workflows, which this build did not wire. "
-                + "Use the explicit 'rl minecraft instance' commands instead.");
+            var error = new ProductError(
+                "minecraft.play-unavailable",
+                "Play needs the install and launch workflows, which this build did not wire.",
+                "rl minecraft instance list");
+            return new ProductCommandResult(
+                false,
+                [
+                    new ResultField("Error code", error.Code),
+                    new ResultField("Error", error.Message),
+                    new ResultField("Next", error.Next!),
+                ],
+                PlayPayload(account: null, instance: null, error.Next))
+            {
+                Error = error,
+            };
         }
 
         var fields = new List<ResultField>();
-        var account = await ResolvePlayAccountAsync(input, context, fields, ct)
+        var accountResolution = await ResolvePlayAccountAsync(input, context, fields, ct)
             .ConfigureAwait(false);
+        var account = accountResolution.Account;
         if (account is null)
-            return new ProductCommandResult(false, fields);
+        {
+            var error = accountResolution.Error
+                ?? new ProductError(
+                    "minecraft.account-required",
+                    "No usable Minecraft account was resolved.");
+            return new ProductCommandResult(
+                false,
+                fields,
+                PlayPayload(account: null, instance: null, error.Next))
+            {
+                Error = error,
+            };
+        }
 
-        var instance = await ResolvePlayInstanceAsync(
+        var instanceResolution = await ResolvePlayInstanceAsync(
                 input, input.Demo ? null : account.Id, context, fields, ct)
             .ConfigureAwait(false);
+        var instance = instanceResolution.Instance;
         if (instance is null)
-            return new ProductCommandResult(false, fields);
+        {
+            var error = instanceResolution.Error
+                ?? new ProductError(
+                    "minecraft.instance-required",
+                    "No Minecraft instance was resolved.");
+            return new ProductCommandResult(
+                false,
+                fields,
+                PlayPayload(account, instance: null, error.Next))
+            {
+                Error = error,
+            };
+        }
 
         fields.Add(new ResultField("Instance", instance.Id));
         fields.Add(new ResultField("Minecraft", instance.GameVersion));
@@ -967,13 +1021,29 @@ internal sealed class InstanceOperationsAdapter(
             if (!input.Demo && !MinecraftLicense.Owns(accountSessions, account))
             {
                 var refusal = MinecraftLicense.Refusal(allowDemo: true);
-                return refusal with { Fields = [.. fields, .. refusal.Fields] };
+                var error = refusal.Error!;
+                return refusal with
+                {
+                    Fields = [.. fields, .. refusal.Fields],
+                    Payload = play with { Next = error.Next },
+                };
             }
 
-            var sources = await ResolvePlaySourceConsentAsync(input, instance, context, fields, ct)
+            var sourcesResolution = await ResolvePlaySourceConsentAsync(
+                    input, instance, context, fields, ct)
                 .ConfigureAwait(false);
+            var sources = sourcesResolution.Sources;
             if (sources is null)
-                return new ProductCommandResult(false, fields);
+            {
+                var error = sourcesResolution.Error
+                    ?? new ProductError(
+                        "minecraft.sources",
+                        "Downloads need consent; pass --allow-sources or --yes.");
+                return new ProductCommandResult(false, fields, play with { Next = error.Next })
+                {
+                    Error = error,
+                };
+            }
 
             var install = await ApplyAsync(instance.Id, sources, repair: false, input.Demo, ct)
                 .ConfigureAwait(false);
@@ -981,8 +1051,15 @@ internal sealed class InstanceOperationsAdapter(
             play = play with { Install = install.Succeeded ? "installed" : "failed" };
             if (!install.Succeeded)
             {
+                var error = install.Error
+                    ?? new ProductError(
+                        "minecraft.install-failed",
+                        "The Minecraft installation did not succeed.");
                 fields.AddRange(install.Fields);
-                return new ProductCommandResult(false, fields, play);
+                return new ProductCommandResult(false, fields, play with { Next = error.Next })
+                {
+                    Error = error,
+                };
             }
         }
         else
@@ -1006,13 +1083,16 @@ internal sealed class InstanceOperationsAdapter(
                 context, $"Launch {instance.DisplayName} now?", ct).ConfigureAwait(false);
             if (asked is null)
             {
-                fields.Add(new ResultField(
-                    "Error", "Starting the game needs consent; this run cannot ask."));
-                fields.Add(new ResultField(
-                    "Next", PlayCommandFor(instance, consentFlags)));
+                const string message = "Starting the game needs consent; this run cannot ask.";
+                var next = PlayCommandFor(instance, consentFlags);
+                fields.Add(new ResultField("Error", message));
+                fields.Add(new ResultField("Next", next));
                 return new ProductCommandResult(
                     false, fields,
-                    play with { Next = PlayCommandFor(instance, consentFlags) });
+                    play with { Next = next })
+                {
+                    Error = new ProductError("minecraft.consent-required", message, next),
+                };
             }
             launchConsent = asked == true;
         }
@@ -1041,8 +1121,15 @@ internal sealed class InstanceOperationsAdapter(
         };
         if (!launch.Succeeded)
         {
+            var error = launch.Error
+                ?? new ProductError(
+                    "minecraft.launch-failed",
+                    "The Minecraft launch did not succeed.");
             fields.AddRange(launch.Fields);
-            return new ProductCommandResult(false, fields, play);
+            return new ProductCommandResult(false, fields, play with { Next = error.Next })
+            {
+                Error = error,
+            };
         }
 
         // The launch result repeats the instance and account the guided result already named; the
@@ -1057,7 +1144,7 @@ internal sealed class InstanceOperationsAdapter(
     /// exist, and the selected account is reused. With --demo the run uses a synthetic local demo
     /// identity, never a stored account. With neither and no selected account the run refuses and
     /// names the Microsoft login: it never creates an offline account.</summary>
-    private async Task<Account?> ResolvePlayAccountAsync(
+    private async Task<(Account? Account, ProductError? Error)> ResolvePlayAccountAsync(
         PlayInput input,
         IExecutionContext context,
         List<ResultField> fields,
@@ -1067,10 +1154,10 @@ internal sealed class InstanceOperationsAdapter(
         {
             if (input.Account is not null)
             {
-                fields.Add(new ResultField(
-                    "Error", "--demo starts the account-free official demo and does not take "
-                    + "--account."));
-                return null;
+                const string message =
+                    "--demo starts the account-free official demo and does not take --account.";
+                fields.Add(new ResultField("Error", message));
+                return (null, new ProductError("minecraft.demo-account", message));
             }
             var name = input.OfflineName;
             if (name is null)
@@ -1081,11 +1168,11 @@ internal sealed class InstanceOperationsAdapter(
             }
             if (!IsValidOfflineName(name))
             {
-                fields.Add(new ResultField(
-                    "Error",
+                var message =
                     $"Demo player name '{name}' is invalid. Use 3-16 ASCII letters, digits or "
-                    + "underscores."));
-                return null;
+                    + "underscores.";
+                fields.Add(new ResultField("Error", message));
+                return (null, new ProductError("minecraft.demo-name", message));
             }
             var demo = new Account
             {
@@ -1095,7 +1182,7 @@ internal sealed class InstanceOperationsAdapter(
             };
             AddAccountFields(fields, demo);
             fields.Add(new ResultField("License", "official demo; no Microsoft account required"));
-            return demo;
+            return (demo, null);
         }
 
         if (input.Account is { } reference)
@@ -1103,14 +1190,15 @@ internal sealed class InstanceOperationsAdapter(
             var resolved = await accounts.ResolveAsync(reference, ct).ConfigureAwait(false);
             if (resolved is null)
             {
-                fields.Add(new ResultField(
-                    "Error", $"Account '{reference}' does not exist."));
+                var message = $"Account '{reference}' does not exist.";
+                fields.Add(new ResultField("Error", message));
                 fields.Add(new ResultField("Next", MinecraftLicense.CapabilityLoginCommand));
                 fields.Add(new ResultField("Or", MinecraftLicense.DemoCommand));
-                return null;
+                return (null, new ProductError(
+                    "minecraft.account-not-found", message, MinecraftLicense.CapabilityLoginCommand));
             }
             AddAccountFields(fields, resolved);
-            return resolved;
+            return (resolved, null);
         }
 
         var selected = await MinecraftLicense.AccountForAsync(accounts, instance: null, ct)
@@ -1118,14 +1206,16 @@ internal sealed class InstanceOperationsAdapter(
         if (selected is not null)
         {
             AddAccountFields(fields, selected);
-            return selected;
+            return (selected, null);
         }
 
-        fields.Add(new ResultField(
-            "Error", "No Microsoft account that owns Minecraft: Java Edition is selected."));
+        const string missing =
+            "No Microsoft account that owns Minecraft: Java Edition is selected.";
+        fields.Add(new ResultField("Error", missing));
         fields.Add(new ResultField("Next", MinecraftLicense.CapabilityLoginCommand));
         fields.Add(new ResultField("Or", MinecraftLicense.DemoCommand));
-        return null;
+        return (null, new ProductError(
+            "minecraft.license-required", missing, MinecraftLicense.CapabilityLoginCommand));
     }
 
     private static void AddAccountFields(List<ResultField> fields, Account account)
@@ -1159,7 +1249,7 @@ internal sealed class InstanceOperationsAdapter(
     /// selected one, the first existing one without a selection, or a newly created Main. A new
     /// instance takes an explicit --game-version or the catalog's recommended release; resolution
     /// failure names --game-version rather than inventing a version.</summary>
-    private async Task<MinecraftInstance?> ResolvePlayInstanceAsync(
+    private async Task<(MinecraftInstance? Instance, ProductError? Error)> ResolvePlayInstanceAsync(
         PlayInput input,
         string? accountId,
         IExecutionContext context,
@@ -1171,12 +1261,12 @@ internal sealed class InstanceOperationsAdapter(
             if (await instances.GetAsync(name, ct).ConfigureAwait(false) is { } existing)
             {
                 await instances.SelectAsync(existing.Id, ct).ConfigureAwait(false);
-                return existing;
+                return (existing, null);
             }
         }
         else if (await instances.SelectedAsync(ct).ConfigureAwait(false) is { } selected)
         {
-            return selected;
+            return (selected, null);
         }
         else
         {
@@ -1184,7 +1274,7 @@ internal sealed class InstanceOperationsAdapter(
             if (all.Count > 0)
             {
                 await instances.SelectAsync(all[0].Id, ct).ConfigureAwait(false);
-                return all[0];
+                return (all[0], null);
             }
         }
 
@@ -1201,15 +1291,13 @@ internal sealed class InstanceOperationsAdapter(
                     context.Prompt, versionCatalog, ct).ConfigureAwait(false);
                 if (version is null)
                 {
-                    fields.Add(new ResultField(
-                        "Error",
-                        "No supported Minecraft version was chosen. Run 'rl minecraft version list' "
-                        + "and pass --game-version."));
-                    fields.Add(new ResultField(
-                        "Next",
-                        $"rl minecraft play {input.Name ?? "Main"} "
-                        + "--game-version VERSION --yes"));
-                    return null;
+                    const string message =
+                        "No supported Minecraft version was chosen. Pass --game-version.";
+                    var next = $"rl minecraft play {input.Name ?? "Main"} "
+                        + "--game-version VERSION --yes";
+                    fields.Add(new ResultField("Error", message));
+                    fields.Add(new ResultField("Next", next));
+                    return (null, new ProductError("minecraft.version-required", message, next));
                 }
             }
             else
@@ -1217,14 +1305,14 @@ internal sealed class InstanceOperationsAdapter(
                 version = await RecommendedVersionAsync(ct).ConfigureAwait(false);
                 if (version is null)
                 {
-                    fields.Add(new ResultField(
-                        "Error",
+                    const string message =
                         "No game version was given and the version catalog could not be read. "
-                        + "Pass --game-version and re-run."));
-                    fields.Add(new ResultField(
-                        "Next",
-                        $"rl minecraft play {input.Name ?? "Main"} --game-version VERSION --yes"));
-                    return null;
+                        + "Pass --game-version and re-run.";
+                    var next = $"rl minecraft play {input.Name ?? "Main"} --game-version VERSION --yes";
+                    fields.Add(new ResultField("Error", message));
+                    fields.Add(new ResultField("Next", next));
+                    return (null, new ProductError(
+                        "minecraft.version-catalog-unavailable", message, next));
                 }
             }
             fields.Add(new ResultField("Resolved version", version));
@@ -1233,7 +1321,7 @@ internal sealed class InstanceOperationsAdapter(
         var choice = await ResolvePlayLoaderAsync(
             input, version, prompt, context, fields, ct).ConfigureAwait(false);
         if (!choice.Valid)
-            return null;
+            return (null, choice.Error);
         var loader = choice.Loader;
 
         var displayName = input.Name ?? "Main";
@@ -1247,10 +1335,13 @@ internal sealed class InstanceOperationsAdapter(
             ct).ConfigureAwait(false);
         if (await instances.SelectedAsync(ct).ConfigureAwait(false) is null)
             await instances.SelectAsync(created.Id, ct).ConfigureAwait(false);
-        return created;
+        return (created, null);
     }
 
-    private sealed record PlayLoaderChoice(MinecraftLoader? Loader, bool Valid);
+    private sealed record PlayLoaderChoice(
+        MinecraftLoader? Loader,
+        bool Valid,
+        ProductError? Error = null);
 
     /// <summary>Resolves the loader for a new instance. An explicit --loader wins; without one an
     /// interactive terminal asks, and a non-interactive run keeps vanilla. A loader without a
@@ -1265,10 +1356,12 @@ internal sealed class InstanceOperationsAdapter(
     {
         if (input.Loader is null && input.LoaderVersion is not null)
         {
-            fields.Add(new ResultField("Error",
-                "--loader-version requires a --loader (fabric, quilt, forge, neoforge or liteloader)."));
-            fields.Add(new ResultField("Next", PlayLoaderNext(input, version, "fabric")));
-            return new(null, false);
+            const string message =
+                "--loader-version requires a --loader (fabric, quilt, forge, neoforge or liteloader).";
+            var next = PlayLoaderNext(input, version, "fabric");
+            fields.Add(new ResultField("Error", message));
+            fields.Add(new ResultField("Next", next));
+            return new(null, false, new ProductError("minecraft.loader-version-requires-loader", message, next));
         }
 
         LoaderKind? chosen = input.Loader;
@@ -1293,37 +1386,34 @@ internal sealed class InstanceOperationsAdapter(
         {
             if (!prompt)
             {
-                fields.Add(new ResultField("Error",
-                    $"{chosen.Value.ToString().ToLowerInvariant()} requires --loader-version."));
-                fields.Add(new ResultField(
-                    "Next",
-                    PlayLoaderNext(input, version, chosen.Value.ToString().ToLowerInvariant())));
-                return new(null, false);
+                var message = $"{chosen.Value.ToString().ToLowerInvariant()} requires --loader-version.";
+                var next = PlayLoaderNext(input, version, chosen.Value.ToString().ToLowerInvariant());
+                fields.Add(new ResultField("Error", message));
+                fields.Add(new ResultField("Next", next));
+                return new(null, false, new ProductError("minecraft.loader-version-required", message, next));
             }
 
             loaderVersion = await MinecraftPlayChooser.ChooseLoaderVersionAsync(
                 context.Prompt, versionCatalog, chosen.Value, version, ct).ConfigureAwait(false);
             if (loaderVersion is null)
             {
-                fields.Add(new ResultField(
-                    "Error",
-                    $"No {chosen.Value.ToString().ToLowerInvariant()} version was chosen for "
-                    + $"Minecraft {version}. Run 'rl minecraft version list --loader "
-                    + $"{chosen.Value.ToString().ToLowerInvariant()} --minecraft {version}' "
-                    + "and pass --loader-version."));
-                fields.Add(new ResultField(
-                    "Next",
-                    PlayLoaderNext(input, version, chosen.Value.ToString().ToLowerInvariant())));
-                return new(null, false);
+                var familyName = chosen.Value.ToString().ToLowerInvariant();
+                var message =
+                    $"No {familyName} version was chosen for Minecraft {version}. "
+                    + "Pass --loader-version.";
+                var next = PlayLoaderNext(input, version, familyName);
+                fields.Add(new ResultField("Error", message));
+                fields.Add(new ResultField("Next", next));
+                return new(null, false, new ProductError("minecraft.loader-version-required", message, next));
             }
         }
 
         if (!TryLoader(chosen.Value.ToString(), loaderVersion, out var loader, out var failure))
         {
+            var next = PlayLoaderNext(input, version, chosen.Value.ToString().ToLowerInvariant());
             fields.Add(new ResultField("Error", failure!));
-            fields.Add(new ResultField(
-                "Next", PlayLoaderNext(input, version, chosen.Value.ToString().ToLowerInvariant())));
-            return new(null, false);
+            fields.Add(new ResultField("Next", next));
+            return new(null, false, new ProductError("minecraft.loader.invalid", failure!, next));
         }
 
         fields.Add(new ResultField(
@@ -1365,7 +1455,7 @@ internal sealed class InstanceOperationsAdapter(
     /// <summary>Decides download consent. An explicit source list and <c>--yes</c> are consent;
     /// otherwise the declared hosts and planned bytes are shown on a terminal and confirmed. A
     /// non-interactive run fails with the exact rerun command instead of granting reach.</summary>
-    private async Task<string?> ResolvePlaySourceConsentAsync(
+    private async Task<(string? Sources, ProductError? Error)> ResolvePlaySourceConsentAsync(
         PlayInput input,
         MinecraftInstance instance,
         IExecutionContext context,
@@ -1373,9 +1463,9 @@ internal sealed class InstanceOperationsAdapter(
         CancellationToken ct)
     {
         if (input.AllowSources is not null)
-            return input.AllowSources;
+            return (input.AllowSources, null);
         if (input.Yes)
-            return "all";
+            return ("all", null);
         var demoFlags = input.Demo
             ? "--demo"
                 + (string.IsNullOrWhiteSpace(input.OfflineName)
@@ -1386,18 +1476,18 @@ internal sealed class InstanceOperationsAdapter(
         var rerunFlags = demoFlags + "--allow-sources all --allow-launch";
         if (!CanPrompt(context))
         {
-            fields.Add(new ResultField(
-                "Error", "Downloads need consent; pass --allow-sources or --yes."));
-            fields.Add(new ResultField(
-                "Next", PlayCommandFor(instance, rerunFlags)));
-            return null;
+            const string message = "Downloads need consent; pass --allow-sources or --yes.";
+            var next = PlayCommandFor(instance, rerunFlags);
+            fields.Add(new ResultField("Error", message));
+            fields.Add(new ResultField("Next", next));
+            return (null, new ProductError("minecraft.sources", message, next));
         }
 
         if (reconciliation is null)
         {
-            fields.Add(new ResultField(
-                "Error", "Install is not available in this build."));
-            return null;
+            const string message = "Install is not available in this build.";
+            fields.Add(new ResultField("Error", message));
+            return (null, new ProductError("minecraft.install-unavailable", message));
         }
 
         ReconciliationPlan plan;
@@ -1409,11 +1499,11 @@ internal sealed class InstanceOperationsAdapter(
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            fields.Add(new ResultField(
-                "Error", $"The install plan could not be read: {exception.Message}"));
-            fields.Add(new ResultField(
-                "Next", PlayCommandFor(instance, rerunFlags)));
-            return null;
+            var message = $"The install plan could not be read: {exception.Message}";
+            var next = PlayCommandFor(instance, rerunFlags);
+            fields.Add(new ResultField("Error", message));
+            fields.Add(new ResultField("Next", next));
+            return (null, new ProductError("minecraft.install-plan", message, next));
         }
 
         var hosts = (plan.ReachedSources ?? plan.Sources)
@@ -1429,12 +1519,13 @@ internal sealed class InstanceOperationsAdapter(
             $"Install {instance.DisplayName} from {origin}{size}?",
             ct).ConfigureAwait(false);
         if (confirmed == true)
-            return "all";
+            return ("all", null);
 
-        fields.Add(new ResultField("Error", "Downloads were not approved."));
-        fields.Add(new ResultField(
-            "Next", PlayCommandFor(instance, rerunFlags)));
-        return null;
+        const string declined = "Downloads were not approved.";
+        var rerun = PlayCommandFor(instance, rerunFlags);
+        fields.Add(new ResultField("Error", declined));
+        fields.Add(new ResultField("Next", rerun));
+        return (null, new ProductError("minecraft.consent-declined", declined, rerun));
     }
 
     private async Task<bool?> AskYesAsync(
@@ -1586,6 +1677,7 @@ internal sealed class InstanceOperationsAdapter(
             ?? throw new MinecraftInstanceNotFoundException(input.Instance);
         var updated = await instances.SetOrganizationAsync(
             instance.Id, input.Group, instance.Notes, ct);
+        var selected = updated.Id == (await instances.SelectedAsync(ct))?.Id;
         var fields = new[]
         {
             new ResultField("Instance", updated.Id),
@@ -1593,7 +1685,8 @@ internal sealed class InstanceOperationsAdapter(
             new ResultField("Notes", updated.Notes ?? "none"),
         };
         return new RichProductResult(
-            true, fields, ProductPresentation.Panel("Instance group", fields));
+            true, fields, ProductPresentation.Panel("Instance group", fields),
+            Instance(updated, selected));
     }
 
     private async Task<ProductCommandResult> GroupRenameAsync(
@@ -1623,7 +1716,8 @@ internal sealed class InstanceOperationsAdapter(
             new ResultField("Instances", moved.ToString()),
         };
         return new RichProductResult(
-            true, fields, ProductPresentation.Panel("Group renamed or merged", fields));
+            true, fields, ProductPresentation.Panel("Group renamed or merged", fields),
+            new MinecraftInstanceGroupRenameView(from, to, moved));
     }
 
     private async Task<ProductCommandResult> NoteSetAsync(
@@ -1634,13 +1728,15 @@ internal sealed class InstanceOperationsAdapter(
             ?? throw new MinecraftInstanceNotFoundException(input.Instance);
         var updated = await instances.SetOrganizationAsync(
             instance.Id, instance.Group, input.Text, ct);
+        var selected = updated.Id == (await instances.SelectedAsync(ct))?.Id;
         var fields = new[]
         {
             new ResultField("Instance", updated.Id),
             new ResultField("Notes", updated.Notes ?? "none"),
         };
         return new RichProductResult(
-            true, fields, ProductPresentation.Panel("Instance note", fields));
+            true, fields, ProductPresentation.Panel("Instance note", fields),
+            Instance(updated, selected));
     }
 
     private async Task<ProductCommandResult> NoteClearAsync(
@@ -1651,15 +1747,17 @@ internal sealed class InstanceOperationsAdapter(
             ?? throw new MinecraftInstanceNotFoundException(input.Instance);
         var updated = await instances.SetOrganizationAsync(
             instance.Id, instance.Group, notes: null, ct: ct);
+        var selected = updated.Id == (await instances.SelectedAsync(ct))?.Id;
+        var fields = new[]
+        {
+            new ResultField("Instance", updated.Id),
+            new ResultField("Notes", "none"),
+        };
         return new RichProductResult(
             true,
-            [
-                new ResultField("Instance", updated.Id),
-                new ResultField("Notes", "none"),
-            ],
-            ProductPresentation.Panel(
-                "Instance note cleared",
-                [new ResultField("Instance", updated.Id), new ResultField("Notes", "none")]));
+            fields,
+            ProductPresentation.Panel("Instance note cleared", fields),
+            Instance(updated, selected));
     }
 
     private async Task<ProductCommandResult> ShowAsync(string id, CancellationToken ct)
@@ -1784,7 +1882,19 @@ internal sealed class InstanceOperationsAdapter(
         var instance = await instances.GetAsync(input.Instance, ct)
             ?? throw new MinecraftInstanceNotFoundException(input.Instance);
         if (!input.Confirmed)
-            return ProductCommandResult.Failure("Instance deletion requires --yes.");
+        {
+            const string message = "Instance deletion requires --yes.";
+            return new ProductCommandResult(
+                false,
+                [
+                    new ResultField("Error code", "minecraft.delete-consent"),
+                    new ResultField("Error", message),
+                ],
+                new MinecraftInstanceDeleteView(instance.Id, Removed: false))
+            {
+                Error = new ProductError("minecraft.delete-consent", message),
+            };
+        }
         await instances.DeleteAsync(instance.Id, ct);
         icons?.Remove(instance.Id);
         if (deleteStorage is not null)
@@ -1795,15 +1905,23 @@ internal sealed class InstanceOperationsAdapter(
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
+                var message = $"Storage cleanup failed: {exception.Message}";
                 return new ProductCommandResult(false,
                 [
                     new ResultField("Instance", instance.Id),
                     new ResultField("Status", "removed from the launcher"),
-                    new ResultField("Error", $"Storage cleanup failed: {exception.Message}"),
-                ]);
+                    new ResultField("Error", message),
+                ],
+                new MinecraftInstanceDeleteView(instance.Id, Removed: false))
+                {
+                    Error = new ProductError("minecraft.storage-cleanup", message),
+                };
             }
         }
-        return ProductCommandResult.Success("Deleted", instance.Id);
+        return new ProductCommandResult(
+            true,
+            [new ResultField("Deleted", instance.Id)],
+            new MinecraftInstanceDeleteView(instance.Id, Removed: true));
     }
 
     private async Task<ProductCommandResult> RenameAsync(
@@ -1897,30 +2015,35 @@ internal sealed class InstanceOperationsAdapter(
             ?? throw new MinecraftInstanceNotFoundException(input.Instance);
         if (instance.Loader is not { } loader)
         {
+            const string message =
+                "This instance is vanilla. Add a loader with 'instance set-version --loader'.";
+            var next = $"rl minecraft instance set-version {instance.Id} --game-version "
+                + $"{instance.GameVersion} --loader fabric --loader-version VERSION";
             return new ProductCommandResult(false,
             [
                 new ResultField("Instance", instance.Id),
                 new ResultField("Error code", "minecraft.loader.none"),
-                new ResultField("Error",
-                    "This instance is vanilla. Add a loader with 'instance set-version --loader'."),
-                new ResultField(
-                    "Next",
-                    $"rl minecraft instance set-version {instance.Id} --game-version "
-                    + $"{instance.GameVersion} --loader fabric --loader-version VERSION"),
-            ]);
+                new ResultField("Error", message),
+                new ResultField("Next", next),
+            ])
+            {
+                Error = new ProductError("minecraft.loader.none", message, next),
+            };
         }
 
         var family = LoaderToken(loader.Uid);
         if (family is null)
         {
+            var message = $"Loader '{loader.Uid}' is not a family this launcher updates.";
             return new ProductCommandResult(false,
             [
                 new ResultField("Instance", instance.Id),
                 new ResultField("Error code", "minecraft.loader.unsupported"),
-                new ResultField(
-                    "Error",
-                    $"Loader '{loader.Uid}' is not a family this launcher updates."),
-            ]);
+                new ResultField("Error", message),
+            ])
+            {
+                Error = new ProductError("minecraft.loader.unsupported", message),
+            };
         }
 
         var version = input.LoaderVersion?.Trim();
@@ -1929,16 +2052,21 @@ internal sealed class InstanceOperationsAdapter(
             var catalog = versionCatalog?.Invoke();
             if (catalog is null)
             {
+                const string message =
+                    "The version catalog is not available in this build, so the newest "
+                    + "compatible loader cannot be resolved.";
+                var next =
+                    $"rl minecraft instance update-loader {instance.Id} --loader-version VERSION";
                 return new ProductCommandResult(false,
                 [
                     new ResultField("Instance", instance.Id),
                     new ResultField("Error code", "minecraft.loader.catalog-unavailable"),
-                    new ResultField("Error",
-                        "The version catalog is not available in this build, so the newest "
-                        + "compatible loader cannot be resolved."),
-                    new ResultField("Next",
-                        $"rl minecraft instance update-loader {instance.Id} --loader-version VERSION"),
-                ]);
+                    new ResultField("Error", message),
+                    new ResultField("Next", next),
+                ])
+                {
+                    Error = new ProductError("minecraft.loader.catalog-unavailable", message, next),
+                };
             }
 
             try
@@ -1952,31 +2080,37 @@ internal sealed class InstanceOperationsAdapter(
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
+                var message = $"The version catalog could not be read: {exception.Message}";
+                const string next = "rl minecraft version refresh --allow-sources all";
                 return new ProductCommandResult(false,
                 [
                     new ResultField("Instance", instance.Id),
                     new ResultField("Error code", "minecraft.loader.catalog-unavailable"),
-                    new ResultField("Error",
-                        $"The version catalog could not be read: {exception.Message}"),
-                    new ResultField(
-                        "Next", "rl minecraft version refresh --allow-sources all"),
-                ]);
+                    new ResultField("Error", message),
+                    new ResultField("Next", next),
+                ])
+                {
+                    Error = new ProductError("minecraft.loader.catalog-unavailable", message, next),
+                };
             }
 
             if (string.IsNullOrEmpty(version))
             {
+                var message =
+                    $"No supported {family} release declares compatibility with Minecraft "
+                    + $"{instance.GameVersion}.";
+                var next = $"rl minecraft instance update-loader {instance.Id} "
+                    + "--loader-version VERSION";
                 return new ProductCommandResult(false,
                 [
                     new ResultField("Instance", instance.Id),
                     new ResultField("Error code", "minecraft.loader.no-release"),
-                    new ResultField("Error",
-                        $"No supported {family} release declares compatibility with Minecraft "
-                        + $"{instance.GameVersion}."),
-                    new ResultField(
-                        "Next",
-                        $"rl minecraft instance update-loader {instance.Id} "
-                        + "--loader-version VERSION"),
-                ]);
+                    new ResultField("Error", message),
+                    new ResultField("Next", next),
+                ])
+                {
+                    Error = new ProductError("minecraft.loader.no-release", message, next),
+                };
             }
         }
 
@@ -2245,6 +2379,7 @@ internal sealed class InstanceOperationsAdapter(
                 string.Join("; ", result.Failed.Select(failure =>
                     $"{failure.Step.Value}: {failure.Code}"))));
         var succeeded = result.Succeeded && operationResult.IsSuccess;
+        ProductError? deploymentError = null;
         if (succeeded && deployment is not null)
         {
             try
@@ -2266,10 +2401,49 @@ internal sealed class InstanceOperationsAdapter(
                 succeeded = false;
                 fields.Add(new ResultField("Stage", "file deployment"));
                 fields.Add(new ResultField("Error", exception.Message));
+                deploymentError = new ProductError("minecraft.deployment", exception.Message);
             }
         }
         if (succeeded && store is not null)
             await MinecraftInstallSeal.StampAsync(store, result.Subject.Id, ct).ConfigureAwait(false);
+        ProductError? failure = null;
+        if (!succeeded)
+        {
+            failure = deploymentError
+                ?? (!operationResult.IsSuccess
+                    ? FirstOperationError(operationResult.Diagnostics)
+                    : null);
+            if (failure is null && result.UnconsentedSources.Count > 0)
+            {
+                failure = new ProductError(
+                    "minecraft.sources",
+                    "One or more download sources were not consented.",
+                    repair
+                        ? $"rl minecraft instance repair {result.Subject.Id} --allow-sources all"
+                        : $"rl minecraft instance install {result.Subject.Id} --allow-sources all");
+            }
+            else if (failure is null && result.DeclinedStages.Count > 0)
+            {
+                failure = new ProductError(
+                    "minecraft.consent-declined",
+                    "One or more installation stages were not approved.");
+            }
+            else if (failure is null && result.Failed.Count > 0)
+            {
+                failure = new ProductError(
+                    "minecraft.install-failed",
+                    $"The {(repair ? "repair" : "install")} failed: "
+                    + string.Join(
+                        "; ",
+                        result.Failed.Select(item => $"{item.Step.Value}: {item.Code}")));
+            }
+            if (failure is null)
+            {
+                failure = new ProductError(
+                    "minecraft.install-failed",
+                    $"The {(repair ? "repair" : "install")} did not succeed ({result.Status}).");
+            }
+        }
         return new ProductCommandResult(
             succeeded,
             fields,
@@ -2281,53 +2455,71 @@ internal sealed class InstanceOperationsAdapter(
                 result.Applied,
                 result.Skipped,
                 succeeded,
-                result.Failed.Select(failure => new LauncherFailureView(
-                    failure.Step.Value, failure.Code)).ToArray(),
+                result.Failed.Select(item => new LauncherFailureView(
+                    item.Step.Value, item.Code)).ToArray(),
                 result.DeclinedStages,
                 result.Recovered.Select(recovery => new LauncherRecoveryView(
                     recovery.Step.Value,
                     recovery.Case.ToString(),
                     recovery.Targets)).ToArray(),
-                result.UnconsentedSources));
+                result.UnconsentedSources))
+        {
+            Error = failure,
+        };
     }
 
-    private async Task<ProductCommandResult> BackgroundAsync(
-        string instance,
-        string? allowedSources,
-        bool repair,
-        bool demo,
-        CancellationToken ct)
-    {
-        if (demo)
-        {
-            return ProductCommandResult.Failure(
-                "A demo install cannot run in the daemon because the demo mode is a launch-time "
-                + "choice. Run the same command without --background.");
-        }
-        if (await DaemonBackground.UnavailableAsync(daemon, ct).ConfigureAwait(false) is { } unavailable)
-            return unavailable;
-
-        // Resolve first so a mistyped name fails here rather than in the daemon, and so the printed
-        // operation id names the resolved instance id.
-        var subject = await instances.GetAsync(instance, ct).ConfigureAwait(false)
-            ?? throw new MinecraftInstanceNotFoundException(instance);
-        if (!MinecraftLicense.Owns(
-                accountSessions,
-                await MinecraftLicense.AccountForAsync(accounts, subject, ct).ConfigureAwait(false)))
-        {
-            return MinecraftLicense.Refusal(allowDemo: true);
-        }
-        var request = new DaemonRequest(
-            DaemonProtocol.Submit,
-            Kind: repair ? "repair" : "install",
-            Target: subject.Id,
-            AllowSources: SourceConsent.Wire(allowedSources));
-        return await DaemonBackground.SubmitAsync(daemon!, machineReadable, request, ct, progress)
-            .ConfigureAwait(false);
-    }
+    private static ProductCommandResult BackgroundRefusal(bool demo) =>
+        ProductCommandResult.Failed(new ProductError(
+            "minecraft.background-unavailable",
+            demo
+                ? "A demo install cannot run in the background. Background operations are not "
+                    + "available in this build."
+                : "Background operations are not available in this build."));
 
     private static string StableOperationId(string operation, string instance) =>
         $"instance:{operation}:{instance}";
+
+    /// <summary>Builds the guided-play payload even when no account or instance was resolved yet.</summary>
+    private static LauncherPlayView PlayPayload(
+        Account? account,
+        MinecraftInstance? instance,
+        string? next = null,
+        string? install = null,
+        string? launch = null,
+        LauncherLaunchResult? launchResult = null) =>
+        new(
+            account?.Id ?? string.Empty,
+            account?.Username ?? string.Empty,
+            account?.Provider ?? string.Empty,
+            instance?.Id ?? string.Empty,
+            instance?.GameVersion ?? string.Empty,
+            Loader(instance?.Loader))
+        {
+            Install = install ?? "not-needed",
+            Launch = launch ?? "not-started",
+            LaunchResult = launchResult,
+            Next = next,
+        };
+
+    /// <summary>Adds the typed refusal payload to a launch refusal without changing its fields.</summary>
+    private static ProductCommandResult WithLaunchRefusal(
+        ProductCommandResult result,
+        string instanceId,
+        IReadOnlyList<string>? warnings = null)
+    {
+        var error = result.Error
+            ?? new ProductError("minecraft.launch-failed", "The Minecraft launch was refused.");
+        return result with
+        {
+            Error = error,
+            Payload = new MinecraftLaunchRefusalView(
+                instanceId,
+                error.Code,
+                error.Message,
+                error.Next,
+                warnings?.ToArray() ?? []),
+        };
+    }
 
     /// <summary>Keeps the launch gate's warnings on a refusal that a policy check produced.</summary>
     private static ProductCommandResult WithWarnings(
@@ -2344,6 +2536,17 @@ internal sealed class InstanceOperationsAdapter(
                 ],
             };
 
+    private static ProductError? FirstOperationError(
+        IReadOnlyList<OperationDiagnostic> diagnostics) =>
+        diagnostics
+            .Where(diagnostic => diagnostic.Severity == OperationDiagnosticSeverity.Error)
+            .Select(diagnostic => new ProductError(
+                diagnostic.Code,
+                diagnostic.Item is null
+                    ? diagnostic.Message
+                    : $"{diagnostic.Message} ({diagnostic.Item})"))
+            .FirstOrDefault();
+
     private static ProductCommandResult OperationFailure<T>(OperationResult<T> result)
     {
         var fields = new List<ResultField>
@@ -2357,7 +2560,15 @@ internal sealed class InstanceOperationsAdapter(
                 : $"{diagnostic.Message} ({diagnostic.Item})")));
         if (result.Diagnostics.Count == 0)
             fields.Add(new ResultField("Error", "The operation did not complete successfully."));
-        return new ProductCommandResult(false, fields);
+        var failure = FirstOperationError(result.Diagnostics)
+            ?? new ProductError(
+                "minecraft.operation-failed",
+                result.Diagnostics.Count == 0
+                    ? "The operation did not complete successfully."
+                    : result.Diagnostics[0].Item is null
+                        ? result.Diagnostics[0].Message
+                        : $"{result.Diagnostics[0].Message} ({result.Diagnostics[0].Item})");
+        return new ProductCommandResult(false, fields) { Error = failure };
     }
 
     private static ProductCommandResult Result(
@@ -2438,6 +2649,20 @@ internal sealed class InstanceOperationsAdapter(
 }
 
 
+
+/// <summary>The typed refusal of a Minecraft launch or guided play step.</summary>
+public sealed record MinecraftLaunchRefusalView(
+    string InstanceId,
+    string Code,
+    string Message,
+    string? Next,
+    IReadOnlyList<string> Warnings);
+
+/// <summary>The typed payload of deleting one instance.</summary>
+public sealed record MinecraftInstanceDeleteView(string Instance, bool Removed);
+
+/// <summary>The typed payload of renaming one instance group.</summary>
+public sealed record MinecraftInstanceGroupRenameView(string From, string To, int Instances);
 
 /// <summary>One instance group and its member count.</summary>
 internal sealed record MinecraftInstanceGroupView(string Name, int Count);

@@ -365,11 +365,9 @@ internal sealed class MinecraftContentGame(
 
         if (!applied.Succeeded)
         {
-            var error = applied.Fields.FirstOrDefault(field => field.Label == "Error");
             throw new ContentCapabilityException(
                 ContentErrorCodes.Unresolvable,
                 applied.Error?.Message
-                ?? error.Value
                 ?? "Minecraft could not apply the requested content.");
         }
 
@@ -465,11 +463,9 @@ internal sealed class MinecraftContentGame(
 
         if (!result.Succeeded)
         {
-            var field = result.Fields.FirstOrDefault(item => item.Label == "Error");
             throw new ContentCapabilityException(
                 ContentErrorCodes.Unresolvable,
                 result.Error?.Message
-                ?? field.Value
                 ?? "Minecraft could not change the enabled mods.");
         }
 
