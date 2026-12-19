@@ -186,6 +186,9 @@ public sealed class HoYoDiagnostics(
         var sources = new List<DiagnosticSource>();
         var profile = platform.UserProfile;
 
+        var profileRoot = string.IsNullOrWhiteSpace(profile)
+            ? null
+            : Path.GetFullPath(profile);
         if (Under(profile, game.LogDirectorySegments) is { } logDirectory)
         {
             if (game.LogFileNames.Count > 0)
@@ -202,7 +205,10 @@ public sealed class HoYoDiagnostics(
                                 ? DiagnosticSourceKinds.SessionLog
                                 : DiagnosticSourceKinds.GameLog,
                             path,
-                            name));
+                            name)
+                        {
+                            Root = profileRoot,
+                        });
                     }
 
                     index++;
@@ -214,7 +220,10 @@ public sealed class HoYoDiagnostics(
                     "session-log",
                     DiagnosticSourceKinds.SessionLog,
                     newest,
-                    Path.GetFileName(newest)));
+                    Path.GetFileName(newest))
+                {
+                    Root = profileRoot,
+                });
             }
         }
 
@@ -229,12 +238,16 @@ public sealed class HoYoDiagnostics(
                     "crash-report",
                     DiagnosticSourceKinds.CrashReport,
                     newest,
-                    Path.GetFileName(newest)));
+                    Path.GetFileName(newest))
+                {
+                    Root = profileRoot,
+                });
             }
         }
 
         if (install.Located)
         {
+            var installRoot = Path.GetFullPath(install.Root!);
             var index = 0;
             foreach (var name in game.InstallLogFileNames)
             {
@@ -249,7 +262,10 @@ public sealed class HoYoDiagnostics(
                     index == 0 ? "install-log" : $"install-log-{index}",
                     DiagnosticSourceKinds.GameLog,
                     path,
-                    name));
+                    name)
+                {
+                    Root = installRoot,
+                });
                 index++;
             }
         }
@@ -260,7 +276,10 @@ public sealed class HoYoDiagnostics(
                 "config",
                 DiagnosticSourceKinds.Config,
                 config,
-                game.ConfigFileName));
+                game.ConfigFileName)
+            {
+                Root = install.Located ? Path.GetFullPath(install.Root!) : null,
+            });
         }
 
         return sources;

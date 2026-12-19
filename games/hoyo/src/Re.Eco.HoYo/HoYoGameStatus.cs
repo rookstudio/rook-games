@@ -98,6 +98,7 @@ public sealed class HoYoGameStatus(
             ["branchBiz"] = _game.BranchBiz,
             ["updateCommand"] = _game.UpdateCommand,
             ["steam"] = steam ? "yes" : "no",
+            ["side"] = "client",
         };
         if (version is { Length: > 0 })
             facts["version"] = version;

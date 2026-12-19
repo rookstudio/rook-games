@@ -169,6 +169,7 @@ internal sealed class MinecraftDiagnosticGame(
         CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
+        var containmentRoot = Path.GetFullPath(root);
         var sources = new List<DiagnosticSource>(4);
         var logs = MinecraftDiagnostics.ListLogs(root);
         var latest = logs.FirstOrDefault();
@@ -177,8 +178,11 @@ internal sealed class MinecraftDiagnosticGame(
             sources.Add(new DiagnosticSource(
                 "log",
                 DiagnosticSourceKinds.SessionLog,
-                Path.Combine(root, "logs", latest.Name),
-                latest.Name));
+                Path.GetFullPath(Path.Combine(root, "logs", latest.Name)),
+                latest.Name)
+            {
+                Root = containmentRoot,
+            });
         }
 
         var debug = logs.FirstOrDefault(log =>
@@ -189,8 +193,11 @@ internal sealed class MinecraftDiagnosticGame(
             sources.Add(new DiagnosticSource(
                 "debug-log",
                 DiagnosticSourceKinds.GameLog,
-                Path.Combine(root, "logs", debug.Name),
-                debug.Name));
+                Path.GetFullPath(Path.Combine(root, "logs", debug.Name)),
+                debug.Name)
+            {
+                Root = containmentRoot,
+            });
         }
 
         if (MinecraftDiagnostics.ListCrashes(root).FirstOrDefault() is { } crash)
@@ -198,8 +205,11 @@ internal sealed class MinecraftDiagnosticGame(
             sources.Add(new DiagnosticSource(
                 "crash",
                 DiagnosticSourceKinds.CrashReport,
-                Path.Combine(root, "crash-reports", crash.File),
-                crash.File));
+                Path.GetFullPath(Path.Combine(root, "crash-reports", crash.File)),
+                crash.File)
+            {
+                Root = containmentRoot,
+            });
         }
 
         if (NewestFatalError(root) is { } fatal)
@@ -207,8 +217,11 @@ internal sealed class MinecraftDiagnosticGame(
             sources.Add(new DiagnosticSource(
                 "hs-err",
                 DiagnosticSourceKinds.System,
-                fatal,
-                Path.GetFileName(fatal)));
+                Path.GetFullPath(fatal),
+                Path.GetFileName(fatal))
+            {
+                Root = containmentRoot,
+            });
         }
 
         return Task.FromResult<IReadOnlyList<DiagnosticSource>>(sources);

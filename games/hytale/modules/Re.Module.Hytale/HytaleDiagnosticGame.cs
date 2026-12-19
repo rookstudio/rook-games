@@ -215,6 +215,7 @@ internal sealed class HytaleDiagnosticGame(
         LaunchSessionOutput? output)
     {
         var userData = Path.GetFullPath(instance.UserDataDirectory);
+        var gameDirectory = Path.GetFullPath(instance.GameDirectory);
         var gameLogs = Files(Path.Combine(userData, "Logs"), "*.log")
             .Concat(Files(Path.Combine(userData, "Logs"), "*.txt"))
             .Select(path => (Path: path, Kind: DiagnosticSourceKinds.SessionLog))
@@ -231,7 +232,7 @@ internal sealed class HytaleDiagnosticGame(
             .ToArray();
         // JVM fatal logs land in the working directory, not UserData. They are the only evidence
         // when the client dies before its own log is flushed.
-        var system = FilesTop(Path.GetFullPath(instance.GameDirectory), "hs_err_pid*.log")
+        var system = FilesTop(gameDirectory, "hs_err_pid*.log")
             .Concat(FilesTop(Path.GetFullPath(instance.GameDirectory), "replay_pid*.log"))
             .OrderByDescending(LastWrite)
             .Take(8)
@@ -245,7 +246,10 @@ internal sealed class HytaleDiagnosticGame(
                 "latest-log",
                 DiagnosticSourceKinds.SessionLog,
                 gameLogs[0].Path,
-                "Newest client log"));
+                "Newest client log")
+            {
+                Root = userData,
+            });
         }
 
         if (crashReports.Length > 0)
@@ -254,7 +258,10 @@ internal sealed class HytaleDiagnosticGame(
                 "crash-report",
                 DiagnosticSourceKinds.CrashReport,
                 crashReports[0].Path,
-                "Newest crash report"));
+                "Newest crash report")
+            {
+                Root = userData,
+            });
         }
 
         if (system.Length > 0)
@@ -263,7 +270,10 @@ internal sealed class HytaleDiagnosticGame(
                 "jvm-crash",
                 DiagnosticSourceKinds.System,
                 system[0].Path,
-                "Newest JVM fatal or replay log"));
+                "Newest JVM fatal or replay log")
+            {
+                Root = gameDirectory,
+            });
         }
 
         if (output is { Path: { Length: > 0 } path } && File.Exists(path))

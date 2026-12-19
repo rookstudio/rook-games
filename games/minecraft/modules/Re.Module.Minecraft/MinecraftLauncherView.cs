@@ -14,6 +14,8 @@ internal static class MinecraftLauncherView
 {
     /// <summary>Stable fact keys a surface may render without parsing a label.</summary>
     internal const string LoaderFact = "loader";
+    internal const string LoaderSummaryFact = "loaderSummary";
+    internal const string SideFact = "side";
     internal const string JavaFact = "java";
     internal const string MemoryFact = "memory";
     internal const string WindowFact = "window";
@@ -51,7 +53,9 @@ internal static class MinecraftLauncherView
         {
             Facts = new Dictionary<string, string>(StringComparer.Ordinal)
             {
-                [LoaderFact] = LoaderSummary(instance.Loader),
+                [LoaderFact] = LoaderToken(instance.Loader),
+                [LoaderSummaryFact] = LoaderSummary(instance.Loader),
+                [SideFact] = "client",
                 [JavaFact] = JavaSummary(instance.Java),
                 [MemoryFact] =
                     $"{instance.Launch.MinimumMemoryMiB}-{instance.Launch.MaximumMemoryMiB} MiB",
@@ -80,6 +84,10 @@ internal static class MinecraftLauncherView
         WellKnownUids.LiteLoader => "LiteLoader",
         _ => uid,
     };
+
+    /// <summary>The lowercase loader token a diagnostics rule filter matches, or vanilla.</summary>
+    public static string LoaderToken(MinecraftLoader? loader) =>
+        loader is null ? "vanilla" : LoaderName(loader.Uid).ToLowerInvariant();
 
     /// <summary>The loader as one display fact: vanilla or the named family and its version.</summary>
     public static string LoaderSummary(MinecraftLoader? loader) =>

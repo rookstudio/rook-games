@@ -440,6 +440,7 @@ internal sealed class HytaleGameStatus(
         var facts = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["branch"] = instance.Branch,
+            ["side"] = "client",
             ["build"] = marker?.Build?.ToString(CultureInfo.InvariantCulture)
                 ?? instance.Build
                 ?? "latest",
