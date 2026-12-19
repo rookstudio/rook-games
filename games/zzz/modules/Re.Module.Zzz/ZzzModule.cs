@@ -21,7 +21,7 @@ public sealed class ZzzModule : ILauncherModule
     ];
 
     /// <inheritdoc />
-    public void Register(IModuleBuilder builder)
+    public void Configure(IModuleConfiguration builder)
     {
         ArgumentNullException.ThrowIfNull(builder);
         PayloadMetadata.Register(HoYoPayloadJsonContext.Default);

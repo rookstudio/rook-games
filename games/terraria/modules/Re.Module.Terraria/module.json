@@ -1,18 +1,28 @@
 {
-  "schemaVersion": 3,
+  "schemaVersion": 5,
   "kind": "game",
   "contributes": {
     "games": [
-      { "id": "eco:terraria", "name": "Terraria", "roots": ["terraria"] }
+      {
+        "id": "eco:terraria",
+        "name": "Terraria",
+        "roots": [
+          "terraria"
+        ]
+      }
     ],
-    "commandRoots": ["library", "share", "party"]
+    "commandRoots": [
+      "library",
+      "share",
+      "party"
+    ]
   },
   "distribution": "registry",
   "version": "0.1.0-pre",
   "id": "terraria",
   "assembly": "Re.Module.Terraria.dll",
   "entry": "Re.Module.Terraria.TerrariaModule",
-  "minHostApi": 4,
+  "minHostApi": 5,
   "settings": [
     "RELIB_STEAM_ROOT",
     "RL_STEAM_ROOT"
@@ -22,5 +32,6 @@
     "terraria:workshop",
     "terraria:launch",
     "terraria:backups"
-  ]
+  ],
+  "packageFormat": 2
 }

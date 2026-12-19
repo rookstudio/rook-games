@@ -26,7 +26,7 @@ public sealed class SS14Module : ILauncherModule
         new("ss14", "Servers, accounts, engines, content, redial and bundles", 22),
     ];
 
-    public void Register(IModuleBuilder builder)
+    public void Configure(IModuleConfiguration builder)
     {
         ArgumentNullException.ThrowIfNull(builder);
         PayloadMetadata.Register(SS14PayloadJsonContext.Default);

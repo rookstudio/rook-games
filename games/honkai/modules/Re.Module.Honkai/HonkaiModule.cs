@@ -21,7 +21,7 @@ public sealed class HonkaiModule : ILauncherModule
     ];
 
     /// <inheritdoc />
-    public void Register(IModuleBuilder builder)
+    public void Configure(IModuleConfiguration builder)
     {
         ArgumentNullException.ThrowIfNull(builder);
         PayloadMetadata.Register(HoYoPayloadJsonContext.Default);

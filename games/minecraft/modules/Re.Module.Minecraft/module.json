@@ -1,18 +1,28 @@
 {
-  "schemaVersion": 3,
+  "schemaVersion": 5,
   "kind": "game",
   "contributes": {
     "games": [
-      { "id": "eco:minecraft", "name": "Minecraft", "roots": ["minecraft"] }
+      {
+        "id": "eco:minecraft",
+        "name": "Minecraft",
+        "roots": [
+          "minecraft"
+        ]
+      }
     ],
-    "commandRoots": ["library", "share", "party"]
+    "commandRoots": [
+      "library",
+      "share",
+      "party"
+    ]
   },
   "distribution": "registry",
   "version": "0.1.0-pre",
   "id": "minecraft",
   "assembly": "Re.Module.Minecraft.dll",
   "entry": "Re.Module.Minecraft.MinecraftModule",
-  "minHostApi": 4,
+  "minHostApi": 5,
   "after": [
     "accounts"
   ],
@@ -30,5 +40,6 @@
     "minecraft:diagnostics",
     "minecraft:copy",
     "minecraft:backups"
-  ]
+  ],
+  "packageFormat": 2
 }

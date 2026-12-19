@@ -16,7 +16,7 @@ public sealed class SteamInteropModuleA : ILauncherModule
     public IReadOnlyList<ModuleCommandGroup> Groups => [];
 
     /// <inheritdoc />
-    public void Register(IModuleBuilder builder) =>
+    public void Configure(IModuleConfiguration builder) =>
         builder.Services.Provide<Func<Type>>(() => typeof(SteamApp));
 }
 
@@ -38,7 +38,7 @@ public sealed class SteamInteropModuleB : ILauncherModule
     public IReadOnlyList<ModuleCommandGroup> Groups => [];
 
     /// <inheritdoc />
-    public void Register(IModuleBuilder builder)
+    public void Configure(IModuleConfiguration builder)
     {
         var probe = builder.Services.Require<Func<Type>>();
         builder.Services.Provide<Func<bool>>(

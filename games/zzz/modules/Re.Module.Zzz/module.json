@@ -1,18 +1,26 @@
 {
-  "schemaVersion": 3,
+  "schemaVersion": 5,
   "kind": "game",
   "contributes": {
     "games": [
-      { "id": "eco:zzz", "name": "Zenless Zone Zero", "roots": ["zzz"] }
+      {
+        "id": "eco:zzz",
+        "name": "Zenless Zone Zero",
+        "roots": [
+          "zzz"
+        ]
+      }
     ],
-    "commandRoots": ["library"]
+    "commandRoots": [
+      "library"
+    ]
   },
   "distribution": "registry",
   "version": "0.1.0-pre",
   "id": "zzz",
   "assembly": "Re.Module.Zzz.dll",
   "entry": "Re.Module.Zzz.ZzzModule",
-  "minHostApi": 4,
+  "minHostApi": 5,
   "settings": [
     "RL_ZZZ_DIR",
     "RL_HOYOPLAY_DIR"
@@ -23,5 +31,6 @@
     "zzz:verify",
     "zzz:play",
     "zzz:launcher"
-  ]
+  ],
+  "packageFormat": 2
 }

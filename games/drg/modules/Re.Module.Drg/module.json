@@ -1,18 +1,26 @@
 {
-  "schemaVersion": 3,
+  "schemaVersion": 5,
   "kind": "game",
   "contributes": {
     "games": [
-      { "id": "eco:drg", "name": "Deep Rock Galactic", "roots": ["drg"] }
+      {
+        "id": "eco:drg",
+        "name": "Deep Rock Galactic",
+        "roots": [
+          "drg"
+        ]
+      }
     ],
-    "commandRoots": ["library"]
+    "commandRoots": [
+      "library"
+    ]
   },
   "distribution": "registry",
   "version": "0.1.0-pre",
   "id": "drg",
   "assembly": "Re.Module.Drg.dll",
   "entry": "Re.Module.Drg.DrgModule",
-  "minHostApi": 4,
+  "minHostApi": 5,
   "settings": [
     "RELIB_STEAM_ROOT",
     "RL_STEAM_ROOT",
@@ -26,5 +34,6 @@
     "drg:backups",
     "drg:integration",
     "drg:launch"
-  ]
+  ],
+  "packageFormat": 2
 }

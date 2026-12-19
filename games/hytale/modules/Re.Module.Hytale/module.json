@@ -1,18 +1,27 @@
 {
-  "schemaVersion": 3,
+  "schemaVersion": 5,
   "kind": "game",
   "contributes": {
     "games": [
-      { "id": "eco:hytale", "name": "Hytale", "roots": ["hytale"] }
+      {
+        "id": "eco:hytale",
+        "name": "Hytale",
+        "roots": [
+          "hytale"
+        ]
+      }
     ],
-    "commandRoots": ["library", "share"]
+    "commandRoots": [
+      "library",
+      "share"
+    ]
   },
   "distribution": "registry",
   "version": "0.1.0-pre",
   "id": "hytale",
   "assembly": "Re.Module.Hytale.dll",
   "entry": "Re.Module.Hytale.HytaleModule",
-  "minHostApi": 4,
+  "minHostApi": 5,
   "settings": [
     "RL_HYTALE_ROOT",
     "RL_HYTALE_GAME_DIR",
@@ -43,5 +52,6 @@
   ],
   "afterOptional": [
     "accounts"
-  ]
+  ],
+  "packageFormat": 2
 }

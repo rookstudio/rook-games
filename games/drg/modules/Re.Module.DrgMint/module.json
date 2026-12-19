@@ -1,12 +1,12 @@
 {
-  "schemaVersion": 3,
+  "schemaVersion": 5,
   "kind": "extension",
   "distribution": "registry",
   "version": "0.1.0-pre",
   "id": "drg-mint",
   "assembly": "Re.Module.DrgMint.dll",
   "entry": "Re.Module.DrgMint.DrgMintModule",
-  "minHostApi": 4,
+  "minHostApi": 5,
   "afterOptional": [
     "drg"
   ],
@@ -14,6 +14,10 @@
     "drg-mint:integration"
   ],
   "contributes": {
-    "commandRoots": ["drg", "library"]
-  }
+    "commandRoots": [
+      "drg",
+      "library"
+    ]
+  },
+  "packageFormat": 2
 }

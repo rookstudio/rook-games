@@ -14,7 +14,7 @@ internal sealed class TestIntegrationProviderModule(
 
     public IReadOnlyList<ModuleCommandGroup> Groups => [];
 
-    public void Register(IModuleBuilder builder)
+    public void Configure(IModuleConfiguration builder)
     {
         ArgumentNullException.ThrowIfNull(builder);
         builder.AddPlugin(

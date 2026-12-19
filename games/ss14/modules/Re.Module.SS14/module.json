@@ -1,18 +1,28 @@
 {
-  "schemaVersion": 3,
+  "schemaVersion": 5,
   "kind": "game",
   "contributes": {
     "games": [
-      { "id": "eco:ss14", "name": "Space Station 14", "roots": ["ss14"] }
+      {
+        "id": "eco:ss14",
+        "name": "Space Station 14",
+        "roots": [
+          "ss14"
+        ]
+      }
     ],
-    "commandRoots": ["library", "share", "party"]
+    "commandRoots": [
+      "library",
+      "share",
+      "party"
+    ]
   },
   "distribution": "registry",
   "version": "0.1.0-pre",
   "id": "ss14",
   "assembly": "Re.Module.SS14.dll",
   "entry": "Re.Module.SS14.SS14Module",
-  "minHostApi": 4,
+  "minHostApi": 5,
   "afterOptional": [
     "accounts"
   ],
@@ -44,5 +54,6 @@
     "ss14:backups",
     "accounts:provider",
     "ss14:session"
-  ]
+  ],
+  "packageFormat": 2
 }

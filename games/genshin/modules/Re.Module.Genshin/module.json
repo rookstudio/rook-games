@@ -1,18 +1,26 @@
 {
-  "schemaVersion": 3,
+  "schemaVersion": 5,
   "kind": "game",
   "contributes": {
     "games": [
-      { "id": "eco:genshin", "name": "Genshin Impact", "roots": ["genshin"] }
+      {
+        "id": "eco:genshin",
+        "name": "Genshin Impact",
+        "roots": [
+          "genshin"
+        ]
+      }
     ],
-    "commandRoots": ["library"]
+    "commandRoots": [
+      "library"
+    ]
   },
   "distribution": "registry",
   "version": "0.1.0-pre",
   "id": "genshin",
   "assembly": "Re.Module.Genshin.dll",
   "entry": "Re.Module.Genshin.GenshinModule",
-  "minHostApi": 4,
+  "minHostApi": 5,
   "settings": [
     "RL_GENSHIN_DIR",
     "RL_HOYOPLAY_DIR"
@@ -23,5 +31,6 @@
     "genshin:verify",
     "genshin:play",
     "genshin:launcher"
-  ]
+  ],
+  "packageFormat": 2
 }

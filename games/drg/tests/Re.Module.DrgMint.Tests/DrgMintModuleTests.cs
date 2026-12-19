@@ -30,7 +30,7 @@ public sealed class DrgMintModuleTests
 
         public IReadOnlyList<ModuleCommandGroup> Groups => [];
 
-        public void Register(IModuleBuilder builder) =>
+        public void Configure(IModuleConfiguration builder) =>
             builder.AddPlugin(new PluginId("re.test.drg-point-owner"), new OwnerPlugin());
     }
 

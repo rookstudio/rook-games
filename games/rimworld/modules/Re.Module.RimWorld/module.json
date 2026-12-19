@@ -1,22 +1,27 @@
 {
-  "schemaVersion": 3,
+  "schemaVersion": 5,
   "kind": "game",
   "contributes": {
     "games": [
       {
         "id": "eco:rimworld",
         "name": "RimWorld",
-        "roots": ["rimworld"]
+        "roots": [
+          "rimworld"
+        ]
       }
     ],
-    "commandRoots": ["library", "share"]
+    "commandRoots": [
+      "library",
+      "share"
+    ]
   },
   "distribution": "registry",
   "version": "0.1.0-pre",
   "id": "rimworld",
   "assembly": "Re.Module.RimWorld.dll",
   "entry": "Re.Module.RimWorld.RimWorldModule",
-  "minHostApi": 4,
+  "minHostApi": 5,
   "settings": [
     "RL_RIMWORLD_DIR",
     "RL_RIMWORLD_CONFIG",
@@ -32,5 +37,6 @@
     "rimworld:rules",
     "rimworld:updates",
     "rimworld:diagnostics"
-  ]
+  ],
+  "packageFormat": 2
 }

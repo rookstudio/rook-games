@@ -33,7 +33,7 @@ public sealed class HytaleModule : ILauncherModule
     ];
 
     /// <inheritdoc />
-    public void Register(IModuleBuilder builder)
+    public void Configure(IModuleConfiguration builder)
     {
         ArgumentNullException.ThrowIfNull(builder);
         PayloadMetadata.Register(HytalePayloadJsonContext.Default);

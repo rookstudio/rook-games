@@ -28,7 +28,7 @@ public sealed class SunriseModule : ILauncherModule
     ];
 
     /// <inheritdoc />
-    public void Register(IModuleBuilder builder)
+    public void Configure(IModuleConfiguration builder)
     {
         ArgumentNullException.ThrowIfNull(builder);
         PayloadMetadata.Register(SunrisePayloadJsonContext.Default);

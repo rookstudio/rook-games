@@ -41,7 +41,7 @@ public static class HoYoComposition
     /// <param name="commandAssembly">The module assembly that declares the game's commands.</param>
     public static void Register(
         HoYoGameDescriptor game,
-        IModuleBuilder builder,
+        IModuleConfiguration builder,
         Assembly commandAssembly)
     {
         ArgumentNullException.ThrowIfNull(game);

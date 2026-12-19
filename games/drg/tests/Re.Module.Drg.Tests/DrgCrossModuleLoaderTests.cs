@@ -27,14 +27,15 @@ public sealed class DrgCrossModuleLoaderTests
             typeof(DrgModule).Assembly.Location,
             """
             {
-              "schemaVersion": 3,
+              "schemaVersion": 5,
+              "packageFormat": 2,
               "kind": "game",
               "distribution": "registry",
               "version": "0.1.0-pre",
               "id": "drg",
               "assembly": "Re.Module.Drg.dll",
               "entry": "Re.Module.Drg.DrgModule",
-              "minHostApi": 3,
+              "minHostApi": 5,
               "settings": ["RELIB_STEAM_ROOT", "RL_STEAM_ROOT", "RL_MODIO_TOKEN"],
               "contributes": {
                 "games": [{ "id": "eco:drg", "name": "Deep Rock Galactic" }]
@@ -47,14 +48,15 @@ public sealed class DrgCrossModuleLoaderTests
             typeof(DrgMintModule).Assembly.Location,
             """
             {
-              "schemaVersion": 3,
+              "schemaVersion": 5,
+              "packageFormat": 2,
               "kind": "extension",
               "distribution": "registry",
               "version": "0.1.0-pre",
               "id": "drg-mint",
               "assembly": "Re.Module.DrgMint.dll",
               "entry": "Re.Module.DrgMint.DrgMintModule",
-              "minHostApi": 3,
+              "minHostApi": 5,
               "afterOptional": ["drg"],
               "capabilities": ["drg-mint:integration"]
             }
