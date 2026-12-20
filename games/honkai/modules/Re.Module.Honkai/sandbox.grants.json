@@ -30,12 +30,6 @@
       "role": "user-config",
       "access": "read",
       "optional": true
-    },
-    {
-      "name": "user-profile",
-      "role": "user-config",
-      "access": "read",
-      "optional": true
     }
   ],
   "origins": [
