@@ -51,8 +51,16 @@ for game in "${games[@]}"; do
   test -d "games/$game" || { echo "unknown game: $game" >&2; exit 1; }
   echo "» packaging $game"
   bash "games/$game/scripts/package-module.sh"
-  name=$(jq -r '.displayName // empty' "games/$game/registries/$game/source.json")
-  [ -n "$name" ] || name="$game"
-  python3 "scripts/build-registry.py" --dir "games/$game/registries/$game" \
-    --name "$name module registry"
+  for registry_dir in "games/$game"/registries/*/; do
+    [ -f "$registry_dir/source.json" ] || continue
+    registry_id=$(basename "$registry_dir")
+    name=$(jq -r '.registryName // empty' "$registry_dir/source.json")
+    if [ -z "$name" ]; then
+      display_name=$(jq -r '.displayName // empty' "$registry_dir/source.json")
+      [ -n "$display_name" ] || display_name="$registry_id"
+      name="$display_name module registry"
+    fi
+    python3 "scripts/build-registry.py" --dir "${registry_dir%/}" \
+      --name "$name"
+  done
 done
