@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 1,
+  "state": [
+    {
+      "name": "state",
+      "maxBytes": 10485760
+    }
+  ],
+  "cache": [
+    {
+      "name": "cache",
+      "maxBytes": 10485760
+    }
+  ],
+  "roots": [
+    {
+      "name": "ss14-dir",
+      "role": "game",
+      "access": "read",
+      "optional": true
+    }
+  ],
+  "origins": [
+    {
+      "name": "ss14-auth",
+      "host": "auth.spacestation14.com",
+      "port": 443
+    },
+    {
+      "name": "ss14-auth-fallback",
+      "host": "auth.fallback.spacestation14.com",
+      "port": 443
+    },
+    {
+      "name": "ss14-hub",
+      "host": "hub.spacestation14.com",
+      "port": 443
+    },
+    {
+      "name": "ss14-hub-fallback",
+      "host": "hub.fallback.spacestation14.com",
+      "port": 443
+    },
+    {
+      "name": "ss14-builds",
+      "host": "robust-builds.cdn.spacestation14.com",
+      "port": 443
+    },
+    {
+      "name": "ss14-builds-fallback",
+      "host": "robust-builds.fallback.cdn.spacestation14.com",
+      "port": 443
+    }
+  ]
+}
