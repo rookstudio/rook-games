@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "state": [{ "name": "state", "maxBytes": 10485760 }],
+  "cache": [{ "name": "cache", "maxBytes": 10485760 }],
+  "roots": [
+    { "name": "honkai-dir", "role": "game", "access": "read", "optional": true },
+    { "name": "hoyoplay-dir", "role": "runtime", "access": "read", "optional": true }
+  ],
+  "origins": [
+    { "name": "hoyo-api", "host": "sg-hyp-api.hoyoverse.com", "port": 443, "pathPrefix": "/hyp/hyp-connect/api" }
+  ]
+}

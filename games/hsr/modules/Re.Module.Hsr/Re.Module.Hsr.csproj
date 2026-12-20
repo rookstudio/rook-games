@@ -20,5 +20,6 @@
   </ItemGroup>
   <ItemGroup>
     <None Include="module.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="sandbox.grants.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

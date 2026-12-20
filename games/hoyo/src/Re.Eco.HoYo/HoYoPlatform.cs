@@ -51,10 +51,21 @@ public interface IHoYoPlatform
 
 /// <summary>The production host. Registry access is guarded by an OS check so the same assembly
 /// loads on Linux, where discovery simply finds no Steam registry entry.</summary>
-public sealed class HoYoSystemPlatform(IPlatformEnvironment environment) : IHoYoPlatform
+public sealed class HoYoSystemPlatform : IHoYoPlatform
 {
-    private readonly IPlatformEnvironment _environment =
-        environment ?? throw new ArgumentNullException(nameof(environment));
+    private readonly IPlatformEnvironment _environment;
+    private readonly IProcessSessions? _processSessions;
+
+    /// <summary>Creates the host adapter. When <paramref name="processSessions"/> is supplied,
+    /// non-shell starts go through that host-owned seam so a sandboxed module never calls
+    /// <see cref="Process.Start(ProcessStartInfo)"/> directly.</summary>
+    public HoYoSystemPlatform(
+        IPlatformEnvironment environment,
+        IProcessSessions? processSessions = null)
+    {
+        _environment = environment ?? throw new ArgumentNullException(nameof(environment));
+        _processSessions = processSessions;
+    }
 
     /// <inheritdoc />
     public bool IsWindows => _environment.IsWindows;
@@ -115,6 +126,8 @@ public sealed class HoYoSystemPlatform(IPlatformEnvironment environment) : IHoYo
     public HoYoProcessStart Start(HoYoProcessRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
+        if (_processSessions is not null && !request.ShellExecute)
+            return StartThroughProcessSessions(request);
         try
         {
             var info = new ProcessStartInfo
@@ -139,6 +152,80 @@ public sealed class HoYoSystemPlatform(IPlatformEnvironment environment) : IHoYo
                 false,
                 $"'{request.FileName}' could not be started: {exception.Message}");
         }
+    }
+
+    private HoYoProcessStart StartThroughProcessSessions(HoYoProcessRequest request)
+    {
+        try
+        {
+            var workingDirectory = string.IsNullOrWhiteSpace(request.WorkingDirectory)
+                ? Path.GetDirectoryName(Path.GetFullPath(request.FileName)) ?? string.Empty
+                : request.WorkingDirectory;
+            var spec = new ProcessSessionSpec(
+                request.FileName,
+                SplitArguments(request.Arguments),
+                workingDirectory,
+                new Dictionary<string, string>(StringComparer.Ordinal));
+            var sessionTask = Task.Run(async () =>
+                await _processSessions!
+                    .StartAsync(spec, CancellationToken.None)
+                    .ConfigureAwait(false));
+            if (sessionTask.Wait(TimeSpan.FromSeconds(15)))
+            {
+                _ = sessionTask.Result;
+                return new HoYoProcessStart(true, null);
+            }
+
+            return new HoYoProcessStart(
+                false,
+                $"'{request.FileName}' did not start within the host launch deadline.");
+        }
+        catch (AggregateException exception)
+        {
+            var message = exception.InnerException?.Message ?? exception.Message;
+            return new HoYoProcessStart(
+                false,
+                $"'{request.FileName}' could not be started: {message}");
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            return new HoYoProcessStart(
+                false,
+                $"'{request.FileName}' could not be started: {exception.Message}");
+        }
+    }
+
+    private static IReadOnlyList<string> SplitArguments(string? arguments)
+    {
+        if (string.IsNullOrWhiteSpace(arguments))
+            return [];
+        var result = new List<string>();
+        var current = new System.Text.StringBuilder();
+        var quoted = false;
+        foreach (var character in arguments)
+        {
+            if (character == '"')
+            {
+                quoted = !quoted;
+                continue;
+            }
+
+            if (char.IsWhiteSpace(character) && !quoted)
+            {
+                if (current.Length > 0)
+                {
+                    result.Add(current.ToString());
+                    current.Clear();
+                }
+                continue;
+            }
+
+            current.Append(character);
+        }
+
+        if (current.Length > 0)
+            result.Add(current.ToString());
+        return result;
     }
 
     private string? Folder(Environment.SpecialFolder folder)
