@@ -37,7 +37,7 @@ public sealed class TerrariaModule : ILauncherModule
         var paths = services.Require<ProductPaths>();
         var options = services.Require<ModuleOptions>();
         var store = services.Require<IStore>();
-        var reconciliation = services.Require<ReconciliationWorkflow>();
+        var reconciliation = services.Require<IReconciliationWorkflow>();
         var processes = services.Find<IProcessQuery>();
         var externalPlays = services.Find<IExternalPlaySessions>();
         var launchGate = services.Find<IGameLaunchGate>();

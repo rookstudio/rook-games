@@ -14,7 +14,7 @@ namespace Re.Module.Minecraft;
 internal sealed class MinecraftContentUpdateGame(
     MinecraftPlugin minecraft,
     Func<IStore> store,
-    ReconciliationWorkflow? reconciliation) : IContentUpdate
+    IReconciliationWorkflow? reconciliation) : IContentUpdate
 {
     public string GameId => MinecraftReadiness.EcosystemId;
 

@@ -37,7 +37,7 @@ public sealed class SunriseModule : ILauncherModule
         var http = services.Require<HttpClient>();
         var environment = services.Require<IPlatformEnvironment>();
         var javaProbe = services.Require<IJavaRuntimeProbe>();
-        var launch = services.Require<LaunchWorkflow>();
+        var launch = services.Require<ILaunchWorkflow>();
         var options = services.Require<ModuleOptions>();
         var accounts = services.Require<IAccountDirectory>();
         var accountSessions = services.Require<IAccountSessionBroker>();

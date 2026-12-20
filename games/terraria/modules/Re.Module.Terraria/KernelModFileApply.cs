@@ -8,7 +8,7 @@ namespace Re.Module.Terraria;
 /// data root and removes a stale staging file. A failed or partial apply is reported to the caller
 /// instead of pretending the file changed.</summary>
 internal sealed class KernelModFileApply(
-    ReconciliationWorkflow reconciliation,
+    IReconciliationWorkflow reconciliation,
     TerrariaModSetStore modSet) : ITerrariaModFileApply
 {
     /// <inheritdoc />

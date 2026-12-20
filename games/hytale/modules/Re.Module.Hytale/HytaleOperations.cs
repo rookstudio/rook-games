@@ -19,7 +19,7 @@ internal sealed class HytaleOperations(
     HytaleLaunch launch,
     HytaleInstaller installer,
     HytaleMirrors mirrors,
-    LaunchWorkflow? launchWorkflow,
+    ILaunchWorkflow? launchWorkflow,
     bool machineReadable = false,
     IProgress<OperationProgress>? progress = null,
     IPlayStats? stats = null,

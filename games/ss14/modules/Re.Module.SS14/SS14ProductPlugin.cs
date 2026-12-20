@@ -12,7 +12,7 @@ namespace Re.Module.SS14;
 /// commands a terminal or GUI reads, and never adds game logic to the launcher core.</summary>
 internal sealed class SS14ProductPlugin(
     SS14Game game,
-    LaunchWorkflow? launchWorkflow,
+    ILaunchWorkflow? launchWorkflow,
     bool machineReadable = false,
     IProgress<GameProgress>? progress = null,
     IGameLaunchGate? launchGate = null) : IPlugin

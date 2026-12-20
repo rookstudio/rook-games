@@ -42,8 +42,8 @@ public sealed class MinecraftModule : ILauncherModule
         var services = builder.Services;
         var paths = services.Require<ProductPaths>();
         var workspace = services.Require<KernelWorkspace>();
-        var reconciliation = services.Require<ReconciliationWorkflow>();
-        var launch = services.Require<LaunchWorkflow>();
+        var reconciliation = services.Require<IReconciliationWorkflow>();
+        var launch = services.Require<ILaunchWorkflow>();
         var http = services.Require<HttpClient>();
         var options = services.Require<ModuleOptions>();
         // Platform save snapshots are durable references the ecosystem cannot enumerate itself.

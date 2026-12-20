@@ -43,7 +43,7 @@ public sealed class HytaleModule : ILauncherModule
         var store = services.Require<IStore>();
         var javaProbe = services.Require<IJavaRuntimeProbe>();
         var http = services.Require<HttpClient>();
-        var launch = services.Find<LaunchWorkflow>();
+        var launch = services.Find<ILaunchWorkflow>();
         var processes = services.Find<IProcessQuery>();
         var playStats = services.Find<IPlayStats>();
         var launchOutputs = services.Find<ILaunchSessionOutputs>();

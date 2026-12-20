@@ -27,7 +27,7 @@ public sealed record MinecraftModApplyView(
 /// direct-FS install.</summary>
 internal sealed class ModProductPlugin(
     MinecraftPlugin minecraft,
-    ReconciliationWorkflow? reconciliation = null,
+    IReconciliationWorkflow? reconciliation = null,
     IProgress<OperationProgress>? progress = null,
     MinecraftContentDeployment? deployment = null) : IPlugin
 {
@@ -85,7 +85,7 @@ internal sealed class ModOperationsAdapter(
     InstanceModSearchService search,
     MinecraftInstanceRegistry instances,
     MinecraftModRegistry? mods = null,
-    ReconciliationWorkflow? reconciliation = null,
+    IReconciliationWorkflow? reconciliation = null,
     ReconciliationOperationWorkflow? operations = null,
     MinecraftContentDeployment? deployment = null) : IModOperations
 {

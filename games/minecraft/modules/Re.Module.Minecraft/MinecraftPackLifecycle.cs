@@ -19,7 +19,7 @@ internal sealed class MinecraftPackLifecycle(
     Func<IStore> store,
     MinecraftPlugin minecraft,
     KernelWorkspace workspace,
-    ReconciliationWorkflow reconciliation,
+    IReconciliationWorkflow reconciliation,
     MinecraftContentDeployment? deployment = null,
     ModrinthPackBrowser? browser = null,
     string? browserCache = null,

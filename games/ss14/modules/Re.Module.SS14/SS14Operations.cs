@@ -15,7 +15,7 @@ namespace Re.Module.SS14;
 internal sealed class SS14Operations(
     SS14Game game,
     SS14Launch launch,
-    LaunchWorkflow? launchWorkflow,
+    ILaunchWorkflow? launchWorkflow,
     bool machineReadable = false,
     IProgress<GameProgress>? progress = null,
     SS14LauncherJournal? journal = null,

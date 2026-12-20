@@ -20,7 +20,7 @@ internal sealed class RimWorldProductPlugin(
     RimWorldStorage storage,
     RimWorldPlan plan,
     RimWorldLaunch launch,
-    LaunchWorkflow? launchWorkflow = null,
+    ILaunchWorkflow? launchWorkflow = null,
     RimWorldWorkshopCatalog? workshopCatalog = null,
     IGameLaunchGate? launchGate = null) : IPlugin
 {
@@ -59,7 +59,7 @@ internal sealed class RimWorldProductPlugin(
 internal sealed class RimWorldOperations(
     RimWorldWorkspace workspace,
     RimWorldLaunch launch,
-    LaunchWorkflow? launchWorkflow = null,
+    ILaunchWorkflow? launchWorkflow = null,
     RimWorldWorkshopCatalog? workshopCatalog = null,
     IGameLaunchGate? launchGate = null) : IRimWorldOperations
 {

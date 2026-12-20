@@ -74,7 +74,7 @@ public sealed class RimWorldModule : ILauncherModule
                 storage,
                 new RimWorldPlan(workspace),
                 new RimWorldLaunch(workspace),
-                services.Find<LaunchWorkflow>(),
+                services.Find<ILaunchWorkflow>(),
                 workshopCatalog,
                 services.Find<IGameLaunchGate>()));
         builder.AddContentSortProvider(new RimWorldSortProvider(workspace));

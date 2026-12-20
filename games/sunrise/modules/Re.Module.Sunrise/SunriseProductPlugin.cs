@@ -17,7 +17,7 @@ namespace Re.Module.Sunrise;
 /// as any other ecosystem.</summary>
 internal sealed class SunriseProductPlugin(
     ISunriseLauncher launcher,
-    LaunchWorkflow launch,
+    ILaunchWorkflow launch,
     ISunriseSessionSource? sessions = null,
     SunriseInstaller? installer = null,
     SunrisePreparation? preparation = null,
@@ -55,7 +55,7 @@ internal sealed class SunriseProductPlugin(
 /// so JSON scripts and the terminal see one contract.</summary>
 internal sealed class SunriseOperationsAdapter(
     ISunriseLauncher launcher,
-    LaunchWorkflow launch,
+    ILaunchWorkflow launch,
     ISunriseSessionSource? sessions = null,
     SunriseInstaller? installer = null,
     SunrisePreparation? preparation = null,

@@ -25,7 +25,7 @@ internal sealed class MinecraftShareGame(
     Func<IStore> store,
     MinecraftPlugin minecraft,
     KernelWorkspace workspace,
-    ReconciliationWorkflow reconciliation,
+    IReconciliationWorkflow reconciliation,
     MinecraftContentDeployment? deployment = null) : IShareGame, IShareGamePayloadContract
 {
     internal const string GameIdentifier = "eco:minecraft";

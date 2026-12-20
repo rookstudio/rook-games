@@ -18,8 +18,8 @@ namespace Re.Module.Minecraft;
 internal sealed class MinecraftProductPlugin(
     IAccountDirectory accounts,
     IAccountSessionBroker accountSessions,
-    ReconciliationWorkflow? reconciliation = null,
-    LaunchWorkflow? launch = null,
+    IReconciliationWorkflow? reconciliation = null,
+    ILaunchWorkflow? launch = null,
     Func<IStore, MinecraftJavaRuntimeFacade>? java = null,
     IProgress<OperationProgress>? progress = null,
     InstanceIconStore? icons = null,
@@ -139,7 +139,7 @@ internal sealed record InstanceJoinLaunchInput(string Instance, string ServerAdd
 internal sealed class JavaOperationsAdapter(
     MinecraftJavaRuntimeFacade java,
     MinecraftInstanceRegistry instances,
-    ReconciliationWorkflow? reconciliation = null,
+    IReconciliationWorkflow? reconciliation = null,
     ReconciliationOperationWorkflow? operations = null) : IJavaOperations
 {
     public async Task<ProductCommandResult> ExecuteAsync(
@@ -405,7 +405,7 @@ internal sealed class InstanceOperationsAdapter(
     MinecraftInstanceRegistry instances,
     IAccountDirectory accounts,
     IAccountSessionBroker accountSessions,
-    ReconciliationWorkflow? reconciliation = null,
+    IReconciliationWorkflow? reconciliation = null,
     ReconciliationOperationWorkflow? reconciliationOperations = null,
     LaunchOperationWorkflow? launchOperations = null,
     InstanceIconStore? icons = null,

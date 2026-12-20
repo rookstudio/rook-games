@@ -34,7 +34,7 @@ public sealed class SS14Module : ILauncherModule
         var paths = services.Require<ProductPaths>();
         var options = services.Require<ModuleOptions>();
         var http = services.Require<HttpClient>();
-        var launch = services.Find<LaunchWorkflow>();
+        var launch = services.Find<ILaunchWorkflow>();
         var time = services.Find<TimeProvider>() ?? TimeProvider.System;
         var processes = services.Find<IProcessQuery>();
 

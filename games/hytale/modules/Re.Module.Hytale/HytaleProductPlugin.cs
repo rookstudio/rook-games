@@ -15,7 +15,7 @@ internal sealed class HytaleProductPlugin(
     HytaleLaunch launch,
     HytaleInstaller installer,
     HytaleMirrors mirrors,
-    LaunchWorkflow? launchWorkflow,
+    ILaunchWorkflow? launchWorkflow,
     bool machineReadable = false,
     IProgress<Re.Application.OperationProgress>? progress = null,
     IPlayStats? stats = null,

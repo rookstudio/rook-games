@@ -22,7 +22,7 @@ namespace Re.Module.Minecraft;
 /// downloads as governed kernel fetches — never a direct-FS unpack.</summary>
 internal sealed class PackProductPlugin(
     MinecraftPlugin minecraft,
-    ReconciliationWorkflow? reconciliation = null,
+    IReconciliationWorkflow? reconciliation = null,
     KernelWorkspace? workspace = null,
     IProgress<OperationProgress>? progress = null,
     InstanceIconStore? icons = null,
@@ -100,7 +100,7 @@ internal sealed class PackProductPlugin(
 internal sealed class PackOperationsAdapter(
     MinecraftInstanceRegistry instances,
     MinecraftPackRegistry? packs = null,
-    ReconciliationWorkflow? reconciliation = null,
+    IReconciliationWorkflow? reconciliation = null,
     KernelWorkspace? workspace = null,
     Re.Eco.Minecraft.Packs.CurseForge.ICurseForgePackResolver? curseForge = null,
     Re.Eco.Minecraft.Mods.MinecraftModRegistry? mods = null,
