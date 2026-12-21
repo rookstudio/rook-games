@@ -1,0 +1,77 @@
+{
+  "schemaVersion": 1,
+  "state": [
+    {
+      "name": "state",
+      "maxBytes": 1073741824
+    }
+  ],
+  "cache": [
+    {
+      "name": "cache",
+      "maxBytes": 1073741824
+    }
+  ],
+  "origins": [
+    {
+      "name": "sunrise-release-feed",
+      "host": "github.com",
+      "port": 443,
+      "pathPrefix": "/sunrise-org/sunrise/releases.atom"
+    },
+    {
+      "name": "sunrise-release-downloads",
+      "host": "github.com",
+      "port": 443,
+      "pathPrefix": "/sunrise-org/sunrise/releases/download"
+    },
+    {
+      "name": "adoptium-api",
+      "host": "api.adoptium.net",
+      "port": 443,
+      "pathPrefix": "/v3/assets/latest"
+    },
+    {
+      "name": "adoptium-binaries",
+      "host": "github.com",
+      "port": 443,
+      "pathPrefix": "/adoptium/"
+    },
+    {
+      "name": "github-release-assets",
+      "host": "release-assets.githubusercontent.com",
+      "port": 443,
+      "pathPrefix": "/"
+    },
+    {
+      "name": "github-objects",
+      "host": "objects.githubusercontent.com",
+      "port": 443,
+      "pathPrefix": "/"
+    },
+    {
+      "name": "mojang-manifests",
+      "host": "piston-meta.mojang.com",
+      "port": 443,
+      "pathPrefix": "/v1/packages"
+    },
+    {
+      "name": "mojang-objects",
+      "host": "piston-data.mojang.com",
+      "port": 443,
+      "pathPrefix": "/v1/objects"
+    },
+    {
+      "name": "mojang-libraries",
+      "host": "libraries.minecraft.net",
+      "port": 443,
+      "pathPrefix": "/"
+    },
+    {
+      "name": "mojang-assets",
+      "host": "resources.download.minecraft.net",
+      "port": 443,
+      "pathPrefix": "/"
+    }
+  ]
+}

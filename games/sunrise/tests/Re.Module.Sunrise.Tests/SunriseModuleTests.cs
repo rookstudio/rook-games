@@ -3,6 +3,7 @@ using System.Text;
 using FluentAssertions;
 using Re.Abi;
 using Re.Accounts;
+using Re.Contracts.Commands;
 using Re.Eco.Sunrise;
 using Re.Module.Sdk;
 using Re.Module.Testing;
@@ -93,6 +94,64 @@ public sealed class SunriseModuleTests
 
         fixture.Host.Games.Should().ContainSingle()
             .Which.Should().Match<IGameStatus>(game => game.Id == "eco:sunrise");
+    }
+
+    [Fact]
+    public void SandboxGrantsDeclareStorageAndRequiredOrigins()
+    {
+        var directory = Path.GetDirectoryName(typeof(SunriseModule).Assembly.Location)!;
+        var path = Path.Combine(directory, "sandbox.grants.json");
+        File.Exists(path).Should().BeTrue("the module output must copy sandbox.grants.json");
+
+        ModuleSandboxGrants.TryParse(File.ReadAllText(path), out var grants, out var error)
+            .Should().BeTrue(error);
+        grants.Should().NotBeNull();
+        var parsed = grants!;
+        parsed.State.Should().ContainSingle().Which.Name.Should().Be("state");
+        parsed.Cache.Should().ContainSingle().Which.Name.Should().Be("cache");
+        parsed.State[0].MaxBytes.Should().BeGreaterThan(0)
+            .And.BeLessOrEqualTo(ModuleSandboxGrantsFile.MaxStorageBytes);
+        parsed.Cache[0].MaxBytes.Should().BeGreaterThan(0)
+            .And.BeLessOrEqualTo(ModuleSandboxGrantsFile.MaxStorageBytes);
+        parsed.Roots.Should().BeEmpty();
+        parsed.Credentials.Should().BeEmpty();
+        parsed.Origins
+            .Select(origin => (origin.Host, origin.Port, origin.PathPrefix))
+            .Should().BeEquivalentTo(new[]
+            {
+                ("github.com", 443, "/sunrise-org/sunrise/releases.atom"),
+                ("github.com", 443, "/sunrise-org/sunrise/releases/download"),
+                ("api.adoptium.net", 443, "/v3/assets/latest"),
+                ("github.com", 443, "/adoptium/"),
+                ("release-assets.githubusercontent.com", 443, "/"),
+                ("objects.githubusercontent.com", 443, "/"),
+                ("piston-meta.mojang.com", 443, "/v1/packages"),
+                ("piston-data.mojang.com", 443, "/v1/objects"),
+                ("libraries.minecraft.net", 443, "/"),
+                ("resources.download.minecraft.net", 443, "/"),
+            });
+    }
+
+    [Fact]
+    public async Task PreparationConsentFlagsAdvertiseTheHelperProcessEffect()
+    {
+        await using var fixture = await SunriseModuleFixture.StartAsync();
+        foreach (var route in new[] { "re.product/sunrise.prepare", "re.product/sunrise.setup" })
+        {
+            var flag = fixture.Host.Commands
+                .Single(command => command.Route == route)
+                .Declaration.Params
+                .Single(parameter => parameter.Name == "allow-write");
+            flag.Effect.Should().HaveFlag(ParamEffect.Write);
+            flag.Effect.Should().HaveFlag(ParamEffect.Process);
+        }
+
+        var install = fixture.Host.Commands
+            .Single(command => command.Route == "re.product/sunrise.install")
+            .Declaration.Params
+            .Single(parameter => parameter.Name == "allow-write");
+        install.Effect.Should().HaveFlag(ParamEffect.Write);
+        install.Effect.Should().NotHaveFlag(ParamEffect.Process);
     }
 
     [Fact]
@@ -458,6 +517,46 @@ public sealed class SunriseModuleTests
             fixture.VersionsRoot, SunriseModuleFixture.Tag,
             ".local", "sunrise-client", "26.3", "sunrise-resources.json"))
             .Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task SetupRunsPrepareHelperThroughInjectedProcessSessions()
+    {
+        var sessions = new FakeProcessSessions();
+        await using var fixture = await SunriseModuleFixture.StartAsync(processes: sessions);
+        await fixture.SelectOnlineAccountAsync();
+        var manifest = ServeMinecraft(fixture);
+        fixture.ServeInstall(
+            acceptedManifestSha1: manifest,
+            prepareScript: "#!/bin/sh\nexit 42\n");
+        sessions.OnStart = spec =>
+        {
+            var resources = Path.Combine(
+                spec.WorkingDirectory, ".local", "sunrise-client", "26.3");
+            Directory.CreateDirectory(resources);
+            File.WriteAllText(Path.Combine(resources, "sunrise-resources.json"), "{}");
+        };
+
+        var run = await fixture.Ok(
+            "--json", "sunrise", "setup", "--build", SunriseModuleFixture.Tag,
+            "--java-home", fixture.FakeJavaHome(), "--allow-network", "--allow-write");
+
+        var payload = SunriseModuleFixture.Payload(run.StandardOutput);
+        payload.GetProperty("operation").GetString().Should().Be("setup");
+        payload.GetProperty("resources").GetString().Should().Be(
+            Path.Combine(
+                fixture.VersionsRoot, SunriseModuleFixture.Tag,
+                ".local", "sunrise-client", "26.3"));
+        var spec = sessions.Specs.Should().ContainSingle().Subject;
+        var versionDir = Path.Combine(fixture.VersionsRoot, SunriseModuleFixture.Tag);
+        spec.Executable.Should().Be(Path.Combine(
+            versionDir,
+            OperatingSystem.IsWindows() ? "sunrise-prepare.exe" : "sunrise-prepare"));
+        spec.WorkingDirectory.Should().Be(versionDir);
+        spec.Environment.Should().BeEmpty();
+        spec.Arguments.Should().Contain("--prepare");
+        spec.Arguments.Should().Contain("--root");
+        sessions.Session.DisposeCalls.Should().Be(1);
     }
 
     [Fact]

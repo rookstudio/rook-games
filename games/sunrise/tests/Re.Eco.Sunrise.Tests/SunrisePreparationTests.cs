@@ -125,6 +125,98 @@ public sealed class SunrisePreparationTests
         }
     }
 
+    [Fact]
+    public async Task PreparationRunsTheShippedToolThroughInjectedProcessSessions()
+    {
+        using var scenario = new PrepareScenario();
+        var sessions = new FakeProcessSessions();
+        sessions.Session.Output =
+            "{\"message\":\"Checking Minecraft files\"}\n"
+            + "{\"fraction\":0.5}\n"
+            + "plain tool line\n";
+        sessions.Session.OnWait = scenario.WritePreparedManifest;
+        var progress = new List<SunrisePrepareProgress>();
+        var preparation = scenario.CreatePreparation(sessions);
+
+        var result = await preparation.PrepareAsync(
+            "v-test", scenario.JavaHome,
+            new InlineProgress<SunrisePrepareProgress>(progress.Add),
+            CancellationToken.None);
+
+        result.Version.Should().Be("v-test");
+        result.Minecraft.Should().Be("26.3");
+        result.ResourcesDirectory.Should().Be(
+            Path.Combine(scenario.VersionDir, ".local", "sunrise-client", "26.3"));
+
+        var spec = sessions.Starts.Should().ContainSingle().Subject;
+        spec.Executable.Should().Be(scenario.PreparePath);
+        spec.WorkingDirectory.Should().Be(scenario.VersionDir);
+        spec.Environment.Should().BeEmpty();
+        var cache = Path.Combine(scenario.Layout.Cache, "minecraft", "26.3");
+        spec.Arguments.Should().Equal(
+            "--prepare",
+            "--server-jar", Path.Combine(cache, "server.jar"),
+            "--version-json", Path.Combine(cache, "version-26.3.json"),
+            "--client-jar", Path.Combine(cache, "client.jar"),
+            "--libraries-dir", Path.Combine(cache, "libraries"),
+            "--assets-dir", Path.Combine(cache, "assets"),
+            "--java-home", scenario.JavaHome,
+            "--root", scenario.VersionDir,
+            "--complete",
+            "--progress", "json");
+        progress.Should().Contain(item =>
+            item.Message == "Checking Minecraft files"
+            && Math.Abs(item.Fraction - 0.86) < 1e-9);
+        progress.Should().Contain(item =>
+            item.Message == "Preparing Sunrise resources"
+            && Math.Abs(item.Fraction - 0.93) < 1e-9);
+        progress.Should().Contain(item =>
+            item.Message == "plain tool line"
+            && Math.Abs(item.Fraction - 0.86) < 1e-9);
+        sessions.Session.WaitCalls.Should().Be(1);
+        sessions.Session.DisposeCalls.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task PreparationReportsSessionFailureAndErrorOutput()
+    {
+        using var scenario = new PrepareScenario();
+        var sessions = new FakeProcessSessions();
+        sessions.Session.Output = "{\"error\":\"missing server jar\"}\nplain failure line\n";
+        sessions.Session.Successful = false;
+        sessions.Session.ResultExitCode = 7;
+        var preparation = scenario.CreatePreparation(sessions);
+
+        var exception = await preparation
+            .Invoking(item => item.PrepareAsync(
+                "v-test", scenario.JavaHome, null, CancellationToken.None))
+            .Should().ThrowAsync<SunriseGameException>();
+
+        exception.Which.Message.Should().Contain("sunrise-prepare failed with exit 7");
+        exception.Which.Message.Should().Contain("missing server jar");
+        sessions.Session.DisposeCalls.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task CancellingSessionPreparationStopsTheProcessSession()
+    {
+        using var scenario = new PrepareScenario();
+        var sessions = new FakeProcessSessions();
+        sessions.Session.HangUntilCancelled = true;
+        var preparation = scenario.CreatePreparation(sessions);
+        using var cancellation = new CancellationTokenSource();
+
+        var task = preparation.PrepareAsync(
+            "v-test", scenario.JavaHome, null, cancellation.Token);
+        await sessions.Session.WaitStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        cancellation.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task);
+        sessions.Session.StopCalls.Should().Be(1);
+        sessions.Session.LastStopToken.CanBeCanceled.Should().BeTrue();
+        sessions.Session.DisposeCalls.Should().Be(1);
+    }
+
     private static string SunriseModuleFixtureSha1(byte[] bytes) =>
         Convert.ToHexStringLower(SHA1.HashData(bytes));
 
@@ -192,6 +284,84 @@ public sealed class SunrisePreparationTests
             });
         }
         return buffer.ToArray();
+    }
+
+    private sealed class PrepareScenario : IDisposable
+    {
+        private const string MinecraftVersion = "26.3";
+        private readonly HttpClient _http;
+
+        public PrepareScenario()
+        {
+            Root = Path.Combine(Path.GetTempPath(), $"re-sunrise-session-{Guid.NewGuid():n}");
+            VersionDir = Path.Combine(Root, "versions", "v-test");
+            Layout = new SunriseLayout(Root);
+            Directory.CreateDirectory(VersionDir);
+            Client = Encoding.UTF8.GetBytes("client-jar");
+            Server = Encoding.UTF8.GetBytes("server-jar");
+            Index = Encoding.UTF8.GetBytes("{\"objects\":{}}");
+            VersionJson = $$"""
+                {
+                  "downloads": {
+                    "client": {"url": "https://mojang.test/client.jar", "sha1": "{{SunriseModuleFixtureSha1(Client)}}"},
+                    "server": {"url": "https://mojang.test/server.jar", "sha1": "{{SunriseModuleFixtureSha1(Server)}}"}
+                  },
+                  "libraries": [],
+                  "assetIndex": {"id": "26", "url": "https://mojang.test/index.json", "sha1": "{{SunriseModuleFixtureSha1(Index)}}"}
+                }
+                """;
+            var manifest = SunriseModuleFixtureSha1(Encoding.UTF8.GetBytes(VersionJson));
+            File.WriteAllText(Path.Combine(VersionDir, ".installed"), string.Empty);
+            File.WriteAllText(
+                Path.Combine(VersionDir, "research-lock.json"),
+                $"{{\"minecraft\":{{\"version\":\"{MinecraftVersion}\",\"java_major\":25,"
+                + $"\"accepted_manifest_sha1\":[\"{manifest}\"]}}}}");
+            PreparePath = Path.Combine(
+                VersionDir,
+                OperatingSystem.IsWindows() ? "sunrise-prepare.exe" : "sunrise-prepare");
+            File.WriteAllText(PreparePath, "#!/bin/sh\nexit 42\n");
+            JavaHome = Path.Combine(Root, "java-25");
+            Directory.CreateDirectory(Path.Combine(JavaHome, "bin"));
+            File.WriteAllText(Path.Combine(JavaHome, "bin", "java"), string.Empty);
+            File.WriteAllText(Path.Combine(JavaHome, "release"), "JAVA_VERSION=\"25\"\n");
+            _http = new HttpClient(new MojangHandler(VersionJson, Client, Server, Index));
+        }
+
+        public string Root { get; }
+
+        public string VersionDir { get; }
+
+        public string JavaHome { get; }
+
+        public string PreparePath { get; }
+
+        public SunriseLayout Layout { get; }
+
+        public string VersionJson { get; }
+
+        public byte[] Client { get; }
+
+        public byte[] Server { get; }
+
+        public byte[] Index { get; }
+
+        public SunrisePreparation CreatePreparation(IProcessSessions? sessions = null) =>
+            new(Layout, _http, new TestPlatformEnvironment(), new TestJavaProbe(), sessions);
+
+        public void WritePreparedManifest()
+        {
+            var resources = Path.Combine(
+                VersionDir, ".local", "sunrise-client", MinecraftVersion);
+            Directory.CreateDirectory(resources);
+            File.WriteAllText(Path.Combine(resources, "sunrise-resources.json"), "{}");
+        }
+
+        public void Dispose()
+        {
+            _http.Dispose();
+            if (Directory.Exists(Root))
+                Directory.Delete(Root, recursive: true);
+        }
     }
 
     private sealed class InlineProgress<T>(Action<T> report) : IProgress<T>

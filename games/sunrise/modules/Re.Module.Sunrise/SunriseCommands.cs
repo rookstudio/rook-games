@@ -141,7 +141,8 @@ public sealed record SunriseInstallInput(
         + "archive's sunrise-prepare tool. This works only while a Microsoft account that owns "
         + "Minecraft: Java Edition is selected; sign in with "
         + "'rl account login-capability minecraft:java-session'. No separate launcher is used. "
-        + "Nothing is fetched or written until --allow-network and --allow-write are both given.",
+        + "Nothing is fetched, written or started until --allow-network and --allow-write are "
+        + "both given.",
     Examples = new[]
     {
         "rl sunrise prepare --allow-network --allow-write",
@@ -163,8 +164,9 @@ public sealed record SunrisePrepareInput(
         + "no Java is found).", Effect = ParamEffect.Network)]
     bool AllowNetwork = false,
     [property: Flag("--allow-write", help:
-        "Write the build's cache and prepared resources.",
-        Effect = ParamEffect.Write)]
+        "Write the build's cache and prepared resources and allow the archive's "
+        + "sunrise-prepare helper process.",
+        Effect = ParamEffect.Write | ParamEffect.Process)]
     bool AllowWrite = false);
 
 /// <summary>Installs a build and prepares its resources in one step.</summary>
@@ -176,8 +178,8 @@ public sealed record SunrisePrepareInput(
         + "newest published Sunrise build (or --build TAG), then prepare its resources from "
         + "Mojang's public files. This is the shortest first-run path. It requires a selected "
         + "Microsoft account that owns Minecraft: Java Edition "
-        + "('rl account login-capability minecraft:java-session'). Nothing is fetched or written "
-        + "until --allow-network and --allow-write are both given.",
+        + "('rl account login-capability minecraft:java-session'). Nothing is fetched, written "
+        + "or started until --allow-network and --allow-write are both given.",
     Examples = new[]
     {
         "rl sunrise setup --allow-network --allow-write",
@@ -199,8 +201,9 @@ public sealed record SunriseSetupInput(
         Effect = ParamEffect.Network)]
     bool AllowNetwork = false,
     [property: Flag("--allow-write", help:
-        "Write the build and its prepared resources.",
-        Effect = ParamEffect.Write)]
+        "Write the build and its prepared resources and allow the archive's sunrise-prepare "
+        + "helper process.",
+        Effect = ParamEffect.Write | ParamEffect.Process)]
     bool AllowWrite = false);
 
 /// <summary>Creates a named Sunrise game folder and selects it.</summary>

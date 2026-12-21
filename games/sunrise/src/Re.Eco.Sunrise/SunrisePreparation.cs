@@ -24,12 +24,14 @@ public sealed class SunrisePreparation
     private const string Piston = "https://piston-meta.mojang.com";
     private const string Objects = "https://piston-data.mojang.com/v1/objects";
     private const string Resources = "https://resources.download.minecraft.net";
+    private const int MaxPrepareOutputChars = 64 * 1024;
 
     private readonly SunriseLayout _layout;
     private readonly HttpClient _http;
     private readonly ContentFetcher _content;
     private readonly IJavaRuntimeProbe _probe;
     private readonly JavaRuntimeProvisioner _java;
+    private readonly IProcessSessions? _processes;
 
     /// <summary>Network prefixes a host declaration must allow for managed Java.</summary>
     public static IReadOnlyList<SourceDeclaration> Sources { get; } =
@@ -46,12 +48,15 @@ public sealed class SunrisePreparation
     ];
 
     /// <summary>Creates preparation over the launcher's Sunrise layout, HTTP client, host
-    /// environment and Java runtime probe.</summary>
+    /// environment and Java runtime probe. When <paramref name="processes"/> is supplied, the
+    /// archive's prepare tool runs through the host-owned process-session seam instead of a
+    /// direct <see cref="Process"/> start.</summary>
     public SunrisePreparation(
         SunriseLayout layout,
         HttpClient http,
         IPlatformEnvironment environment,
-        IJavaRuntimeProbe probe)
+        IJavaRuntimeProbe probe,
+        IProcessSessions? processes = null)
     {
         ArgumentNullException.ThrowIfNull(layout);
         ArgumentNullException.ThrowIfNull(http);
@@ -62,6 +67,7 @@ public sealed class SunrisePreparation
         _content = new ContentFetcher(http);
         _probe = probe;
         _java = new JavaRuntimeProvisioner(http, probe, environment);
+        _processes = processes;
     }
 
     /// <summary>Installs the pinned Java, downloads the pinned public Minecraft files and prepares
@@ -392,14 +398,7 @@ public sealed class SunrisePreparation
         IProgress<SunrisePrepareProgress>? progress,
         CancellationToken ct)
     {
-        var info = new ProcessStartInfo(prepare)
-        {
-            WorkingDirectory = versionDir,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-        };
-        foreach (var argument in new[]
+        var arguments = new[]
         {
             "--prepare",
             "--server-jar", server,
@@ -411,10 +410,37 @@ public sealed class SunrisePreparation
             "--root", versionDir,
             "--complete",
             "--progress", "json",
-        })
+        };
+        if (_processes is { } processes)
         {
-            info.ArgumentList.Add(argument);
+            await RunPrepareInSessionAsync(
+                processes, prepare, arguments, versionDir, progress, ct).ConfigureAwait(false);
         }
+        else
+        {
+            await RunPrepareDirectAsync(
+                prepare, arguments, versionDir, progress, ct).ConfigureAwait(false);
+        }
+        return Path.Combine(versionDir, ".local", "sunrise-client",
+            SunriseInstaller.ReadLock(versionDir).Minecraft);
+    }
+
+    private static async Task RunPrepareDirectAsync(
+        string prepare,
+        IReadOnlyList<string> arguments,
+        string versionDir,
+        IProgress<SunrisePrepareProgress>? progress,
+        CancellationToken ct)
+    {
+        var info = new ProcessStartInfo(prepare)
+        {
+            WorkingDirectory = versionDir,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+        };
+        foreach (var argument in arguments)
+            info.ArgumentList.Add(argument);
 
         using var process = Process.Start(info)
             ?? throw new SunriseGameException("sunrise-prepare could not be started.");
@@ -422,42 +448,12 @@ public sealed class SunrisePreparation
         var stderr = Task.Run(async () =>
         {
             while (await process.StandardError.ReadLineAsync(ct).ConfigureAwait(false) is { } line)
-            {
-                if (errors.Length < 8000)
-                    errors.AppendLine(line);
-            }
+                AppendDetail(errors, line);
         }, ct);
         try
         {
             while (await process.StandardOutput.ReadLineAsync(ct).ConfigureAwait(false) is { } line)
-            {
-                try
-                {
-                    using var progressLine = JsonDocument.Parse(line);
-                    var root = progressLine.RootElement;
-                    if (root.TryGetProperty("message", out var message)
-                        && message.GetString() is { Length: > 0 } said)
-                    {
-                        progress?.Report(new(said, 0.86));
-                    }
-                    else if (root.TryGetProperty("fraction", out var fraction))
-                    {
-                        progress?.Report(new(
-                            "Preparing Sunrise resources",
-                            0.86 + (0.14 * fraction.GetDouble())));
-                    }
-                    else if (root.TryGetProperty("error", out var error))
-                    {
-                        errors.AppendLine(error.GetString());
-                    }
-                }
-                catch (JsonException)
-                {
-                    // A tool that writes a plain line still says something useful to a human.
-                    if (line.Length > 0)
-                        progress?.Report(new(line, 0.86));
-                }
-            }
+                ReportPrepareLine(line, errors, plain: null, progress);
             await process.WaitForExitAsync(ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
@@ -476,14 +472,140 @@ public sealed class SunrisePreparation
         }
         await stderr.ConfigureAwait(false);
         if (process.ExitCode != 0)
+            throw PrepareFailure(process.ExitCode, errors, plain: null, sessionError: null);
+    }
+
+    private static async Task RunPrepareInSessionAsync(
+        IProcessSessions processes,
+        string prepare,
+        IReadOnlyList<string> arguments,
+        string versionDir,
+        IProgress<SunrisePrepareProgress>? progress,
+        CancellationToken ct)
+    {
+        var spec = new ProcessSessionSpec(
+            prepare,
+            arguments,
+            versionDir,
+            new Dictionary<string, string>(StringComparer.Ordinal));
+        IProcessSession session;
+        try
         {
-            var detail = errors.ToString().Trim();
-            throw new SunriseGameException(
-                $"sunrise-prepare failed with exit {process.ExitCode}"
-                + (detail.Length == 0 ? "." : $":\n{detail}"));
+            session = await processes.StartAsync(spec, ct).ConfigureAwait(false);
         }
-        return Path.Combine(versionDir, ".local", "sunrise-client",
-            SunriseInstaller.ReadLock(versionDir).Minecraft);
+        catch (Exception exception) when (exception is not OperationCanceledException
+            and not OutOfMemoryException)
+        {
+            throw new SunriseGameException(
+                $"sunrise-prepare could not be started: {exception.Message}");
+        }
+
+        await using (session)
+        {
+            ProcessSessionResult result;
+            try
+            {
+                result = await session.WaitAsync(ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                await StopSessionAsync(session).ConfigureAwait(false);
+                throw;
+            }
+
+            if (!result.Started)
+            {
+                throw new SunriseGameException(
+                    "sunrise-prepare could not be started."
+                    + (string.IsNullOrWhiteSpace(result.Error)
+                        ? string.Empty
+                        : $" {result.Error}"));
+            }
+
+            var errors = new System.Text.StringBuilder();
+            var plain = new System.Text.StringBuilder();
+            var output = await session
+                .ReadOutputAsync(MaxPrepareOutputChars, CancellationToken.None)
+                .ConfigureAwait(false);
+            foreach (var rawLine in output.Split('\n'))
+                ReportPrepareLine(rawLine.TrimEnd('\r'), errors, plain, progress);
+
+            if (!result.Successful || result.ExitCode is not 0)
+                throw PrepareFailure(result.ExitCode, errors, plain, result.Error);
+        }
+    }
+
+    private static void ReportPrepareLine(
+        string line,
+        System.Text.StringBuilder errors,
+        System.Text.StringBuilder? plain,
+        IProgress<SunrisePrepareProgress>? progress)
+    {
+        try
+        {
+            using var progressLine = JsonDocument.Parse(line);
+            var root = progressLine.RootElement;
+            if (root.TryGetProperty("message", out var message)
+                && message.GetString() is { Length: > 0 } said)
+            {
+                progress?.Report(new(said, 0.86));
+            }
+            else if (root.TryGetProperty("fraction", out var fraction))
+            {
+                progress?.Report(new(
+                    "Preparing Sunrise resources",
+                    0.86 + (0.14 * fraction.GetDouble())));
+            }
+            else if (root.TryGetProperty("error", out var error))
+            {
+                AppendDetail(errors, error.GetString());
+            }
+        }
+        catch (JsonException)
+        {
+            // A tool that writes a plain line still says something useful to a human.
+            if (line.Length > 0)
+            {
+                progress?.Report(new(line, 0.86));
+                AppendDetail(plain, line);
+            }
+        }
+    }
+
+    private static void AppendDetail(System.Text.StringBuilder? detail, string? line)
+    {
+        if (detail is null || string.IsNullOrEmpty(line) || detail.Length >= 8000)
+            return;
+        detail.AppendLine(line);
+    }
+
+    private static SunriseGameException PrepareFailure(
+        int? exitCode,
+        System.Text.StringBuilder errors,
+        System.Text.StringBuilder? plain,
+        string? sessionError)
+    {
+        var detail = errors.ToString().Trim();
+        if (detail.Length == 0 && plain is not null)
+            detail = plain.ToString().Trim();
+        if (detail.Length == 0 && !string.IsNullOrWhiteSpace(sessionError))
+            detail = sessionError.Trim();
+        return new SunriseGameException(
+            $"sunrise-prepare failed with exit {exitCode?.ToString() ?? "unknown"}"
+            + (detail.Length == 0 ? "." : $":\n{detail}"));
+    }
+
+    private static async Task StopSessionAsync(IProcessSession session)
+    {
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await session.StopAsync(timeout.Token).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // The original cancellation is the caller's result; disposal still attempts cleanup.
+        }
     }
 
     private static void TryKill(Process process)

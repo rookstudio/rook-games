@@ -7,6 +7,7 @@ using FluentAssertions;
 using Org.BouncyCastle.Crypto.Parameters;
 using Org.BouncyCastle.Crypto.Signers;
 using Re.Accounts;
+using Re.Application.Launching;
 using Re.Eco.Sunrise;
 using Re.Module.Sdk;
 using Re.Module.Testing;
@@ -75,7 +76,8 @@ internal sealed class SunriseModuleFixture : IAsyncDisposable
     public static async Task<SunriseModuleFixture> StartAsync(
         IPlayStats? stats = null,
         Func<IAccountSessionBroker, IAccountSessionBroker>? wrapBroker = null,
-        IGameLaunchGate? launchGate = null)
+        IGameLaunchGate? launchGate = null,
+        IProcessSessions? processes = null)
     {
         SunriseInstaller.ReleaseKeys = [TestPublicKey];
         var root = Path.Combine(
@@ -109,8 +111,12 @@ internal sealed class SunriseModuleFixture : IAsyncDisposable
             services.Provide(stats);
         if (launchGate is not null)
             services.Provide<IGameLaunchGate>(launchGate);
+        if (processes is not null)
+            services.Provide(processes);
 
         var fixture = new SunriseModuleFixture(root, paths, accounts, http);
+        services.Provide<ILaunchWorkflow>(
+            new DeferredLaunchWorkflow(() => fixture.Host.Launch));
         fixture.Host = await ModuleTestHost.StartAsync(
             new SunriseModule(),
             new ModuleTestHostOptions
@@ -444,5 +450,110 @@ internal sealed class SunriseModuleFixture : IAsyncDisposable
                 new AccountSessionValue("access-token", accessToken),
             ]));
         }
+    }
+}
+
+internal sealed class DeferredLaunchWorkflow(Func<ILaunchWorkflow> resolve) : ILaunchWorkflow
+{
+    private ILaunchWorkflow Current =>
+        resolve() ?? throw new InvalidOperationException("The module host has not started.");
+
+    public Task<ApplicationLaunchResult> LaunchAsync(
+        ApplicationLaunchRequest input,
+        CancellationToken ct = default) =>
+        Current.LaunchAsync(input, ct);
+
+    public Task<ApplicationLaunchResult> LaunchAsync(
+        ApplicationLaunchRequest input,
+        LaunchSecretMaterial secret,
+        CancellationToken ct = default) =>
+        Current.LaunchAsync(input, secret, ct);
+
+    public Task<ApplicationLaunchResult> LaunchAsync(
+        ApplicationLaunchRequest input,
+        IReadOnlyList<LaunchSecretMaterial> materials,
+        CancellationToken ct = default) =>
+        Current.LaunchAsync(input, materials, ct);
+}
+
+internal sealed class FakeProcessSessions : IProcessSessions
+{
+    public List<ProcessSessionSpec> Specs { get; } = [];
+
+    public FakeProcessSession Session { get; } = new();
+
+    public Action<ProcessSessionSpec>? OnStart { get; set; }
+
+    public Task<IProcessSession> StartAsync(
+        ProcessSessionSpec spec,
+        CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        Specs.Add(spec);
+        OnStart?.Invoke(spec);
+        return Task.FromResult<IProcessSession>(Session);
+    }
+
+    public IReadOnlyList<IProcessSession> List() => [Session];
+
+    public IProcessSession? Find(string id) =>
+        string.Equals(id, Session.Id, StringComparison.Ordinal) ? Session : null;
+}
+
+internal sealed class FakeProcessSession : IProcessSession
+{
+    public string Id => "proc-fake";
+
+    public int? ProcessId => 4242;
+
+    public bool HasExited { get; private set; }
+
+    public int? ExitCode { get; private set; }
+
+    public string? OutputPath => null;
+
+    public string Output { get; set; } = string.Empty;
+
+    public bool Successful { get; set; } = true;
+
+    public int ResultExitCode { get; set; }
+
+    public string? Error { get; set; }
+
+    public int DisposeCalls { get; private set; }
+
+    public Task<ProcessSessionResult> WaitAsync(CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        HasExited = true;
+        ExitCode = ResultExitCode;
+        return Task.FromResult(new ProcessSessionResult(
+            Started: true,
+            Successful,
+            ExitCode,
+            Error,
+            TimeSpan.FromMilliseconds(1)));
+    }
+
+    public Task StopAsync(CancellationToken ct = default)
+    {
+        HasExited = true;
+        return Task.CompletedTask;
+    }
+
+    public Task<string> ReadOutputAsync(
+        int maxChars = 64 * 1024,
+        CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        var output = Output;
+        return Task.FromResult(
+            output.Length <= maxChars ? output : output[^maxChars..]);
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        DisposeCalls++;
+        return ValueTask.CompletedTask;
     }
 }

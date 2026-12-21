@@ -50,7 +50,8 @@ public sealed class SunriseModule : ILauncherModule
                 "Sunrise instance state is only available after the Sunrise plugin activates."),
             layout);
         var installer = new SunriseInstaller(layout, http);
-        var preparation = new SunrisePreparation(layout, http, environment, javaProbe);
+        var preparation = new SunrisePreparation(
+            layout, http, environment, javaProbe, services.Find<IProcessSessions>());
         var launcher = new SunriseLocalLauncher(layout, state, installer);
         var sessions = new SunrisePlatformSessions(accounts, accountSessions);
         var content = new SunriseContentGame(state);

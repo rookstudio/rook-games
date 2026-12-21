@@ -206,3 +206,103 @@ internal sealed class RecordingStarter : IProcessStarter
         return Task.FromResult(Outcome);
     }
 }
+
+internal sealed class FakeProcessSessions : IProcessSessions
+{
+    public FakeProcessSession Session { get; } = new();
+
+    public List<ProcessSessionSpec> Starts { get; } = [];
+
+    public Task<IProcessSession> StartAsync(
+        ProcessSessionSpec spec,
+        CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        Starts.Add(spec);
+        return Task.FromResult<IProcessSession>(Session);
+    }
+
+    public IReadOnlyList<IProcessSession> List() => [Session];
+
+    public IProcessSession? Find(string id) =>
+        string.Equals(id, Session.Id, StringComparison.Ordinal) ? Session : null;
+}
+
+internal sealed class FakeProcessSession : IProcessSession
+{
+    public string Id => "proc-fake";
+
+    public int? ProcessId => 4242;
+
+    public bool HasExited { get; private set; }
+
+    public int? ExitCode { get; private set; }
+
+    public string? OutputPath => null;
+
+    public string Output { get; set; } = string.Empty;
+
+    public bool Started { get; set; } = true;
+
+    public bool Successful { get; set; } = true;
+
+    public int ResultExitCode { get; set; }
+
+    public string? Error { get; set; }
+
+    public bool HangUntilCancelled { get; set; }
+
+    public Action? OnWait { get; set; }
+
+    public int WaitCalls { get; private set; }
+
+    public int StopCalls { get; private set; }
+
+    public int DisposeCalls { get; private set; }
+
+    public CancellationToken LastStopToken { get; private set; }
+
+    public TaskCompletionSource WaitStarted { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public async Task<ProcessSessionResult> WaitAsync(CancellationToken ct = default)
+    {
+        WaitCalls++;
+        WaitStarted.TrySetResult();
+        if (HangUntilCancelled)
+            await Task.Delay(Timeout.InfiniteTimeSpan, ct).ConfigureAwait(false);
+        OnWait?.Invoke();
+        HasExited = true;
+        ExitCode = ResultExitCode;
+        return new ProcessSessionResult(
+            Started,
+            Successful,
+            ExitCode,
+            Error,
+            TimeSpan.FromMilliseconds(1));
+    }
+
+    public Task StopAsync(CancellationToken ct = default)
+    {
+        StopCalls++;
+        LastStopToken = ct;
+        HasExited = true;
+        return Task.CompletedTask;
+    }
+
+    public Task<string> ReadOutputAsync(
+        int maxChars = 64 * 1024,
+        CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        var output = Output;
+        return Task.FromResult(
+            output.Length <= maxChars ? output : output[^maxChars..]);
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        DisposeCalls++;
+        return ValueTask.CompletedTask;
+    }
+}
