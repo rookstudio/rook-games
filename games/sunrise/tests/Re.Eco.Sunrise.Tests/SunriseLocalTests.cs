@@ -10,6 +10,95 @@ namespace Re.Eco.Sunrise.Tests;
 public sealed class SunriseLocalTests
 {
     [Fact]
+    public void DefaultConstructorKeepsCacheAndRuntimeUnderRoot()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"re-sunrise-local-{Guid.NewGuid():n}");
+        var layout = new SunriseLayout(root + Path.DirectorySeparatorChar);
+        var fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+
+        layout.Root.Should().Be(fullRoot);
+        layout.Versions.Should().Be(Path.Combine(fullRoot, "versions"));
+        layout.GameHome.Should().Be(Path.Combine(fullRoot, "game"));
+        layout.Instances.Should().Be(Path.Combine(fullRoot, "instances"));
+        layout.Cache.Should().Be(Path.Combine(fullRoot, "cache"));
+        layout.Runtime.Should().Be(Path.Combine(fullRoot, "runtime"));
+    }
+
+    [Fact]
+    public void ExplicitCacheAndRuntimeRootsAreNormalizedAbsolute()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"re-sunrise-local-{Guid.NewGuid():n}");
+        var stateRoot = Path.Combine(root, "data", "sunrise");
+        var moduleCache = Path.Combine(root, "cache", "sunrise");
+        var layout = new SunriseLayout(
+            Path.Combine(root, "data", ".", "sunrise"),
+            Path.Combine(moduleCache, "other", "..", "cache") + Path.DirectorySeparatorChar,
+            Path.Combine(moduleCache, "runtime") + Path.DirectorySeparatorChar);
+
+        layout.Root.Should().Be(
+            Path.TrimEndingDirectorySeparator(Path.GetFullPath(stateRoot)));
+        layout.Versions.Should().Be(Path.Combine(layout.Root, "versions"));
+        layout.GameHome.Should().Be(Path.Combine(layout.Root, "game"));
+        layout.Instances.Should().Be(Path.Combine(layout.Root, "instances"));
+        layout.Cache.Should().Be(
+            Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(moduleCache, "cache"))));
+        layout.Runtime.Should().Be(
+            Path.TrimEndingDirectorySeparator(
+                Path.GetFullPath(Path.Combine(moduleCache, "runtime"))));
+        layout.Cache.Should().NotStartWith(layout.Root + Path.DirectorySeparatorChar);
+        layout.Runtime.Should().NotStartWith(layout.Root + Path.DirectorySeparatorChar);
+    }
+
+    [Fact]
+    public void BlankLayoutRootsAreRejected()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"re-sunrise-local-{Guid.NewGuid():n}");
+        Action[] invalid =
+        [
+            () => new SunriseLayout(" "),
+            () => new SunriseLayout(root, " "),
+            () => new SunriseLayout(root, null, string.Empty),
+        ];
+
+        foreach (var create in invalid)
+            create.Should().Throw<ArgumentException>();
+    }
+
+    [Fact]
+    public async Task PreparationUsesAnExplicitRuntimeRootForManagedJava()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"re-sunrise-local-{Guid.NewGuid():n}");
+        try
+        {
+            var runtime = Path.Combine(root, "cache", "sunrise", "runtime");
+            var home = Path.Combine(runtime, "25.0.2");
+            Directory.CreateDirectory(Path.Combine(home, "bin"));
+            File.WriteAllText(Path.Combine(home, "bin", "java"), string.Empty);
+            File.WriteAllText(Path.Combine(home, "release"), "JAVA_VERSION=\"25.0.2\"\n");
+            var layout = new SunriseLayout(
+                Path.Combine(root, "data", "sunrise"),
+                Path.Combine(root, "cache", "sunrise", "cache"),
+                runtime);
+            using var http = new HttpClient();
+            var preparation = new SunrisePreparation(
+                layout, http, new TestPlatformEnvironment(isWindows: false, isLinux: false),
+                new TestJavaProbe());
+
+            var selected = await preparation.EnsureJavaAsync(
+                25, null, null, CancellationToken.None);
+
+            selected.Should().Be(Path.GetFullPath(home));
+            Directory.Exists(Path.Combine(layout.Root, "runtime")).Should().BeFalse(
+                "managed Java belongs in the explicit runtime root, not under state");
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+                Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task CreatesTheDefaultInstanceAndSwitchesBetweenNamedOnes()
     {
         var root = Path.Combine(Path.GetTempPath(), $"re-sunrise-local-{Guid.NewGuid():n}");

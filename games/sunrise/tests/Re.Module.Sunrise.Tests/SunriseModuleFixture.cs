@@ -71,6 +71,10 @@ internal sealed class SunriseModuleFixture : IAsyncDisposable
 
     public string SunriseRoot => Path.Combine(Paths.Data, "sunrise");
 
+    public string CacheRoot => Path.Combine(Paths.Cache, "sunrise", "cache");
+
+    public string RuntimeRoot => Path.Combine(Paths.Cache, "sunrise", "runtime");
+
     public string VersionsRoot => Path.Combine(SunriseRoot, "versions");
 
     public static async Task<SunriseModuleFixture> StartAsync(

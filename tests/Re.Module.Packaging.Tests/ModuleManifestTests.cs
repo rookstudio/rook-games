@@ -165,7 +165,10 @@ public sealed class ModuleManifestTests
         var host = new PluginHost(store, events, jobs, secrets);
         var reconciliation = new ReconciliationWorkflow(host, workspace);
         services.Provide(reconciliation);
-        services.Provide(new LaunchWorkflow(host, workspace, reconciliation));
+        services.Provide<IReconciliationWorkflow>(reconciliation);
+        var launch = new LaunchWorkflow(host, workspace, reconciliation);
+        services.Provide(launch);
+        services.Provide<ILaunchWorkflow>(launch);
         new TestAccounts().ProvideTo(services);
         return services;
     }

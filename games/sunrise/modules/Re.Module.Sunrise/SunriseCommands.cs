@@ -157,7 +157,8 @@ public sealed record SunrisePrepareInput(
         "The installed build to prepare; absent uses the selected one.")]
     string? Version = null,
     [property: Option("--java-home", help:
-        "A Java 25+ home for the exporter; absent finds one or downloads a JDK.")]
+        "A Java 25+ home for the exporter; absent finds one or downloads a JDK.",
+        Control = ParamControl.Directory)]
     string? JavaHome = null,
     [property: Flag("--allow-network", help:
         "Allow Mojang's metadata, jars, libraries and asset requests (and a JDK download when "
@@ -194,7 +195,8 @@ public sealed record SunriseSetupInput(
         "The release tag to install; absent installs the newest published build.")]
     string? Version = null,
     [property: Option("--java-home", help:
-        "A Java 25+ home for the exporter; absent finds one or downloads a JDK.")]
+        "A Java 25+ home for the exporter; absent finds one or downloads a JDK.",
+        Control = ParamControl.Directory)]
     string? JavaHome = null,
     [property: Flag("--allow-network", help:
         "Allow the GitHub release feed and Mojang's public file requests.",

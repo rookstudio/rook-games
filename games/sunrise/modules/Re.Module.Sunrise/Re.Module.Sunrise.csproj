@@ -7,6 +7,9 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Re.Module.Sunrise.Tests" />
+  </ItemGroup>
+  <ItemGroup>
     <Using Include="Re.Product" />
     <ProjectReference Include="$(RookRoot)\src\Re.GameKit\Re.GameKit.csproj" />
   </ItemGroup>

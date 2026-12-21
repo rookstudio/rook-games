@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Re.Abi;
+using Re.GameKit;
 
 namespace Re.Eco.Sunrise;
 
@@ -7,16 +8,28 @@ namespace Re.Eco.Sunrise;
 /// prepared resources, game homes, Minecraft caches and the runtime it manages.</summary>
 public sealed class SunriseLayout
 {
-    /// <summary>Creates a layout rooted in the product's durable data folder.</summary>
-    public SunriseLayout(string root)
+    /// <summary>Creates a layout rooted in the product's durable data folder. When
+    /// <paramref name="cacheRoot"/> or <paramref name="runtimeRoot"/> is supplied it replaces the
+    /// root-relative default, so rebuildable caches and managed runtimes can live in a separate
+    /// storage budget.</summary>
+    public SunriseLayout(string root, string? cacheRoot = null, string? runtimeRoot = null)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(root);
-        Root = Path.GetFullPath(root);
+        Root = Normalize(root, nameof(root));
         Versions = Path.Combine(Root, "versions");
         GameHome = Path.Combine(Root, "game");
         Instances = Path.Combine(Root, "instances");
-        Cache = Path.Combine(Root, "cache");
-        Runtime = Path.Combine(Root, "runtime");
+        Cache = cacheRoot is null
+            ? Path.Combine(Root, "cache")
+            : Normalize(cacheRoot, nameof(cacheRoot));
+        Runtime = runtimeRoot is null
+            ? Path.Combine(Root, "runtime")
+            : Normalize(runtimeRoot, nameof(runtimeRoot));
+    }
+
+    private static string Normalize(string path, string paramName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path, paramName);
+        return Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
     }
 
     /// <summary>The launcher-owned root.</summary>
@@ -67,11 +80,12 @@ public sealed class SunriseState
 
     private readonly Func<IStore> _store;
     private readonly SunriseLayout _layout;
+    private readonly IImportStaging? _staging;
     private readonly string _path;
 
     /// <summary>Creates the state over one atomic store and the launcher's Sunrise layout.</summary>
-    public SunriseState(IStore store, SunriseLayout layout)
-        : this(() => store, layout)
+    public SunriseState(IStore store, SunriseLayout layout, IImportStaging? staging = null)
+        : this(() => store, layout, staging)
     {
         ArgumentNullException.ThrowIfNull(store);
     }
@@ -79,12 +93,16 @@ public sealed class SunriseState
     /// <summary>Creates the state over a lazily resolved store. The module host supplies the
     /// migration-aware store through <c>IActivationContext.Store</c>, so binding it at activation
     /// time keeps a registration-time raw store from bypassing component migrations.</summary>
-    public SunriseState(Func<IStore> store, SunriseLayout layout)
+    public SunriseState(
+        Func<IStore> store,
+        SunriseLayout layout,
+        IImportStaging? staging = null)
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(layout);
         _store = store;
         _layout = layout;
+        _staging = staging;
         _path = Path.Combine(layout.Root, "instances.json");
     }
 
@@ -194,7 +212,7 @@ public sealed class SunriseState
             throw new ArgumentException("Imported instances must be 'port' or 'pack'.", nameof(kind));
         var clean = name.Trim();
         var from = Path.GetFullPath(source);
-        if (!Directory.Exists(from))
+        if (_staging is null && !Directory.Exists(from))
             throw new InvalidOperationException($"Source folder '{from}' does not exist.");
         if (from.StartsWith(Path.GetFullPath(_layout.Root) + Path.DirectorySeparatorChar,
                 StringComparison.Ordinal))
@@ -218,8 +236,31 @@ public sealed class SunriseState
             {
                 // Copy into a private staging directory first. The shared home is only claimed
                 // after the copy succeeds, and the import lock prevents a second importer from
-                // deleting a directory this one just won.
-                CopyTree(from, staging);
+                // deleting a directory this one just won. Under the guest boundary the host
+                // creates that staging directory inside this module's writable root so the module
+                // never receives read authority over the user-selected source tree.
+                if (_staging is not null)
+                {
+                    Directory.CreateDirectory(_layout.Instances);
+                    var staged = await _staging.StageDirectoryAsync(
+                        new ImportStagingRequest(from, _layout.Instances),
+                        ct).ConfigureAwait(false);
+                    var stagedFull = Path.GetFullPath(staged.Path);
+                    var instancesRoot = Path.GetFullPath(_layout.Instances);
+                    if (!stagedFull.StartsWith(
+                            instancesRoot + Path.DirectorySeparatorChar,
+                            StringComparison.Ordinal))
+                    {
+                        throw new InvalidOperationException(
+                            "The host returned an import staging path outside this module's instances root.");
+                    }
+                    staging = stagedFull;
+                }
+                else
+                {
+                    CopyTree(from, staging);
+                }
+
                 if (Directory.Exists(home))
                     Directory.Delete(home, recursive: false);
                 Directory.Move(staging, home);

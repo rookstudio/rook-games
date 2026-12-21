@@ -443,6 +443,7 @@ public sealed class SunriseModuleTests
             .Should().Be("sunrise.prepare-not-allowed");
         fixture.Http.Requests.Should().BeEmpty();
         Directory.Exists(Path.Combine(fixture.SunriseRoot, "cache")).Should().BeFalse();
+        Directory.Exists(fixture.CacheRoot).Should().BeFalse();
     }
 
     [Fact]
@@ -469,6 +470,18 @@ public sealed class SunriseModuleTests
         payload.GetProperty("next").GetString()
             .Should().Be("rl sunrise play --allow-launch");
 
+        var cache = Path.Combine(fixture.CacheRoot, "minecraft", "26.3");
+        File.Exists(Path.Combine(cache, "version-26.3.json")).Should().BeTrue();
+        Directory.Exists(cache).Should().BeTrue();
+        Directory.Exists(Path.Combine(fixture.SunriseRoot, "cache")).Should().BeFalse(
+            "downloaded Mojang files use the granted cache root, not the state root");
+        fixture.CacheRoot.Should().NotStartWith(
+            Path.TrimEndingDirectorySeparator(Path.GetFullPath(fixture.SunriseRoot))
+            + Path.DirectorySeparatorChar);
+        fixture.RuntimeRoot.Should().NotStartWith(
+            Path.TrimEndingDirectorySeparator(Path.GetFullPath(fixture.SunriseRoot))
+            + Path.DirectorySeparatorChar);
+
         var status = await fixture.Ok("--json", "sunrise", "status");
         var statusPayload = SunriseModuleFixture.Payload(status.StandardOutput);
         statusPayload.GetProperty("build").GetString().Should().Be(SunriseModuleFixture.Tag);
@@ -491,7 +504,7 @@ public sealed class SunriseModuleTests
 
         SunriseModuleFixture.ErrorCode(run.StandardOutput).Should().Be("sunrise.prepare-failed");
         SunriseModuleFixture.ErrorMessage(run.StandardOutput).Should().Contain("is not safe");
-        var cache = Path.Combine(fixture.SunriseRoot, "cache", "minecraft", "26.3");
+        var cache = Path.Combine(fixture.CacheRoot, "minecraft", "26.3");
         File.Exists(Path.Combine(cache, "escape.jar")).Should().BeFalse();
         Directory.Exists(Path.Combine(cache, "libraries")).Should().BeFalse(
             "no library request may start after an unsafe path is found");

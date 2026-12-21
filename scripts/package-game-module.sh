@@ -116,6 +116,17 @@ if [ "$portable" = false ]; then
 fi
 dotnet publish "$project" "${publish_args[@]}"
 find "$stage/modules/$id" -type f \( -name '*.pdb' -o -name '*.xml' \) -delete
+if [ -f "$module_dir/sandbox.grants.json" ]; then
+  packaged_grants="$stage/modules/$id/sandbox.grants.json"
+  [ -f "$packaged_grants" ] || {
+    printf 'package-game-module: %s declares sandbox.grants.json but it was not copied into the package\n' "$id" >&2
+    exit 1
+  }
+  jq -e 'type == "object" and .schemaVersion == 1' "$packaged_grants" >/dev/null || {
+    printf 'package-game-module: %s includes an invalid sandbox.grants.json\n' "$id" >&2
+    exit 1
+  }
+fi
 "$rook_root/scripts/check-module-provenance.sh" --strip "$stage"
 if [ -n "${RL_MODULE_SIGNING_KEY:-}" ]; then
   "$rook_root/scripts/sign-module.sh" "$stage/modules/$id" "$RL_MODULE_SIGNING_KEY"
@@ -135,5 +146,12 @@ cp "$archive" "$registry/packages/"
   printf 'package-game-module: copy of %s is missing\n' "$expected_archive" >&2
   exit 1
 }
+if [ -f "$module_dir/sandbox.grants.json" ]; then
+  tar -tzf "$archive" | grep -qx "$id/sandbox.grants.json" || {
+    printf 'package-game-module: archive %s is missing %s/sandbox.grants.json\n' \
+      "$expected_archive" "$id" >&2
+    exit 1
+  }
+fi
 rm -rf "$stage"
 printf 'package: %s\n' "$archive"

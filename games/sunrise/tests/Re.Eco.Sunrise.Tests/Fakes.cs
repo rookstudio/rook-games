@@ -1,4 +1,5 @@
 using Re.Abi;
+using Re.GameKit;
 using Re.Kernel.Contracts;
 using Re.Platform;
 using Re.Testing;
@@ -159,6 +160,37 @@ internal sealed class TestJavaProbe : IJavaRuntimeProbe
         ct.ThrowIfCancellationRequested();
         Calls.Add((executable, minimumMajor));
         return Task.FromResult(OnInspect(executable, minimumMajor));
+    }
+}
+
+internal sealed class TestHostJavaProbe : IJavaRuntimeProbe, IJavaHomeProbe
+{
+    public List<(string Home, int MinimumMajor)> HomeCalls { get; } = [];
+
+    public List<(string Executable, int MinimumMajor)> ExecutableCalls { get; } = [];
+
+    public Func<string, int, JavaRuntimeInfo?> OnInspectHome { get; set; } =
+        (_, _) => null;
+
+    public Task<JavaRuntimeInfo> InspectAsync(
+        string executable,
+        int minimumMajor,
+        CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        ExecutableCalls.Add((executable, minimumMajor));
+        return Task.FromResult(new JavaRuntimeInfo(
+            executable, false, false, null, "A host home probe must not inspect executables."));
+    }
+
+    public Task<JavaRuntimeInfo?> InspectHomeAsync(
+        string home,
+        int minimumMajor,
+        CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        HomeCalls.Add((home, minimumMajor));
+        return Task.FromResult(OnInspectHome(home, minimumMajor));
     }
 }
 

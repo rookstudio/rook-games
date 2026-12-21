@@ -4,6 +4,7 @@ using Re.Accounts;
 using Re.Application.Launching;
 using Re.Module.Sunrise;
 using Re.Eco.Sunrise;
+using Re.GameKit;
 using Re.Module.Sdk;
 using Re.Platform;
 using Re.Platform.Local;
@@ -43,17 +44,25 @@ public sealed class SunriseModule : ILauncherModule
         var accountSessions = services.Require<IAccountSessionBroker>();
         var playStats = services.Find<IPlayStats>();
 
-        var layout = new SunriseLayout(Path.Combine(paths.Data, "sunrise"));
+        var moduleCache = Path.Combine(paths.Cache, "sunrise");
+        var layout = new SunriseLayout(
+            Path.Combine(paths.Data, "sunrise"),
+            Path.Combine(moduleCache, "cache"),
+            Path.Combine(moduleCache, "runtime"));
         IStore? activeStore = null;
         var state = new SunriseState(
             () => activeStore ?? throw new InvalidOperationException(
                 "Sunrise instance state is only available after the Sunrise plugin activates."),
-            layout);
+            layout,
+            services.Find<IImportStaging>());
         var installer = new SunriseInstaller(layout, http);
         var preparation = new SunrisePreparation(
             layout, http, environment, javaProbe, services.Find<IProcessSessions>());
         var launcher = new SunriseLocalLauncher(layout, state, installer);
-        var sessions = new SunrisePlatformSessions(accounts, accountSessions);
+        var sessions = new SunrisePlatformSessions(
+            accounts,
+            accountSessions,
+            services.Find<IAccountSessionFileProjection>());
         var content = new SunriseContentGame(state);
 
         builder.AddGame(new SunriseGameStatus(

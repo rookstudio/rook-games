@@ -178,6 +178,35 @@ public sealed class SunrisePreparationTests
     }
 
     [Fact]
+    public async Task PreparationUsesAHostProbedJavaHomeThatDoesNotExistLocally()
+    {
+        using var scenario = new PrepareScenario();
+        var requested = Path.Combine(scenario.Root, "host-jdk-25");
+        Directory.Exists(requested).Should().BeFalse();
+        var probe = new TestHostJavaProbe
+        {
+            OnInspectHome = (home, minimum) => new JavaRuntimeInfo(
+                Path.Combine(home, "bin", "java"), true, minimum <= 25, 25, "Java 25"),
+        };
+        var sessions = new FakeProcessSessions();
+        sessions.Session.OnWait = scenario.WritePreparedManifest;
+        var preparation = scenario.CreatePreparation(sessions, probe);
+
+        var result = await preparation.PrepareAsync(
+            "v-test", requested, null, CancellationToken.None);
+
+        result.Version.Should().Be("v-test");
+        probe.HomeCalls.Should().ContainSingle().Which.Should().Be((requested, 25));
+        probe.ExecutableCalls.Should().BeEmpty();
+        var spec = sessions.Starts.Should().ContainSingle().Subject;
+        var index = spec.Arguments.ToList().IndexOf("--java-home");
+        index.Should().BeGreaterThanOrEqualTo(0);
+        spec.Arguments[index + 1].Should().Be(Path.GetFullPath(requested));
+        Directory.Exists(requested).Should().BeFalse(
+            "the host inspects the approved home without granting the module local file access");
+    }
+
+    [Fact]
     public async Task PreparationReportsSessionFailureAndErrorOutput()
     {
         using var scenario = new PrepareScenario();
@@ -345,8 +374,10 @@ public sealed class SunrisePreparationTests
 
         public byte[] Index { get; }
 
-        public SunrisePreparation CreatePreparation(IProcessSessions? sessions = null) =>
-            new(Layout, _http, new TestPlatformEnvironment(), new TestJavaProbe(), sessions);
+        public SunrisePreparation CreatePreparation(
+            IProcessSessions? sessions = null,
+            IJavaRuntimeProbe? probe = null) =>
+            new(Layout, _http, new TestPlatformEnvironment(), probe ?? new TestJavaProbe(), sessions);
 
         public void WritePreparedManifest()
         {

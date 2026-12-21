@@ -343,6 +343,27 @@ public sealed class SunrisePreparation
         int required,
         CancellationToken ct)
     {
+        if (_probe is IJavaHomeProbe hostHome)
+        {
+            var info = await hostHome.InspectHomeAsync(requested, required, ct).ConfigureAwait(false);
+            if (info is { Exists: true, Compatible: true, Major: { } major }
+                && major >= required
+                && !string.IsNullOrWhiteSpace(info.Executable))
+            {
+                var bin = Path.GetDirectoryName(Path.GetFullPath(info.Executable));
+                return Path.GetDirectoryName(bin) ?? Path.GetFullPath(requested);
+            }
+            if (info is not { Exists: true })
+            {
+                throw new SunriseGameException(
+                    $"Java at '{requested}' has no bin/java. Pass --java-home to a JDK {required} "
+                    + "or newer.");
+            }
+            throw new SunriseGameException(
+                $"Java at '{requested}' is not version {required} or newer. Pass --java-home to a "
+                + "JDK that Sunrise's research-lock names.");
+        }
+
         var home = JavaHomes.Home(requested);
         if (!File.Exists(JavaHomes.Executable(home)))
         {

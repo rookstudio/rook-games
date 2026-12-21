@@ -9,8 +9,19 @@ namespace Re.Module.Sunrise;
 /// The lease is disposed before returning because the session record keeps only plain strings.</summary>
 internal sealed class SunrisePlatformSessions(
     IAccountDirectory accounts,
-    IAccountSessionBroker sessions) : ISunriseSessionSource
+    IAccountSessionBroker sessions,
+    IAccountSessionFileProjection? sessionFiles = null) : ISunriseSessionSource
 {
+    private static readonly AccountSessionFileRequest SessionFileRequest = new(
+        SunriseAccountSelection.Capability,
+        [
+            new AccountSessionFileField("username", "name", Kind: AccountSessionFieldKind.Text),
+            new AccountSessionFileField("uuid", "uuid", Kind: AccountSessionFieldKind.Uuid),
+            new AccountSessionFileField("user-type", "user_type", Kind: AccountSessionFieldKind.SafeToken),
+            new AccountSessionFileField("access-token", "access_token", Kind: AccountSessionFieldKind.Text),
+            new AccountSessionFileField("xuid", "xuid", Required: false, Kind: AccountSessionFieldKind.Text),
+        ]);
+
     private static readonly string[] RequiredNames =
         ["username", "uuid", "user-type", "access-token"];
 
@@ -29,6 +40,44 @@ internal sealed class SunrisePlatformSessions(
         SunriseAccountSelection.Capable(
             await SunriseAccountSelection.SelectedAsync(accounts, sessions, ct).ConfigureAwait(false),
             sessions);
+
+    public async Task<SunriseSessionFileReservation?> ReserveSessionFileAsync(CancellationToken ct)
+    {
+        if (sessionFiles is null)
+            return null;
+        var account = await SunriseAccountSelection.SelectedAsync(accounts, sessions, ct)
+            .ConfigureAwait(false);
+        if (account is null || account.IsOffline)
+            return null;
+        var reservation = await sessionFiles
+            .ReserveAsync(account, SessionFileRequest, ct)
+            .ConfigureAwait(false);
+        return new SunriseSessionFileReservation(reservation.Path);
+    }
+
+    public async Task<ISunriseSessionFileLease?> MaterializeSessionFileAsync(
+        string path,
+        CancellationToken ct)
+    {
+        if (sessionFiles is null)
+            return null;
+        var account = await SunriseAccountSelection.SelectedAsync(accounts, sessions, ct)
+            .ConfigureAwait(false);
+        if (account is null || account.IsOffline)
+        {
+            throw Incomplete(
+                "No selected online account can provide a Sunrise launch session file.");
+        }
+        var lease = await sessionFiles
+            .MaterializeAsync(account, new AccountSessionFileReservation(path), ct)
+            .ConfigureAwait(false);
+        if (!string.Equals(lease.Path, path, StringComparison.Ordinal))
+        {
+            await lease.DisposeAsync().ConfigureAwait(false);
+            throw Incomplete("The materialized session file path does not match the approved path.");
+        }
+        return new MaterializedSessionFile(lease);
+    }
 
     public async Task<SunriseSession?> GetAsync(CancellationToken ct)
     {
@@ -114,6 +163,14 @@ internal sealed class SunrisePlatformSessions(
 
     private static AccountProviderException Incomplete(string message) =>
         new("session-incomplete", message);
+
+    private sealed class MaterializedSessionFile(AccountSessionFileLease lease)
+        : ISunriseSessionFileLease
+    {
+        public string Path => lease.Path;
+
+        public ValueTask DisposeAsync() => lease.DisposeAsync();
+    }
 }
 
 /// <summary>The one account selection Sunrise acts on: an explicit Sunrise selection wins;
@@ -132,6 +189,11 @@ internal static class SunriseAccountSelection
             .ConfigureAwait(false);
         if (explicitSelection is not null)
             return explicitSelection;
+
+        var capable = await sessions.GetSelectedForCapabilityAsync(Capability, "sunrise", ct)
+            .ConfigureAwait(false);
+        if (Capable(capable, sessions))
+            return capable;
 
         var minecraft = await accounts.GetSelectedAsync("minecraft", ct).ConfigureAwait(false);
         var fallback = await accounts.GetSelectedAsync("default", ct).ConfigureAwait(false);

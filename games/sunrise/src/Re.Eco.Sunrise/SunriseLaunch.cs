@@ -22,6 +22,14 @@ internal sealed class SunriseLaunch(
         CancellationToken ct)
     {
         var resolved = await ResolveAsync(subject, request.Offline, ct).ConfigureAwait(false);
+        string? sessionFile = null;
+        if (!request.Offline)
+        {
+            sessionFile = sessions is null
+                ? NewSessionPath()
+                : (await sessions.ReserveSessionFileAsync(ct).ConfigureAwait(false))?.Path
+                    ?? NewSessionPath();
+        }
         return new LaunchDescription(
             Executable: resolved.Game.Executable,
             Arguments: ["--resources", resolved.Game.ResourcesDirectory],
@@ -40,7 +48,7 @@ internal sealed class SunriseLaunch(
                 request.Identity?.Id,
                 resolved.Instance.SunriseVersion))
         {
-            Environment = EnvironmentFor(resolved, request),
+            Environment = EnvironmentFor(request, resolved.Game.Home, sessionFile),
         };
     }
 
@@ -48,12 +56,13 @@ internal sealed class SunriseLaunch(
     /// the approved process is exactly what the preview showed; the read-once file itself is
     /// created only when the launch starts.</summary>
     private static Dictionary<string, string> EnvironmentFor(
-        ResolvedSunrise resolved,
-        LaunchRequest request)
+        LaunchRequest request,
+        string home,
+        string? sessionFile)
     {
         var environment = new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            ["SUNRISE_HOME"] = resolved.Game.Home,
+            ["SUNRISE_HOME"] = home,
         };
         if (request.Offline)
         {
@@ -64,7 +73,7 @@ internal sealed class SunriseLaunch(
         }
         else
         {
-            environment["SUNRISE_SESSION_FILE"] = NewSessionPath();
+            environment["SUNRISE_SESSION_FILE"] = sessionFile ?? NewSessionPath();
         }
         if (Environment.GetEnvironmentVariable("PIPEWIRE_PROPS") is null)
         {
@@ -110,20 +119,12 @@ internal sealed class SunriseLaunch(
                 + "is described and approved.");
         }
 
-        var platformSession = request.Offline || sessions is null
-            ? null
-            : await sessions.GetAsync(ct).ConfigureAwait(false);
-        if (!request.Offline && platformSession is null)
-        {
-            throw new SunriseLauncherException(
-                "No Mojang session is available for this Sunrise Play. Select an online "
-                + "account with a Minecraft Java session in rl, or pass --offline.");
-        }
-
         string? session = null;
+        ISunriseSessionFileLease? hostLease = null;
+        var legacyWritten = false;
         try
         {
-            if (platformSession is not null)
+            if (!request.Offline)
             {
                 if (!approved.Environment.TryGetValue("SUNRISE_SESSION_FILE", out session)
                     || string.IsNullOrWhiteSpace(session))
@@ -131,7 +132,38 @@ internal sealed class SunriseLaunch(
                     throw new SunriseLauncherException(
                         "The approved Sunrise launch carried no session file; describe it again.");
                 }
-                WriteSession(platformSession, session);
+
+                hostLease = sessions is null
+                    ? null
+                    : await sessions.MaterializeSessionFileAsync(session, ct).ConfigureAwait(false);
+                if (hostLease is not null)
+                {
+                    if (!string.Equals(hostLease.Path, session, StringComparison.Ordinal))
+                    {
+                        await hostLease.DisposeAsync().ConfigureAwait(false);
+                        hostLease = null;
+                        throw new SunriseLauncherException(
+                            "The host materialized a session file at a different path than the approved launch.");
+                    }
+                }
+                else
+                {
+                    if (sessions is null)
+                    {
+                        throw new SunriseLauncherException(
+                            "No Mojang session is available for this Sunrise Play. Select an online "
+                            + "account with a Minecraft Java session in rl, or pass --offline.");
+                    }
+                    var platformSession = await sessions.GetAsync(ct).ConfigureAwait(false);
+                    if (platformSession is null)
+                    {
+                        throw new SunriseLauncherException(
+                            "No Mojang session is available for this Sunrise Play. Select an online "
+                            + "account with a Minecraft Java session in rl, or pass --offline.");
+                    }
+                    WriteSession(platformSession, session);
+                    legacyWritten = true;
+                }
             }
 
             var spec = new ProcessSpec(
@@ -151,7 +183,9 @@ internal sealed class SunriseLaunch(
         {
             // A session file is read-once. Whether the game consumed it or never started, it must
             // not outlive this launch. Offline has none.
-            if (session is not null)
+            if (hostLease is not null)
+                await hostLease.DisposeAsync().ConfigureAwait(false);
+            if (legacyWritten && session is not null)
                 TryDelete(session);
         }
     }
