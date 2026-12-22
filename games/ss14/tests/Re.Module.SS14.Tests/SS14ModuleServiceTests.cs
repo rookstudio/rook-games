@@ -161,11 +161,7 @@ public sealed class SS14ModuleServiceTests
                 Root = data,
                 RunningProbe = (_, _) => false,
             });
-            var auth = new SS14AuthClient(client(), new SS14AuthOptions
-            {
-                Url = "https://auth.test/",
-                FallbackUrl = null,
-            });
+            var authServerUrl = "https://auth.test/";
             var host = new SS14ClientHost(new SS14ClientOptions { Root = data });
             var game = new SS14Game(
                 data,
@@ -175,7 +171,7 @@ public sealed class SS14ModuleServiceTests
                 engines,
                 content,
                 accounts: null,
-                auth,
+                authServerUrl,
                 host);
             return Task.FromResult(new Ecosystem(root, http, game));
         }

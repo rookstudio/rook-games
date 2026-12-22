@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ModuleProject>true</ModuleProject>
+    <AssemblyName>Re.Module.Accounts.Hytale</AssemblyName>
+    <RootNamespace>Re.Module.Accounts.Hytale</RootNamespace>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(RookRoot)\src\Re.Accounts\Re.Accounts.csproj" />
+    <ProjectReference Include="$(ModulesRoot)\src\Re.Accounts.Hytale\Re.Accounts.Hytale.csproj" />
+    <ProjectReference Include="$(RookRoot)\src\Re.Module.Sdk\Re.Module.Sdk.csproj" />
+    <ProjectReference Include="$(CoreRoot)\src\Re.Abi\Re.Abi.csproj" />
+  </ItemGroup>
+</Project>

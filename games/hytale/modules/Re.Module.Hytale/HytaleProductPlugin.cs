@@ -2,6 +2,7 @@ using Re.Abi;
 using Re.Application.Launching;
 using Re.Contracts.Commands;
 using Re.Eco.Hytale;
+using Re.GameKit;
 using Re.Module.Sdk;
 using Re.Product;
 
@@ -12,7 +13,6 @@ namespace Re.Module.Hytale;
 /// every other ecosystem.</summary>
 internal sealed class HytaleProductPlugin(
     HytaleGame game,
-    HytaleLaunch launch,
     HytaleInstaller installer,
     HytaleMirrors mirrors,
     ILaunchWorkflow? launchWorkflow,
@@ -20,20 +20,24 @@ internal sealed class HytaleProductPlugin(
     IProgress<Re.Application.OperationProgress>? progress = null,
     IPlayStats? stats = null,
     HytaleAccounts? accounts = null,
-    IGameLaunchGate? launchGate = null) : IPlugin
+    IGameLaunchGate? launchGate = null,
+    IAccountLaunchWorkflow? accountLaunchWorkflow = null,
+    ISelectedFileAccess? selectedFiles = null,
+    string? stagingRoot = null) : IPlugin
 {
     internal static readonly PluginId Id = new("re.product.hytale");
 
     public void Configure(IPluginBuilder builder)
     {
         builder.Export<IHytaleOperations>(_ => new HytaleOperations(
-            game, launch, installer, mirrors, launchWorkflow, machineReadable, progress, stats,
-            accounts, launchGate));
+            game, installer, mirrors, launchWorkflow,
+            machineReadable, progress, stats, accounts, launchGate, accountLaunchWorkflow,
+            selectedFiles, stagingRoot));
         builder.Export<IHytaleInstanceListing>(_ => new HytaleInstanceListing(game));
         builder.Export<IHytaleProfileListing>(_ => new HytaleProfileListing(game));
         builder.Export<IHytaleWorldOperations>(_ => new HytaleWorldOperations(game));
         builder.Export<IHytaleInstanceAdminOperations>(
-            _ => new HytaleInstanceAdminOperations(game));
+            _ => new HytaleInstanceAdminOperations(game, selectedFiles, stagingRoot));
         builder.Export<IHytaleLogOperations>(_ =>
             new HytaleLogOperations(game, machineReadable));
         builder.AddHytaleCommands();

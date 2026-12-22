@@ -11,9 +11,12 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Re.Eco.Hytale\Re.Eco.Hytale.csproj" />
     <ProjectReference Include="..\..\modules\Re.Module.Hytale\Re.Module.Hytale.csproj" />
+    <ProjectReference Include="..\..\modules\Re.Module.Hytale.Accounts\Re.Module.Hytale.Accounts.csproj" />
+    <ProjectReference Include="$(ModulesRoot)\src\Re.Accounts.Hytale\Re.Accounts.Hytale.csproj" />
     <ProjectReference Include="$(RookRoot)\src\Re.Kernel\Re.Kernel.csproj" />
     <ProjectReference Include="$(RookRoot)\src\Re.Modules\Re.Modules.csproj" />
     <ProjectReference Include="$(RookRoot)\src\Re.Module.Testing\Re.Module.Testing.csproj" />
+    <ProjectReference Include="$(RookRoot)\src\Re.Sandbox.Guest\Re.Sandbox.Guest.csproj" />
     <ProjectReference Include="$(RookRoot)\src\Re.Module.Sdk\Re.Module.Sdk.csproj" />
     <ProjectReference Include="$(RookRoot)\src\Re.Platform.Local\Re.Platform.Local.csproj" />
     <ProjectReference Include="$(CoreRoot)\src\Re.Testing\Re.Testing.csproj" />

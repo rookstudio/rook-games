@@ -2,6 +2,7 @@ using Re.Abi;
 using Re.Contracts.Commands;
 using System.Globalization;
 using Re.Eco.Minecraft.Instances;
+using Re.GameKit;
 using ReLib.Meta.Abstractions;
 using Re.Module.Sdk;
 using Re.Vocab.Core;
@@ -83,7 +84,8 @@ internal sealed class ComponentAddLocalCommand(IComponentOperations service)
 
 /// <summary>Input for adding a local jar component.</summary>
 public sealed record ComponentAddLocalInput(
-    [property: Argument("path", help: "Path to the jar to copy into the instance.")]
+    [property: Argument("path", help: "Path to the jar to copy into the instance.",
+        Control = ParamControl.File)]
     string Path,
     [property: Option("--uid", help:
         "Local component id; must start with 'local.' and defaults to a digest-derived id.")]
@@ -198,14 +200,16 @@ internal sealed record MinecraftComponentChangeView(
     int Count);
 
 internal sealed class ComponentProductPlugin(
-    Func<MinecraftComponentService> serviceFactory) : IPlugin
+    Func<MinecraftComponentService> serviceFactory,
+    ISelectedFileAccess? selectedFiles = null,
+    string? scratchDirectory = null) : IPlugin
 {
     internal static readonly PluginId Id = new("re.product.components");
 
     public void Configure(IPluginBuilder builder)
     {
         builder.Export<IComponentOperations>(_ =>
-            new ComponentOperationsAdapter(serviceFactory));
+            new ComponentOperationsAdapter(serviceFactory, selectedFiles, scratchDirectory));
         builder.AddCommandsFromAssembly(
             typeof(ComponentProductPlugin).Assembly, typeof(IComponentOperations));
     }
@@ -217,8 +221,15 @@ internal sealed class ComponentProductPlugin(
 }
 
 internal sealed class ComponentOperationsAdapter(
-    Func<MinecraftComponentService> serviceFactory) : IComponentOperations
+    Func<MinecraftComponentService> serviceFactory,
+    ISelectedFileAccess? selectedFiles = null,
+    string? scratchDirectory = null) : IComponentOperations
 {
+    private readonly ISelectedFileAccess? _selectedFiles = selectedFiles;
+    private readonly string _scratchDirectory = string.IsNullOrWhiteSpace(scratchDirectory)
+        ? Path.Combine(Path.GetDirectoryName(typeof(ComponentOperationsAdapter).Assembly.Location) ?? ".", ".rook-minecraft-scratch")
+        : Path.GetFullPath(scratchDirectory);
+
     public async Task<ProductCommandResult> ExecuteAsync(
         string operation,
         object input,
@@ -301,13 +312,19 @@ internal sealed class ComponentOperationsAdapter(
         return Changed("pinned", instance, component);
     }
 
-    private static async Task<ProductCommandResult> AddLocalAsync(
+    private async Task<ProductCommandResult> AddLocalAsync(
         MinecraftComponentService service,
         ComponentAddLocalInput input,
         CancellationToken ct)
     {
+        var source = Path.GetFullPath(input.Path);
+        if (!File.Exists(source))
+            throw new MinecraftComponentException(
+                MinecraftComponentService.JarErrorCode, $"Jar '{source}' does not exist.");
+        using var staged = await MinecraftStagedInput.StageAsync(
+            source, _selectedFiles, _scratchDirectory, ct).ConfigureAwait(false);
         var (instance, component) = await service.AddLocalAsync(
-            input.Instance, input.Path, input.Uid, input.Name, input.Order,
+            input.Instance, staged.Path, input.Uid, input.Name, input.Order,
             input.MainClass, input.Tweaker, input.JvmArguments, ct);
         return Changed("added", instance, component);
     }

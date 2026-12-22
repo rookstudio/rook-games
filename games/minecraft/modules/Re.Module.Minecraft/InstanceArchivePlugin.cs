@@ -1,5 +1,6 @@
 using Re.Abi;
 using Re.Contracts.Commands;
+using Re.GameKit;
 using Re.Eco.Minecraft.Instances;
 using Re.Kernel;
 using Re.Module.Sdk;
@@ -33,7 +34,7 @@ public sealed record InstanceExportInput(
         Completer(typeof(InstanceCompleter))]
     string Instance,
     [property: Argument("file", help: "Path to write the instance zip to.",
-        Control = ParamControl.File)]
+        Control = ParamControl.File, Effect = ParamEffect.Write)]
     string File,
     [property: Option("--format", help: "Archive format. Only prism (Prism/MultiMC) is supported.")]
     string Format = "prism",
@@ -101,7 +102,10 @@ internal sealed record MinecraftInstanceArchiveImportView(
     int SkippedLinks,
     IReadOnlyList<string> Warnings);
 
-internal sealed class InstanceArchivePlugin(KernelWorkspace? workspace) : IPlugin
+internal sealed class InstanceArchivePlugin(
+    KernelWorkspace? workspace,
+    ISelectedFileAccess? selectedFiles = null,
+    string? scratchDirectory = null) : IPlugin
 {
     internal static readonly PluginId Id = new("re.product.instance-archive");
     private IStore? _store;
@@ -109,7 +113,7 @@ internal sealed class InstanceArchivePlugin(KernelWorkspace? workspace) : IPlugi
     public void Configure(IPluginBuilder builder)
     {
         builder.Export<IInstanceArchiveOperations>(_ =>
-            new InstanceArchiveAdapter(Store(), workspace));
+            new InstanceArchiveAdapter(Store(), workspace, selectedFiles, scratchDirectory));
         builder.AddCommandsFromAssembly(
             typeof(InstanceArchivePlugin).Assembly, typeof(IInstanceArchiveOperations));
     }
@@ -130,13 +134,23 @@ internal sealed class InstanceArchiveAdapter : IInstanceArchiveOperations
 {
     private readonly MinecraftInstanceRegistry _instances;
     private readonly MinecraftInstanceArchive? _archive;
+    private readonly ISelectedFileAccess? _selectedFiles;
+    private readonly string _scratchDirectory;
 
-    public InstanceArchiveAdapter(IStore store, KernelWorkspace? workspace)
+    public InstanceArchiveAdapter(
+        IStore store,
+        KernelWorkspace? workspace,
+        ISelectedFileAccess? selectedFiles = null,
+        string? scratchDirectory = null)
     {
         _instances = new MinecraftInstanceRegistry(store);
         _archive = workspace is null
             ? null
             : new MinecraftInstanceArchive(_instances, workspace.World, store);
+        _selectedFiles = selectedFiles;
+        _scratchDirectory = string.IsNullOrWhiteSpace(scratchDirectory)
+            ? Path.Combine(workspace?.Root ?? ".", ".rook-minecraft-scratch")
+            : Path.GetFullPath(scratchDirectory);
     }
 
     public async Task<ProductCommandResult> ExecuteAsync(
@@ -194,11 +208,36 @@ internal sealed class InstanceArchiveAdapter : IInstanceArchiveOperations
             ? null
             : input.Include.Split(
                 ',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        var result = await _archive.ExportAsync(
-            instance,
-            Path.GetFullPath(input.File),
-            new MinecraftInstanceExportOptions(input.Replace, include),
-            ct).ConfigureAwait(false);
+        var destination = Path.GetFullPath(input.File);
+        MinecraftInstanceArchiveResult result;
+        if (_selectedFiles is null)
+        {
+            result = await _archive.ExportAsync(
+                instance,
+                destination,
+                new MinecraftInstanceExportOptions(input.Replace, include),
+                ct).ConfigureAwait(false);
+        }
+        else
+        {
+            if (Directory.Exists(destination))
+                return ProductCommandResult.Refusal(
+                    MinecraftInstanceArchive.ExportErrorCode,
+                    $"'{destination}' is a directory, not an archive path.");
+            if (File.Exists(destination) && !input.Replace)
+                return ProductCommandResult.Refusal(
+                    MinecraftInstanceArchive.ExportErrorCode,
+                    $"'{destination}' already exists; pass --replace to overwrite it.");
+            var staged = SelectedFileStaging.CreateExportPath(_scratchDirectory, ".zip");
+            var built = await _archive.ExportAsync(
+                instance,
+                staged,
+                new MinecraftInstanceExportOptions(true, include),
+                ct).ConfigureAwait(false);
+            var exported = await SelectedFileStaging.ExportAsync(
+                _selectedFiles, staged, destination, input.Replace, ct).ConfigureAwait(false);
+            result = built with { File = exported.Path };
+        }
 
         var fields = new[]
         {
@@ -234,8 +273,12 @@ internal sealed class InstanceArchiveAdapter : IInstanceArchiveOperations
             return ProductCommandResult.Refusal(
                 MinecraftInstanceArchive.ImportErrorCode,
                 "Importing an instance needs a kernel workspace.");
+        var source = Path.GetFullPath(input.File);
+        using var stagedInput = await MinecraftStagedInput.StageAsync(
+            source, _selectedFiles, _scratchDirectory, ct).ConfigureAwait(false);
         var result = await _archive.ImportAsync(
-            Path.GetFullPath(input.File), input.Name, input.Replace, ct).ConfigureAwait(false);
+            stagedInput.Path, input.Name, input.Replace, ct).ConfigureAwait(false);
+        result = result with { Source = source };
 
         var fields = new List<ResultField>
         {

@@ -106,12 +106,19 @@ public sealed class ZzzPlayTests
     }
 
     [Fact]
-    public async Task UpdateOpenStartsTheOfficialLauncher()
+    public async Task UpdateOpenPreviewsThenStartsTheOfficialLauncher()
     {
         await using var fixture = await ZzzModuleFixture.StartAsync();
         var launcher = fixture.WriteLauncher();
 
-        var run = await fixture.Ok("--json", "zzz", "update", "open");
+        var preview = ZzzModuleFixture.Payload(
+            await fixture.Ok("--json", "zzz", "update", "open"));
+        preview.GetProperty("action").GetString().Should().Be("preview");
+        preview.GetProperty("command").GetString().Should().Be(launcher);
+        preview.GetProperty("started").GetBoolean().Should().BeFalse();
+        fixture.Platform.Started.Should().BeEmpty();
+
+        var run = await fixture.Ok("--json", "zzz", "update", "open", "--allow-launch");
 
         var payload = ZzzModuleFixture.Payload(run);
         payload.GetProperty("command").GetString().Should().Be(launcher);

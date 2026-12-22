@@ -448,9 +448,9 @@ internal sealed class SunriseModuleFixture : IAsyncDisposable
             }
             return Task.FromResult(new AccountSessionResult(
             [
-                new AccountSessionValue("username", account.Username),
-                new AccountSessionValue("uuid", account.ProfileId ?? AccountProfileId),
-                new AccountSessionValue("user-type", "provider-type"),
+                new AccountSessionValue("username", account.Username, Secret: false),
+                new AccountSessionValue("uuid", account.ProfileId ?? AccountProfileId, Secret: false),
+                new AccountSessionValue("user-type", "provider-type", Secret: false),
                 new AccountSessionValue("access-token", accessToken),
             ]));
         }

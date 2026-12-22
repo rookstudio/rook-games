@@ -77,29 +77,41 @@ public sealed class HytaleCatalogClientTests
     }
 
     [Fact]
-    public async Task CurseForgeWithoutKeyFailsBeforeNetworkAndNamesTheVariable()
+    public async Task CurseForgeWithoutKeyFailsBeforeNetworkAndNamesTheSetting()
     {
-        var previous = Environment.GetEnvironmentVariable(
-            HytaleCatalogClient.CurseForgeKeyVariable);
-        Environment.SetEnvironmentVariable(HytaleCatalogClient.CurseForgeKeyVariable, null);
-        try
-        {
-            var handler = new FakeHandler(_ => CatalogFixtures.Missing());
-            using var http = new HttpClient(handler);
-            var client = new HytaleCatalogClient(http);
+        var handler = new FakeHandler(_ => CatalogFixtures.Missing());
+        using var http = new HttpClient(handler);
+        var client = new HytaleCatalogClient(http);
 
-            var action = () => client.SearchAsync(new HytaleCatalogQuery(
-                HytaleCatalogSources.CurseForge, "voice"));
+        var action = () => client.SearchAsync(new HytaleCatalogQuery(
+            HytaleCatalogSources.CurseForge, "voice"));
 
-            var exception = await action.Should().ThrowAsync<HytaleException>();
-            exception.Which.Message.Should().Contain("RL_HYTALE_CURSEFORGE_KEY");
-            handler.Calls.Should().Be(0);
-        }
-        finally
+        var exception = await action.Should().ThrowAsync<HytaleException>();
+        exception.Which.Message.Should().Contain("RL_HYTALE_CURSEFORGE_KEY");
+        handler.Calls.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task CurseForgeGuestModeLetsHostInjectTheKeyAndMapsAuthenticationFailure()
+    {
+        var handler = new FakeHandler(request =>
         {
-            Environment.SetEnvironmentVariable(
-                HytaleCatalogClient.CurseForgeKeyVariable, previous);
-        }
+            request.Headers.Contains("x-api-key").Should().BeFalse(
+                "the guest must never send a secret header of its own");
+            return new HttpResponseMessage(HttpStatusCode.Unauthorized)
+            {
+                Content = new StringContent("{\"error\":\"unauthorized\"}"),
+            };
+        });
+        using var http = new HttpClient(handler);
+        var client = new HytaleCatalogClient(http, curseForgeHostAuth: true);
+
+        var action = () => client.SearchAsync(new HytaleCatalogQuery(
+            HytaleCatalogSources.CurseForge, "voice"));
+
+        var exception = await action.Should().ThrowAsync<HytaleCatalogException>();
+        exception.Which.Message.Should().Contain("host credential grant");
+        handler.Calls.Should().Be(1);
     }
 
     [Fact]

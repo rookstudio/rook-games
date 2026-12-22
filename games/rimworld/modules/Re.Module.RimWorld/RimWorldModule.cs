@@ -37,29 +37,52 @@ public sealed class RimWorldModule : ILauncherModule
         var services = builder.Services;
         var paths = services.Require<ProductPaths>();
         var options = services.Require<ModuleOptions>();
-        var kernel = services.Require<KernelWorkspace>();
+        var platformPaths = services.Find<IPlatformPaths>();
         var processes = services.Find<IProcessQuery>();
+        var handoff = services.Find<IExternalHandoff>();
+        var selectedFiles = services.Find<ISelectedFileAccess>();
+        var importStaging = services.Find<IImportStaging>();
 
-        var steamRoot = options.Setting("RELIB_STEAM_ROOT")
-            ?? options.Setting("RL_STEAM_ROOT");
-        var steam = SteamEnvironment.Discover(
-            [RimWorldDiscovery.SteamAppId],
-            new SteamDiscoveryOptions(Root: steamRoot));
-        var steamClient = steam is null ? null : new Re.Steam.SteamClient(steam);
+        // A sandboxed guest can read only the roots its grants declare. Steam discovery therefore
+        // runs only from the explicit relib/rl steam-root settings instead of ambient home paths.
+        var steamRoot = options.Setting("RELIB_STEAM_ROOT");
+        if (string.IsNullOrWhiteSpace(steamRoot))
+            steamRoot = options.Setting("RL_STEAM_ROOT");
+        var steam = string.IsNullOrWhiteSpace(steamRoot)
+            ? null
+            : SteamEnvironment.Discover(
+                [RimWorldDiscovery.SteamAppId],
+                new SteamDiscoveryOptions(Root: steamRoot));
         var workshopCatalog = new RimWorldWorkshopCatalog(services.Find<HttpClient>());
+        string? home = string.IsNullOrWhiteSpace(platformPaths?.Home)
+            ? null
+            : platformPaths!.Home;
+        string? configHome = string.IsNullOrWhiteSpace(platformPaths?.ConfigHome)
+            ? null
+            : platformPaths!.ConfigHome;
         var workspace = new RimWorldWorkspace(
             paths.Data,
-            options.Setting("RL_RIMWORLD_DIR"),
-            options.Setting("RL_RIMWORLD_CONFIG"),
-            steam,
-            processes: processes,
-            steamClient: steamClient,
-            workshopCatalog: workshopCatalog);
+            environmentGameDir: options.Setting("RL_RIMWORLD_DIR"),
+            environmentConfigDir: options.Setting("RL_RIMWORLD_CONFIG"),
+            steam: steam,
+            isGameRunning: processes is null
+                ? static () => false
+                : () => ProcessProbe.IsRunning(processes, RimWorldProcess.Names),
+            home: home,
+            xdgConfigHome: configHome,
+            externalHandoff: handoff,
+            workshopCatalog: workshopCatalog,
+            cacheRoot: Path.Combine(Path.GetFullPath(paths.Cache), "rimworld"),
+            selectedFiles: selectedFiles,
+            importStaging: importStaging);
 
         // One storage declaration serves the workspace's plans and the platform's own surfaces; the
         // journal is the only thing that may act on it, and it is bound before any command runs.
+        // The kernel workspace lives inside the module's own state root so a guest worker never
+        // writes the host kernel workspace.
         var storage = new RimWorldStorage(workspace);
-        workspace.Bind(new RimWorldKernelJournal(storage, kernel));
+        workspace.Bind(new RimWorldKernelJournal(
+            storage, new KernelWorkspace(Path.Combine(workspace.DataRoot, "kernel"))));
 
         builder.AddGame(new RimWorldGameStatus(
             workspace,

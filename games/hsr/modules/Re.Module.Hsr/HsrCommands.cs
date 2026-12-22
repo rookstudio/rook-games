@@ -56,6 +56,6 @@ public sealed class HsrPlayCommand(IHoYoOperations service)
     Description =
         "Starts HYP.exe or Launcher.exe under the documented HoYoPlay roots. Rook never applies "
         + "the Sophon patch itself.",
-    Examples = new[] { "rl hsr update open" })]
+    Examples = new[] { "rl hsr update open --allow-launch" })]
 public sealed class HsrUpdateOpenCommand(IHoYoOperations service)
     : ProductCommand<IHoYoOperations, HoYoUpdateOpenInput>(service, "hsr.update.open");

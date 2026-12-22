@@ -47,7 +47,8 @@ public sealed class SS14ModuleTests
                     "re.product/ss14.account.add",
                     "re.product/ss14.content.clean",
                 ]);
-            report.AccountProviders.Should().ContainSingle().Which.Should().Be("ss14");
+            report.AccountProviders.Should().BeEmpty(
+                "the SS14 provider is a host-trusted package component, not a guest game contribution");
             report.ShareGames.Should().ContainSingle().Which.Should().Be("eco:ss14");
             new SS14Module().Groups.Should().ContainSingle().Which.Name.Should().Be("ss14");
         }
@@ -181,7 +182,8 @@ public sealed class SS14ModuleTests
         status.Steps.Should().Contain(
             step => step.Label.Contains("account", StringComparison.OrdinalIgnoreCase));
         fixture.Host.ShareGames.Games.Should().ContainSingle().Which.GameId.Should().Be("eco:ss14");
-        fixture.Host.AccountProviders.List().Should().ContainSingle().Which.Id.Should().Be("ss14");
+        fixture.Host.AccountProviders.List().Should().BeEmpty(
+            "the provider is registered by the host-trusted package component");
     }
 
     [Fact]
@@ -192,7 +194,7 @@ public sealed class SS14ModuleTests
         var account = new Account
         {
             Id = "ss14-player",
-            Provider = SS14AuthClient.ProviderId,
+            Provider = SS14Accounts.ProviderId,
             Username = "Player",
         };
         await fixture.Accounts!.Repository.SaveAsync(account);
@@ -251,7 +253,7 @@ public sealed class SS14ModuleTests
             {
                 Accounts = true,
                 Health = (_, capability) =>
-                    capability == SS14AuthClient.Capability
+                    capability == SS14Accounts.Capability
                         ? new AccountHealth(AccountHealthStates.Expired, expiry, CanRefresh: true)
                         : new AccountHealth(AccountHealthStates.Fresh, expiry, CanRefresh: false),
             });
@@ -289,7 +291,7 @@ public sealed class SS14ModuleTests
         var account = new Account
         {
             Id = "ss14-" + name,
-            Provider = SS14AuthClient.ProviderId,
+            Provider = SS14Accounts.ProviderId,
             Username = "Player",
             ExpiryUtc = expiry,
             CredentialHandle = credentialHandle,

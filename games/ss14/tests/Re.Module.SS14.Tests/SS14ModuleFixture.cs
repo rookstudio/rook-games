@@ -129,6 +129,7 @@ internal sealed class SS14ModuleFixture : IAsyncDisposable
         if (options.Accounts)
         {
             accounts = new TestAccounts();
+            accounts.Providers.Register(new FakeSS14AccountProvider());
             if (options.Health is null)
             {
                 accounts.ProvideTo(services);
@@ -335,5 +336,90 @@ internal sealed class SS14ModuleFixture : IAsyncDisposable
 
         public IAsyncEnumerable<(EntityRef Entity, T Value)> QueryAsync<T>(
             CancellationToken ct = default) where T : class => _inner.QueryAsync<T>(ct);
+    }
+}
+
+/// <summary>A provider double for in-process module tests: it exercises the same provider-neutral
+/// prompt and registrar seams the official host-trusted accounts.ss14 package component uses.</summary>
+internal sealed class FakeSS14AccountProvider : IAccountProvider, IAccountSessionProvider
+{
+    public static readonly Guid FixedUserId =
+        Guid.Parse("11111111-1111-4111-8111-111111111111");
+
+    public string Id => SS14Accounts.ProviderId;
+
+    public string DisplayName => "Space Station 14";
+
+    public IReadOnlyCollection<string> Capabilities => [SS14Accounts.Capability];
+
+    public async Task<AccountLoginResult> LoginAsync(
+        AccountLoginRequest request,
+        CancellationToken ct = default)
+    {
+        var credentials = request.AskCredentials is null
+            ? null
+            : await request.AskCredentials(
+                new AccountCredentialRequest(
+                    Id,
+                    RequiresUsername: true,
+                    RequiresPassword: true,
+                    RequiresTotp: false),
+                ct).ConfigureAwait(false);
+        if (credentials is null || string.IsNullOrWhiteSpace(credentials.Username)
+            || string.IsNullOrEmpty(credentials.Password))
+        {
+            throw new AccountProviderException(
+                "login-cancelled", "SS14 sign-in was cancelled or received no credentials.");
+        }
+        return Result(credentials.Username, "secret-token");
+    }
+
+    public Task<AccountLoginResult> RefreshAsync(
+        Account account,
+        AccountCredential current,
+        CancellationToken ct = default) =>
+        Task.FromResult(Result(account.Username, "refreshed-token"));
+
+    public Task<AccountSessionResult> CreateSessionAsync(
+        Account account,
+        string accessToken,
+        AccountSessionRequest request,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(account);
+        ArgumentNullException.ThrowIfNull(request);
+        if (!string.Equals(
+                request.Capability,
+                SS14Accounts.Capability,
+                StringComparison.Ordinal))
+        {
+            throw new AccountProviderException(
+                "capability-unavailable",
+                $"SS14 does not derive '{request.Capability}' material.");
+        }
+        if (string.IsNullOrWhiteSpace(accessToken))
+        {
+            throw new AccountProviderException(
+                "credential-missing", "The SS14 account has no access token. Sign in again.");
+        }
+        return Task.FromResult(new AccountSessionResult(
+            [new AccountSessionValue(SS14Accounts.AccessTokenMaterial, accessToken)]));
+    }
+
+    internal static AccountLoginResult Result(string username, string accessToken)
+    {
+        var userId = FixedUserId.ToString();
+        return new AccountLoginResult(
+            new AccountDraft(
+                userId,
+                username,
+                userId,
+                new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["ss14:user-id"] = userId,
+                    ["ss14:name"] = username,
+                },
+                DateTimeOffset.UtcNow.AddDays(30)),
+            new AccountCredential { AccessToken = accessToken });
     }
 }

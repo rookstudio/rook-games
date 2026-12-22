@@ -12,6 +12,7 @@
     <ProjectReference Include="..\..\modules\Re.Module.Terraria\Re.Module.Terraria.csproj" />
     <ProjectReference Include="..\..\src\Re.Eco.Terraria\Re.Eco.Terraria.csproj" />
     <ProjectReference Include="$(RookRoot)\src\Re.Module.Testing\Re.Module.Testing.csproj" />
+    <ProjectReference Include="$(RookRoot)\src\Re.Sandbox.Guest\Re.Sandbox.Guest.csproj" />
     <ProjectReference Include="$(RookRoot)\src\Re.Module.Sdk\Re.Module.Sdk.csproj" />
     <ProjectReference Include="$(RookRoot)\src\Re.Platform.Local\Re.Platform.Local.csproj" />
     <ProjectReference Include="$(RookRoot)\src\Re.Product\Re.Product.csproj" />

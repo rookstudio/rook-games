@@ -25,7 +25,8 @@
   "minHostApi": 5,
   "settings": [
     "RELIB_STEAM_ROOT",
-    "RL_STEAM_ROOT"
+    "RL_STEAM_ROOT",
+    "RL_TERRARIA_DATA"
   ],
   "capabilities": [
     "terraria:install",

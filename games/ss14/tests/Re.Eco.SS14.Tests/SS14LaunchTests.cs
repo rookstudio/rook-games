@@ -240,21 +240,21 @@ public sealed class SS14LaunchTests
                     ManifestUrl = "https://test/manifest.json",
                     ModulesUrl = "https://test/modules.json",
                 });
-            var auth = new SS14AuthClient(new HttpClient(new FakeHandler(_ =>
-                Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized)))));
+            var authServerUrl = "https://auth.test/";
             SS14Accounts? accounts = null;
             var userId = Guid.NewGuid().ToString();
             var accountId = string.Empty;
             if (withAccount)
             {
                 var stack = new TestAccounts();
-                stack.Providers.Register(new SS14AccountProvider(auth));
-                var account = await stack.Service.AddAsync("ss14", SS14AccountProvider.ToResult(
-                    new SS14AuthSession(
-                        "token", "Player", userId, DateTimeOffset.UtcNow.AddDays(10))));
+                var provider = new TestSS14AccountProvider();
+                stack.Providers.Register(provider);
+                var account = await stack.Service.AddAsync(
+                    SS14Accounts.ProviderId,
+                    TestSS14AccountProvider.Result("Player", userId));
                 await stack.Repository.SelectAsync(account.Id, SS14Accounts.Consumer);
                 accounts = new SS14Accounts(
-                    stack.Repository, stack.Service, auth, stack.Service);
+                    stack.Repository, stack.Service, stack.Service, provider);
                 accountId = account.Id;
             }
             var client = new SS14ClientHost(new SS14ClientOptions { Root = data });
@@ -264,7 +264,7 @@ public sealed class SS14LaunchTests
                     {
                         CacheDirectory = Path.Combine(data, "cache"),
                     }),
-                resolver, engines, content, accounts, auth, client);
+                resolver, engines, content, accounts, authServerUrl, client);
             return new Fixture
             {
                 Launch = new SS14Launch(game),

@@ -522,27 +522,16 @@ public sealed class SS14ModuleSurfaceTests
     [Fact]
     public async Task AccountSignInStoresAndSelectsTheAccountWithoutLeakingTheToken()
     {
-        var userId = Guid.NewGuid();
         await using var fixture = await SS14ModuleFixture.StartAsync(
             options => options with { Accounts = true, Interactive = true });
         fixture.Prompt.AnswerSecret("hunter2");
-        fixture.Http.Map(
-            "https://auth.spacestation14.com/api/auth/authenticate",
-            JsonSerializer.Serialize(new
-            {
-                token = "secret-token",
-                username = "Player",
-                userId,
-                expireTime = DateTimeOffset.UtcNow.AddDays(30),
-            }),
-            contentType: "application/json",
-            method: "POST");
 
         var added = await fixture.Ok(
             "--json", "ss14", "account", "add", "--username", "Player");
         var payload = SS14ModuleFixture.Payload(added.StandardOutput);
         payload.GetProperty("username").GetString().Should().Be("Player");
-        payload.GetProperty("userId").GetString().Should().Be(userId.ToString());
+        payload.GetProperty("userId").GetString()
+            .Should().Be(FakeSS14AccountProvider.FixedUserId.ToString());
         payload.GetProperty("selected").GetBoolean().Should().BeTrue();
         added.StandardOutput.Should().NotContain("secret-token");
 
@@ -556,7 +545,55 @@ public sealed class SS14ModuleSurfaceTests
         var statusPayload = SS14ModuleFixture.Payload(status.StandardOutput);
         statusPayload.GetProperty("accountsAvailable").GetBoolean().Should().BeTrue();
         statusPayload.GetProperty("accountName").GetString().Should().Be("Player");
-        fixture.Http.Requests.Should().ContainSingle();
+        fixture.Http.Requests.Should().BeEmpty(
+            "the isolated module surface uses a provider double; provider HTTP is covered by the provider tests");
+    }
+
+    [Fact]
+    public async Task OnlinePlayBindsTheSelectedAccountMaterialThroughTheHostWorkflow()
+    {
+        if (!OperatingSystem.IsLinux())
+            return;
+        var scratch = Path.Combine(
+            Path.GetTempPath(), "re-ss14-online-launch-tests", Guid.NewGuid().ToString("n"));
+        Directory.CreateDirectory(scratch);
+        var marker = Path.Combine(scratch, "launched");
+        var loader = Path.Combine(scratch, "loader.sh");
+        File.WriteAllText(loader, $"#!/bin/sh\nprintf started > '{marker}'\nexit 0\n");
+        File.SetUnixFileMode(
+            loader,
+            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        try
+        {
+            await using var fixture = await SS14ModuleFixture.StartAsync(
+                options => options with
+                {
+                    NoDefaultHubs = true,
+                    Accounts = true,
+                    LoaderPath = loader,
+                });
+            SeedEngine(fixture, "298.0.0");
+            await SeedContentAsync(fixture);
+            fixture.MapServer("ss14://play.example:1212");
+            var account = await fixture.Accounts!.Service.AddAsync(
+                SS14Accounts.ProviderId,
+                FakeSS14AccountProvider.Result("Player", FakeSS14AccountProvider.FixedUserId.ToString()));
+            await fixture.Accounts.Repository.SelectAsync(account.Id, SS14Accounts.Consumer);
+
+            var run = await fixture.Ok(
+                "--json", "ss14", "play", "ss14://play.example:1212", "--allow-launch");
+
+            var payload = SS14ModuleFixture.Payload(run.StandardOutput);
+            payload.GetProperty("started").GetBoolean().Should().BeTrue(run.StandardOutput);
+            payload.GetProperty("successful").GetBoolean().Should().BeTrue();
+            File.Exists(marker).Should().BeTrue(
+                "the account-bound launch started the approved loader process");
+            run.StandardOutput.Should().NotContain("secret-token");
+        }
+        finally
+        {
+            Directory.Delete(scratch, recursive: true);
+        }
     }
 
     [Fact]

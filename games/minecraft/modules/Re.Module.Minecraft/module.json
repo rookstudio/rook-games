@@ -39,7 +39,9 @@
     "minecraft:worlds",
     "minecraft:diagnostics",
     "minecraft:copy",
-    "minecraft:backups"
+    "minecraft:backups",
+    "minecraft:game-session",
+    "minecraft:java-session"
   ],
   "packageFormat": 2
 }

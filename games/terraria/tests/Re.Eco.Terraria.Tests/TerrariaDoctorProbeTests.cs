@@ -175,8 +175,8 @@ public sealed class TerrariaDoctorProbeTests : IDisposable
         SteamEnvironment? environment,
         TerrariaLayout layout)
     {
-        var steam = environment is null ? null : new SteamClient(environment);
-        var mods = new TerrariaMods(layout, environment, steam, catalog: null);
+        var handoff = environment is null ? null : new FakeExternalHandoff();
+        var mods = new TerrariaMods(layout, environment, handoff, catalog: null);
         var discovery = environment is null
             ? SteamEnvironment.Describe(new SteamDiscoveryOptions(
                 Home: Path.Combine(_root, "empty-home"),
@@ -186,7 +186,7 @@ public sealed class TerrariaDoctorProbeTests : IDisposable
                 environment.SearchedRoots,
                 environment.Libraries.Select(library => library.Root).ToArray(),
                 environment.DiscoveryDetail);
-        return (new TerrariaGame(layout, environment, steam, mods, discovery), mods);
+        return (new TerrariaGame(layout, environment, handoff, mods, discovery), mods);
     }
 
     private static void WriteApp(

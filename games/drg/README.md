@@ -4,11 +4,13 @@ Steam-owned Deep Rock Galactic (app `548430`) with named Rook mod profiles and a
 library. Steam owns installation, updates and the process; on Linux Steam runs the Windows build
 through Proton, so the Steam handoff is the only launch path.
 
-The official module manages intent, the mod library and the profile pak. It builds and installs
+The official package manages intent, the mod library and the profile pak. It builds and installs
 `mods_P.pak` from the enabled profile mods without touching the base game pak. It does **not** patch
 cooked game assets, does not install a proxy DLL or a game emblem, and does not alter Steam launch
-options. A separately installed provider may add an external runtime integration on top; that
-integration is not part of the official surface.
+options. The package carries one required host-trusted component, `drg-codec`, for pak building.
+An optional integration provider such as Mint is a separate independently installed package; it
+contributes through the public `drg/integration@2` point and is neither referenced by DRG source
+nor shipped inside the `drg` package.
 
 ## What it does
 
@@ -80,8 +82,7 @@ arguments; the official module does not alter them.
 - Supported sources: a standalone `.pak`, a `.zip` containing a `.pak`, a direct HTTP(S) URL to
   either, or a DRG mod.io catalogue link. Downloads are size-capped at 2 GiB.
 - A mod.io link (`https://mod.io/g/drg/m/<slug>`, optionally pinned with `#<mod id>/<file id>`)
-  resolves through the same public web API the mod.io site uses; no account is needed by default.
-  Set `RL_MODIO_TOKEN` to use the official `api.mod.io` path.
+  resolves through the same public web API the mod.io site uses; no account or token is needed.
 - A mod.io entry records its mod id, file id, file version and dependency mod ids. Duplicates are
   refused, dependencies are added or enabled together, and `mods lint` reports a missing or
   disabled dependency.
@@ -89,6 +90,23 @@ arguments; the official module does not alter them.
   pak or zip file instead.
 - `FSD/Mods` is not used. The module does not run a background update loop and does not modify
   `FSD/Saved`.
+
+## Guest placement
+
+The game module ships signed `sandbox.grants.json` and runs as a guest under the default
+`official-guest` policy. Set explicit roots for guest use: `RL_DRG_DIR` for the game install and
+`RELIB_STEAM_ROOT`/`RL_STEAM_ROOT` for Steam discovery; Steam launches/installs use the declared
+`drg-steam` (store-app) and `steam-uri` handoff launchables. Guest mod.io access is limited to the
+declared public origins; local mod files outside granted roots and arbitrary third-party URLs fail
+closed, and state/cache grants are 1 GiB each.
+
+The `drg` package declares only its required `drg-codec` pak codec as a host-trusted component
+in `components.json` (no grants). DRG reaches it through `drg/pak-codec@1`, exchanging on-disk
+files through `ExtensionOperationScope`. `force-guest` refuses/skips host-trusted components, so
+pak operations fail closed there while the main guest module still loads. `drg-mint` is not a
+component, module reference or registry entry of `drg`: when its independent package is installed,
+it contributes to `drg/integration@2` without modifying DRG source and follows the host placement
+policy for its own package identity.
 
 ## Managed updates
 

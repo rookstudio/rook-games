@@ -54,6 +54,7 @@ internal sealed class MinecraftBackupGame
     private readonly string? _prismInstances;
     private readonly Func<string, string?> _environment;
     private readonly HttpClient? _http;
+    private readonly string _scratchDirectory;
 
     internal MinecraftBackupGame(
         Func<IStore> store,
@@ -61,7 +62,8 @@ internal sealed class MinecraftBackupGame
         ISaveGame saves,
         string? prismInstances = null,
         Func<string, string?>? environment = null,
-        HttpClient? http = null)
+        HttpClient? http = null,
+        string? scratchDirectory = null)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _workspace = workspace ?? throw new ArgumentNullException(nameof(workspace));
@@ -69,6 +71,9 @@ internal sealed class MinecraftBackupGame
         _prismInstances = string.IsNullOrWhiteSpace(prismInstances) ? null : prismInstances.Trim();
         _environment = environment ?? Environment.GetEnvironmentVariable;
         _http = http;
+        _scratchDirectory = string.IsNullOrWhiteSpace(scratchDirectory)
+            ? Path.Combine(workspace.Root, ".rook-minecraft-scratch")
+            : Path.GetFullPath(scratchDirectory);
     }
 
     /// <summary>Describes one set per Rook instance and one set per Prism instance. An absent
@@ -163,8 +168,9 @@ internal sealed class MinecraftBackupGame
         var url = await ResolveDownloadAsync(remote.Locator, http, ct).ConfigureAwait(false);
         // The download is verified before the target appears. It lands in a scratch file outside
         // the restore tree so no partially fetched bytes are ever written below a declared root.
+        Directory.CreateDirectory(_scratchDirectory);
         var temporary = Path.Combine(
-            Path.GetTempPath(), $"rook-restore-{Guid.NewGuid():N}.tmp");
+            _scratchDirectory, $"rook-restore-{Guid.NewGuid():N}.tmp");
         try
         {
             using (var response = await http.GetAsync(

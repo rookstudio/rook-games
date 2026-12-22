@@ -38,7 +38,7 @@ in the shared [`games/hoyo`](../hoyo/README.md) library. The commands are mounte
 | Diagnose | `rl diagnose --game eco:honkai --instance install` reads the verified log folder, crash folder and `config.ini`, tails them with a byte cap and reports stable `hoyo.log.*` findings. It never launches or reaches the network. |
 | Captures | `rl captures list --game eco:honkai --instance install` indexes the `ScreenShot` folder; only suffixes the install actually contains are declared. |
 | Play | `rl honkai play --allow-launch` runs the composed launch gate and hands off to the official HoYoPlay launcher, or to `steam://rungameid/1671200` for a Steam install. `--direct` starts `BH3.exe` itself and bypasses HoYoPlay's ACE/media setup; on a Steam install it refuses with `honkai.steam-direct-unsupported` and a next command. Without `--allow-launch` it only previews. |
-| Update open | `rl honkai update open` starts `HYP.exe`/`Launcher.exe` under the documented HoYoPlay roots, or the Steam client for a Steam install. A missing launcher is a named refusal. |
+| Update open | `rl honkai update open --allow-launch` starts `HYP.exe`/`Launcher.exe` under the documented HoYoPlay roots, or the Steam client for a Steam install. A missing launcher is a named refusal. |
 
 ## What the official launcher owns
 
@@ -46,7 +46,7 @@ Rook does **not** download, patch, repair or replace Honkai Impact 3rd files. Th
 is Sophon chunks, so:
 
 - `rl game update apply --game eco:honkai` always refuses with `NotOwned` and names
-  `rl honkai update open` (after `ConfirmationRequired` / `DownloadNotAllowed` checks).
+  `rl honkai update open --allow-launch` (after `ConfirmationRequired` / `DownloadNotAllowed` checks).
 - `rl game repair --game eco:honkai` refuses with `NotOwned` and names the official launcher (or
   Steam's "Verify integrity of game files" for a Steam install).
 - Opening the official launcher is the supported update path.
@@ -57,7 +57,7 @@ A Steam install is detected through
 `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Steam App 1671200` (Windows only).
 Rook reports it, never writes it, and hands launch and updates to Steam. The update check
 short-circuits before any HYP request: it returns a store-owned result with no fabricated available
-version and names `rl honkai update open`. Steam's build is never compared with the HYP global
+version and names `rl honkai update open --allow-launch`. Steam's build is never compared with the HYP global
 branch.
 
 ## Commands
@@ -69,7 +69,7 @@ rl honkai setup --clear
 rl honkai setup --latest-version VERSION
 rl honkai setup --clear-latest-version
 rl honkai play [--allow-launch [--direct]]
-rl honkai update open
+rl honkai update open --allow-launch
 ```
 
 `rl game update list --check`, `rl game update check`, `rl game update apply`, `rl game verify` and

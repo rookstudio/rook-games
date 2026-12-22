@@ -1,21 +1,19 @@
-using ReLib.Mods.Abstractions;
 using ReLib.Mods.Providers.CurseForge;
 
 namespace Re.Eco.Minecraft.Packs.CurseForge;
 
-/// <summary>Resolves a CurseForge pack file through ReLib's canonical API client. The provider
-/// already owns the endpoints, keyed transport, project class id, hashes and distribution policy;
-/// this adapter only turns its result into the pack inspector's exact contract and keeps the
-/// platform's typed refusal. A file whose author withheld the artifact returns null, which the
-/// inspector reports as an opted-out file.</summary>
+/// <summary>Resolves a CurseForge pack file through the ecosystem's key-aware API client. A
+/// configured key is sent directly; in the guest sandbox the host credential grant injects the
+/// header for the granted CurseForge origin, so no key value is required in module code. A file
+/// whose author withheld the artifact returns null, which the inspector reports as an opted-out
+/// file.</summary>
 internal sealed class CurseForgePackResolver : ICurseForgePackResolver
 {
-    private readonly CurseForgeModProvider _provider;
+    private readonly CurseForgeApiClient _api;
 
-    public CurseForgePackResolver(string apiKey, HttpClient http)
+    public CurseForgePackResolver(string? apiKey, HttpClient http)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(apiKey);
-        _provider = new CurseForgeModProvider(apiKey, http);
+        _api = new CurseForgeApiClient(apiKey, http);
     }
 
     public async Task<CurseForgePackFile?> ResolveAsync(
@@ -24,9 +22,9 @@ internal sealed class CurseForgePackResolver : ICurseForgePackResolver
         CurseForgeFileMetadata? file;
         try
         {
-            file = await _provider.GetFileMetadataAsync(projectId, fileId, ct).ConfigureAwait(false);
+            file = await _api.GetFileMetadataAsync(projectId, fileId, ct).ConfigureAwait(false);
         }
-        catch (ModProviderException exception)
+        catch (CurseForgeApiClient.CurseForgeApiException exception)
         {
             throw new PackResolutionException(
                 $"The CurseForge API could not resolve file {fileId} of project {projectId}: "

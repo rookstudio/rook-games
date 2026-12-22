@@ -279,11 +279,11 @@ public sealed class SunrisePlatformSessionTests
             }
             return Task.FromResult(new AccountSessionResult(
             [
-                new AccountSessionValue("username", account.Username),
-                new AccountSessionValue("uuid", account.ProfileId!),
-                new AccountSessionValue("user-type", "msa"),
+                new AccountSessionValue("username", account.Username, Secret: false),
+                new AccountSessionValue("uuid", account.ProfileId!, Secret: false),
+                new AccountSessionValue("user-type", "msa", Secret: false),
                 new AccountSessionValue("access-token", accessToken),
-                new AccountSessionValue("xuid", "2535412345678901"),
+                new AccountSessionValue("xuid", "2535412345678901", Secret: false),
             ]));
         }
     }

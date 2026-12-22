@@ -6,7 +6,7 @@ namespace Re.Eco.Drg.Tests;
 public sealed class DrgPakTests
 {
     [Fact]
-    public void InspectReadsMountAndInitAssets()
+    public async Task InspectReadsMountAndInitAssets()
     {
         using var temp = new TempDirectory();
         var path = Path.Combine(temp.Path, "mod.pak");
@@ -20,8 +20,9 @@ public sealed class DrgPakTests
             writer.WriteFile("AssetRegistry.bin", [7]);
             writer.WriteIndex();
         }
+        var layout = DrgLayout.Create(Path.Combine(temp.Path, "state"), null);
 
-        var info = DrgPak.Inspect(path);
+        var info = await DrgPak.InspectAsync(TestPakCodec.Instance, layout, path);
         info.MountPoint.Should().Be("../../../FSD/Content/Test/");
         info.InitSpacerig.Should().ContainSingle()
             .Which.Should().Be("FSD/Content/Test/InitSpacerig.uasset");
@@ -42,16 +43,7 @@ public sealed class DrgPakTests
     [Fact]
     public void AFileOutsideTheGameTreeIsRefused()
     {
-        using var temp = new TempDirectory();
-        var path = Path.Combine(temp.Path, "mod.pak");
-        using (var stream = File.Create(path))
-        {
-            var writer = new PakBuilder().Writer(stream, PakVersion.V11, "../../../Other/");
-            writer.WriteFile("Readme.txt", [1]);
-            writer.WriteIndex();
-        }
-        using var pak = DrgPak.Open(path);
-        pak.Invoking(value => value.Normalize("Readme.txt"))
-            .Should().Throw<DrgPakException>();
+        Action normalize = () => DrgPak.Normalize("Readme.txt", "../../../Other/");
+        normalize.Should().Throw<DrgPakException>();
     }
 }

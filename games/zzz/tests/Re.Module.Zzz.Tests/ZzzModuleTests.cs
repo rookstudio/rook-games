@@ -157,7 +157,7 @@ public sealed class ZzzModuleTests
         check.Available.Should().BeTrue();
         check.Mandatory.Should().BeTrue();
         check.Source.Should().Be("hoyoplay");
-        check.ExternalCommand.Should().Be("rl zzz update open");
+        check.ExternalCommand.Should().Be("rl zzz update open --allow-launch");
         check.Detail.Should().Contain("pinned");
         fixture.Http.Requests.Should().BeEmpty();
     }

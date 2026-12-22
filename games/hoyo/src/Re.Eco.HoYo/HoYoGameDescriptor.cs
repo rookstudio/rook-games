@@ -106,7 +106,7 @@ public sealed record HoYoGameDescriptor
     public string PluginId => $"re.product.{ModuleId}";
 
     /// <summary>The command that hands an update to the official launcher.</summary>
-    public string UpdateCommand => $"rl {ModuleId} update open";
+    public string UpdateCommand => $"rl {ModuleId} update open --allow-launch";
 
     /// <summary>The command that names how to persist an explicit install root.</summary>
     public string SetupCommand => $"rl {ModuleId} setup --game-dir <install-root>";

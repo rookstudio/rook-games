@@ -11,7 +11,7 @@ public sealed class DrgDoctorTests
         using var temp = new TempDirectory();
         var layout = DrgLayout.Create(temp.Path, null);
         var profiles = new DrgProfiles(layout);
-        var integrator = new DrgIntegrator(layout, () => false);
+        var integrator = new DrgIntegrator(layout, () => false, codec: TestPakCodec.Instance);
         var game = new DrgGame(layout, null, null, profiles, integrator, () => false);
 
         var report = await DrgDoctor.InspectAsync(game);
@@ -52,7 +52,7 @@ public sealed class DrgDoctorTests
         var environment = SteamEnvironment.Discover(
             [DrgSteam.AppId], new SteamDiscoveryOptions(Root: steamRoot))!;
         var profiles = new DrgProfiles(layout);
-        var integrator = new DrgIntegrator(layout, () => false);
+        var integrator = new DrgIntegrator(layout, () => false, codec: TestPakCodec.Instance);
         var game = new DrgGame(
             layout, environment, null, profiles, integrator, () => false);
 

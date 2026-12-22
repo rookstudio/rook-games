@@ -9,16 +9,16 @@ namespace Re.Eco.Hytale;
 /// evidence to Hytale candidates.</summary>
 public sealed class HytaleDiscovery(HytaleDiscoveryOptions? options = null)
 {
-    private static readonly IExternalInstallProvider[] Providers =
+    private readonly HytaleDiscoveryOptions _options = options ?? new();
+
+    private IExternalInstallProvider[] Providers =>
     [
         new HytaleCustomInstallProvider(),
         new HytaleOfficialInstallProvider(),
-        new HytaleHyprismInstallProvider(),
+        new HytaleHyprismInstallProvider(_options.Environment),
         new HytaleHrsInstallProvider(),
         new HytaleFlatpakInstallProvider(),
     ];
-
-    private readonly HytaleDiscoveryOptions _options = options ?? new();
 
     /// <summary>Reads every known root and returns the candidates in deterministic order.</summary>
     public HytaleDiscoveryReport Discover()
@@ -60,7 +60,8 @@ public sealed class HytaleDiscovery(HytaleDiscoveryOptions? options = null)
             Home: _options.Home,
             XdgDataHome: _options.XdgDataHome,
             AppData: _options.AppData,
-            LocalAppData: _options.LocalAppData)).Discover();
+            LocalAppData: _options.LocalAppData,
+            Environment: _options.Environment)).Discover();
         return report.Installations.FirstOrDefault(item => string.Equals(
             item.GameDirectory, full, StringComparison.Ordinal));
     }

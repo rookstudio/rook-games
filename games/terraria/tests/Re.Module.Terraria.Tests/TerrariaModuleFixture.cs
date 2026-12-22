@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using FluentAssertions;
 using Re.Eco.Terraria;
+using Re.GameKit;
 using Re.Kernel;
 using Re.Module.Sdk;
 using Re.Module.Testing;
@@ -17,7 +18,8 @@ namespace Re.Module.Terraria.Tests;
 /// only the external world (Steam, catalog HTTP, process table) is substituted.</summary>
 internal sealed class TerrariaModuleFixture : IAsyncDisposable
 {
-    private static readonly string[] SettingNames = ["RELIB_STEAM_ROOT", "RL_STEAM_ROOT"];
+    private static readonly string[] SettingNames =
+        ["RELIB_STEAM_ROOT", "RL_STEAM_ROOT", "RL_TERRARIA_DATA"];
 
     private readonly string _root;
 
@@ -26,13 +28,17 @@ internal sealed class TerrariaModuleFixture : IAsyncDisposable
         ProductPaths paths,
         TerrariaLayout layout,
         string steamRoot,
-        FakeTerrariaHttp http)
+        FakeTerrariaHttp http,
+        FakeModuleExternalHandoff handoff,
+        FakeModuleSelectedFileAccess selectedFiles)
     {
         _root = root;
         Paths = paths;
         Layout = layout;
         SteamRoot = steamRoot;
         Http = http;
+        Handoff = handoff;
+        SelectedFiles = selectedFiles;
     }
 
     public ModuleTestHost Host { get; private set; } = null!;
@@ -44,6 +50,10 @@ internal sealed class TerrariaModuleFixture : IAsyncDisposable
     public string SteamRoot { get; }
 
     public FakeTerrariaHttp Http { get; }
+
+    public FakeModuleExternalHandoff Handoff { get; }
+
+    public FakeModuleSelectedFileAccess SelectedFiles { get; }
 
     public TestProcessQuery Processes =>
         (TestProcessQuery)Host.Services.Find<IProcessQuery>()!;
@@ -84,6 +94,10 @@ internal sealed class TerrariaModuleFixture : IAsyncDisposable
 
         var http = new FakeTerrariaHttp(catalogAvailable);
         services.Provide(http.CreateClient());
+        var handoff = new FakeModuleExternalHandoff();
+        services.Provide<IExternalHandoff>(handoff);
+        var selectedFiles = new FakeModuleSelectedFileAccess();
+        services.Provide<ISelectedFileAccess>(selectedFiles);
         var plays = new FakeTerrariaExternalPlays();
         services.Provide<IExternalPlaySessions>(plays);
         if (launchGate is not null)
@@ -98,8 +112,10 @@ internal sealed class TerrariaModuleFixture : IAsyncDisposable
             ["RL_STEAM_ROOT"] = withSteam
                 ? steamRoot
                 : Path.Combine(root, "absent-steam"),
+            ["RL_TERRARIA_DATA"] = layout.DataRoot,
         };
-        var fixture = new TerrariaModuleFixture(root, paths, layout, steamRoot, http)
+        var fixture = new TerrariaModuleFixture(
+            root, paths, layout, steamRoot, http, handoff, selectedFiles)
         {
             Plays = plays,
         };
@@ -424,4 +440,68 @@ internal sealed class FakeTerrariaExternalPlays : IExternalPlaySessions
 
     public Task<bool> StopAsync(string sessionId, CancellationToken ct = default) =>
         Task.FromResult(false);
+}
+
+
+/// <summary>Captures external handoff requests made through the real module host without
+/// starting Steam or opening a URI.</summary>
+internal sealed class FakeModuleExternalHandoff : IExternalHandoff
+{
+    public List<ExternalHandoffRequest> Requests { get; } = [];
+
+    public bool Accept { get; set; } = true;
+
+    public Task<ExternalHandoffResult> HandoffAsync(
+        ExternalHandoffRequest request,
+        CancellationToken ct = default)
+    {
+        Requests.Add(request);
+        return Task.FromResult(Accept
+            ? new ExternalHandoffResult(true, ProcessId: 1234)
+            : new ExternalHandoffResult(false, "external.start-failed", "Steam did not start."));
+    }
+}
+
+/// <summary>In-process selected-file staging over a test machine. Mirrors the host contract:
+/// the source is copied into a private staged file under the requested writable root, and the
+/// exported file is published at the selected destination.</summary>
+internal sealed class FakeModuleSelectedFileAccess : ISelectedFileAccess
+{
+    public List<SelectedFileStageRequest> Stages { get; } = [];
+
+    public List<SelectedFileExportRequest> Exports { get; } = [];
+
+    public Task<StagedSelectedFile> StageInputAsync(
+        SelectedFileStageRequest request,
+        CancellationToken ct = default)
+    {
+        Stages.Add(request);
+        Directory.CreateDirectory(request.DestinationRoot);
+        var source = Path.GetFullPath(request.SourcePath);
+        var destinationRoot = Path.GetFullPath(request.DestinationRoot);
+        var staged = Path.Combine(
+            destinationRoot,
+            ".selected-file-stage-" + Guid.NewGuid().ToString("N"));
+        var bytes = File.ReadAllBytes(source);
+        File.WriteAllBytes(staged, bytes);
+        return Task.FromResult(new StagedSelectedFile(
+            staged,
+            bytes.Length,
+            Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes))));
+    }
+
+    public Task<ExportedSelectedFile> ExportOutputAsync(
+        SelectedFileExportRequest request,
+        CancellationToken ct = default)
+    {
+        Exports.Add(request);
+        var source = Path.GetFullPath(request.SourcePath);
+        var destination = Path.GetFullPath(request.DestinationPath);
+        if (!request.Replace && File.Exists(destination))
+            throw new InvalidOperationException("The export destination already exists.");
+        Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+        var bytes = File.ReadAllBytes(source);
+        File.WriteAllBytes(destination, bytes);
+        return Task.FromResult(new ExportedSelectedFile(destination, bytes.Length));
+    }
 }

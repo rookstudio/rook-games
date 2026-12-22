@@ -106,12 +106,19 @@ public sealed class GenshinPlayTests
     }
 
     [Fact]
-    public async Task UpdateOpenStartsTheOfficialLauncher()
+    public async Task UpdateOpenPreviewsThenStartsTheOfficialLauncher()
     {
         await using var fixture = await GenshinModuleFixture.StartAsync();
         var launcher = fixture.WriteLauncher();
 
-        var run = await fixture.Ok("--json", "genshin", "update", "open");
+        var preview = GenshinModuleFixture.Payload(
+            await fixture.Ok("--json", "genshin", "update", "open"));
+        preview.GetProperty("action").GetString().Should().Be("preview");
+        preview.GetProperty("command").GetString().Should().Be(launcher);
+        preview.GetProperty("started").GetBoolean().Should().BeFalse();
+        fixture.Platform.Started.Should().BeEmpty();
+
+        var run = await fixture.Ok("--json", "genshin", "update", "open", "--allow-launch");
 
         var payload = GenshinModuleFixture.Payload(run);
         payload.GetProperty("command").GetString().Should().Be(launcher);

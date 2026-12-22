@@ -3,43 +3,116 @@ using Re.Eco.Drg;
 
 namespace Re.Module.Drg;
 
-/// <summary>The handoff between the DRG product plugin's point view and the integrator constructed
-/// during module registration. The first provider is cached so a status or launch path cannot
-/// observe a different provider than the build that preceded it.</summary>
-internal sealed class DrgIntegrationSlot
+/// <summary>The handoff between the DRG product plugin's contract consumer and the integrator
+/// constructed during module registration. The runtime is bound from the activation context (or
+/// the guest module service bag), the point is resolved fresh per operation and the last
+/// resolved snapshot is cached with safe refresh/clear on deactivation.</summary>
+internal sealed class DrgIntegrationSlot(IExtensionContractRuntime? serviceRuntime = null)
+    : IDrgIntegrationSource
 {
-    private IExtensionPoint<IDrgIntegrationProvider>? _point;
-    private IDrgIntegrationProvider? _provider;
+    private readonly object _gate = new();
+    private readonly IExtensionContractRuntime? _serviceRuntime = serviceRuntime;
+    private IExtensionContractRuntime? _runtime;
+    private DrgIntegrationSnapshot _cached = DrgIntegrationSnapshot.NoProvider;
+    private long _generation;
 
-    /// <summary>Binds the slot to the owner's live point during activation. A null point means the
-    /// point was not declared; that is absence, not a conflict.</summary>
-    public void Bind(IExtensionPoint<IDrgIntegrationProvider>? point)
-    {
-        _point = point;
-        _provider = null;
-    }
-
-    /// <summary>The point-level status, or Ready when no owner point is bound.</summary>
-    public ExtensionPointStatus Status => _point?.Status ?? ExtensionPointStatus.Ready;
-
-    /// <summary>The first provider that resolved, or null when no extension supplied one.</summary>
-    public IDrgIntegrationProvider? Provider
+    /// <summary>The last snapshot resolved by this slot, for diagnostics and tests.</summary>
+    internal DrgIntegrationSnapshot CachedSnapshot
     {
         get
         {
-            if (_provider is not null)
-                return _provider;
-            if (_point is not null
-                && _point.TryGetSingle(out var only)
-                && only is not null)
-            {
-                _provider = only.Value;
-            }
-            return _provider;
+            lock (_gate)
+                return _cached;
         }
     }
 
-    /// <summary>True when the point refused candidates or could not resolve them. A caller must
-    /// fail before writing rather than silently falling back to a plain pak.</summary>
-    public bool IsBlocked => Status != ExtensionPointStatus.Ready;
+    /// <summary>Binds the owner's contract runtime during activation and refreshes once. A null
+    /// runtime falls back to the guest module service runtime when present; absence is the valid
+    /// no-provider state.</summary>
+    public async ValueTask BindAsync(
+        IExtensionContractRuntime? runtime,
+        CancellationToken ct = default)
+    {
+        IExtensionContractRuntime? effective;
+        long generation;
+        lock (_gate)
+        {
+            effective = runtime ?? _serviceRuntime;
+            _runtime = effective;
+            _generation++;
+            generation = _generation;
+            _cached = DrgIntegrationSnapshot.NoProvider;
+        }
+        if (effective is null)
+            return;
+        var snapshot = await new DrgIntegrationContractClient(effective)
+            .SnapshotAsync(ct)
+            .ConfigureAwait(false);
+        lock (_gate)
+        {
+            if (_generation == generation)
+                _cached = snapshot;
+        }
+    }
+
+    /// <summary>Clears the bound runtime and cached snapshot during deactivation. An in-flight
+    /// refresh from an older generation cannot repopulate the cache.</summary>
+    public void Clear()
+    {
+        lock (_gate)
+        {
+            _runtime = null;
+            _generation++;
+            _cached = DrgIntegrationSnapshot.NoProvider;
+        }
+    }
+
+    /// <summary>Resolves the point fresh and refreshes the cached snapshot. A point that is not
+    /// declared or has no visible provider yields the valid no-provider state; conflicts and
+    /// misconfigurations stay refused snapshots.</summary>
+    public async ValueTask<DrgIntegrationSnapshot> SnapshotAsync(
+        CancellationToken ct = default)
+    {
+        IExtensionContractRuntime? runtime;
+        long generation;
+        lock (_gate)
+        {
+            runtime = _runtime;
+            generation = _generation;
+        }
+        if (runtime is null)
+            return DrgIntegrationSnapshot.NoProvider;
+        var snapshot = await new DrgIntegrationContractClient(runtime)
+            .SnapshotAsync(ct)
+            .ConfigureAwait(false);
+        lock (_gate)
+        {
+            if (_generation == generation)
+                _cached = snapshot;
+        }
+        return snapshot;
+    }
+
+    /// <inheritdoc />
+    public ValueTask<DrgIntegrationExport> ExportAsync(
+        string targetDirectory,
+        CancellationToken ct = default) =>
+        new DrgIntegrationContractClient(RequireRuntime()).ExportAsync(targetDirectory, ct);
+
+    /// <inheritdoc />
+    public ValueTask ApplyEditAsync(
+        string edit,
+        string assetPath,
+        CancellationToken ct = default) =>
+        new DrgIntegrationContractClient(RequireRuntime()).ApplyEditAsync(edit, assetPath, ct);
+
+    private IExtensionContractRuntime RequireRuntime()
+    {
+        lock (_gate)
+        {
+            return _runtime ?? throw new DrgIntegrationException(
+                "drg.provider-unavailable",
+                "The DRG integration point is not bound to a contract runtime.");
+        }
+    }
 }

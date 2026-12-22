@@ -34,8 +34,12 @@ public sealed class DrgGame(
     /// back to a plain pak.</summary>
     internal bool IntegrationBlocked => IntegrationStatus != ExtensionPointStatus.Ready;
 
-    /// <summary>A fresh provider snapshot for a caller that did not receive one in a status.</summary>
+    /// <summary>The cached provider snapshot for a caller that did not receive one in a status.</summary>
     internal DrgIntegrationSnapshot ProviderSnapshot => integrator.Snapshot();
+
+    /// <summary>Refreshes the provider point for an operation that carries its own status.</summary>
+    internal Task RefreshProviderAsync(CancellationToken ct) =>
+        integrator.RefreshProviderAsync(ct).AsTask();
 
     /// <summary>Additional Steam arguments supplied by the external provider, restricted to the
     /// exact allowlist so a provider cannot smuggle an arbitrary launch option into Steam.</summary>
@@ -43,7 +47,7 @@ public sealed class DrgGame(
     {
         get
         {
-            var arguments = integrator.Provider?.LaunchArguments ?? [];
+            var arguments = integrator.Snapshot().Descriptor?.LaunchArguments ?? [];
             var invalid = arguments.FirstOrDefault(
                 argument => !DrgIntegrationPoint.IsAllowedLaunchArgument(argument));
             if (invalid is not null)
@@ -60,23 +64,30 @@ public sealed class DrgGame(
     /// <summary>What Steam discovery searched, including when no root was found.</summary>
     public SteamDiscoveryReport? Discovery { get; } = discovery;
 
-    /// <summary>Reads only local Steam manifests, profile documents and pak markers.</summary>
-    public Task<DrgStatus> StatusAsync(CancellationToken ct)
+    /// <summary>Refreshes the provider contract point, then reads only local Steam manifests,
+    /// profile documents and pak markers.</summary>
+    public async Task<DrgStatus> StatusAsync(CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
+        await integrator.RefreshProviderAsync(ct).ConfigureAwait(false);
         var providerSnapshot = integrator.Snapshot();
         var app = AppState();
         var activeName = profiles.ActiveName ?? DrgProfiles.DefaultName;
         var document = profiles.TryRead(activeName);
         var summary = profiles.List().FirstOrDefault(profile => string.Equals(
             profile.Name, activeName, StringComparison.Ordinal));
-        var integration = integrator.Inspect(activeName, providerSnapshot, includeDigest: false);
+        var integration = await integrator
+            .InspectAsync(activeName, providerSnapshot, includeDigest: false, ct)
+            .ConfigureAwait(false);
         var launch = Environment?.Root is { Length: > 0 } root
             ? SteamLaunchConfigurationProbe.Inspect(root, DrgSteam.AppId, Environment.Libraries)
             : null;
         var running = _isGameRunning();
         var enabled = document?.Mods.Count(mod => mod.Enabled) ?? 0;
-        var audit = document is null ? null : DrgAudit.Analyze(Layout, document);
+        var audit = document is null
+            ? null
+            : await DrgAudit.AnalyzeAsync(Layout, integrator.Codec, document, ct: ct)
+                .ConfigureAwait(false);
         var warnings = new List<string>();
         if (providerSnapshot.Refusal is { } providerRefusal)
             warnings.Add(providerRefusal);
@@ -125,7 +136,7 @@ public sealed class DrgGame(
         var next = DrgNext.Command(
             app, summary, enabled, integration, running, runtimePresent, audit,
             providerAvailable: providerSnapshot.HasProvider);
-        return Task.FromResult(new DrgStatus(
+        return new DrgStatus(
             Environment is not null,
             Environment?.Root,
             Environment?.ClientState ?? SteamClientState.NotRunning("Steam was not found."),
@@ -145,7 +156,7 @@ public sealed class DrgGame(
             launch)
         {
             Provider = providerSnapshot,
-        });
+        };
     }
 
     /// <summary>The Steam app's install and the required main pak.</summary>
@@ -161,15 +172,19 @@ public sealed class DrgGame(
         var executable = string.IsNullOrWhiteSpace(install)
             ? Layout.Executable
             : Path.Combine(install, DrgSteam.Executable);
-        var installed = app is { FullyInstalled: true }
-            && !string.IsNullOrWhiteSpace(install)
-            && Directory.Exists(install);
+        var mainPakPresent = mainPak is not null && File.Exists(mainPak);
+        var installed = app is not null
+            ? app.FullyInstalled
+                && !string.IsNullOrWhiteSpace(install)
+                && Directory.Exists(install)
+            : !string.IsNullOrWhiteSpace(Layout.GameDirectory)
+                && mainPakPresent;
         return new DrgAppState(
             installed,
             install,
             executable,
             mainPak,
-            mainPak is not null && File.Exists(mainPak),
+            mainPakPresent,
             installed ? (OperatingSystem.IsWindows() ? "windows" : "proton") : "unknown",
             app?.InstallState ?? (Environment is null
                 ? SteamInstallState.Unavailable

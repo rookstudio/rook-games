@@ -3,6 +3,7 @@ using FluentAssertions;
 using Re.Abi;
 using Re.Eco.Drg;
 using Re.Kernel;
+using Re.Module.DrgCodec;
 using Re.Module.Sdk;
 using Re.Module.Testing;
 using Re.Platform;
@@ -14,14 +15,14 @@ namespace Re.Module.Drg.Tests;
 
 /// <summary>A real module host over a temp launcher root and a fake Steam library. Every command
 /// runs through the shipping parser, dispatcher and module registration; only the external world
-/// (Steam files, HTTP, process table) is substituted.</summary>
+/// (Steam files, HTTP, process table, external handoff) is substituted.</summary>
 internal sealed class DrgModuleFixture : IAsyncDisposable
 {
     /// <summary>The fake appmanifest build id every seeded deployment must name.</summary>
     private const string BuildId = "1234567";
 
     private static readonly string[] SettingNames =
-        ["RELIB_STEAM_ROOT", "RL_STEAM_ROOT", "RL_MODIO_TOKEN"];
+        ["RELIB_STEAM_ROOT", "RL_STEAM_ROOT", "RL_DRG_DIR"];
 
     private readonly string _root;
     private readonly string? _gameDirectory;
@@ -32,6 +33,7 @@ internal sealed class DrgModuleFixture : IAsyncDisposable
         TestHttpHandler http,
         TestProcessQuery processes,
         FakeExternalPlaySessions plays,
+        RecordingExternalHandoff handoff,
         string steamRoot,
         string? gameDirectory)
     {
@@ -40,6 +42,7 @@ internal sealed class DrgModuleFixture : IAsyncDisposable
         Http = http;
         Processes = processes;
         Plays = plays;
+        Handoff = handoff;
         SteamRoot = steamRoot;
         _gameDirectory = gameDirectory;
     }
@@ -51,6 +54,8 @@ internal sealed class DrgModuleFixture : IAsyncDisposable
     public TestProcessQuery Processes { get; }
 
     public FakeExternalPlaySessions Plays { get; }
+
+    public RecordingExternalHandoff Handoff { get; }
 
     public string SteamRoot { get; }
 
@@ -104,6 +109,8 @@ internal sealed class DrgModuleFixture : IAsyncDisposable
         services.Provide<IProcessQuery>(processes);
         var plays = new FakeExternalPlaySessions();
         services.Provide<IExternalPlaySessions>(plays);
+        var handoff = new RecordingExternalHandoff();
+        services.Provide<IExternalHandoff>(handoff);
         var configuration = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["RELIB_STEAM_ROOT"] = steamRoot,
@@ -112,14 +119,15 @@ internal sealed class DrgModuleFixture : IAsyncDisposable
         if (launchGate is not null)
             services.Provide<IGameLaunchGate>(launchGate);
 
-        var modules = new List<ILauncherModule> { new DrgModule() };
+        var modules = new List<ILauncherModule> { new DrgModule(), new DrgCodecModule() };
         if (withProvider)
             modules.Add(new TestIntegrationProviderModule());
         if (secondProvider)
             modules.Add(new TestIntegrationProviderModule(
                 "re.test.drg-provider-2", "test-drg-provider-2"));
 
-        var fixture = new DrgModuleFixture(root, paths, http, processes, plays, steamRoot, game);
+        var fixture = new DrgModuleFixture(
+            root, paths, http, processes, plays, handoff, steamRoot, game);
         fixture.Host = await ModuleTestHost.StartAsync(
             modules,
             new ModuleTestHostOptions
@@ -202,9 +210,8 @@ internal sealed class DrgModuleFixture : IAsyncDisposable
             layout,
             () => false,
             () => buildId,
-            provider: () => new TestIntegrationProvider(),
-            providerStatus: () => ExtensionPointStatus.Ready);
-        var digest = integrator.Digest(profile, enabled);
+            source: new TestIntegrationSource(), codec: TestPakCodec.Instance);
+        var digest = integrator.Digest(profile, enabled, TestIntegrationProvider.CreateSnapshot());
         var artifact = layout.BuildFile(profile, digest);
         Directory.CreateDirectory(Path.GetDirectoryName(artifact)!);
         WriteIntegrationPak(
@@ -363,6 +370,24 @@ internal sealed class DrgModuleFixture : IAsyncDisposable
     }
 }
 
+
+internal sealed class RecordingExternalHandoff : IExternalHandoff
+{
+    public List<ExternalHandoffRequest> Requests { get; } = [];
+
+    public Func<ExternalHandoffRequest, ExternalHandoffResult> OnHandoff { get; set; } =
+        _ => new ExternalHandoffResult(true);
+
+    public Task<ExternalHandoffResult> HandoffAsync(
+        ExternalHandoffRequest request,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ct.ThrowIfCancellationRequested();
+        Requests.Add(request);
+        return Task.FromResult(OnHandoff(request));
+    }
+}
 
 internal sealed class FakeExternalPlaySessions : IExternalPlaySessions
 {

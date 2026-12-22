@@ -1,6 +1,7 @@
 using Re.Abi;
 using Re.Accounts;
 using Re.Kernel.Contracts;
+using Re.Platform;
 using Re.Product;
 using Re.Vocab.Core;
 
@@ -35,44 +36,22 @@ public sealed class HytaleLaunch : ILaunchable
     private readonly HytaleGame _game;
     private readonly HytaleAccounts? _accounts;
     private readonly IPlayStats? _stats;
+    private readonly IPlatformEnvironment? _environment;
     private readonly Func<bool> _isRunning;
-    private readonly object _gate = new();
-    private IReadOnlyList<string> _arguments = [];
-    private string? _java;
 
     /// <summary>Creates the launch over local state, discovery and the optional account surface.</summary>
     public HytaleLaunch(
         HytaleGame game,
         Func<bool>? isRunning = null,
         HytaleAccounts? accounts = null,
-        IPlayStats? stats = null)
+        IPlayStats? stats = null,
+        IPlatformEnvironment? environment = null)
     {
         _game = game ?? throw new ArgumentNullException(nameof(game));
         _accounts = accounts;
         _stats = stats;
-        _isRunning = isRunning ?? HytaleProcess.IsRunning;
-    }
-
-    /// <summary>Sets the extra client arguments and the Java override for the next launch.</summary>
-    public void SetOverrides(IReadOnlyList<string>? arguments, string? javaExecutable)
-    {
-        lock (_gate)
-        {
-            _arguments = arguments?.ToArray() ?? [];
-            _java = string.IsNullOrWhiteSpace(javaExecutable)
-                ? null
-                : Path.GetFullPath(javaExecutable.Trim());
-        }
-    }
-
-    /// <summary>Forgets the last command's overrides.</summary>
-    public void ClearOverrides()
-    {
-        lock (_gate)
-        {
-            _arguments = [];
-            _java = null;
-        }
+        _environment = environment;
+        _isRunning = isRunning ?? (() => _game.IsRunning);
     }
 
     /// <summary>Resolves the exact invocation without starting it. A product command uses this for
@@ -183,7 +162,7 @@ public sealed class HytaleLaunch : ILaunchable
     /// <summary>The non-secret environment the client needs, computed from the resolved game
     /// directory when the launch is described. <see cref="StartAsync"/> never rebuilds it: the
     /// approved description is the one source of truth.</summary>
-    private static Dictionary<string, string> DescribeEnvironment(
+    private Dictionary<string, string> DescribeEnvironment(
         string workingArea,
         IReadOnlyDictionary<string, string>? assigned)
     {
@@ -193,10 +172,16 @@ public sealed class HytaleLaunch : ILaunchable
             foreach (var (name, value) in assigned)
                 environment[name] = value;
         }
-        if (!OperatingSystem.IsLinux())
+        if (_environment is null)
+        {
+            if (OperatingSystem.IsLinux())
+                environment["LD_LIBRARY_PATH"] = Path.Combine(workingArea, "Client");
+            return environment;
+        }
+        if (!_environment.IsLinux)
             return environment;
         var clientDirectory = Path.Combine(workingArea, "Client");
-        var existing = Environment.GetEnvironmentVariable("LD_LIBRARY_PATH");
+        var existing = _environment.GetEnvironmentVariable("LD_LIBRARY_PATH");
         environment["LD_LIBRARY_PATH"] = string.IsNullOrWhiteSpace(existing)
             ? clientDirectory
             : clientDirectory + ":" + existing;
@@ -279,20 +264,16 @@ public sealed class HytaleLaunch : ILaunchable
             profileId = profile.Id;
         }
 
-        string? java;
-        IReadOnlyList<string> extra;
-        lock (_gate)
-        {
-            java = _java;
-            extra = _arguments.ToArray();
-        }
-        java ??= await _game.JavaForAsync(instance, ct).ConfigureAwait(false);
+        var java = string.IsNullOrWhiteSpace(request.ExecutableTarget)
+            ? await _game.JavaForAsync(instance, ct).ConfigureAwait(false)
+            : Path.GetFullPath(request.ExecutableTarget.Trim());
         if (string.IsNullOrWhiteSpace(java) || !File.Exists(java))
         {
             throw new HytaleException(
                 "Hytale needs a Java 25 runtime. Run: rl hytale java install --allow-download");
         }
 
+        var extra = request.Arguments ?? [];
         var arguments = new List<string>(14 + extra.Count)
         {
             "--app-dir",

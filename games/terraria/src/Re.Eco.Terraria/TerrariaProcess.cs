@@ -1,12 +1,13 @@
-using System.ComponentModel;
-using System.Diagnostics;
 using Re.GameKit;
 using Re.Platform;
+using Re.Steam;
 
 namespace Re.Eco.Terraria;
 
-/// <summary>Whether tModLoader is running. Mod enablement writes <c>enabled.json</c>, which the
-/// game rewrites on startup and exit, so an edit during a session can be lost silently.</summary>
+/// <summary>Whether tModLoader is running and what the Steam client is doing. Mod enablement
+/// writes <c>enabled.json</c>, which the game rewrites on startup and exit, so an edit during a
+/// session can be lost silently. Both checks use the host-owned process query seam; there is no
+/// ambient process-table fallback.</summary>
 public static class TerrariaProcess
 {
     /// <summary>The process names tModLoader uses on the supported platforms.</summary>
@@ -28,36 +29,36 @@ public static class TerrariaProcess
 
     private static readonly ProcessQuerySpec VanillaQuery = new(VanillaNames);
 
+    private static readonly ProcessQuerySpec SteamQuery = new(["steam"]);
+
     /// <summary>The process identity for one edition, used by external play-session watching.</summary>
     public static ProcessQuerySpec QueryFor(TerrariaEdition edition) =>
         edition == TerrariaEdition.Vanilla ? VanillaQuery : Query;
 
-    /// <summary>True when a tModLoader process is visible. A null query uses the local process
-    /// table fallback for standalone callers; every module path passes the host seam.</summary>
-    public static bool IsRunning(IProcessQuery? processes = null)
-    {
-        if (processes is not null)
-            return ProcessProbe.IsRunning(processes, Query);
-        return IsRunningLocally();
-    }
+    /// <summary>True when a tModLoader process is visible through the host query. Without a host
+    /// query no process is assumed running; the module never enumerates the ambient process
+    /// table.</summary>
+    public static bool IsRunning(IProcessQuery? processes = null) =>
+        processes is not null && ProcessProbe.IsRunning(processes, Query);
 
-    private static bool IsRunningLocally()
+    /// <summary>The Steam client state reported by the host process query. A missing host query
+    /// is an explicit unknown instead of reading Steam's pid file or process table directly.</summary>
+    public static SteamClientState ClientState(
+        string? steamRoot,
+        IProcessQuery? processes = null)
     {
-        foreach (var process in Process.GetProcesses())
+        if (string.IsNullOrWhiteSpace(steamRoot))
+            return SteamClientState.NotRunning("Steam is not installed.");
+        if (processes is null)
         {
-            try
-            {
-                if (Names.Any(name => string.Equals(
-                        process.ProcessName, name, StringComparison.OrdinalIgnoreCase)))
-                {
-                    return true;
-                }
-            }
-            catch (Exception exception) when (exception is InvalidOperationException or Win32Exception)
-            {
-                // The process exited or is not inspectable by this account.
-            }
+            return SteamClientState.NotRunning(
+                "Steam client state is unknown without a host process query.");
         }
-        return false;
+
+        var result = processes.Find(SteamQuery);
+        if (!result.Running || result.ProcessIds.Count == 0)
+            return SteamClientState.NotRunning("Steam is not running.");
+        var pid = result.ProcessIds[0];
+        return new SteamClientState(true, pid, $"Running (pid {pid}).");
     }
 }

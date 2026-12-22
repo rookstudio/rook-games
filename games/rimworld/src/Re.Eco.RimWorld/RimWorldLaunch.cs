@@ -15,34 +15,10 @@ public sealed record RimWorldExecutable(string Program, IReadOnlyList<string> Ar
 ///
 /// <para>RimWorld is launched as a detached child with the game directory as its working area and no
 /// environment changes; the game is expected to outlive the launcher.</para></summary>
-public sealed class RimWorldLaunch : ILaunchable
+public sealed class RimWorldLaunch(RimWorldWorkspace workspace) : ILaunchable
 {
-    private readonly RimWorldWorkspace _workspace;
-    private readonly object _gate = new();
-    private IReadOnlyList<string> _arguments;
-
-    /// <summary>Creates the launch over the workspace discovery reads.</summary>
-    public RimWorldLaunch(RimWorldWorkspace workspace, IReadOnlyList<string>? extraArguments = null)
-    {
-        _workspace = workspace ?? throw new ArgumentNullException(nameof(workspace));
-        _arguments = extraArguments?.ToArray() ?? [];
-    }
-
-    /// <summary>Sets the extra game arguments for the next launch. The product command supplies the
-    /// person's <c>--args</c> here; the shared launch surface itself carries no free-form argument
-    /// list. The description the workflow approves is the one this instance produces.</summary>
-    public void SetArguments(IReadOnlyList<string>? arguments)
-    {
-        lock (_gate)
-            _arguments = arguments?.ToArray() ?? [];
-    }
-
-    /// <summary>Forgets any extra arguments a preview left behind.</summary>
-    public void ClearArguments()
-    {
-        lock (_gate)
-            _arguments = [];
-    }
+    private readonly RimWorldWorkspace _workspace =
+        workspace ?? throw new ArgumentNullException(nameof(workspace));
 
     /// <inheritdoc />
     public Task<LaunchDescription> DescribeAsync(
@@ -50,6 +26,7 @@ public sealed class RimWorldLaunch : ILaunchable
         LaunchRequest request,
         CancellationToken ct)
     {
+        ArgumentNullException.ThrowIfNull(request);
         if (!string.Equals(subject.Kind, RimWorldSubject.Kind, StringComparison.Ordinal))
             throw new ArgumentException("The subject is not a RimWorld install.", nameof(subject));
         ct.ThrowIfCancellationRequested();
@@ -60,9 +37,7 @@ public sealed class RimWorldLaunch : ILaunchable
             ?? throw new InvalidOperationException(
                 "No RimWorld executable was found. Set the install directory with: "
                 + "rl rimworld setup --game-dir <path>");
-        IReadOnlyList<string> extra;
-        lock (_gate)
-            extra = _arguments;
+        var extra = request.Arguments ?? [];
 
         // The game directory is where the child starts; the module's storage declaration grants that
         // read for the one process the shared workflow starts. No placeholder areas are used because
@@ -92,6 +67,7 @@ public sealed class RimWorldLaunch : ILaunchable
         IProcessStarter starter,
         CancellationToken ct)
     {
+        ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(approved);
         ArgumentNullException.ThrowIfNull(starter);
         // The preview stays available while the game runs, but an approved launch refuses: RimWorld
@@ -107,6 +83,31 @@ public sealed class RimWorldLaunch : ILaunchable
                 Error: "RimWorld is already running. Close it before launching another session.",
                 TimeSpan.Zero));
         }
+
+        var install = _workspace.RequireInstall();
+        var executable = FindExecutable(
+            install, RuntimePlatformExtensions.From(_workspace.Platform));
+        List<string>? expectedArguments = null;
+        if (executable is not null)
+        {
+            expectedArguments = [.. executable.Arguments, .. (request.Arguments ?? [])];
+        }
+        if (executable is null
+            || !string.Equals(approved.Executable, executable.Program, StringComparison.Ordinal)
+            || expectedArguments is null
+            || !approved.Arguments.SequenceEqual(expectedArguments, StringComparer.Ordinal))
+        {
+            return Task.FromResult(new ProcessOutcome(
+                Started: false,
+                Successful: false,
+                ExitCode: null,
+                StandardOutput: null,
+                StandardError: null,
+                Error: "The approved launch description does not match RimWorld's current "
+                    + "executable and requested arguments.",
+                TimeSpan.Zero));
+        }
+
         var spec = new ProcessSpec(
             approved.Executable,
             approved.Arguments,

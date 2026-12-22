@@ -5,6 +5,7 @@ using Re.Abi;
 using Re.Accounts;
 using Re.Eco.Minecraft;
 using Re.Eco.Minecraft.Instances;
+using Re.GameKit;
 using Re.Kernel;
 using Re.Module.Sdk;
 using Re.Module.Testing;
@@ -30,7 +31,8 @@ internal sealed class MinecraftModuleFixture : IAsyncDisposable
         TestAccounts accounts,
         OfflineIdentities offline,
         TestHttpHandler http,
-        TestPrompt prompt)
+        TestPrompt prompt,
+        FakeSelectedFileAccess selectedFiles)
     {
         _root = root;
         Paths = paths;
@@ -39,6 +41,7 @@ internal sealed class MinecraftModuleFixture : IAsyncDisposable
         Offline = offline;
         Http = http;
         Prompt = prompt;
+        SelectedFiles = selectedFiles;
     }
 
     public ModuleTestHost Host { get; private set; } = null!;
@@ -54,6 +57,10 @@ internal sealed class MinecraftModuleFixture : IAsyncDisposable
     public TestHttpHandler Http { get; }
 
     public TestPrompt Prompt { get; }
+
+    public FakeSelectedFileAccess SelectedFiles { get; }
+
+    public string ScratchDirectory => Path.Combine(Paths.Cache, "minecraft", "tmp");
 
     public static async Task<MinecraftModuleFixture> StartAsync(
         IContentReferences? contentReferences = null,
@@ -102,10 +109,12 @@ internal sealed class MinecraftModuleFixture : IAsyncDisposable
 
         var workspace = new KernelWorkspace(Path.Combine(root, "kernel"));
         services.Provide(workspace);
+        var selectedFiles = new FakeSelectedFileAccess();
+        services.Provide<ISelectedFileAccess>(selectedFiles);
 
         var prompt = new TestPrompt();
         var fixture = new MinecraftModuleFixture(
-            root, paths, workspace, accounts, offline, http, prompt);
+            root, paths, workspace, accounts, offline, http, prompt, selectedFiles);
         fixture.Host = await ModuleTestHost.StartAsync(
             new MinecraftModule(),
             new ModuleTestHostOptions
@@ -312,11 +321,11 @@ internal sealed class MinecraftModuleFixture : IAsyncDisposable
             }
             return Task.FromResult(new AccountSessionResult(
             [
-                new AccountSessionValue("username", account.Username),
+                new AccountSessionValue("username", account.Username, Secret: false),
                 new AccountSessionValue(
                     "uuid", account.ProfileId ?? throw new InvalidOperationException(
-                        "Missing test profile id.")),
-                new AccountSessionValue("user-type", userType),
+                        "Missing test profile id."), Secret: false),
+                new AccountSessionValue("user-type", userType, Secret: false),
                 new AccountSessionValue("access-token", accessToken),
             ]));
         }

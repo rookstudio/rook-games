@@ -247,7 +247,7 @@ public sealed class SS14Launch(SS14Game game) : ILaunchable
                     "ss14.account-no-user-id",
                     $"Account '{account.Username}' has no SS14 user id.");
             env["ROBUST_AUTH_PUBKEY"] = info.Auth!.PublicKey!;
-            env["ROBUST_AUTH_SERVER"] = _game.Auth.ServerUrl;
+            env["ROBUST_AUTH_SERVER"] = _game.AuthServerUrl;
         }
         AddRedialIdentity(env, identity, account, redialReason);
         return new SS14LaunchPlan(

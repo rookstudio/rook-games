@@ -5,13 +5,22 @@ using Re.Platform;
 
 namespace Re.Eco.HoYo;
 
+/// <summary>The declared launchable names the HoYo family uses for host-owned external handoff.
+/// Every name must match a <c>launchables</c> entry in each module's <c>sandbox.grants.json</c>.</summary>
+public static class HoYoExternalLaunchables
+{
+    /// <summary>The declared <c>steam://</c> external-URI launchable used by Steam hand-offs.</summary>
+    public const string SteamUri = "steam-uri";
+}
+
 /// <summary>One external start a HoYo command asks the host to perform. It is deliberately a value,
 /// so tests can observe the exact command without starting anything.</summary>
 public sealed record HoYoProcessRequest(
     string FileName,
     string? Arguments = null,
     string? WorkingDirectory = null,
-    bool ShellExecute = false);
+    bool ShellExecute = false,
+    string? HandoffName = null);
 
 /// <summary>The bounded outcome of an external start.</summary>
 public sealed record HoYoProcessStart(bool Started, string? Error);
@@ -55,16 +64,21 @@ public sealed class HoYoSystemPlatform : IHoYoPlatform
 {
     private readonly IPlatformEnvironment _environment;
     private readonly IProcessSessions? _processSessions;
+    private readonly IExternalHandoff? _externalHandoff;
 
     /// <summary>Creates the host adapter. When <paramref name="processSessions"/> is supplied,
-    /// non-shell starts go through that host-owned seam so a sandboxed module never calls
-    /// <see cref="Process.Start(ProcessStartInfo)"/> directly.</summary>
+    /// non-shell starts go through that host-owned seam; when <paramref name="externalHandoff"/>
+    /// is supplied, shell/URI starts go through that host-owned seam instead of calling
+    /// <see cref="Process.Start(ProcessStartInfo)"/> directly. A guest supplies both seams, so it
+    /// never starts an OS process or shell handler itself.</summary>
     public HoYoSystemPlatform(
         IPlatformEnvironment environment,
-        IProcessSessions? processSessions = null)
+        IProcessSessions? processSessions = null,
+        IExternalHandoff? externalHandoff = null)
     {
         _environment = environment ?? throw new ArgumentNullException(nameof(environment));
         _processSessions = processSessions;
+        _externalHandoff = externalHandoff;
     }
 
     /// <inheritdoc />
@@ -126,8 +140,98 @@ public sealed class HoYoSystemPlatform : IHoYoPlatform
     public HoYoProcessStart Start(HoYoProcessRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (_processSessions is not null && !request.ShellExecute)
+        if (request.ShellExecute)
+        {
+            if (_externalHandoff is not null)
+                return StartThroughHandoff(request);
+            if (_processSessions is not null)
+            {
+                return new HoYoProcessStart(
+                    false,
+                    $"The host did not provide an external handoff seam for '{request.FileName}'.");
+            }
+
+            return StartDirect(request);
+        }
+
+        if (_processSessions is not null)
             return StartThroughProcessSessions(request);
+        if (_externalHandoff is not null)
+        {
+            return new HoYoProcessStart(
+                false,
+                $"The host did not provide a process session seam for '{request.FileName}'.");
+        }
+
+        return StartDirect(request);
+    }
+
+    private HoYoProcessStart StartThroughHandoff(HoYoProcessRequest request)
+    {
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(request.Arguments))
+            {
+                return new HoYoProcessStart(
+                    false,
+                    $"The host external handoff seam does not accept arguments for '{request.FileName}'.");
+            }
+
+            string? scheme = null;
+            if (Uri.TryCreate(request.FileName, UriKind.Absolute, out var uri)
+                && !string.IsNullOrWhiteSpace(uri.Scheme))
+            {
+                scheme = uri.Scheme.ToLowerInvariant();
+            }
+
+            var handoffRequest = new ExternalHandoffRequest(
+                request.FileName,
+                Scheme: scheme,
+                Name: request.HandoffName);
+            var handoffTask = Task.Run(async () =>
+                await _externalHandoff!
+                    .HandoffAsync(handoffRequest, CancellationToken.None)
+                    .ConfigureAwait(false));
+            if (!handoffTask.Wait(TimeSpan.FromSeconds(15)))
+            {
+                return new HoYoProcessStart(
+                    false,
+                    $"'{request.FileName}' did not hand off within the host deadline.");
+            }
+
+            var result = handoffTask.Result;
+            if (result is null)
+            {
+                return new HoYoProcessStart(
+                    false, $"The host did not hand off '{request.FileName}'.");
+            }
+
+            if (result.Started)
+                return new HoYoProcessStart(true, null);
+            var error = !string.IsNullOrWhiteSpace(result.Error)
+                ? result.Error
+                : !string.IsNullOrWhiteSpace(result.ErrorCode)
+                    ? result.ErrorCode
+                    : $"The host did not hand off '{request.FileName}'.";
+            return new HoYoProcessStart(false, error);
+        }
+        catch (AggregateException exception)
+        {
+            var message = exception.InnerException?.Message ?? exception.Message;
+            return new HoYoProcessStart(
+                false,
+                $"'{request.FileName}' could not be handed off: {message}");
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            return new HoYoProcessStart(
+                false,
+                $"'{request.FileName}' could not be handed off: {exception.Message}");
+        }
+    }
+
+    private static HoYoProcessStart StartDirect(HoYoProcessRequest request)
+    {
         try
         {
             var info = new ProcessStartInfo
@@ -231,6 +335,25 @@ public sealed class HoYoSystemPlatform : IHoYoPlatform
     private string? Folder(Environment.SpecialFolder folder)
     {
         var path = _environment.GetFolderPath(folder);
-        return string.IsNullOrWhiteSpace(path) ? null : path;
+        if (string.IsNullOrWhiteSpace(path)
+            || path.Contains('\0', StringComparison.Ordinal)
+            || !Path.IsPathFullyQualified(path))
+        {
+            return null;
+        }
+
+        var segments = path.Split(['/', '\\'], StringSplitOptions.None);
+        if (segments.Any(segment => segment is "." or ".."))
+            return null;
+        try
+        {
+            return Path.GetFullPath(path);
+        }
+        catch (Exception exception) when (
+            exception is ArgumentException or NotSupportedException or PathTooLongException
+                or System.Security.SecurityException)
+        {
+            return null;
+        }
     }
 }

@@ -38,11 +38,12 @@ public sealed class SS14Game
         SS14EngineCatalog engines,
         SS14ContentStore content,
         SS14Accounts? accounts,
-        SS14AuthClient auth,
+        string authServerUrl,
         SS14ClientHost clientHost,
         Func<bool>? isRunning = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
+        ArgumentException.ThrowIfNullOrWhiteSpace(authServerUrl);
         Root = Path.GetFullPath(root);
         State = state ?? throw new ArgumentNullException(nameof(state));
         Hubs = hubs ?? throw new ArgumentNullException(nameof(hubs));
@@ -50,7 +51,7 @@ public sealed class SS14Game
         Engines = engines ?? throw new ArgumentNullException(nameof(engines));
         Content = content ?? throw new ArgumentNullException(nameof(content));
         Accounts = accounts;
-        Auth = auth ?? throw new ArgumentNullException(nameof(auth));
+        AuthServerUrl = NormalizeAuthServer(authServerUrl);
         ClientHost = clientHost ?? throw new ArgumentNullException(nameof(clientHost));
         _isRunning = isRunning ?? (() => false);
         Directory.CreateDirectory(Root);
@@ -93,10 +94,17 @@ public sealed class SS14Game
     public SS14ContentStore Content { get; }
     /// <summary>The shared-account adapter, when the accounts module is installed.</summary>
     public SS14Accounts? Accounts { get; }
-    /// <summary>The SS14 auth API client.</summary>
-    public SS14AuthClient Auth { get; }
+    /// <summary>The SS14 auth API base URL used in the launched environment.</summary>
+    public string AuthServerUrl { get; }
     /// <summary>The loader/process adapter.</summary>
     public SS14ClientHost ClientHost { get; }
+
+    /// <summary>Normalizes the configured SS14 auth base URL with one trailing slash.</summary>
+    public static string NormalizeAuthServer(string value)
+    {
+        var trimmed = value.Trim();
+        return trimmed.EndsWith('/') ? trimmed : trimmed + "/";
+    }
 
     /// <summary>Every enabled hub in display order.</summary>
     public async Task<IReadOnlyList<SS14Hub>> HubListAsync(CancellationToken ct = default)

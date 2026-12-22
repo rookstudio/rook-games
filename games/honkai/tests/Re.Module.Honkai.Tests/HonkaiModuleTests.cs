@@ -174,7 +174,7 @@ public sealed class HonkaiModuleTests
 
         check.AvailableVersion.Should().Be("9.3.0");
         check.Source.Should().Be("hoyoplay");
-        check.ExternalCommand.Should().Be("rl honkai update open");
+        check.ExternalCommand.Should().Be("rl honkai update open --allow-launch");
         fixture.Http.Requests.Should().BeEmpty();
     }
 }

@@ -23,7 +23,8 @@ public sealed record RimWorldStatusInput();
     Description =
         "Saves an explicit game directory and, optionally, a configuration directory. This is the "
         + "non-Steam path: a GOG or manually unpacked install works without a store. Deployment "
-        + "settings RL_RIMWORLD_DIR and RL_RIMWORLD_CONFIG remain read-only fallbacks.",
+        + "settings RL_RIMWORLD_DIR and RL_RIMWORLD_CONFIG remain read-only fallbacks; when either "
+        + "is configured, setup keeps the selected path inside that granted root.",
     Examples = new[]
     {
         "rl rimworld setup --game-dir \"$HOME/GOG Games/RimWorld\"",
@@ -294,8 +295,8 @@ public sealed class RimWorldProfileExportCommand(IRimWorldOperations service)
 /// <summary>Input for exporting a profile.</summary>
 public sealed record RimWorldProfileExportInput(
     [property: Argument("name", position: 0, help: "Stored profile name.")] string Name,
-    [property: Argument("path", position: 1, help: "Destination JSON file.",
-        Control = ParamControl.File)] string Path,
+    [property: Argument("path", position: 1, help: "Destination JSON or ModsConfig.xml file.",
+        Effect = ParamEffect.Write, Control = ParamControl.File)] string Path,
     [property: Flag("--yes", help: "Confirm writing the destination file.",
         Effect = ParamEffect.Write)] bool Yes = false);
 

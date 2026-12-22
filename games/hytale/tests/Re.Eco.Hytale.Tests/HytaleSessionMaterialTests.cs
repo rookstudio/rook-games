@@ -1,5 +1,6 @@
 using FluentAssertions;
 using Re.Accounts;
+using Re.Application.Launching;
 using Re.Eco.Hytale;
 using Re.Eco.Hytale.Tests.Accounts;
 using Re.Module.Hytale;
@@ -17,16 +18,16 @@ public sealed class HytaleSessionMaterialTests
             new AccountSessionValue("identity-token", "identity-value"),
             new AccountSessionValue("session-token", "session-value")));
         var account = await SeedAsync(accounts);
-        var lease = await accounts.Service.AcquireMaterialAsync(
-            account, HytaleAccounts.Capability);
+        await using var mapped = await AccountLaunchMaterials.AcquireAsync(
+            accounts.Service,
+            account,
+            MaterialRequest(account));
 
-        var materials = HytaleOperations.GameSessionMaterials(lease);
-
-        materials.Select(material => material.Placeholder).Should().Equal(
+        mapped.Materials.Select(material => material.Placeholder).Should().Equal(
             HytaleLaunch.IdentityTokenPlaceholder,
             HytaleLaunch.SessionTokenPlaceholder);
-        materials.Should().OnlyContain(material => material.Source == lease.Materials[0].Source);
-        await lease.DisposeAsync();
+        mapped.Materials.Should().OnlyContain(
+            material => material.Source != null);
     }
 
     [Fact]
@@ -36,15 +37,24 @@ public sealed class HytaleSessionMaterialTests
         accounts.Providers.Register(new SessionProvider(
             new AccountSessionValue("identity-token", "identity-value")));
         var account = await SeedAsync(accounts);
-        var lease = await accounts.Service.AcquireMaterialAsync(
-            account, HytaleAccounts.Capability);
+        var map = () => AccountLaunchMaterials.AcquireAsync(
+            accounts.Service,
+            account,
+            MaterialRequest(account));
 
-        var map = () => HytaleOperations.GameSessionMaterials(lease);
-
-        map.Should().Throw<HytaleException>()
-            .WithMessage("*incomplete game session*");
-        await lease.DisposeAsync();
+        await map.Should().ThrowAsync<AccountProviderException>()
+            .Where(exception => exception.Code == "session-material-missing");
     }
+
+    private static AccountLaunchMaterialRequest MaterialRequest(Account account) =>
+        new(
+            account.Id,
+            HytaleAccounts.Capability,
+            Placeholders: new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["identity-token"] = HytaleLaunch.IdentityTokenPlaceholder,
+                ["session-token"] = HytaleLaunch.SessionTokenPlaceholder,
+            });
 
     private static async Task<Account> SeedAsync(TestAccounts accounts)
     {

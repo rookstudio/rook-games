@@ -3,15 +3,28 @@
 Report vulnerabilities privately through GitHub's private vulnerability reporting rather than a
 public issue. Include the module id/version, launcher version, platform and reproduction steps.
 
-Official game modules admitted by the signed official add-on inventory without guest placement run
-as trusted in-process startup code; that includes the not-yet-guest-migrated `minecraft`,
-`terraria`, `rimworld`, `hytale`, `drg` and `drg-mint` modules. Registry game modules that ship
-`sandbox.grants.json` (`sunrise`, `ss14` and the HoYo family) are placed in the Linux x86-64 guest
-runtime when its controls and the profile's grant approval are available; on unqualified platforms
-(such as Windows and macOS, where guest isolation is not qualified) or missing controls, guest
-placement is refused (`sandbox.unavailable`) rather than falling back to in-process loading. Guest
-limits (post-dispatch storage budget checks, restricted process syscall allowlist, 2 GiB guest
-HTTP streaming cap, unsupported guest contributions and no legacy SQLite state migration) are documented in
+Official game modules admitted by the signed official add-on inventory are placed by host policy
+(`modules.placement`): grants-bearing modules run in the Linux x86-64 guest runtime when its
+controls and the profile's grant approval are available (`sunrise`, `ss14`, the HoYo family,
+`rimworld`, `terraria`, `minecraft`, `hytale`, `drg`). Official packages and helper add-ons without
+grants stay trusted in-process under current policy, including the official Hytale and SS14
+account-provider components carried inside the single signed `hytale` and `ss14` game packages
+(`components.json`) and DRG's `drg-codec` component carried inside the single signed `drg` package
+(`components.json`). `drg-mint` is a separate optional package and is not a component or
+compile-time reference of `drg`. The game account-provider components and DRG's host-trusted
+component are refused/skipped under `force-guest`; DRG pak operations then fail closed while the
+main guest module still loads, and Hytale/SS14 account sign-in is absent while local play remains. On platforms without a guest runtime (currently Windows and macOS), `official-guest`
+resolves admitted official add-ons in-process even with grants; publisher/third-party registry
+modules require a valid per-module unsandboxed grant or refuse with
+`module.placement.guest-unavailable`; `force-guest` refuses grants-bearing modules with no
+in-process fallback. On Linux, missing controls or missing approval still refuse guest placement
+(`sandbox.unavailable` / `sandbox.grant-consent-required`) rather than falling back to in-process
+loading. Publisher/third-party registry modules are guest-only by default, with an explicit
+per-module unsandboxed grant as the sole exception outside `force-guest` (CLI/API/backend; desktop
+UI pending). Guest limits (post-dispatch storage budget checks, restricted process syscall
+allowlist, 2 GiB guest HTTP streaming cap, unsupported guest contributions, explicit guest root
+settings, DRG guest fixed origins/local-source limits, and no legacy SQLite state migration) are
+documented in
 [`rook/docs/known-gaps.md`](https://github.com/rookstudio/rook/blob/main/docs/known-gaps.md).
 Manifest signatures and digests control admission, and the current signature version 6 descriptor
 binds the package contents, but they are not isolation by themselves; there is no per-module hot

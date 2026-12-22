@@ -7,16 +7,41 @@ namespace Re.Eco.Drg;
 public static class DrgIntegrationPoint
 {
     /// <summary>Stable point id; the version suffix is part of the contract, not the assembly.</summary>
-    public static readonly ExtensionPointId Id = new("drg/integration@1");
+    public static readonly ExtensionPointId Id = new("drg/integration@2");
 
-    /// <summary>One provider, explicit conflict, unsigned so the documented DrgMint package can
-    /// contribute before it has a signing key. A refused candidate is visible in the point status.</summary>
+    /// <summary>The versioned contract this point serves. The provider identity, asset plan and
+    /// runtime file are described through bounded strict JSON operations.</summary>
+    public static readonly ExtensionPointContract Contract = new(
+        Id,
+        "drg/integration-contract@1",
+        Version: 1,
+        Digest: null);
+
+    /// <summary>The bounded operation set the point exposes.</summary>
+    public static readonly IReadOnlyList<string> Operations =
+        ["describe", "export", "apply-edit"];
+
+    /// <summary>The stable operation ids.</summary>
+    public const string DescribeOperation = "describe";
+
+    /// <summary>Requests the provider export its runtime file and cooked files to a scratch root.</summary>
+    public const string ExportOperation = "export";
+
+    /// <summary>Requests one cooked asset edit by stable edit id.</summary>
+    public const string ApplyEditOperation = "apply-edit";
+
+    /// <summary>The declaration the owner plugin registers for the point.</summary>
+    public static ExtensionPointContractDeclaration Declaration => new(Contract, Operations);
+
+    /// <summary>One provider, explicit conflict, unsigned so an independently published provider
+    /// package can contribute without a signing key. The wire mode is serializable because every
+    /// operation crosses as bounded strict JSON.</summary>
     public static readonly ExtensionPointPolicy Policy = new(
         Cardinality.One,
         Ordering.Priority,
         OnConflict.Fail,
         TrustLevel.Unsigned,
-        WireMode.InProcessOnly);
+        WireMode.Serializable);
 
     /// <summary>A stable refusal for a consumer that cannot use the point. Returns null when the
     /// point is ready, including the valid zero-provider state.</summary>

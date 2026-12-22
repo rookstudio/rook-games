@@ -90,7 +90,12 @@ public sealed record HoYoPlayInput(
     bool Direct = false);
 
 /// <summary>Input for the external update hand-off.</summary>
-public sealed record HoYoUpdateOpenInput();
+public sealed record HoYoUpdateOpenInput(
+    [property: Flag("--allow-launch", help:
+        "Actually start the official launcher or Steam hand-off; without it the command only "
+        + "describes the request.",
+        Effect = ParamEffect.Process)]
+    bool AllowLaunch = false);
 
 /// <summary>Executes the four HoYo use cases for one descriptor. Nothing here downloads a client:
 /// setup persists a validated root, play runs the mandatory launch gate and starts the official
@@ -136,8 +141,8 @@ public sealed class HoYoOperations(
                     await SetupAsync(value, ct).ConfigureAwait(false),
                 (var name, HoYoPlayInput value) when name == PlayOperation =>
                     await PlayAsync(value, ct).ConfigureAwait(false),
-                (var name, HoYoUpdateOpenInput) when name == UpdateOpenOperation =>
-                    await OpenAsync(ct).ConfigureAwait(false),
+                (var name, HoYoUpdateOpenInput value) when name == UpdateOpenOperation =>
+                    await OpenAsync(value, ct).ConfigureAwait(false),
                 _ => ProductCommandResult.Failure(
                     $"HoYo operation '{operation}' is not available in this build."),
             };
@@ -372,7 +377,8 @@ public sealed class HoYoOperations(
         var start = _platform.Start(new HoYoProcessRequest(
             target.Command,
             WorkingDirectory: target.WorkingDirectory,
-            ShellExecute: target.ShellExecute));
+            ShellExecute: target.ShellExecute,
+            HandoffName: target.Steam ? HoYoExternalLaunchables.SteamUri : null));
         if (!start.Started)
         {
             var error = new ProductError(
@@ -429,7 +435,9 @@ public sealed class HoYoOperations(
             });
     }
 
-    private async Task<ProductCommandResult> OpenAsync(CancellationToken ct)
+    private async Task<ProductCommandResult> OpenAsync(
+        HoYoUpdateOpenInput input,
+        CancellationToken ct)
     {
         var result = await _discovery.DiscoverAsync(ct).ConfigureAwait(false);
         if (result.Install is { IsSteam: true } install)
@@ -441,7 +449,17 @@ public sealed class HoYoOperations(
                     $"{_game.DisplayName} has no verified Steam hand-off on this build.");
             }
 
-            var start = _platform.Start(new HoYoProcessRequest(steamUrl, ShellExecute: true));
+            if (!input.AllowLaunch)
+            {
+                return OpenPreview(
+                    steamUrl,
+                    "Steam owns this install and will apply its own update before launch.");
+            }
+
+            var start = _platform.Start(new HoYoProcessRequest(
+                steamUrl,
+                ShellExecute: true,
+                HandoffName: HoYoExternalLaunchables.SteamUri));
             if (!start.Started)
             {
                 return ProductCommandResult.Failed(new ProductError(
@@ -493,6 +511,14 @@ public sealed class HoYoOperations(
                 + "started on this host. Use a Windows host or a Steam install.");
         }
 
+        if (!input.AllowLaunch)
+        {
+            return OpenPreview(
+                found.Path,
+                "HoYoPlay owns the Sophon patch transport and updates the client before it "
+                + "starts the game.");
+        }
+
         var launch = _platform.Start(new HoYoProcessRequest(
             found.Path, WorkingDirectory: found.Root));
         return launch.Started
@@ -517,6 +543,22 @@ public sealed class HoYoOperations(
                 launch.Error ?? $"The host did not start '{found.Path}'.",
                 _game.UpdateCommand));
     }
+
+    private ProductCommandResult OpenPreview(string command, string detail) =>
+        new(
+            true,
+            [
+                new ResultField("Action", "preview"),
+                new ResultField("Command", command),
+                new ResultField("Started", "no"),
+                new ResultField("Consent", $"rl {_game.ModuleId} update open --allow-launch"),
+                new ResultField("Detail", detail),
+            ],
+            new HoYoOpenView(
+                "preview",
+                command,
+                Started: false,
+                detail));
 
     private async Task<(ProductCommandResult? Refusal, List<string> Warnings)> GateAsync(
         HoYoInstall install,

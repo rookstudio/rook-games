@@ -9,6 +9,7 @@ using Re.Eco.Minecraft;
 using Re.Eco.Minecraft.Instances;
 using Re.Eco.Minecraft.Java;
 using Re.Eco.Minecraft.Packs;
+using Re.GameKit;
 using Re.Kernel;
 using Re.Module.Sdk;
 using Re.Platform.Local;
@@ -52,24 +53,37 @@ public sealed class MinecraftModule : ILauncherModule
 
         var accounts = services.Require<IAccountDirectory>();
         var accountSessions = services.Require<IAccountSessionBroker>();
-        var metadataCache = Path.Combine(paths.Cache, "eco.minecraft", "meta");
+        var accountLaunch = services.Require<IAccountLaunchWorkflow>();
+        var selectedFiles = services.Find<ISelectedFileAccess>();
+        var isGuest = string.Equals(
+            builder.GetType().FullName,
+            "Re.Sandbox.Guest.GuestModuleConfiguration",
+            StringComparison.Ordinal);
+        // Secret settings are withheld from guest configuration. In the guest the host injects the
+        // CurseForge x-api-key header through the declared HTTP credential grant instead.
+        var curseForgeApiKey = isGuest ? null : options.Setting("RELIB_CURSEFORGE_API_KEY");
+        var minecraftCache = Path.Combine(paths.Cache, "minecraft");
+        var scratch = Path.Combine(minecraftCache, "tmp");
+        var metadataCache = Path.Combine(minecraftCache, "meta");
         var minecraft = new MinecraftPlugin(
             http,
             metadata: null,
             metadataCache: metadataCache,
-            curseForgeApiKey: options.Setting("RELIB_CURSEFORGE_API_KEY"),
-            worldRoot: workspace.World);
+            curseForgeApiKey: curseForgeApiKey,
+            worldRoot: workspace.World,
+            curseForgeHostAuth: isGuest);
         var icons = options.MachineReadable
             ? null
-            : new InstanceIconStore(Path.Combine(paths.Cache, "instances", "icons"));
+            : new InstanceIconStore(Path.Combine(minecraftCache, "icons"), scratch);
         var packBrowser = new Re.Eco.Minecraft.Packs.ModrinthPackBrowser(http);
-        var packCache = Path.Combine(paths.Cache, "eco.minecraft", "packs");
+        var packCache = Path.Combine(minecraftCache, "packs");
 
         builder.AddPlugin(MinecraftPlugin.Id, minecraft);
         builder.AddPlugin(VersionProductPlugin.Id, new VersionProductPlugin(minecraft));
         builder.AddPlugin(
             StatusProductPlugin.Id,
-            new StatusProductPlugin(accounts, accountSessions, paths.Data));
+            new StatusProductPlugin(
+                accounts, accountSessions, Path.Combine(paths.Data, "minecraft")));
         var saves = new MinecraftSaveGame(minecraft, workspace);
         var deployment = new MinecraftContentDeployment(
             () => minecraft.ActiveStore,
@@ -93,13 +107,16 @@ public sealed class MinecraftModule : ILauncherModule
         var installer = new MinecraftContentInstaller(
             () => minecraft.ActiveStore,
             deployment,
-            Path.Combine(paths.Data, "minecraft", "install"));
+            Path.Combine(paths.Data, "minecraft", "install"),
+            selectedFiles,
+            scratch);
         var backups = new MinecraftBackupGame(
             () => minecraft.ActiveStore,
             workspace,
             saves,
             options.Setting(MinecraftBackupGame.PrismInstancesSetting),
-            http: http);
+            http: http,
+            scratchDirectory: scratch);
         async Task DeleteStorage(MinecraftInstance instance, CancellationToken ct)
         {
             await deployment.ForgetAsync(instance, ct).ConfigureAwait(false);
@@ -156,7 +173,8 @@ public sealed class MinecraftModule : ILauncherModule
             versionCatalog: minecraft.CreateVersionCatalog,
             launchGate: services.Find<IGameLaunchGate>(),
             updateGate: services.Find<IContentUpdateGate>(),
-            deployment: deployment);
+            deployment: deployment,
+            accountLaunch: accountLaunch);
         builder.AddPlugin(MinecraftProductPlugin.Id, product);
         var netplay = services.Require<NetplayGameRegistry>();
         var registered = netplay.Find(MinecraftNetplayGame.Id);
@@ -187,7 +205,9 @@ public sealed class MinecraftModule : ILauncherModule
                 packCache,
                 deployment,
                 minecraft.CreateCurseForgePackBrowser(),
-                packLifecycle));
+                packLifecycle,
+                selectedFiles,
+                scratch));
         builder.AddPlugin(
             SnapshotProductPlugin.Id,
             new SnapshotProductPlugin(minecraft, saves, workspace));
@@ -196,7 +216,8 @@ public sealed class MinecraftModule : ILauncherModule
             new StoreProductPlugin(minecraft, workspace, contentReferences));
         builder.AddPlugin(
             WorldProductPlugin.Id,
-            new WorldProductPlugin(workspace, paths.Data));
+            new WorldProductPlugin(
+                workspace, Path.Combine(paths.Data, "minecraft"), selectedFiles, scratch));
         builder.AddPlugin(
             DiagnosticProductPlugin.Id,
             new DiagnosticProductPlugin(workspace, options.MachineReadable));
@@ -205,10 +226,10 @@ public sealed class MinecraftModule : ILauncherModule
             new CopyProductPlugin(workspace, icons));
         builder.AddPlugin(
             InstanceArchivePlugin.Id,
-            new InstanceArchivePlugin(workspace));
+            new InstanceArchivePlugin(workspace, selectedFiles, scratch));
         builder.AddPlugin(
             ContentPackProductPlugin.Id,
-            new ContentPackProductPlugin(workspace));
+            new ContentPackProductPlugin(workspace, selectedFiles, scratch));
         builder.AddPlugin(
             DefaultsProductPlugin.Id,
             new DefaultsProductPlugin());
@@ -218,10 +239,13 @@ public sealed class MinecraftModule : ILauncherModule
         builder.AddPlugin(
             ComponentProductPlugin.Id,
             new ComponentProductPlugin(
-                () => minecraft.CreateComponentService(minecraft.ActiveStore)));
+                () => minecraft.CreateComponentService(minecraft.ActiveStore),
+                selectedFiles,
+                scratch));
 
         builder.AddShareGame(new MinecraftShareGame(
-            () => minecraft.ActiveStore, minecraft, workspace, reconciliation, deployment));
+            () => minecraft.ActiveStore, minecraft, workspace, reconciliation, deployment,
+            scratch));
 
         var inventory = new MinecraftInstanceInventoryInspection(() => minecraft.ActiveStore);
         builder.AddDoctorProbe(

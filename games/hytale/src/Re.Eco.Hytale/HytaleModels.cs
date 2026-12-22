@@ -1,3 +1,4 @@
+using Re.Platform;
 using Re.Product;
 
 namespace Re.Eco.Hytale;
@@ -12,7 +13,8 @@ public sealed record HytaleDiscoveryOptions(
     string? Home = null,
     string? XdgDataHome = null,
     string? AppData = null,
-    string? LocalAppData = null);
+    string? LocalAppData = null,
+    IPlatformEnvironment? Environment = null);
 
 /// <summary>One Hytale game tree found on this machine, before it is registered as a launcher
 /// instance. The record is read-only evidence: the module never installs or updates game files.</summary>

@@ -1,0 +1,60 @@
+{
+  "schemaVersion": 1,
+  "state": [
+    {
+      "name": "state",
+      "maxBytes": 10485760
+    }
+  ],
+  "cache": [
+    {
+      "name": "cache",
+      "maxBytes": 134217728
+    }
+  ],
+  "roots": [
+    {
+      "name": "terraria-data",
+      "role": "user-config",
+      "access": "write",
+      "optional": true
+    },
+    {
+      "name": "relib-steam-root",
+      "role": "library",
+      "access": "read",
+      "optional": true
+    },
+    {
+      "name": "steam-root",
+      "role": "library",
+      "access": "read",
+      "optional": true
+    }
+  ],
+  "origins": [
+    {
+      "name": "tmlapis",
+      "host": "tmlapis.le0n.dev",
+      "port": 443,
+      "pathPrefix": "/1.4"
+    }
+  ],
+  "launchables": [
+    {
+      "name": "terraria-vanilla-steam",
+      "target": "store-app"
+    },
+    {
+      "name": "terraria-tmodloader-steam",
+      "target": "store-app"
+    },
+    {
+      "name": "steam-uri",
+      "target": "external-uri",
+      "schemes": [
+        "steam"
+      ]
+    }
+  ]
+}

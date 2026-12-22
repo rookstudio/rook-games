@@ -4,6 +4,7 @@ using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using FluentAssertions;
+using Re.Module.Testing;
 
 namespace Re.Eco.Hytale.Tests;
 
@@ -169,13 +170,15 @@ public sealed class HytaleInstallerTests
                 UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             var pwrHash = Convert.ToHexString(SHA256.HashData("PWR"u8.ToArray())).ToLowerInvariant();
             var http = new HttpClient(new PwrHandler());
+            await using var sessions = new TestProcessSessions(Path.Combine(root, "sessions"));
             var installer = new HytaleInstaller(
                 http,
                 officialRoot,
                 "https://auth.test",
                 "https://data.test",
                 static (_, _) => Task.CompletedTask,
-                http);
+                http,
+                processSessions: sessions);
             var descriptor = $$"""
                 {
                   "SourceType": "pattern",

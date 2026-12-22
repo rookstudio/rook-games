@@ -116,17 +116,8 @@ internal sealed class HytaleCaptureSource(
                 ? HytaleCapturePlatform.MacOS
                 : HytaleCapturePlatform.Linux;
 
-    private static string Pictures(string? overridePath)
-    {
-        if (!string.IsNullOrWhiteSpace(overridePath))
-            return Path.GetFullPath(overridePath);
-        var pictures = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
-        if (string.IsNullOrWhiteSpace(pictures))
-        {
-            pictures = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Pictures");
-        }
-
-        return Path.GetFullPath(pictures);
-    }
+    private static string Pictures(string? overridePath) =>
+        string.IsNullOrWhiteSpace(overridePath)
+            ? string.Empty
+            : Path.GetFullPath(overridePath);
 }

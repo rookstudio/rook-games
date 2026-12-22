@@ -1,4 +1,5 @@
 using Re.Abi;
+using Re.Platform;
 using Re.Product;
 using Re.Vocab.Core;
 
@@ -26,13 +27,14 @@ public sealed class HytalePlugin : IPlugin
         HytaleGame game,
         HytaleAccounts? accounts = null,
         Func<bool>? isRunning = null,
-        IPlayStats? stats = null)
+        IPlayStats? stats = null,
+        IPlatformEnvironment? environment = null)
     {
         ArgumentNullException.ThrowIfNull(game);
         _storage = new HytaleStorage(game);
         _snapshots = new HytaleSnapshots(game);
         _settings = new HytaleSettings(game);
-        _launch = new HytaleLaunch(game, isRunning, accounts, stats);
+        _launch = new HytaleLaunch(game, isRunning, accounts, stats, environment);
     }
 
     /// <summary>The launch path, so a product command sets its one-shot overrides.</summary>

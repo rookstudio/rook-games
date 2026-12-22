@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the separately installable drg-mint module, stage its archive in the drg registry, and
+# Build the separately installable drg-mint module, stage its archive in its own registry, and
 # keep it beside the drg game package rather than inside the drg archive.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/../../.." && pwd)

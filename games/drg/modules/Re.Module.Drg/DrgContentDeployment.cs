@@ -68,9 +68,11 @@ internal sealed class DrgContentDeployment(
     {
         var stopwatch = Stopwatch.StartNew();
         var warnings = new List<string>();
-        DrgBackups.Capture(layout, integrator.Inspect(profile), warnings);
+        await integrator.RefreshProviderAsync(ct).ConfigureAwait(false);
+        var previous = await integrator.InspectAsync(profile, ct).ConfigureAwait(false);
+        DrgBackups.Capture(layout, previous, warnings);
         await ApplyCoreAsync(profile, force, request: null, progress, ct).ConfigureAwait(false);
-        var state = integrator.Inspect(profile);
+        var state = await integrator.InspectAsync(profile, ct).ConfigureAwait(false);
         return new DrgApplyResult(
             true,
             profile,
@@ -95,11 +97,12 @@ internal sealed class DrgContentDeployment(
                 ContentErrorCodes.NoApply,
                 "Deep Rock Galactic is running. Close it before applying content.");
         }
+        await integrator.RefreshProviderAsync(ct).ConfigureAwait(false);
         var desired = await DesiredAsync(profile, ct).ConfigureAwait(false);
         var engine = Engine(profile);
         var state = await engine.InspectAsync(InstallId, deep: false, ct).ConfigureAwait(false);
         if (!force)
-            RefuseForeignTargets(profile, state);
+            await RefuseForeignTargetsAsync(profile, state, ct).ConfigureAwait(false);
         if (request is null)
         {
             var method = ContentDeploymentMethods.Copy;
@@ -159,7 +162,7 @@ internal sealed class DrgContentDeployment(
             .ConfigureAwait(false);
         if (!force)
         {
-            RefuseForeignTargets(profile, state);
+            await RefuseForeignTargetsAsync(profile, state, ct).ConfigureAwait(false);
         }
         var before = layout.ModsPak is { } pak && File.Exists(pak);
         var result = await PurgeAsync(
@@ -242,7 +245,7 @@ internal sealed class DrgContentDeployment(
         var (artifact, size, sha256) = await integrator
             .BuildArtifactAsync(active, enabled, ct)
             .ConfigureAwait(false);
-        var runtime = integrator.MaterializeRuntimeFile();
+        var runtime = await integrator.MaterializeRuntimeFileAsync(ct).ConfigureAwait(false);
         var files = new List<ContentDeploymentFile>
         {
             new(
@@ -267,7 +270,10 @@ internal sealed class DrgContentDeployment(
         return files;
     }
 
-    private void RefuseForeignTargets(string profile, ContentDeploymentState state)
+    private async Task RefuseForeignTargetsAsync(
+        string profile,
+        ContentDeploymentState state,
+        CancellationToken ct)
     {
         var owned = state.Files
             .Where(file => file.EntryId is not null)
@@ -276,7 +282,7 @@ internal sealed class DrgContentDeployment(
         var pak = layout.ModsPak;
         if (pak is not null && File.Exists(pak) && !owned.Contains((PaksRoot, "mods_P.pak")))
         {
-            var current = integrator.Inspect(profile);
+            var current = await integrator.InspectAsync(profile, ct).ConfigureAwait(false);
             if (current.Kind is DrgIntegrationKind.Foreign or DrgIntegrationKind.Invalid)
             {
                 throw new ContentCapabilityException(

@@ -16,6 +16,80 @@ namespace Re.Module.RimWorld.Tests;
 public sealed class RimWorldModuleTests
 {
     [Fact]
+    public void SandboxGrantsDeclareStorageRootsOriginAndLaunchables()
+    {
+        var directory = Path.GetDirectoryName(typeof(RimWorldModule).Assembly.Location)!;
+        var path = Path.Combine(directory, "sandbox.grants.json");
+        File.Exists(path).Should().BeTrue("the module output must copy sandbox.grants.json");
+
+        ModuleSandboxGrants.TryParse(File.ReadAllText(path), out var grants, out var error)
+            .Should().BeTrue(error);
+        grants.Should().NotBeNull();
+        var parsed = grants!;
+        parsed.State.Should().ContainSingle().Which.Name.Should().Be("state");
+        parsed.Cache.Should().ContainSingle().Which.Name.Should().Be("cache");
+        parsed.State[0].MaxBytes.Should().BeGreaterThan(0)
+            .And.BeLessOrEqualTo(ModuleSandboxGrantsFile.MaxStorageBytes);
+        parsed.Cache[0].MaxBytes.Should().BeGreaterThan(0)
+            .And.BeLessOrEqualTo(ModuleSandboxGrantsFile.MaxStorageBytes);
+        parsed.Roots.Select(root => (root.Name, root.Role, root.Access, root.Optional))
+            .Should().BeEquivalentTo(new[]
+            {
+                ("rimworld-dir", "game", "write", true),
+                ("rimworld-config", "user-config", "write", true),
+                ("relib-steam-root", "game", "read", true),
+                ("rl-steam-root", "game", "read", true),
+            });
+        parsed.Origins.Select(origin => (origin.Name, origin.Host, origin.Port, origin.PathPrefix))
+            .Should().Equal(("steam-workshop-api", "api.steampowered.com", 443, "/ISteamRemoteStorage/"));
+        parsed.Launchables.Select(launchable => (
+                launchable.Name,
+                launchable.Target,
+                launchable.Schemes is null ? null : string.Join(',', launchable.Schemes)))
+            .Should().BeEquivalentTo(new[]
+            {
+                ("rimworld-steam", "store-app", null),
+                ("rimworld-steam-uri", "external-uri", "steam"),
+            });
+
+        var manifestPath = Path.Combine(directory, "module.json");
+        using var manifest = JsonDocument.Parse(File.ReadAllText(manifestPath));
+        var settings = manifest.RootElement.GetProperty("settings").EnumerateArray()
+            .Select(item => item.GetString())
+            .ToHashSet(StringComparer.Ordinal);
+        foreach (var (rootName, setting) in new[]
+                 {
+                     ("rimworld-dir", "RL_RIMWORLD_DIR"),
+                     ("rimworld-config", "RL_RIMWORLD_CONFIG"),
+                     ("relib-steam-root", "RELIB_STEAM_ROOT"),
+                     ("rl-steam-root", "RL_STEAM_ROOT"),
+                 })
+        {
+            parsed.Roots.Should().Contain(root => root.Name == rootName);
+            settings.Should().Contain(setting);
+        }
+    }
+
+    [Fact]
+    public async Task SetupRefusesAPathOutsideTheGrantedRoot()
+    {
+        using var fixture = new RimWorldFixture();
+        var outside = Path.Combine(fixture.Root, "outside-game");
+        Directory.CreateDirectory(Path.Combine(outside, "Data", "Core", "About"));
+        File.WriteAllText(
+            Path.Combine(outside, "Data", "Core", "About", "About.xml"),
+            "<ModMetaData><name>Core</name><author>Test</author>"
+            + "<packageId>ludeon.rimworld</packageId><modVersion>1.6</modVersion></ModMetaData>");
+        File.WriteAllText(Path.Combine(outside, "Version.txt"), "1.6.4633 rev1270");
+        await using var host = await fixture.StartAsync();
+
+        var setup = await host.RunAsync("--json", "rimworld", "setup", "--game-dir", outside);
+
+        setup.Succeeded.Should().BeFalse();
+        (setup.StandardOutput + setup.StandardError).Should().Contain("RL_RIMWORLD_DIR");
+    }
+
+    [Fact]
     public void PassesGameConformance()
     {
         using var fixture = new RimWorldFixture();

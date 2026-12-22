@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 1,
+  "state": [
+    {
+      "name": "state",
+      "maxBytes": 1073741824
+    }
+  ],
+  "cache": [
+    {
+      "name": "cache",
+      "maxBytes": 1073741824
+    }
+  ],
+  "roots": [
+    {
+      "name": "drg-dir",
+      "role": "game",
+      "access": "write",
+      "optional": true
+    },
+    {
+      "name": "relib-steam-root",
+      "role": "runtime",
+      "access": "read",
+      "optional": true
+    },
+    {
+      "name": "rl-steam-root",
+      "role": "runtime",
+      "access": "read",
+      "optional": true
+    }
+  ],
+  "origins": [
+    {
+      "name": "modio-catalogue",
+      "host": "mod.io",
+      "port": 443,
+      "pathPrefix": "/v1/games/@drg/mods"
+    },
+    {
+      "name": "modio-downloads",
+      "host": "g-2475.modapi.io",
+      "port": 443,
+      "pathPrefix": "/"
+    }
+  ],
+  "launchables": [
+    {
+      "name": "drg-steam",
+      "target": "store-app"
+    },
+    {
+      "name": "steam-uri",
+      "target": "external-uri",
+      "schemes": [
+        "steam"
+      ]
+    }
+  ]
+}

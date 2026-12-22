@@ -56,7 +56,8 @@ public sealed record WorldExportInput(
     [property: Argument("world", help: "The world directory name (Tab-completes)."),
         Completer(typeof(WorldCompleter))]
     string World,
-    [property: Argument("file", help: "Path to write the world zip to.", Control = ParamControl.File)]
+    [property: Argument("file", help: "Path to write the world zip to.", Control = ParamControl.File,
+        Effect = ParamEffect.Write)]
     string File,
     [property: Option("--instance", help: "Instance that owns the world; defaults to the selected one."),
         Completer(typeof(InstanceCompleter))]
@@ -75,7 +76,8 @@ public sealed record WorldBackupInput(
         Completer(typeof(WorldCompleter))]
     string World,
     [property: Option("--out", help:
-        "Backup file path; defaults to the launcher's data directory with a timestamp.")]
+        "Backup file path; defaults to the launcher's data directory with a timestamp.",
+        Control = ParamControl.File, Effect = ParamEffect.Write)]
     string? Out = null,
     [property: Option("--keep", help:
         "Number of launcher-managed backups to keep per world (default 10). Only files this "

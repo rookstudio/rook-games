@@ -197,7 +197,8 @@ internal static class MinecraftWorlds
         string archivePath,
         string savesRoot,
         string? name = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? archiveName = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(archivePath);
         ArgumentException.ThrowIfNullOrWhiteSpace(savesRoot);
@@ -228,9 +229,10 @@ internal static class MinecraftWorlds
             var preferred = name;
             if (string.IsNullOrWhiteSpace(preferred))
                 preferred = readable ? data?.LevelName : null;
+            var fallbackName = Path.GetFileNameWithoutExtension(archiveName ?? archivePath);
             if (string.IsNullOrWhiteSpace(preferred))
-                preferred = Path.GetFileNameWithoutExtension(archivePath);
-            var directoryName = DirectoryName(preferred, Path.GetFileNameWithoutExtension(archivePath));
+                preferred = fallbackName;
+            var directoryName = DirectoryName(preferred, fallbackName);
             var target = WorldPath(savesRoot, directoryName);
             if (Directory.Exists(target) || File.Exists(target))
                 throw new IOException(

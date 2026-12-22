@@ -1,6 +1,8 @@
+using Re.GameKit;
 using Re.Kernel;
 using Re.Module.Sdk;
 using Re.Module.Testing;
+using Re.Platform;
 using Re.Platform.Local;
 using Re.Product;
 
@@ -40,6 +42,9 @@ internal sealed class RimWorldFixture : IDisposable
         Services.Provide(Paths);
         Services.Provide(new KernelWorkspace(Path.Combine(Root, "kernel")));
         Services.Provide<Re.Platform.IProcessQuery>(Processes);
+        Services.Provide<IExternalHandoff>(Handoff);
+        Services.Provide<ISelectedFileAccess>(SelectedFiles);
+        Services.Provide<IImportStaging>(ImportStaging);
         if (launchGate is not null)
             Services.Provide<IGameLaunchGate>(launchGate);
         Services.Provide(new ModuleOptions(false, null, Configuration)
@@ -63,6 +68,15 @@ internal sealed class RimWorldFixture : IDisposable
     /// <summary>The fake process table the workspace probes; mark RimWorld running with
     /// <c>Processes.Set("RimWorldLinux", 1)</c>.</summary>
     public TestProcessQuery Processes { get; } = new();
+
+    /// <summary>Records external handoffs instead of starting Steam or a URI handler.</summary>
+    public RecordingExternalHandoff Handoff { get; } = new();
+
+    /// <summary>Copies selected files inside the temp tree and records each request.</summary>
+    public TestSelectedFileAccess SelectedFiles { get; } = new();
+
+    /// <summary>Stages selected mod directories inside the temp tree and records each request.</summary>
+    public TestImportStaging ImportStaging { get; } = new();
 
     public RimWorldModule Module => new();
 

@@ -57,14 +57,15 @@ The module project must:
 
 ```json
 {
-  "schemaVersion": 3,
+  "schemaVersion": 5,
+  "packageFormat": 2,
   "kind": "game",
   "distribution": "registry",
   "version": "1.0.0",
   "id": "<id>",
   "assembly": "Re.Module.<Game>.dll",
   "entry": "Re.Module.<Game>.<Game>Module",
-  "minHostApi": 4,
+  "minHostApi": 5,
   "settings": [],
   "capabilities": [],
   "contributes": {
@@ -76,14 +77,103 @@ The module project must:
 ```
 
 `version` drives the assembly version and archive name. The registry source entry must name the same
-version and package file, or packaging fails. `contributes.games` is the schema-3 catalog the
-launcher reads without loading the assembly; `storeIds` is optional but should name the Steam app id
-when the game is discovered through Steam. Schema 3 requires a non-empty catalog for `kind: "game"`.
+version and package file, or packaging fails. `contributes.games` is the catalog the launcher reads
+without loading the assembly; `storeIds` is optional but should name the Steam app id when the game
+is discovered through Steam. Schema 5 requires a non-empty catalog for `kind: "game"`.
 
 A game that works offline without the accounts module declares
-`"afterOptional": ["accounts"]` alongside schema 3. That orders the game after accounts when
-present, ignores the hint when absent, and never makes offline play unloadable. Do not use a
-required `after` edge for that case.
+`"afterOptional": ["accounts"]`. That orders the game after accounts when present, ignores the hint
+when absent, and never makes offline play unloadable. Do not use a required `after` edge for that
+case.
+
+## 2a. One module model, signed grants and placement
+
+Official and third-party game modules use one authoring and integration model: declarative
+commands and descriptors plus typed host-owned capabilities and operations. The same code must
+pass guest-runtime registration and acceptance. Official-only admission, trust and placement are
+not a second API: official status changes admission, trust and placement only, never the module
+API surface, and in-process official execution is a host placement adapter rather than a second
+module model. Privileged effects — launch/process, content deploy, accounts/session material, HTTP
+and selected files — stay host-owned for both placements ([ADR 0009](https://github.com/rookstudio/rook/blob/main/docs/adr/0009-unified-game-module-contract.md)).
+
+Every official game module must ship a signed `sandbox.grants.json` capability declaration beside
+`module.json` and pass guest-runtime acceptance. The declaration states least privilege for guest
+execution; it is not a module-selected mode and not an authority grant. Official packages are
+accepted with or without it. Host policy `modules.placement` (`RL_MODULE_PLACEMENT`) chooses
+`official-guest` (default: official with grants -> guest, without grants -> in-process; an explicit
+per-module unsandboxed grant overrides guest placement for that exact identity),
+`official-in-process` (fast path; a valid unsandboxed grant also authorizes an eligible
+publisher/third-party registry module) or `force-guest` (emergency/strict; all official and
+publisher-registry modules must run guest, packages without grants are refused with no in-process
+fallback, and every unsandboxed grant is ignored). Publisher/third-party registry modules are
+guest-only by default, with an explicit per-module unsandboxed grant (CLI/API/backend; desktop UI
+pending) as the sole exception outside `force-guest`; protected release members stay in-process and
+are not grant-eligible; guest placement is qualified on Linux x86-64 only. On platforms without a
+guest runtime, `official-guest` resolves admitted official add-ons in-process, while
+publisher/third-party modules require a valid per-module unsandboxed grant or refuse with
+`module.placement.guest-unavailable`; `force-guest` refuses grants-bearing modules with no
+in-process fallback. Policy is host-owned, has no module or guest toggle, and changes apply on
+startup or the next generation, never per invocation. The per-module unsandboxed opt-in is dangerous (full
+launcher-user rights; signature is admission control, not a sandbox), requires a reviewed plan hash
++ explicit confirmation (API `ConsentGrant` with `Write` + `Execute`), is bound to exact module
+identity/profile, fails closed on malformed store, is invalidated by any update/identity change, has
+no guest-failure fallback and leaves an audited tombstone; desktop UI wiring is pending.
+
+One signed official package carrying grants must run in-process under normal policy or in the
+guest under policy/emergency without a different codebase. CI must exercise both placements for
+grants-bearing official games. Official packages without grants are accepted in transition
+in-process only (not `force-guest` eligible), but do not add a new official game without signed
+grants and guest acceptance. In-process official code remains trusted and can technically
+bypass API conventions; the guest placement is the enforced boundary. Current migration status:
+Sunrise, SS14, the HoYo family (Genshin, Honkai, HSR, ZZZ), RimWorld, Terraria, Minecraft, Hytale
+and DRG carry grants and guest tests. Hytale's and SS14's official game-specific account providers
+are host-trusted components inside the single signed game packages (`components.json`), not
+separate add-ons; account providers are not a guest contribution. DRG's required `drg-codec` pak codec is a
+host-trusted component inside the single `drg` package (`components.json`) reached through the
+generic `drg/pak-codec@1` contract lane and `ExtensionOperationScope`; `force-guest` refuses/skips
+those components, so DRG pak operations and Hytale/SS14 account sign-in fail closed there while
+the main guest modules still load. `drg-mint` is an independent optional community-style package,
+not a component of `drg`; it contributes through `drg/integration@2` without modifying DRG source.
+
+Guest-migrated games use the generic host-owned seams: request-carried launch `Arguments`,
+`IExternalHandoff` for declared `store-app`/`external-uri` launchables with one-shot per-dispatch
+process consent, `ISelectedFileAccess` for exact selected-file stage/export (2 GiB bound, no
+links/special files; output parameters need `ParamEffect.Write`/`Delete`, CLI paths must be fully
+qualified), `IImportStaging` for directory imports, `IAccountLaunchWorkflow` for account-derived
+launch secrets (declare the capability in manifest `capabilities`; map secret material names to
+distinct placeholders; the host injects at the process boundary and returns only explicitly
+non-secret visible facts; direct broker material/token calls stay refused) and `sandbox.grants.json`
+`credentials[]` with `usage: "http"` for host-held HTTP header auth (required `header` and
+secret-looking declared host `setting`, optional printable-ASCII `prefix`; injected per
+request/redirect hop only for granted origins, never visible to the guest; `usage: launch`/`tool`
+remain unsupported). Supported guest contributions are
+game/status, doctor probes, content-sort, share, netplay, server-browser (including join), launch
+extensions, plugin attachments, vocabulary and fixed plugin exports; unsupported families remain
+`accountProvider`, `storeIntegration` and `daemonHandler`. Module-defined contract extension points
+use the generic bounded-JSON lane (`DefineExtensionPoint(ExtensionPointContractDeclaration, …)` +
+`Contribute(…, ExtensionContractContribution, …)` + `IExtensionContractRuntime`); legacy CLR
+generic extension points are in-process only and guest registration rejects them with
+`guest.legacy-extension-point`, and there is no ContractGen v2 generated schema validation for the
+lane yet. Large share payloads over the 64 KiB worker envelope fail closed and host share apply that
+needs process consent (for example Workshop downloads) has a dispatch-consent gap. Persistent setup
+roots require explicit module settings rather than ambient home discovery: RimWorld uses
+`RL_RIMWORLD_DIR`/`RL_RIMWORLD_CONFIG`; Terraria uses `RL_TERRARIA_DATA`; Minecraft uses
+`RL_PRISM_INSTANCES`; Hytale uses `RL_HYTALE_ROOT`/`RL_HYTALE_GAME_DIR`/`RL_HYTALE_USER_DATA`; the
+HoYo family uses `RL_GENSHIN_DIR`, `RL_HONKAI_DIR`, `RL_HSR_DIR`, `RL_ZZZ_DIR` and
+`RL_HOYOPLAY_DIR`; DRG uses `RL_DRG_DIR`; Steam handoff roots use
+`RELIB_STEAM_ROOT`/`RL_STEAM_ROOT` for Steam discovery. Hytale and SS14 official account providers are host-trusted package components inside the
+`hytale` and `ss14` game packages (`components.json`), not separate add-on modules; account
+providers remain a non-guest contribution and those components are refused or skipped under
+`force-guest` without guest grants. Shared game-agnostic account providers remain `rook-modules`
+add-ons (`accounts.microsoft`, `accounts.elyby`). Native codecs and rich patch providers that own game-specific
+help may live inside the game package as host-trusted components (`components.json`) when they are
+required by the game, or ship as a separate independent package when they are optional providers
+like Mint. Components may contribute generic contract operations and exchange on-disk files through
+`ExtensionOperationScope` (for example `drg-codec`); a separate provider contributes through the
+same public contract without modifying the game source.
+A component is loaded in-process on the parent module's builder; publisher packages declaring
+host-trusted components require a valid per-module unsandboxed grant, and `force-guest` refuses or
+skips them.
 
 ## 3. Implement `IGameStatus`
 
@@ -179,8 +269,27 @@ Pages without a bundled logo use the neutral placeholder.
 ## Release checklist
 
 - [ ] Every module, ecosystem and test project is listed in `rook-games.slnx`.
-- [ ] `module.json` is `kind: "game"`, `schemaVersion: 3`, `minHostApi: 4`, declares
-      `contributes.games`, and matches the registry version.
+- [ ] `module.json` is `kind: "game"`, `schemaVersion: 5`, `packageFormat: 2`,
+      `minHostApi: 5`, declares `contributes.games`, and matches the registry version.
+- [ ] `sandbox.grants.json` is signed and shipped beside `module.json`, the module uses the one
+      shared authoring/integration model (no official-only API surface) and the generic guest seams
+      (`IExternalHandoff`, `ISelectedFileAccess`, launch `Arguments`, `IAccountLaunchWorkflow` with
+      manifest-declared capabilities, `usage: http` credential grants with secret-looking declared
+      host settings, supported contributions, contract extension points where used), and it passes
+      guest-runtime registration and acceptance.
+- [ ] Guest-migrated modules with persistent game/config/data roots declare and document explicit
+      settings (for example `RL_RIMWORLD_DIR`, `RL_RIMWORLD_CONFIG`, `RL_TERRARIA_DATA`,
+      `RL_PRISM_INSTANCES`, `RL_HYTALE_ROOT`, `RL_GENSHIN_DIR`, `RL_HOYOPLAY_DIR`, `RL_DRG_DIR`,
+      `RELIB_STEAM_ROOT`/`RL_STEAM_ROOT`) instead of relying on ambient home paths. Game-specific
+      official account providers belong inside the game package as host-trusted components
+      (`components.json`), not separate add-on modules; shared game-agnostic providers remain
+      `rook-modules` add-ons. Game-specific native codecs/rich patch providers belong inside the
+      game package as host-trusted components (`components.json`) when required by the game;
+      optional independent providers such as Mint are separate packages that consume a public
+      contract (publisher packages need a valid unsandboxed grant and are refused under
+      `force-guest`).
+- [ ] CI exercises both in-process and guest placements for the grants-bearing official module,
+      and the module is included in the honest migration status until both pass.
 - [ ] `builder.AddGame(...)` is present and the game card is read-only.
 - [ ] `rl <id> status` returns fields plus a `FetchView`.
 - [ ] The page supplies a real 32×32 `FetchArt` logo, with provenance recorded.

@@ -64,7 +64,6 @@ public sealed class HytalePlayProjectionTests
             var stats = new FakeStats(Stats((first, 900), (second, 300)));
             var operations = new HytaleOperations(
                 game,
-                new HytaleLaunch(game),
                 new HytaleInstaller(new HttpClient()),
                 new HytaleMirrors(new InMemoryStore()),
                 launchWorkflow: null,

@@ -151,12 +151,48 @@ public sealed class RimWorldWorkshopTests : IDisposable
         var workshop = new RimWorldWorkshop(
             _tree.Combine("data"),
             steam: null,
-            client: null);
+            handoff: null);
 
         var act = () => workshop.InstallAsync([42], allowLaunch: false);
 
         await act.Should().ThrowAsync<InvalidOperationException>()
             .WithMessage("*Steam was not found*");
+    }
+
+    [Fact]
+    public async Task InstallHandsOffTheWorkshopDownloadInsteadOfStartingSteam()
+    {
+        _tree.Write("steam/steam.sh", "#!/bin/sh\n");
+        var (steam, _) = CreateWorkshop((111, 1000, "author.one", "One"));
+        var handoff = new RecordingHandoff();
+        var workshop = new RimWorldWorkshop(
+            _tree.Combine("data"),
+            steam: steam,
+            handoff: handoff,
+            downloadTimeout: TimeSpan.FromSeconds(1),
+            delay: (_, _) => Task.CompletedTask);
+
+        var result = await workshop.InstallAsync([111], allowLaunch: true);
+
+        result.Installed.Should().ContainSingle().Which.PackageId.Should().Be("author.one");
+        var request = handoff.Requests.Should().ContainSingle().Subject;
+        request.Target.Should().Be(steam.Executable);
+        request.Name.Should().Be(RimWorldSteamHandoff.StoreAppLaunchable);
+        request.Arguments.Should().ContainInOrder(
+            "+workshop_download_item", "294100", "111");
+    }
+
+    private sealed class RecordingHandoff : Re.Platform.IExternalHandoff
+    {
+        public List<Re.Platform.ExternalHandoffRequest> Requests { get; } = [];
+
+        public Task<Re.Platform.ExternalHandoffResult> HandoffAsync(
+            Re.Platform.ExternalHandoffRequest request,
+            CancellationToken ct = default)
+        {
+            Requests.Add(request);
+            return Task.FromResult(new Re.Platform.ExternalHandoffResult(true, ProcessId: 7));
+        }
     }
 
     [Fact]

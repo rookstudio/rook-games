@@ -179,7 +179,7 @@ public sealed class RimWorldWorkspaceTests : IDisposable
     }
 
     [Fact]
-    public void ImportRequiresConsentAndRefusesWhileRunning()
+    public async Task ImportRequiresConsentAndRefusesWhileRunning()
     {
         var game = _tree.CreateGame();
         var zip = _tree.Combine("mod.zip");
@@ -188,9 +188,10 @@ public sealed class RimWorldWorkspaceTests : IDisposable
         ]);
         var workspace = Workspace(game, _tree.Combine("config"));
 
-        var withoutConsent = () => workspace.ImportMod(zip, null, confirmed: false);
+        var withoutConsent = () => workspace.ImportModAsync(zip, null, confirmed: false);
 
-        withoutConsent.Should().Throw<InvalidOperationException>().WithMessage("*--yes*");
+        await FluentActions.Awaiting(withoutConsent)
+            .Should().ThrowAsync<InvalidOperationException>().WithMessage("*--yes*");
         var running = new RimWorldWorkspace(
             _tree.Combine("data"),
             environmentGameDir: game,
@@ -198,10 +199,11 @@ public sealed class RimWorldWorkspaceTests : IDisposable
             isGameRunning: () => true,
             platform: RimWorldPlatform.Linux,
             home: _tree.Combine("home"));
-        var whileRunning = () => running.ImportMod(zip, null, confirmed: true);
-        whileRunning.Should().Throw<InvalidOperationException>().WithMessage("*running*");
+        var whileRunning = () => running.ImportModAsync(zip, null, confirmed: true);
+        await FluentActions.Awaiting(whileRunning)
+            .Should().ThrowAsync<InvalidOperationException>().WithMessage("*running*");
 
-        var imported = workspace.ImportMod(zip, null, confirmed: true);
+        var imported = await workspace.ImportModAsync(zip, null, confirmed: true);
         imported.PackageId.Should().Be("author.imported");
     }
 
@@ -385,7 +387,7 @@ public sealed class RimWorldWorkspaceTests : IDisposable
     }
 
     [Fact]
-    public void ImportRulesValidatesAndWritesOnlyWithConsent()
+    public async Task ImportRulesValidatesAndWritesOnlyWithConsent()
     {
         var game = _tree.CreateGame();
         var config = _tree.Combine("config");
@@ -394,26 +396,34 @@ public sealed class RimWorldWorkspaceTests : IDisposable
             """{ "rules": { "a.mod": { "loadAfter": { "b.base": {} } } } }""");
         var workspace = Workspace(game, config);
 
-        var withoutConsent = () => workspace.ImportRules(source, user: false, overwrite: false, confirmed: false);
-        withoutConsent.Should().Throw<InvalidOperationException>().WithMessage("*--yes*");
+        var withoutConsent = () => workspace.ImportRulesAsync(
+            source, user: false, overwrite: false, confirmed: false);
+        await FluentActions.Awaiting(withoutConsent)
+            .Should().ThrowAsync<InvalidOperationException>().WithMessage("*--yes*");
 
-        var imported = workspace.ImportRules(source, user: false, overwrite: false, confirmed: true);
+        var imported = await workspace.ImportRulesAsync(
+            source, user: false, overwrite: false, confirmed: true);
         imported.Count.Should().Be(1);
         File.Exists(imported.Target).Should().BeTrue();
         workspace.Rules.Count.Should().Be(1);
 
-        var again = () => workspace.ImportRules(source, user: false, overwrite: false, confirmed: true);
-        again.Should().Throw<InvalidOperationException>().WithMessage("*--overwrite*");
+        var again = () => workspace.ImportRulesAsync(
+            source, user: false, overwrite: false, confirmed: true);
+        await FluentActions.Awaiting(again)
+            .Should().ThrowAsync<InvalidOperationException>().WithMessage("*--overwrite*");
 
         var bad = _tree.Write("bad-rules.json", "{ not json");
-        var invalid = () => workspace.ImportRules(bad, user: true, overwrite: false, confirmed: true);
-        invalid.Should().Throw<InvalidOperationException>().WithMessage("*not valid JSON*");
+        var invalid = () => workspace.ImportRulesAsync(
+            bad, user: true, overwrite: false, confirmed: true);
+        await FluentActions.Awaiting(invalid)
+            .Should().ThrowAsync<InvalidOperationException>().WithMessage("*not valid JSON*");
         File.Exists(Path.Combine(workspace.RulesDirectory, "userRules.json")).Should().BeFalse();
 
         var empty = _tree.Write("empty-rules.json", "   ");
-        var emptyImport = () => workspace.ImportRules(
+        var emptyImport = () => workspace.ImportRulesAsync(
             empty, user: true, overwrite: false, confirmed: true);
-        emptyImport.Should().Throw<InvalidOperationException>().WithMessage("*empty*");
+        await FluentActions.Awaiting(emptyImport)
+            .Should().ThrowAsync<InvalidOperationException>().WithMessage("*empty*");
     }
 
     [Fact]
@@ -439,7 +449,7 @@ public sealed class RimWorldWorkspaceTests : IDisposable
     }
 
     [Fact]
-    public async Task SteamLaunchTreatsAHandoffAsStartedAndUsesTheInjectedClient()
+    public async Task SteamLaunchHandsOffTheDocumentedUriWithoutStartingTheClient()
     {
         _tree.CreateGame("steam/steamapps/common/RimWorld");
         _tree.Write("steam/steamapps/appmanifest_294100.acf", """
@@ -455,7 +465,7 @@ public sealed class RimWorldWorkspaceTests : IDisposable
         var steam = SteamEnvironment.Discover(
             [RimWorldDiscovery.SteamAppId],
             new SteamDiscoveryOptions(Root: _tree.Combine("steam"), Home: _tree.Root))!;
-        var runner = new RecordingSteamRunner();
+        var handoff = new RecordingHandoff();
         var workspace = new RimWorldWorkspace(
             _tree.Combine("data"),
             steam: steam,
@@ -463,15 +473,86 @@ public sealed class RimWorldWorkspaceTests : IDisposable
             platform: RimWorldPlatform.Linux,
             home: _tree.Combine("home"),
             xdgConfigHome: _tree.Combine("config"),
-            steamClient: new SteamClient(steam, runner));
+            externalHandoff: handoff);
 
         var result = await workspace.LaunchViaSteamAsync(true, [], default);
 
         result.Preview.Should().BeFalse();
         result.Launched.Should().BeTrue();
         result.Error.Should().BeNull();
-        runner.Requests.Should().ContainSingle();
-        runner.Requests[0].Arguments.Should().Contain("steam://run/294100");
+        var request = handoff.Requests.Should().ContainSingle().Subject;
+        request.Target.Should().Be("steam://run/294100");
+        request.Scheme.Should().Be("steam");
+        request.Name.Should().Be(RimWorldSteamHandoff.UriLaunchable);
+        request.Arguments.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task SteamLaunchWithArgumentsUsesTheDeclaredStoreAppHandoff()
+    {
+        _tree.CreateGame("steam/steamapps/common/RimWorld");
+        _tree.Write("steam/steamapps/appmanifest_294100.acf", """
+            "AppState"
+            {
+                "appid" "294100"
+                "name" "RimWorld"
+                "StateFlags" "4"
+                "installdir" "RimWorld"
+                "buildid" "123"
+            }
+            """);
+        var steam = SteamEnvironment.Discover(
+            [RimWorldDiscovery.SteamAppId],
+            new SteamDiscoveryOptions(Root: _tree.Combine("steam"), Home: _tree.Root))!;
+        if (string.IsNullOrWhiteSpace(steam.Executable))
+            return;
+        var handoff = new RecordingHandoff();
+        var workspace = new RimWorldWorkspace(
+            _tree.Combine("data"),
+            steam: steam,
+            isGameRunning: () => false,
+            platform: RimWorldPlatform.Linux,
+            home: _tree.Combine("home"),
+            xdgConfigHome: _tree.Combine("config"),
+            externalHandoff: handoff);
+
+        var result = await workspace.LaunchViaSteamAsync(true, ["-quicktest"], default);
+
+        result.Launched.Should().BeTrue();
+        var request = handoff.Requests.Should().ContainSingle().Subject;
+        request.Target.Should().Be(steam.Executable);
+        request.Name.Should().Be(RimWorldSteamHandoff.StoreAppLaunchable);
+        request.Scheme.Should().BeNull();
+        request.Arguments.Should().Equal("-applaunch", "294100", "-quicktest");
+    }
+
+    [Fact]
+    public void StateAndCacheRootsFollowTheModuleConventions()
+    {
+        var data = _tree.Combine("data");
+        var cache = _tree.Combine("cache", "rimworld");
+        var workspace = new RimWorldWorkspace(data, cacheRoot: cache);
+
+        workspace.DataRoot.Should().Be(Path.Combine(Path.GetFullPath(data), "rimworld"));
+        workspace.CacheRoot.Should().Be(Path.GetFullPath(cache));
+        workspace.Workshop.RecordPath.Should()
+            .Be(Path.Combine(Path.GetFullPath(data), "rimworld", "workshop.json"));
+    }
+
+    [Fact]
+    public void SetupRefusesAPathOutsideTheDeclaredGrantedRoot()
+    {
+        var grantedRoot = _tree.Combine("granted");
+        var outside = _tree.CreateGame("outside/RimWorld");
+        var workspace = new RimWorldWorkspace(
+            _tree.Combine("data"),
+            environmentGameDir: grantedRoot,
+            environmentConfigDir: _tree.Combine("granted-config"));
+
+        var setup = () => workspace.Setup(outside, null, clear: false);
+
+        setup.Should().Throw<InvalidOperationException>()
+            .WithMessage("*RL_RIMWORLD_DIR*");
     }
 
     private static IReadOnlyList<string> ReadActiveIds(RimWorldWorkspace workspace)
@@ -661,7 +742,7 @@ public sealed class RimWorldWorkspaceTests : IDisposable
     }
 
     [Fact]
-    public void ExportingAModsConfigWritesTheInstalledKnownExpansions()
+    public async Task ExportingAModsConfigWritesTheInstalledKnownExpansions()
     {
         var game = _tree.CreateGame();
         _tree.CreateOfficial(game, "Royalty", "ludeon.rimworld.royalty");
@@ -671,7 +752,7 @@ public sealed class RimWorldWorkspaceTests : IDisposable
         workspace.SaveProfile("vanilla", overwrite: false);
         var destination = _tree.Combine("export", "ModsConfig.xml");
 
-        workspace.ExportProfile("vanilla", destination);
+        await workspace.ExportProfileAsync("vanilla", destination);
 
         var document = System.Xml.Linq.XDocument.Load(destination);
         document.Root!.Element("knownExpansions")!
@@ -693,14 +774,16 @@ public sealed class RimWorldWorkspaceTests : IDisposable
         return workspace;
     }
 
-    private sealed class RecordingSteamRunner : ISteamCommandRunner
+    private sealed class RecordingHandoff : Re.Platform.IExternalHandoff
     {
-        public List<SteamCommandSpec> Requests { get; } = [];
+        public List<Re.Platform.ExternalHandoffRequest> Requests { get; } = [];
 
-        public Task<SteamCommandResult> RunAsync(SteamCommandSpec spec, CancellationToken ct)
+        public Task<Re.Platform.ExternalHandoffResult> HandoffAsync(
+            Re.Platform.ExternalHandoffRequest request,
+            CancellationToken ct = default)
         {
-            Requests.Add(spec);
-            return Task.FromResult(new SteamCommandResult(true, null, string.Empty, string.Empty));
+            Requests.Add(request);
+            return Task.FromResult(new Re.Platform.ExternalHandoffResult(true, ProcessId: 42));
         }
     }
 }

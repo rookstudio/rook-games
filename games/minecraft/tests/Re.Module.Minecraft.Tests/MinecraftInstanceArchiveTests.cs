@@ -58,7 +58,11 @@ public sealed class MinecraftInstanceArchiveTests
             Path.GetTempPath(), $"re-instance-{Guid.NewGuid():N}.zip");
         try
         {
-            var adapter = new InstanceArchiveAdapter(fixture.Host.ModuleStore, fixture.Workspace);
+            var adapter = new InstanceArchiveAdapter(
+                fixture.Host.ModuleStore,
+                fixture.Workspace,
+                fixture.SelectedFiles,
+                fixture.ScratchDirectory);
             var exported = await adapter.ExecuteAsync(
                 "instance.export",
                 new InstanceExportInput("ArcDemo", archive),

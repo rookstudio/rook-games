@@ -2,23 +2,32 @@ using Re.Accounts;
 
 namespace Re.Eco.SS14;
 
-/// <summary>The SS14 account surface over the launcher's shared account directory and secret
+/// <summary>The SS14 account surface over the launcher's shared account directory and session
 /// broker. It never stores a token itself: the account service owns the credential, and a launch
-/// only receives a projected secret reference.</summary>
+/// asks the host-owned account launch workflow for the projected secret placeholder. Interactive
+/// sign-in and server refresh need the host-only registrar and provider; when either is absent
+/// (for example in a guest module) they refuse with the existing typed account refusal.</summary>
 public sealed class SS14Accounts(
     IAccountDirectory? directory,
     IAccountSessionBroker? sessions,
-    SS14AuthClient auth,
     IAccountRegistrar? registrar = null,
-    SS14AccountProvider? provider = null)
+    IAccountProvider? provider = null,
+    AccountProviderRegistry? providers = null)
 {
     /// <summary>The consumer id account selection is bound to.</summary>
-    public const string Consumer = SS14AuthClient.ProviderId;
+    public const string Consumer = "ss14";
 
-    private readonly SS14AccountProvider _provider = provider ?? new SS14AccountProvider(auth);
+    /// <summary>The official provider id registered by the SS14 account provider component.</summary>
+    public const string ProviderId = "ss14";
+
+    /// <summary>The capability an SS14 account session issues.</summary>
+    public const string Capability = "ss14:session";
+
+    /// <summary>The named session material the SS14 provider derives from the access token.</summary>
+    public const string AccessTokenMaterial = "access-token";
 
     /// <summary>Whether the accounts module is installed and can persist a sign-in.</summary>
-    public bool CanSignIn => registrar is not null && directory is not null;
+    public bool CanSignIn => registrar is not null && directory is not null && ResolveProvider() is not null;
 
     /// <summary>Whether the shared account directory is available.</summary>
     public bool Available => directory is not null && sessions is not null;
@@ -72,9 +81,9 @@ public sealed class SS14Accounts(
         return account;
     }
 
-    /// <summary>Signs in through the SS14 provider's authentication path, stores the account
-    /// through the shared account service and selects it for SS14. The password is passed only to
-    /// the provider and never stored.</summary>
+    /// <summary>Signs in through the installed SS14 account provider, stores the account through
+    /// the shared account service and selects it for SS14. The password is passed only to the
+    /// provider prompt and never stored.</summary>
     public async Task<Account> SignInAsync(
         string username,
         string password,
@@ -87,21 +96,31 @@ public sealed class SS14Accounts(
                 "ss14.accounts-unavailable",
                 "The launcher account module is not installed; install the 'accounts' module first.");
         }
+        var activeProvider = ResolveProvider()
+            ?? throw new SS14Exception(
+                "ss14.provider-unavailable",
+                "The SS14 account provider is not loaded; the game package's account component "
+                + "is unavailable in this placement.");
         AccountLoginResult login;
         try
         {
-            login = await _provider.AuthenticateAsync(username, password, tfaCode, ct)
-                .ConfigureAwait(false);
+            login = await activeProvider.LoginAsync(
+                new AccountLoginRequest((_, _) => Task.CompletedTask)
+                {
+                    AskCredentials = (_, _) => Task.FromResult<AccountCredentialInput?>(
+                        new AccountCredentialInput(username, password, tfaCode)),
+                    AskSecret = tfaCode is null
+                        ? null
+                        : (_, _, _) => Task.FromResult<string?>(tfaCode),
+                },
+                ct).ConfigureAwait(false);
         }
         catch (AccountProviderException exception)
         {
             throw new SS14Exception(exception.Code, exception.Message, exception);
         }
-        var account = await registrar.AddAsync(
-            SS14AuthClient.ProviderId,
-            login,
-            ct).ConfigureAwait(false);
-        await directory!.SelectAsync(account.Id, Consumer, ct).ConfigureAwait(false);
+        var account = await registrar.AddAsync(ProviderId, login, ct).ConfigureAwait(false);
+        await directory.SelectAsync(account.Id, Consumer, ct).ConfigureAwait(false);
         return account;
     }
 
@@ -127,8 +146,8 @@ public sealed class SS14Accounts(
         return account;
     }
 
-    /// <summary>Removes one account and its provider credential after a best-effort server
-    /// logout.</summary>
+    /// <summary>Removes one account and its stored credential through the shared account
+    /// service. The remote token expires on its own.</summary>
     public async Task<bool> SignOutAsync(string reference, CancellationToken ct = default)
     {
         if (registrar is null || directory is null)
@@ -138,18 +157,6 @@ public sealed class SS14Accounts(
                 "The launcher account module is not installed.");
         }
         var account = await ResolveAsync(reference, ct).ConfigureAwait(false);
-        try
-        {
-            var session = await sessions!.AcquireAsync(
-                account, SS14AuthClient.Capability, ct).ConfigureAwait(false);
-            var token = await sessions.ReadAccessTokenAsync(session, ct).ConfigureAwait(false);
-            await auth.LogoutAsync(token, ct).ConfigureAwait(false);
-        }
-        catch (Exception exception) when (exception is AccountProviderException
-            or SS14Exception)
-        {
-            // Local removal is still the user's intent; the server token expires on its own.
-        }
         await registrar.LogoutAsync(account.Id, ct).ConfigureAwait(false);
         return true;
     }
@@ -161,17 +168,12 @@ public sealed class SS14Accounts(
     {
         if (account is null || sessions is null)
             return null;
-        return sessions.GetHealth(account, SS14AuthClient.Capability);
+        return sessions.GetHealth(account, Capability);
     }
 
-    /// <summary>Acquires one launch session, refreshing an expiring token first.</summary>
-    public Task<AccountSession> AcquireAsync(Account account, CancellationToken ct = default) =>
-        sessions is null
-            ? throw new SS14Exception(
-                "ss14.accounts-unavailable",
-                "The launcher account module is not installed.")
-            : sessions.AcquireAsync(account, SS14AuthClient.Capability, ct);
+    private IAccountProvider? ResolveProvider() =>
+        provider ?? providers?.Find(ProviderId);
 
     private bool IsSs14(Account account) =>
-        sessions is not null && sessions.Supports(account, SS14AuthClient.Capability);
+        sessions is not null && sessions.Supports(account, Capability);
 }

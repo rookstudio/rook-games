@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using Re.Abi;
 using Re.Accounts;
 using Re.Application.Launching;
@@ -35,6 +34,7 @@ public sealed class SS14Module : ILauncherModule
         var options = services.Require<ModuleOptions>();
         var http = services.Require<HttpClient>();
         var launch = services.Find<ILaunchWorkflow>();
+        var accountLaunch = services.Find<IAccountLaunchWorkflow>();
         var time = services.Find<TimeProvider>() ?? TimeProvider.System;
         var processes = services.Find<IProcessQuery>();
 
@@ -46,13 +46,8 @@ public sealed class SS14Module : ILauncherModule
         Directory.CreateDirectory(cache);
 
         var publicKey = SS14Signatures.ReadPublicKey(options.Setting("RL_SS14_PUBLIC_KEY"));
-        var authUrl = options.Setting("RL_SS14_AUTH_URL");
-        var auth = new SS14AuthClient(http, new SS14AuthOptions
-        {
-            Url = authUrl ?? "https://auth.spacestation14.com/",
-            FallbackUrl = options.Setting("RL_SS14_AUTH_FALLBACK_URL")
-                ?? (authUrl is null ? "https://auth.fallback.spacestation14.com/" : null),
-        });
+        var authServerUrl = options.Setting("RL_SS14_AUTH_URL")
+            ?? "https://auth.spacestation14.com/";
         var hubOptions = new SS14HubOptions
         {
             ExtraHubUrls = options.Setting("RL_SS14_HUB"),
@@ -82,7 +77,9 @@ public sealed class SS14Module : ILauncherModule
         var content = new SS14ContentStore(http, new SS14ContentOptions
         {
             Root = root,
-            RunningProbe = IsProcessAlive,
+            RunningProbe = processes is null
+                ? null
+                : (pid, mainModule) => IsProcessAlive(processes, pid, mainModule),
         });
         var client = new SS14ClientHost(new SS14ClientOptions
         {
@@ -91,13 +88,11 @@ public sealed class SS14Module : ILauncherModule
             Rid = options.Setting("RL_SS14_RID"),
             PublicKeyPem = publicKey,
         });
-        var accountProvider = new SS14AccountProvider(auth);
         var accounts = new SS14Accounts(
             services.Find<IAccountDirectory>(),
             services.Find<IAccountSessionBroker>(),
-            auth,
             services.Find<IAccountRegistrar>(),
-            accountProvider);
+            providers: services.Find<AccountProviderRegistry>());
         var state = new SS14State(services.Require<IStore>(), root);
         var netplay = services.Find<NetplayGameRegistry>();
         if (netplay is not null)
@@ -130,7 +125,7 @@ public sealed class SS14Module : ILauncherModule
             engines,
             content,
             accounts.Available ? accounts : null,
-            auth,
+            authServerUrl,
             client,
             () => processes is not null
                 && ProcessProbe.IsRunning(processes, ["Robust.Client"]));
@@ -144,8 +139,8 @@ public sealed class SS14Module : ILauncherModule
                 launch,
                 options.MachineReadable,
                 options.GameProgress,
-                services.Find<IGameLaunchGate>()));
-        builder.AddAccountProvider(accountProvider);
+                services.Find<IGameLaunchGate>(),
+                accountLaunch));
         builder.AddShareGame(new SS14ShareGame(state));
         if (services.Find<ServerBrowserRegistry>() is { } browsers)
         {
@@ -161,31 +156,24 @@ public sealed class SS14Module : ILauncherModule
             || value.Equals("true", StringComparison.OrdinalIgnoreCase)
             || value.Equals("yes", StringComparison.OrdinalIgnoreCase));
 
-    private static bool IsProcessAlive(int pid, string? mainModule)
+    private static bool IsProcessAlive(IProcessQuery processes, int pid, string? mainModule)
     {
+        if (pid <= 0 || string.IsNullOrWhiteSpace(mainModule))
+            return false;
+        var fileName = Path.GetFileName(mainModule.Trim());
+        if (string.IsNullOrWhiteSpace(fileName))
+            return false;
+        var names = fileName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+            ? new[] { fileName, fileName[..^4] }
+            : new[] { fileName };
         try
         {
-            using var process = Process.GetProcessById(pid);
-            if (process.HasExited)
-                return false;
-            if (string.IsNullOrWhiteSpace(mainModule))
-                return true;
-            try
-            {
-                return string.Equals(
-                    process.MainModule?.FileName,
-                    mainModule,
-                    StringComparison.Ordinal);
-            }
-            catch (Exception exception) when (
-                exception is InvalidOperationException or System.ComponentModel.Win32Exception)
-            {
-                return true;
-            }
+            var result = processes.Find(new ProcessQuerySpec(names));
+            return result.Running && result.ProcessIds.Contains(pid);
         }
         catch (Exception exception) when (
             exception is ArgumentException or InvalidOperationException
-            or System.ComponentModel.Win32Exception)
+            or NotSupportedException or System.ComponentModel.Win32Exception)
         {
             return false;
         }

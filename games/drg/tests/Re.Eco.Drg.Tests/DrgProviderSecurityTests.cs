@@ -8,21 +8,20 @@ namespace Re.Eco.Drg.Tests;
 public sealed class DrgProviderSecurityTests
 {
     [Fact]
-    public void UnsafeRuntimeNameIsRefusedBeforeTouchingTheGame()
+    public async Task UnsafeRuntimeNameIsRefusedBeforeTouchingTheGame()
     {
         using var temp = new TempDirectory();
         var layout = DrgLayout.Create(Path.Combine(temp.Path, "state"), null);
-        var provider = new UnsafeProvider
+        var source = new TestIntegrationProvider
         {
-            RuntimeFile = [1, 2, 3],
             RuntimeFileName = "../outside.dll",
         };
-        var integrator = new DrgIntegrator(layout, provider: () => provider);
+        var integrator = new DrgIntegrator(layout, source: source, codec: TestPakCodec.Instance);
 
-        var plan = () => integrator.PlanRuntimeFile(force: false);
+        var plan = async () => await integrator.PlanRuntimeFileAsync(force: false);
 
-        plan.Should().Throw<DrgIntegrationException>()
-            .Which.Code.Should().Be("drg.provider-invalid");
+        var exception = await plan.Should().ThrowAsync<DrgIntegrationException>();
+        exception.Which.Code.Should().Be("drg.provider-invalid");
     }
 
     [Fact]
@@ -35,13 +34,14 @@ public sealed class DrgProviderSecurityTests
     }
 
     [Fact]
-    public void UnsafeProviderLaunchArgumentIsRefused()
+    public async Task UnsafeProviderLaunchArgumentIsRefused()
     {
         using var temp = new TempDirectory();
         var layout = DrgLayout.Create(Path.Combine(temp.Path, "state"), null);
-        var provider = new UnsafeProvider { LaunchArguments = ["-console"] };
-        var integrator = new DrgIntegrator(layout, provider: () => provider);
+        var source = new TestIntegrationProvider { LaunchArguments = ["-console"] };
+        var integrator = new DrgIntegrator(layout, source: source, codec: TestPakCodec.Instance);
         var game = new DrgGame(layout, null, null, new DrgProfiles(layout), integrator);
+        await integrator.RefreshProviderAsync();
 
         var arguments = () => game.IntegrationLaunchArguments;
 
@@ -50,12 +50,15 @@ public sealed class DrgProviderSecurityTests
     }
 
     [Fact]
-    public void ThrowingProviderIsRefusedBeforeAWrite()
+    public async Task ThrowingProviderIsRefusedBeforeAWrite()
     {
         using var temp = new TempDirectory();
         var layout = DrgLayout.Create(Path.Combine(temp.Path, "state"), null);
         var integrator = new DrgIntegrator(
-            layout, provider: () => new ThrowingProvider());
+            layout,
+            source: new TestIntegrationProvider { ThrowOnSnapshot = true },
+            codec: TestPakCodec.Instance);
+        await integrator.RefreshProviderAsync();
 
         var guard = () => integrator.EnsureProviderUsable();
 
@@ -64,7 +67,7 @@ public sealed class DrgProviderSecurityTests
     }
 
     [Fact]
-    public void RuntimeOwnershipComesFromBytesNotTheProviderPredicate()
+    public async Task RuntimeOwnershipComesFromDescriptorHashNotAnExportCall()
     {
         if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux())
             return;
@@ -74,39 +77,18 @@ public sealed class DrgProviderSecurityTests
         var layout = DrgLayout.Create(Path.Combine(temp.Path, "state"), game);
         Directory.CreateDirectory(Path.GetDirectoryName(layout.RuntimeFile!)!);
         File.WriteAllBytes(layout.RuntimeFile!, [1, 2, 3]);
-        var provider = new UnsafeProvider
+        var source = new TestIntegrationProvider
         {
-            RuntimeFile = [1, 2, 3],
+            RuntimeBytes = [1, 2, 3],
             RuntimeFileName = "x3daudio1_7.dll",
-            Predicate = false,
+            ThrowOnExport = true,
         };
-        var integrator = new DrgIntegrator(layout, provider: () => provider);
+        var integrator = new DrgIntegrator(layout, source: source, codec: TestPakCodec.Instance);
 
-        var plan = integrator.PlanRuntimeFile(force: false);
+        var plan = await integrator.PlanRuntimeFileAsync(force: false);
 
         plan.Should().NotBeNull();
-        plan!.Install.Should().BeFalse("the provider's bytes already own the file");
+        plan!.Install.Should().BeFalse("the descriptor's runtime hash already owns the file");
         plan.ReplaceForeign.Should().BeFalse();
-    }
-
-    private sealed class ThrowingProvider : IDrgIntegrationProvider
-    {
-        public IReadOnlyList<DrgAssetEdit> Edits => [];
-        public IReadOnlyDictionary<string, byte[]> Files => new Dictionary<string, byte[]>();
-        public IReadOnlyList<string> LaunchArguments => [];
-        public byte[]? RuntimeFile => throw new InvalidOperationException("provider failure");
-        public string RuntimeFileName => "x3daudio1_7.dll";
-        public bool IsCurrentRuntimeFile(string path) => false;
-    }
-
-    private sealed class UnsafeProvider : IDrgIntegrationProvider
-    {
-        public IReadOnlyList<DrgAssetEdit> Edits => [];
-        public IReadOnlyDictionary<string, byte[]> Files => new Dictionary<string, byte[]>();
-        public IReadOnlyList<string> LaunchArguments { get; init; } = [];
-        public byte[]? RuntimeFile { get; init; }
-        public string RuntimeFileName { get; init; } = "x3daudio1_7.dll";
-        public bool Predicate { get; init; }
-        public bool IsCurrentRuntimeFile(string path) => Predicate;
     }
 }

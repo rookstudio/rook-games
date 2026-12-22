@@ -1,12 +1,14 @@
 using System.Globalization;
 using Re.GameKit.Installs;
+using Re.Platform;
 
 namespace Re.Eco.Hytale;
 
 /// <summary>Discovers HyPrism roots: the default `Instances` folder, an `InstanceDirectory`
 /// override from `Config.json`, and a Windows per-user root when one exists. Instance metadata
 /// comes from `Meta.json`.</summary>
-internal sealed class HytaleHyprismInstallProvider : IExternalInstallProvider
+internal sealed class HytaleHyprismInstallProvider(IPlatformEnvironment? environment = null)
+    : IExternalInstallProvider
 {
     public string Id => "hytale-hyprism";
 
@@ -45,7 +47,7 @@ internal sealed class HytaleHyprismInstallProvider : IExternalInstallProvider
             return;
 
         var instanceRoots = new List<string> { Path.Combine(root, "Instances") };
-        if (HytaleDiscoverySupport.ReadHyprismInstanceRoot(root) is { } configured)
+        if (HytaleDiscoverySupport.ReadHyprismInstanceRoot(root, environment) is { } configured)
             instanceRoots.Add(configured);
 
         var java = HytaleDiscoverySupport.FirstJava(

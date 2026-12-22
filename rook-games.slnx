@@ -3,6 +3,7 @@
   <Folder Name="/games/drg/" />
   <Folder Name="/games/drg/modules/">
     <Project Path="games/drg/modules/Re.Module.Drg/Re.Module.Drg.csproj" />
+    <Project Path="games/drg/modules/Re.Module.DrgCodec/Re.Module.DrgCodec.csproj" />
     <Project Path="games/drg/modules/Re.Module.DrgMint/Re.Module.DrgMint.csproj" />
   </Folder>
   <Folder Name="/games/drg/src/">
@@ -11,6 +12,7 @@
   <Folder Name="/games/drg/tests/">
     <Project Path="games/drg/tests/Re.Eco.Drg.Tests/Re.Eco.Drg.Tests.csproj" />
     <Project Path="games/drg/tests/Re.Module.Drg.Tests/Re.Module.Drg.Tests.csproj" />
+    <Project Path="games/drg/tests/Re.Module.DrgCodec.Tests/Re.Module.DrgCodec.Tests.csproj" />
     <Project Path="games/drg/tests/Re.Module.DrgMint.Tests/Re.Module.DrgMint.Tests.csproj" />
   </Folder>
   <Folder Name="/games/genshin/" />

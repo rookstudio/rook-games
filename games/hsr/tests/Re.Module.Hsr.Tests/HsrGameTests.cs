@@ -26,7 +26,7 @@ public sealed class HsrGameTests
             "AppData", "LocalLow", "COGNOSPHERE", "Star Rail");
         game.LogFileNames.Should().Equal("Player.log", "output_log.txt");
         game.InstanceId.Should().Be("install");
-        game.UpdateCommand.Should().Be("rl hsr update open");
+        game.UpdateCommand.Should().Be("rl hsr update open --allow-launch");
     }
 
     [Fact]

@@ -27,7 +27,7 @@ public sealed class ZzzGameTests
         game.LogFileNames.Should().BeEmpty(
             "HYP publishes no fixed file name, so only files that exist are declared");
         game.InstanceId.Should().Be("install");
-        game.UpdateCommand.Should().Be("rl zzz update open");
+        game.UpdateCommand.Should().Be("rl zzz update open --allow-launch");
     }
 
     [Fact]

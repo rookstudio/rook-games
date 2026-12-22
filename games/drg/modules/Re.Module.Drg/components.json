@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "components": [
+    {
+      "id": "drg-codec",
+      "assembly": "Re.Module.DrgCodec.dll",
+      "entry": "Re.Module.DrgCodec.DrgCodecModule",
+      "placement": "host-trusted"
+    }
+  ]
+}

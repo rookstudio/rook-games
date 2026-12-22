@@ -46,13 +46,13 @@ verification never looks for it.
 | Diagnose | `rl diagnose --game eco:genshin --instance install` reads the verified `output_log.txt`, `driverError.log`, crash files and `config.ini`, tails them with a byte cap and reports stable `hoyo.log.*` findings. It never launches or reaches the network. |
 | Captures | `rl captures list --game eco:genshin --instance install` indexes the `ScreenShot` folder. Only image suffixes the install actually contains are declared. |
 | Play | `rl genshin play --allow-launch` runs the composed launch gate and hands off to the official HoYoPlay launcher. `--direct` starts `GenshinImpact.exe` itself and bypasses HoYoPlay's anti-cheat and media setup. Without `--allow-launch` it only previews. |
-| Update open | `rl genshin update open` starts `HYP.exe`/`Launcher.exe` under the documented HoYoPlay roots. A missing launcher is a named refusal. |
+| Update open | `rl genshin update open --allow-launch` starts `HYP.exe`/`Launcher.exe` under the documented HoYoPlay roots. A missing launcher is a named refusal. |
 
 ## What the official launcher owns
 
 Rook does **not** download, patch, repair or replace Genshin Impact files. The patch transport is
 Sophon chunks, so `rl game update apply` and `rl game repair` refuse `NotOwned` and name
-`rl genshin update open`. Opening the official launcher is the supported update path.
+`rl genshin update open --allow-launch`. Opening the official launcher is the supported update path.
 
 ## Commands
 
@@ -63,7 +63,7 @@ rl genshin setup --clear
 rl genshin setup --latest-version VERSION
 rl genshin setup --clear-latest-version
 rl genshin play [--allow-launch [--direct]]
-rl genshin update open
+rl genshin update open --allow-launch
 ```
 
 There is no selectable version list, so `rl game versions list --game eco:genshin` answers

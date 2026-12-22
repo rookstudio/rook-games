@@ -56,6 +56,6 @@ public sealed class ZzzPlayCommand(IHoYoOperations service)
     Description =
         "Starts HYP.exe or Launcher.exe under the documented HoYoPlay roots. Rook never applies "
         + "the Sophon patch itself.",
-    Examples = new[] { "rl zzz update open" })]
+    Examples = new[] { "rl zzz update open --allow-launch" })]
 public sealed class ZzzUpdateOpenCommand(IHoYoOperations service)
     : ProductCommand<IHoYoOperations, HoYoUpdateOpenInput>(service, "zzz.update.open");

@@ -9,7 +9,9 @@ using Re.Vocab.Core;
 namespace Re.Module.Minecraft;
 
 internal sealed class ContentPackProductPlugin(
-    KernelWorkspace? workspace) : IPlugin
+    KernelWorkspace? workspace,
+    ISelectedFileAccess? selectedFiles = null,
+    string? scratchDirectory = null) : IPlugin
 {
     internal static readonly PluginId Id = new("re.product.content-packs");
     private IStore? _store;
@@ -17,7 +19,7 @@ internal sealed class ContentPackProductPlugin(
     public void Configure(IPluginBuilder builder)
     {
         builder.Export<IContentPackOperations>(_ =>
-            new ContentPackOperationsAdapter(Store(), workspace));
+            new ContentPackOperationsAdapter(Store(), workspace, selectedFiles, scratchDirectory));
         builder.AddCommandsFromAssembly(
             typeof(ContentPackProductPlugin).Assembly, typeof(IContentPackOperations));
     }
@@ -36,9 +38,15 @@ internal sealed class ContentPackProductPlugin(
 
 internal sealed class ContentPackOperationsAdapter(
     IStore store,
-    KernelWorkspace? workspace) : IContentPackOperations
+    KernelWorkspace? workspace,
+    ISelectedFileAccess? selectedFiles = null,
+    string? scratchDirectory = null) : IContentPackOperations
 {
     private readonly MinecraftInstanceRegistry _instances = new(store);
+    private readonly ISelectedFileAccess? _selectedFiles = selectedFiles;
+    private readonly string _scratchDirectory = string.IsNullOrWhiteSpace(scratchDirectory)
+        ? Path.Combine(workspace?.Root ?? ".", ".rook-minecraft-scratch")
+        : Path.GetFullPath(scratchDirectory);
 
     public async Task<ProductCommandResult> ExecuteAsync(
         string operation,
@@ -135,8 +143,11 @@ internal sealed class ContentPackOperationsAdapter(
         CancellationToken ct)
     {
         var (instance, root) = await ResolveAsync(input.Instance, ct);
+        var source = Path.GetFullPath(input.File);
+        using var staged = await MinecraftStagedInput.StageAsync(
+            source, _selectedFiles, _scratchDirectory, ct).ConfigureAwait(false);
         var pack = await MinecraftContentPacks.AddAsync(
-            root, kind, Path.GetFullPath(input.File), input.Name, input.Replace, ct);
+            root, kind, staged.Path, input.Name ?? Path.GetFileName(source), input.Replace, ct);
         var fields = new[]
         {
             new ResultField("Instance", instance.Id),

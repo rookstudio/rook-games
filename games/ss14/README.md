@@ -80,8 +80,11 @@ server's own `/info` and `/status` endpoints.
 
 ## Accounts and authentication
 
-The module registers the `ss14` account provider and uses Rook's shared account directory and secret
-vault. `rl ss14 account add --username NAME` authenticates against
+The host-trusted `accounts.ss14` account-provider component carried by the SS14 package registers
+the `ss14` account provider; the game module consumes it through Rook's shared account directory
+and secret vault. Guest sign-in and refresh fail closed because account registration remains
+host-owned; under `force-guest` the component is skipped and local/server play remains available.
+`rl ss14 account add --username NAME` authenticates against
 `https://auth.spacestation14.com/` (or `RL_SS14_AUTH_URL`), prompts for the password, and selects the
 account for the `ss14` consumer. The password is never stored and never read from the environment;
 the returned login token is stored by the account service and is projected into a launch only as a

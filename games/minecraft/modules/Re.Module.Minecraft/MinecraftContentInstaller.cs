@@ -48,8 +48,14 @@ internal interface IMinecraftArchiveDeployment
 internal sealed class MinecraftContentInstaller(
     Func<IStore> store,
     IMinecraftArchiveDeployment deployment,
-    string stagingDirectory) : IContentInstaller
+    string stagingDirectory,
+    ISelectedFileAccess? selectedFiles = null,
+    string? scratchDirectory = null) : IContentInstaller
 {
+    private readonly ISelectedFileAccess? _selectedFiles = selectedFiles;
+    private readonly string _scratchDirectory = string.IsNullOrWhiteSpace(scratchDirectory)
+        ? Path.Combine(Path.GetDirectoryName(Path.GetFullPath(stagingDirectory)) ?? ".", "tmp")
+        : Path.GetFullPath(scratchDirectory);
     private const string InstanceRoot = MinecraftContentInstallLayout.InstanceRoot;
 
     private static readonly JsonSerializerOptions CanonicalJson =
@@ -70,8 +76,16 @@ internal sealed class MinecraftContentInstaller(
         ArgumentException.ThrowIfNullOrWhiteSpace(archivePath);
         ArgumentNullException.ThrowIfNull(mappings);
         ArgumentNullException.ThrowIfNull(choices);
-        await ResolveAsync(instanceId, ct).ConfigureAwait(false);
+        var source = ValidateArchivePath(archivePath);
+        using var staged = await MinecraftStagedInput.StageAsync(
+            source, _selectedFiles, _scratchDirectory, ct).ConfigureAwait(false);
+        var plan = await PlanCoreAsync(
+            instanceId, staged.Path, mappings, choices, ct).ConfigureAwait(false);
+        return plan with { ArchivePath = source };
+    }
 
+    private static string ValidateArchivePath(string archivePath)
+    {
         var archive = Path.GetFullPath(archivePath);
         if (!File.Exists(archive))
         {
@@ -85,6 +99,19 @@ internal sealed class MinecraftContentInstaller(
                 ContentInstallErrorCodes.UnsupportedFormat,
                 "Only a .zip archive can be installed into Minecraft. Extract another format first.");
         }
+        return archive;
+    }
+
+    private async Task<ContentArchiveInstallPlan> PlanCoreAsync(
+        string instanceId,
+        string archivePath,
+        IReadOnlyList<ContentArchiveMapping> mappings,
+        ContentInstallChoices choices,
+        CancellationToken ct)
+    {
+        await ResolveAsync(instanceId, ct).ConfigureAwait(false);
+
+        var archive = Path.GetFullPath(archivePath);
 
         string archiveSha;
         try
@@ -218,9 +245,12 @@ internal sealed class MinecraftContentInstaller(
                 "The request names a different installer game.");
         }
 
-        var plan = await PlanAsync(
+        var requestedArchive = ValidateArchivePath(request.ArchivePath);
+        using var stagedArchive = await MinecraftStagedInput.StageAsync(
+            requestedArchive, _selectedFiles, _scratchDirectory, ct).ConfigureAwait(false);
+        var plan = await PlanCoreAsync(
                 request.InstanceId,
-                request.ArchivePath,
+                stagedArchive.Path,
                 request.Mappings,
                 request.Choices,
                 ct)

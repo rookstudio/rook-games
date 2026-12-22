@@ -125,12 +125,14 @@ public sealed class HonkaiPlayTests
         play.GetProperty("command").GetString().Should().Be(HonkaiGame.Descriptor.SteamRunUrl!);
 
         var opened = HonkaiModuleFixture.Payload(
-            await fixture.Ok("--json", "honkai", "update", "open"));
+            await fixture.Ok("--json", "honkai", "update", "open", "--allow-launch"));
         opened.GetProperty("command").GetString().Should().Be(HonkaiGame.Descriptor.SteamRunUrl!);
 
         fixture.Platform.Started.Should().HaveCount(2);
         fixture.Platform.Started.Should().OnlyContain(start =>
-            start.FileName == HonkaiGame.Descriptor.SteamRunUrl! && start.ShellExecute);
+            start.FileName == HonkaiGame.Descriptor.SteamRunUrl!
+            && start.ShellExecute
+            && start.HandoffName == HoYoExternalLaunchables.SteamUri);
 
         fixture.Plays.Started.Should().HaveCount(2);
         fixture.Plays.Started.Should().OnlyContain(watch =>
@@ -166,12 +168,19 @@ public sealed class HonkaiPlayTests
     }
 
     [Fact]
-    public async Task UpdateOpenStartsTheOfficialLauncher()
+    public async Task UpdateOpenPreviewsThenStartsTheOfficialLauncher()
     {
         await using var fixture = await HonkaiModuleFixture.StartAsync();
         var launcher = fixture.WriteLauncher();
 
-        var run = await fixture.Ok("--json", "honkai", "update", "open");
+        var preview = HonkaiModuleFixture.Payload(
+            await fixture.Ok("--json", "honkai", "update", "open"));
+        preview.GetProperty("action").GetString().Should().Be("preview");
+        preview.GetProperty("command").GetString().Should().Be(launcher);
+        preview.GetProperty("started").GetBoolean().Should().BeFalse();
+        fixture.Platform.Started.Should().BeEmpty();
+
+        var run = await fixture.Ok("--json", "honkai", "update", "open", "--allow-launch");
 
         var payload = HonkaiModuleFixture.Payload(run);
         payload.GetProperty("command").GetString().Should().Be(launcher);

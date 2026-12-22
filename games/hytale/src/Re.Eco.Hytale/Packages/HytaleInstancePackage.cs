@@ -87,14 +87,25 @@ public sealed class HytaleInstancePackage
     private readonly HytaleGame _game;
     private readonly HytaleInstaller _installer;
     private readonly HytaleContentState _content;
+    private readonly ISelectedFileAccess? _selectedFiles;
+    private readonly string? _stagingRoot;
 
     /// <summary>Creates the package surface over local instance state and the official installer
-    /// used for a <c>.pwr</c> import.</summary>
-    public HytaleInstancePackage(HytaleGame game, HytaleInstaller installer)
+    /// used for a <c>.pwr</c> import. A host-selected-file seam routes imports and exports through
+    /// bounded host copies; null keeps the direct in-process path.</summary>
+    public HytaleInstancePackage(
+        HytaleGame game,
+        HytaleInstaller installer,
+        ISelectedFileAccess? selectedFiles = null,
+        string? stagingRoot = null)
     {
         _game = game ?? throw new ArgumentNullException(nameof(game));
         _installer = installer ?? throw new ArgumentNullException(nameof(installer));
         _content = new HytaleContentState(game.State);
+        _selectedFiles = selectedFiles;
+        _stagingRoot = string.IsNullOrWhiteSpace(stagingRoot)
+            ? null
+            : Path.GetFullPath(stagingRoot);
     }
 
     /// <summary>Writes one package. A JSON export writes only the manifest template; a ZIP export
@@ -134,27 +145,59 @@ public sealed class HytaleInstancePackage
                 $"The Hytale instance '{instance.Name}' has no UserData/Mods directory.");
         }
 
-        var destination = DestinationFile(destinationPath, instance.Name, kind, format);
-        RefuseInsideSource(destination, SourceRoots(instance, kind));
+        var finalDestination = DestinationFile(destinationPath, instance.Name, kind, format);
+        RefuseInsideSource(finalDestination, SourceRoots(instance, kind));
         var mods = kind == HytalePackageKind.Game
             ? []
             : new HytaleMods(_game).List(instance);
         var manifest = ManifestFor(instance, kind, mods);
-        if (format == HytalePackageFormat.Json)
+        string? stagingDirectory = null;
+        var destination = finalDestination;
+        if (_selectedFiles is not null)
         {
-            await AtomicFile.WriteJsonAsync(destination, manifest, ManifestJson, ct: ct)
-                .ConfigureAwait(false);
-            return new HytalePackageResult(
-                KindName(kind),
-                "json",
-                destination,
-                0,
-                new FileInfo(destination).Length);
+            if (string.IsNullOrWhiteSpace(_stagingRoot))
+            {
+                throw new HytaleException(
+                    "Exporting to a host-selected file needs a module staging directory.");
+            }
+
+            stagingDirectory = Directory.CreateDirectory(Path.Combine(
+                _stagingRoot, "export-" + Guid.NewGuid().ToString("N"))).FullName;
+            destination = Path.Combine(stagingDirectory, Path.GetFileName(finalDestination));
         }
 
-        var (files, bytes) = await WriteZipAsync(instance, kind, manifest, destination, ct)
-            .ConfigureAwait(false);
-        return new HytalePackageResult(KindName(kind), "zip", destination, files, bytes);
+        try
+        {
+            HytalePackageResult result;
+            if (format == HytalePackageFormat.Json)
+            {
+                await AtomicFile.WriteJsonAsync(destination, manifest, ManifestJson, ct: ct)
+                    .ConfigureAwait(false);
+                result = new HytalePackageResult(
+                    KindName(kind),
+                    "json",
+                    destination,
+                    0,
+                    new FileInfo(destination).Length);
+            }
+            else
+            {
+                var (files, bytes) = await WriteZipAsync(
+                    instance, kind, manifest, destination, ct).ConfigureAwait(false);
+                result = new HytalePackageResult(KindName(kind), "zip", destination, files, bytes);
+            }
+
+            if (_selectedFiles is null)
+                return result;
+            var exported = await _selectedFiles.ExportOutputAsync(
+                new SelectedFileExportRequest(destination, finalDestination, Replace: true),
+                ct).ConfigureAwait(false);
+            return result with { Destination = exported.Path };
+        }
+        finally
+        {
+            TryDeleteDirectory(stagingDirectory);
+        }
     }
 
     /// <summary>Imports a ZIP, JSON template or <c>.pwr</c> package. ZIP and JSON imports write a
@@ -175,9 +218,15 @@ public sealed class HytaleInstancePackage
         }
 
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        var source = Path.GetFullPath(path.Trim());
+        var original = Path.GetFullPath(path.Trim());
+        using var staged = _selectedFiles is null
+            ? null
+            : await HytaleSelectedFiles
+                .StageAsync(_selectedFiles, original, _stagingRoot, ct)
+                .ConfigureAwait(false);
+        var source = _selectedFiles is null ? original : staged!.Path;
         if (!File.Exists(source))
-            throw new HytaleException($"Hytale package '{source}' does not exist.");
+            throw new HytaleException($"Hytale package '{original}' does not exist.");
 
         var format = DetectFormat(source);
         if (string.Equals(format, "pwr", StringComparison.Ordinal) && !allowDownload)
@@ -873,11 +922,11 @@ public sealed class HytaleInstancePackage
         }
     }
 
-    private static void TryDeleteDirectory(string path)
+    private static void TryDeleteDirectory(string? path)
     {
         try
         {
-            if (Directory.Exists(path))
+            if (!string.IsNullOrWhiteSpace(path) && Directory.Exists(path))
                 Directory.Delete(path, recursive: true);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)

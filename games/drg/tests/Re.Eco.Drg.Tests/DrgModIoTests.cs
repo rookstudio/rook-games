@@ -60,7 +60,7 @@ public sealed class DrgModIoTests
         var dub = ZipOfPak(temp.Path, "Dub.pak", "dub.zip");
         var hub = ZipOfPak(temp.Path, "ModHub.pak", "modhub.zip");
         using var http = new HttpClient(new ModIoHandler(dub, hub) { MainMd5 = Md5(dub) });
-        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), http, () => false);
         profiles.EnsureDefaultActive();
 
         var added = await mods.AddAsync([new DrgModSource(MainUrl)], true, CancellationToken.None);
@@ -77,7 +77,7 @@ public sealed class DrgModIoTests
         dependency.Dependencies.Should().BeEmpty();
         dependency.Source.Should().Be("https://mod.io/g/drg/m/mod-hub");
         added.Added.Should().OnlyContain(mod => mod.Enabled);
-        mods.List().Mods.Should().HaveCount(2);
+        (await mods.ListAsync()).Mods.Should().HaveCount(2);
         var cache = DrgModIoCache.Load(Path.Combine(layout.CacheRoot, "modio-files.json"));
         cache.Find(2500275, 5435864)!.Sha256.Should().Be(mainEntry.Sha256);
     }
@@ -92,15 +92,15 @@ public sealed class DrgModIoTests
         var hub = ZipOfPak(temp.Path, "ModHub.pak", "modhub.zip");
         using (var http = new HttpClient(new ModIoHandler(dub, hub)))
         {
-            var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+            var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), http, () => false);
             profiles.EnsureDefaultActive();
             await mods.AddAsync([new DrgModSource(MainUrl)], true, CancellationToken.None);
-            mods.Remove([MainName]);
+            await mods.RemoveAsync([MainName]);
         }
 
         var handler = new ModIoHandler(dub, hub) { FailDownloads = true };
         using var http2 = new HttpClient(handler);
-        var reAdder = new DrgMods(layout, profiles, new DrgIntegrator(layout), http2, () => false);
+        var reAdder = new DrgMods(layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), http2, () => false);
 
         var added = await reAdder.AddAsync(
             [new DrgModSource(MainUrl)], true, CancellationToken.None);
@@ -118,17 +118,17 @@ public sealed class DrgModIoTests
         var dub = ZipOfPak(temp.Path, "Dub.pak", "dub.zip");
         var hub = ZipOfPak(temp.Path, "ModHub.pak", "modhub.zip");
         using var http = new HttpClient(new ModIoHandler(dub, hub));
-        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), http, () => false);
         profiles.EnsureDefaultActive();
         await mods.AddAsync([new DrgModSource(MainUrl)], true, CancellationToken.None);
-        mods.Remove([MainName]);
+        await mods.RemoveAsync([MainName]);
 
         var added = await mods.AddAsync([new DrgModSource(MainUrl)], true, CancellationToken.None);
 
         added.Added.Should().ContainSingle(mod => mod.Name == MainName);
         added.Warnings.Should().Contain(warning =>
             warning.Contains("Dependency 'Mod Hub' is already in profile", StringComparison.Ordinal));
-        mods.List().Mods.Should().HaveCount(2);
+        (await mods.ListAsync()).Mods.Should().HaveCount(2);
     }
 
     [Fact]
@@ -142,7 +142,7 @@ public sealed class DrgModIoTests
         var pinned = ZipOfPak(temp.Path, "Pinned.pak", "pinned.zip");
         var handler = new ModIoHandler(dub, hub, pinned);
         using var http = new HttpClient(handler);
-        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), http, () => false);
         profiles.EnsureDefaultActive();
 
         var added = await mods.AddAsync(
@@ -154,7 +154,7 @@ public sealed class DrgModIoTests
         entry.Url.Should().Be($"{MainUrl}#2500275/999");
         entry.ModIoFileId.Should().Be(999);
         entry.ModIoVersion.Should().Be("0.9");
-        entry.Sha256.Should().Be(DrgPak.Inspect(Path.Combine(temp.Path, "Pinned.pak")).Sha256);
+        entry.Sha256.Should().Be(Re.GameKit.AtomicFile.Sha256File(Path.Combine(temp.Path, "Pinned.pak")));
         handler.Requests.Should().Contain("https://mod.io/v1/games/@drg/mods/2500275/files/999");
         handler.Requests.Should().NotContain("https://cdn.test/dub.zip");
     }
@@ -169,7 +169,7 @@ public sealed class DrgModIoTests
         var hub = ZipOfPak(temp.Path, "ModHub.pak", "modhub.zip");
         using (var http = new HttpClient(new ModIoHandler(first, hub)))
         {
-            var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+            var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), http, () => false);
             profiles.EnsureDefaultActive();
             await mods.AddAsync([new DrgModSource(MainUrl)], true, CancellationToken.None);
         }
@@ -181,13 +181,13 @@ public sealed class DrgModIoTests
             MainVersion = "1.1",
         };
         using var http2 = new HttpClient(handler);
-        var updating = new DrgMods(layout, profiles, new DrgIntegrator(layout), http2, () => false);
+        var updating = new DrgMods(layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), http2, () => false);
         var refreshed = await updating.RefreshAsync([MainName], true, CancellationToken.None);
 
         var entry = refreshed.Added.Should().ContainSingle().Subject;
         entry.ModIoFileId.Should().Be(6000000);
         entry.ModIoVersion.Should().Be("1.1");
-        entry.Sha256.Should().Be(DrgPak.Inspect(Path.Combine(temp.Path, "DubV2.pak")).Sha256);
+        entry.Sha256.Should().Be(Re.GameKit.AtomicFile.Sha256File(Path.Combine(temp.Path, "DubV2.pak")));
         handler.Requests.Should().Contain("https://cdn.test/dub.zip");
     }
 
@@ -201,14 +201,14 @@ public sealed class DrgModIoTests
         var hub = ZipOfPak(temp.Path, "ModHub.pak", "modhub.zip");
         using (var http = new HttpClient(new ModIoHandler(dub, hub)))
         {
-            var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+            var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), http, () => false);
             profiles.EnsureDefaultActive();
             await mods.AddAsync([new DrgModSource(MainUrl)], true, CancellationToken.None);
         }
 
         var handler = new ModIoHandler(dub, hub) { FailDownloads = true };
         using var http2 = new HttpClient(handler);
-        var updating = new DrgMods(layout, profiles, new DrgIntegrator(layout), http2, () => false);
+        var updating = new DrgMods(layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), http2, () => false);
         var refreshed = await updating.RefreshAsync([MainName], true, CancellationToken.None);
 
         refreshed.Added.Should().BeEmpty();
@@ -226,15 +226,15 @@ public sealed class DrgModIoTests
         var hub = ZipOfPak(temp.Path, "ModHub.pak", "modhub.zip");
         using (var http = new HttpClient(new ModIoHandler(dub, hub)))
         {
-            var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+            var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), http, () => false);
             profiles.EnsureDefaultActive();
             await mods.AddAsync([new DrgModSource(MainUrl)], true, CancellationToken.None);
-            mods.Remove(["Mod Hub"]);
+            await mods.RemoveAsync(["Mod Hub"]);
         }
 
         var handler = new ModIoHandler(dub, hub);
         using var http2 = new HttpClient(handler);
-        var updating = new DrgMods(layout, profiles, new DrgIntegrator(layout), http2, () => false);
+        var updating = new DrgMods(layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), http2, () => false);
         var refreshed = await updating.RefreshAsync([MainName], true, CancellationToken.None);
 
         refreshed.Added.Should().ContainSingle(mod => mod.Name == "Mod Hub");
@@ -252,21 +252,21 @@ public sealed class DrgModIoTests
         var hub = ZipOfPak(temp.Path, "ModHub.pak", "modhub.zip");
         using (var http = new HttpClient(new ModIoHandler(dub, hub)))
         {
-            var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+            var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), http, () => false);
             profiles.EnsureDefaultActive();
             await mods.AddAsync([new DrgModSource(MainUrl)], true, CancellationToken.None);
-            mods.SetEnabled([MainName], false);
-            mods.Remove(["Mod Hub"]);
+            await mods.SetEnabledAsync([MainName], false);
+            await mods.RemoveAsync(["Mod Hub"]);
         }
 
         var handler = new ModIoHandler(dub, hub);
         using var http2 = new HttpClient(handler);
-        var updating = new DrgMods(layout, profiles, new DrgIntegrator(layout), http2, () => false);
+        var updating = new DrgMods(layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), http2, () => false);
         await updating.RefreshAsync([MainName], true, CancellationToken.None);
 
-        updating.List().Mods.Should().ContainSingle(mod =>
+        (await updating.ListAsync()).Mods.Should().ContainSingle(mod =>
             mod.Name == "Mod Hub" && !mod.Enabled);
-        updating.List().Mods.Should().ContainSingle(mod =>
+        (await updating.ListAsync()).Mods.Should().ContainSingle(mod =>
             mod.Name == MainName && !mod.Enabled);
     }
 
@@ -280,7 +280,7 @@ public sealed class DrgModIoTests
         var hub = ZipOfPak(temp.Path, "ModHub.pak", "modhub.zip");
         using (var http = new HttpClient(new ModIoHandler(dub, hub)))
         {
-            var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+            var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), http, () => false);
             profiles.EnsureDefaultActive();
             await mods.AddAsync([new DrgModSource(MainUrl)], true, CancellationToken.None);
         }
@@ -292,7 +292,7 @@ public sealed class DrgModIoTests
             FailDownloads = true,
         };
         using var http2 = new HttpClient(handler);
-        var checking = new DrgMods(layout, profiles, new DrgIntegrator(layout), http2, () => false);
+        var checking = new DrgMods(layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), http2, () => false);
         var listing = await checking.CheckUpdatesAsync(true, CancellationToken.None);
 
         listing.Updates.Should().NotBeNull();
@@ -316,7 +316,7 @@ public sealed class DrgModIoTests
         var dub = ZipOfPak(temp.Path, "Dub.pak", "dub.zip");
         var hub = ZipOfPak(temp.Path, "ModHub.pak", "modhub.zip");
         using var http = new HttpClient(new ModIoHandler(dub, hub));
-        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), http, () => false);
         profiles.EnsureDefaultActive();
         await mods.AddAsync([new DrgModSource(MainUrl)], true, CancellationToken.None);
 
@@ -338,14 +338,14 @@ public sealed class DrgModIoTests
         {
             MainMd5 = new string('0', 32),
         });
-        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), http, () => false);
         profiles.EnsureDefaultActive();
 
         Func<Task> add = () => mods.AddAsync([new DrgModSource(MainUrl)], true,
             CancellationToken.None);
 
         await add.Should().ThrowAsync<InvalidDataException>().WithMessage("*MD5*");
-        mods.List().Mods.Should().BeEmpty();
+        (await mods.ListAsync()).Mods.Should().BeEmpty();
         Directory.EnumerateFileSystemEntries(layout.CacheRoot)
             .Where(entry => Path.GetFileName(entry) != ".transfer-locks")
             .Should().BeEmpty();
@@ -361,7 +361,7 @@ public sealed class DrgModIoTests
         var hub = ZipOfPak(temp.Path, "ModHub.pak", "modhub.zip");
         var handler = new ModIoHandler(dub, hub);
         using var http = new HttpClient(handler);
-        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), http, () => false);
         profiles.EnsureDefaultActive();
         await mods.AddAsync([new DrgModSource(MainUrl)], true, CancellationToken.None);
 
@@ -384,19 +384,19 @@ public sealed class DrgModIoTests
         var dub = ZipOfPak(temp.Path, "Dub.pak", "dub.zip");
         var hub = ZipOfPak(temp.Path, "ModHub.pak", "modhub.zip");
         using var http = new HttpClient(new ModIoHandler(dub, hub));
-        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), http, () => false);
         profiles.EnsureDefaultActive();
         await mods.AddAsync([new DrgModSource(MainUrl)], true, CancellationToken.None);
-        mods.SetEnabled(["Mod Hub"], false);
+        await mods.SetEnabledAsync(["Mod Hub"], false);
 
-        mods.Audit().Issues.Should().Contain(issue =>
+        (await mods.AuditAsync()).Issues.Should().Contain(issue =>
             issue.Code == "drg-modio-dependency-disabled"
             && issue.Mods.Contains(MainName));
 
-        var enabled = mods.SetEnabled([MainName], true);
+        var enabled = await mods.SetEnabledAsync([MainName], true);
 
         enabled.Mods.Should().OnlyContain(mod => mod.Enabled);
-        mods.Audit().Issues.Should().NotContain(issue =>
+        (await mods.AuditAsync()).Issues.Should().NotContain(issue =>
             issue.Code == "drg-modio-dependency-disabled"
             || issue.Code == "drg-modio-dependency-missing");
     }
@@ -411,16 +411,16 @@ public sealed class DrgModIoTests
         var hub = ZipOfPak(temp.Path, "ModHub.pak", "modhub.zip");
         var other = ZipOfPak(temp.Path, "Other.pak", "other.zip");
         using var http = new HttpClient(new ModIoHandler(dub, hub));
-        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), http, () => false);
         profiles.EnsureDefaultActive();
         await mods.AddAsync(
             [new DrgModSource(Path.Combine(temp.Path, "Other.pak"), "Other")],
             false,
             CancellationToken.None);
         await mods.AddAsync([new DrgModSource(MainUrl)], true, CancellationToken.None);
-        mods.SetEnabled(["Mod Hub", "Other"], false);
+        await mods.SetEnabledAsync(["Mod Hub", "Other"], false);
 
-        var enabled = mods.SetEnabled(["Other"], true);
+        var enabled = await mods.SetEnabledAsync(["Other"], true);
 
         enabled.Mods.Should().ContainSingle(mod => mod.Name == "Mod Hub" && !mod.Enabled);
         enabled.Mods.Should().ContainSingle(mod => mod.Name == "Other" && mod.Enabled);
@@ -435,12 +435,12 @@ public sealed class DrgModIoTests
         var dub = ZipOfPak(temp.Path, "Dub.pak", "dub.zip");
         var hub = ZipOfPak(temp.Path, "ModHub.pak", "modhub.zip");
         using var http = new HttpClient(new ModIoHandler(dub, hub));
-        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), http, () => false);
         profiles.EnsureDefaultActive();
         await mods.AddAsync([new DrgModSource(MainUrl)], true, CancellationToken.None);
-        mods.Remove(["Mod Hub"]);
+        await mods.RemoveAsync(["Mod Hub"]);
 
-        var issue = mods.Audit().Issues.Single(issue =>
+        var issue = (await mods.AuditAsync()).Issues.Single(issue =>
             issue.Code == "drg-modio-dependency-missing");
 
         issue.Mods.Should().Contain(MainName);
@@ -461,7 +461,7 @@ public sealed class DrgModIoTests
             """{"2500275/5435864":{"sha256":"deadbeef","size":1}}""");
         var handler = new ModIoHandler(dub, hub);
         using var http = new HttpClient(handler);
-        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), http, () => false);
         profiles.EnsureDefaultActive();
 
         var added = await mods.AddAsync([new DrgModSource(MainUrl)], true, CancellationToken.None);
@@ -480,7 +480,7 @@ public sealed class DrgModIoTests
         var hub = ZipOfPak(temp.Path, "ModHub.pak", "modhub.zip");
         using (var http = new HttpClient(new ModIoHandler(dub, hub)))
         {
-            var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+            var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), http, () => false);
             profiles.EnsureDefaultActive();
             await mods.AddAsync([new DrgModSource(MainUrl)], true, CancellationToken.None);
         }
@@ -497,7 +497,7 @@ public sealed class DrgModIoTests
 
         var handler = new ModIoHandler(dub, hub);
         using var http2 = new HttpClient(handler);
-        var updating = new DrgMods(layout, profiles, new DrgIntegrator(layout), http2, () => false);
+        var updating = new DrgMods(layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), http2, () => false);
         await updating.RefreshAsync(["A", "B"], true, CancellationToken.None);
 
         profiles.Read("default").Mods.Should().ContainSingle(mod =>
@@ -513,7 +513,7 @@ public sealed class DrgModIoTests
         var dub = ZipOfPak(temp.Path, "Dub.pak", "dub.zip");
         var hub = ZipOfPak(temp.Path, "ModHub.pak", "modhub.zip");
         using var http = new HttpClient(new ModIoHandler(dub, hub));
-        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), http, () => false);
         profiles.EnsureDefaultActive();
         await mods.AddAsync(
             [new DrgModSource(Path.Combine(temp.Path, "ModHub.pak"), "Mod Hub")],
@@ -527,7 +527,7 @@ public sealed class DrgModIoTests
         var dependency = document.Mods.Single(mod => mod.Name == "Mod Hub");
         dependency.ModIoModId.Should().Be(1792770);
         dependency.ModIoFileId.Should().Be(4904179);
-        mods.Audit().Issues.Should().NotContain(issue =>
+        (await mods.AuditAsync()).Issues.Should().NotContain(issue =>
             issue.Code == "drg-modio-dependency-missing");
     }
 
@@ -541,7 +541,7 @@ public sealed class DrgModIoTests
         var hub = ZipOfPak(temp.Path, "ModHub.pak", "modhub.zip");
         ZipOfPak(temp.Path, "OtherHub.pak", "otherhub.zip");
         using var http = new HttpClient(new ModIoHandler(dub, hub));
-        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), http, () => false);
         profiles.EnsureDefaultActive();
         await mods.AddAsync(
             [new DrgModSource(Path.Combine(temp.Path, "OtherHub.pak"), "Mod Hub")],
@@ -553,7 +553,7 @@ public sealed class DrgModIoTests
         var document = profiles.Read("default");
         document.Mods.Should().ContainSingle(mod => mod.Name == "Mod Hub (mod.io)")
             .Which.ModIoModId.Should().Be(1792770);
-        mods.Audit().Issues.Should().NotContain(issue =>
+        (await mods.AuditAsync()).Issues.Should().NotContain(issue =>
             issue.Code == "drg-modio-dependency-missing");
     }
 
@@ -567,7 +567,7 @@ public sealed class DrgModIoTests
         var hub = ZipOfPak(temp.Path, "ModHub.pak", "modhub.zip");
         var handler = new ModIoHandler(dub, hub, metadataFailures: 1);
         using var http = new HttpClient(handler);
-        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), http, () => false);
         profiles.EnsureDefaultActive();
 
         var added = await mods.AddAsync([new DrgModSource(MainUrl)], true, CancellationToken.None);
@@ -589,7 +589,7 @@ public sealed class DrgModIoTests
         var voice = ZipOfPak(temp.Path, "Voice.pak", "voice.zip");
         var handler = new ModIoHandler(dub, hub, shout: shout, voice: voice) { Nested = true };
         using var http = new HttpClient(handler);
-        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), http, () => false);
         profiles.EnsureDefaultActive();
 
         var added = await mods.AddAsync([new DrgModSource(MainUrl)], true, CancellationToken.None);
@@ -598,11 +598,11 @@ public sealed class DrgModIoTests
         added.Added[0].Dependencies.Should().Equal(300);
         added.Added[1].Dependencies.Should().Equal(301);
         added.Added[2].Dependencies.Should().BeEmpty();
-        mods.SetEnabled(["Voice Pack"], false);
-        mods.Audit().Issues.Should().Contain(issue =>
+        await mods.SetEnabledAsync(["Voice Pack"], false);
+        (await mods.AuditAsync()).Issues.Should().Contain(issue =>
             issue.Code == "drg-modio-dependency-disabled"
             && issue.Mods.Contains("Shout Framework"));
-        mods.SetEnabled([MainName], true).Mods.Should().OnlyContain(mod => mod.Enabled);
+        (await mods.SetEnabledAsync([MainName], true)).Mods.Should().OnlyContain(mod => mod.Enabled);
     }
 
     [Fact]
@@ -618,7 +618,7 @@ public sealed class DrgModIoTests
             MainMd5 = Md5(dub),
         };
         using var http = new HttpClient(handler);
-        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), http, () => false);
         profiles.EnsureDefaultActive();
 
         var added = await mods.AddAsync([new DrgModSource(MainUrl)], true, CancellationToken.None);
@@ -628,42 +628,42 @@ public sealed class DrgModIoTests
     }
 
     [Fact]
-    public async Task TokenModeUsesTheOfficialApiAndBearer()
+    public async Task PublicCatalogueUsesWebHeadersWithoutAuthorization()
     {
         using var temp = new TempDirectory();
         var layout = DrgLayout.Create(temp.Path, null);
         var profiles = new DrgProfiles(layout);
+        var dub = ZipOfPak(temp.Path, "Dub.pak", "dub.zip");
         var hub = ZipOfPak(temp.Path, "ModHub.pak", "modhub.zip");
-        var handler = new TokenHandler(hub);
+        var handler = new ModIoHandler(dub, hub);
         using var http = new HttpClient(handler);
         var mods = new DrgMods(
             layout,
             profiles,
-            new DrgIntegrator(layout),
+            new DrgIntegrator(layout, codec: TestPakCodec.Instance),
             http,
-            () => false,
-            modIoToken: "secret");
+            () => false);
         profiles.EnsureDefaultActive();
 
         var added = await mods.AddAsync(
-            [new DrgModSource("https://mod.io/g/drg/m/mod-hub")],
+            [new DrgModSource(MainUrl)],
             true,
             CancellationToken.None);
 
-        added.Added.Should().ContainSingle(mod => mod.Name == "Mod Hub");
-        var apiRequests = handler.Requests
-            .Where(request => request.Url.StartsWith("https://api.mod.io", StringComparison.Ordinal))
-            .ToArray();
-        apiRequests.Should().HaveCount(2);
-        apiRequests.Should().OnlyContain(request =>
-            request.Authorization != null
-            && request.Authorization.Scheme == "Bearer"
-            && request.Authorization.Parameter == "secret");
-        apiRequests.Should().OnlyContain(request => request.ModioKey == null);
-        handler.Requests.Should().Contain(request =>
-            request.Url.StartsWith(
-                "https://api.mod.io/v1/games/2475/mods?name_id=mod-hub",
-                StringComparison.Ordinal));
+        added.Added.Should().ContainSingle(mod => mod.Name == MainName);
+        handler.Requests.Where(url =>
+                url.StartsWith("https://mod.io/v1/games/@drg/mods/", StringComparison.Ordinal))
+            .Should().NotBeEmpty()
+            .And.OnlyContain(url =>
+                url.StartsWith("https://mod.io/v1/games/@drg/mods/", StringComparison.Ordinal));
+        handler.Requests.Should().NotContain(url =>
+            url.StartsWith("https://api.mod.io", StringComparison.Ordinal));
+        handler.HeaderRequests.Where(request =>
+                request.Url.StartsWith("https://mod.io/", StringComparison.Ordinal))
+            .Should().NotBeEmpty()
+            .And.OnlyContain(request =>
+                request.Authorization == null
+                && string.Equals(request.ModioKey, "web", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -676,10 +676,10 @@ public sealed class DrgModIoTests
         var hub = ZipOfPak(temp.Path, "ModHub.pak", "modhub.zip");
         var handler = new ModIoHandler(dub, hub);
         using var http = new HttpClient(handler);
-        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), http, () => false);
         profiles.EnsureDefaultActive();
         await mods.AddAsync([new DrgModSource(MainUrl)], true, CancellationToken.None);
-        mods.Remove([MainName, "Mod Hub"]);
+        await mods.RemoveAsync([MainName, "Mod Hub"]);
         Directory.Delete(layout.LibraryRoot, recursive: true);
         File.Delete(Path.Combine(layout.CacheRoot, "modio-files.json"));
         var downloads = handler.Requests.Count(url => url == "https://cdn.test/dub.zip");
@@ -703,7 +703,7 @@ public sealed class DrgModIoTests
         var pak = CreateLocalPak(temp.Path);
         var handler = new FlakyHandler(File.ReadAllBytes(pak));
         using var http = new HttpClient(handler);
-        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), http, () => false);
         profiles.EnsureDefaultActive();
 
         var added = await mods.AddAsync(
@@ -726,7 +726,7 @@ public sealed class DrgModIoTests
         var mods = new DrgMods(
             layout,
             profiles,
-            new DrgIntegrator(layout),
+            new DrgIntegrator(layout, codec: TestPakCodec.Instance),
             http,
             () => false,
             progress: progress);
@@ -769,7 +769,7 @@ public sealed class DrgModIoTests
         var layout = DrgLayout.Create(temp.Path, null);
         var profiles = new DrgProfiles(layout);
         using var http = new HttpClient(new ModIoHandler([], []));
-        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), http, () => false);
         profiles.EnsureDefaultActive();
 
         Func<Task> add = () => mods.AddAsync(
@@ -788,7 +788,7 @@ public sealed class DrgModIoTests
         var layout = DrgLayout.Create(temp.Path, null);
         var profiles = new DrgProfiles(layout);
         using var http = new HttpClient(new ModIoHandler([], []));
-        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), http, () => false);
         profiles.EnsureDefaultActive();
 
         Func<Task> add = () => mods.AddAsync(
@@ -892,12 +892,19 @@ public sealed class DrgModIoTests
 
         public List<string> Requests { get; } = [];
 
+        public List<(string Url, AuthenticationHeaderValue? Authorization, string? ModioKey)>
+            HeaderRequests { get; } = [];
+
         protected override Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
             CancellationToken cancellationToken)
         {
             var url = request.RequestUri!.ToString();
             Requests.Add(url);
+            var modioKey = request.Headers.TryGetValues("X-Modio-Key", out var values)
+                ? values.FirstOrDefault()
+                : null;
+            HeaderRequests.Add((url, request.Headers.Authorization, modioKey));
             switch (url)
             {
                 case "https://mod.io/v1/games/@drg/mods/@russian-dub-for-mcdwarves":
@@ -1053,62 +1060,5 @@ public sealed class DrgModIoTests
         public List<T> Reports { get; } = [];
 
         public void Report(T value) => Reports.Add(value);
-    }
-
-    private sealed class TokenHandler(byte[] hub) : HttpMessageHandler
-    {
-        public List<(string Url, AuthenticationHeaderValue? Authorization, string? ModioKey)>
-            Requests { get; } = [];
-
-        protected override Task<HttpResponseMessage> SendAsync(
-            HttpRequestMessage request,
-            CancellationToken cancellationToken)
-        {
-            var url = request.RequestUri!.ToString();
-            var modioKey = request.Headers.TryGetValues("X-Modio-Key", out var values)
-                ? values.FirstOrDefault()
-                : null;
-            Requests.Add((url, request.Headers.Authorization, modioKey));
-            switch (url)
-            {
-                case "https://api.mod.io/v1/games/2475/mods?name_id=mod-hub&_limit=10":
-                    return Task.FromResult(Json(
-                        """{"data":[{"id":1792770,"name":"Mod Hub","name_id":"mod-hub","dependencies":false}]}"""));
-                case "https://api.mod.io/v1/games/2475/mods/1792770":
-                    return Task.FromResult(Json(
-                        $$"""
-                        {
-                          "id": 1792770,
-                          "name": "Mod Hub",
-                          "name_id": "mod-hub",
-                          "dependencies": false,
-                          "modfile": {
-                            "id": 4904179,
-                            "filename": "modhub.zip",
-                            "filesize": {{hub.Length}},
-                            "version": "1.2.5",
-                            "download": { "binary_url": "https://cdn.test/modhub.zip" }
-                          }
-                        }
-                        """));
-                case "https://cdn.test/modhub.zip":
-                    return Task.FromResult(Bytes(hub));
-                default:
-                    return Task.FromResult(NotFound());
-            }
-        }
-
-        private static HttpResponseMessage Json(string json) => new(HttpStatusCode.OK)
-        {
-            Content = new StringContent(json, Encoding.UTF8, "application/json"),
-        };
-
-        private static HttpResponseMessage Bytes(byte[] content) => new(HttpStatusCode.OK)
-        {
-            Content = new ByteArrayContent(content),
-        };
-
-        private static HttpResponseMessage NotFound() =>
-            new(HttpStatusCode.NotFound);
     }
 }

@@ -1,4 +1,5 @@
 using System.Net.Http;
+using Re.Abi;
 using Re.Application;
 using Re.Eco.Drg;
 using Re.GameKit;
@@ -36,23 +37,33 @@ public sealed class DrgModule : ILauncherModule
         var options = services.Require<ModuleOptions>();
         var processes = services.Find<IProcessQuery>();
         var externalPlays = services.Find<IExternalPlaySessions>();
+        var handoff = services.Find<IExternalHandoff>();
 
         var steamRoot = options.Setting("RELIB_STEAM_ROOT")
             ?? options.Setting("RL_STEAM_ROOT");
         var steamOptions = new SteamDiscoveryOptions(Root: steamRoot);
-        // Both calls share Re.Steam's short discovery cache keyed by the same normalized
-        // options, so the missing-Steam report never repeats the root or library scan.
-        var environment = SteamEnvironment.Discover([DrgSteam.AppId], steamOptions);
-        var discovery = environment is null
-            ? SteamEnvironment.Describe(steamOptions)
-            : new SteamDiscoveryReport(
+        // A guest can read only the roots its grants declare, so Steam discovery runs only from
+        // explicit relib/rl steam-root settings instead of ambient home or program directories.
+        var environment = string.IsNullOrWhiteSpace(steamRoot)
+            ? null
+            : SteamEnvironment.Discover([DrgSteam.AppId], steamOptions);
+        var discovery = environment is not null
+            ? new SteamDiscoveryReport(
                 environment.Root,
                 environment.SearchedRoots,
                 environment.Libraries.Select(library => library.Root).ToArray(),
-                environment.DiscoveryDetail);
+                environment.DiscoveryDetail)
+            : string.IsNullOrWhiteSpace(steamRoot)
+                ? new SteamDiscoveryReport(
+                    null,
+                    [],
+                    [],
+                    "Steam root was not configured; set RELIB_STEAM_ROOT or RL_STEAM_ROOT.")
+                : SteamEnvironment.Describe(steamOptions);
         var app = environment?.FindApp(DrgSteam.AppId);
         var layout = DrgLayout.Create(
-            Path.Combine(paths.Data, "drg"), app?.InstallDirectory);
+            Path.Combine(paths.Data, "drg"),
+            options.Setting("RL_DRG_DIR") ?? app?.InstallDirectory);
         Func<bool> running = processes is null
             ? DrgProcess.IsRunning
             : () => ProcessProbe.IsRunning(processes, DrgSteam.ProcessNames);
@@ -67,15 +78,19 @@ public sealed class DrgModule : ILauncherModule
                     CompletedItems: update.Completed,
                     TotalItems: update.Total,
                     CurrentItem: update.Item)));
-        var integration = new DrgIntegrationSlot();
+        var serviceRuntime = services.Find<IExtensionContractRuntime>();
+        var integration = new DrgIntegrationSlot(serviceRuntime);
         services.Provide(integration);
+        var codecSlot = new DrgCodecSlot(serviceRuntime);
+        services.Provide(codecSlot);
+        var codec = new DrgPakCodecClient(codecSlot);
         var integrator = new DrgIntegrator(
             layout,
             running,
             () => environment?.FindApp(DrgSteam.AppId)?.BuildId,
             build,
-            () => integration.Provider,
-            () => integration.Status);
+            integration,
+            codec);
         var deployment = new DrgContentDeployment(layout, integrator, running);
         var transfer = options.GameProgress is null
             ? null
@@ -95,15 +110,14 @@ public sealed class DrgModule : ILauncherModule
             integrator,
             http,
             running,
-            options.Setting("RL_MODIO_TOKEN"),
+            codec,
             transfer,
             applyOverride: (profile, force, ct) =>
                 deployment.ApplyProfileAsync(profile, force, progress: null, ct),
             uninstallOverride: (force, ct) => deployment.UninstallAsync(force, ct));
         var game = new DrgGame(layout, environment, discovery, profiles, integrator, running);
-        var backups = new DrgBackupGame(layout, http, options.Setting("RL_MODIO_TOKEN"));
-        var steam = environment is null ? null : new SteamClient(environment);
-        var launch = new DrgLaunch(game, steam, running);
+        var backups = new DrgBackupGame(layout, http, codec);
+        var launch = new DrgLaunch(game, handoff, running);
         var ecosystem = new DrgPlugin(layout);
         var content = new DrgContentGame(
             profiles,
@@ -122,8 +136,8 @@ public sealed class DrgModule : ILauncherModule
         builder.AddPlugin(
             DrgProductPlugin.Id,
             new DrgProductPlugin(
-                game, profiles, mods, integrator, launch, steam, integration, deployment,
-                services.Find<IGameLaunchGate>(), externalPlays));
+                game, profiles, mods, integrator, launch, handoff, integration, deployment,
+                services.Find<IGameLaunchGate>(), externalPlays, codecSlot));
     }
 
     private sealed class DelegateProgress<T>(Action<T> report) : IProgress<T>

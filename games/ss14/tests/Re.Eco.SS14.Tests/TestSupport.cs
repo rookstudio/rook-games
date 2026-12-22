@@ -8,9 +8,44 @@ using Org.BouncyCastle.Crypto.Parameters;
 using Org.BouncyCastle.Crypto.Signers;
 using Org.BouncyCastle.Security;
 using Org.BouncyCastle.X509;
+using Re.Accounts;
 using Re.Eco.SS14;
 
 namespace Re.Eco.SS14.Tests;
+
+internal sealed class TestSS14AccountProvider : IAccountProvider
+{
+    public string Id => SS14Accounts.ProviderId;
+
+    public string DisplayName => "Space Station 14";
+
+    public IReadOnlyCollection<string> Capabilities => [SS14Accounts.Capability];
+
+    public Task<AccountLoginResult> LoginAsync(
+        AccountLoginRequest request,
+        CancellationToken ct = default) => throw new NotSupportedException();
+
+    public Task<AccountLoginResult> RefreshAsync(
+        Account account,
+        AccountCredential current,
+        CancellationToken ct = default) => throw new NotSupportedException();
+
+    public static AccountLoginResult Result(
+        string username,
+        string userId,
+        string token = "token") => new(
+        new AccountDraft(
+            userId,
+            username,
+            userId,
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["ss14:user-id"] = userId,
+                ["ss14:name"] = username,
+            },
+            DateTimeOffset.UtcNow.AddDays(10)),
+        new AccountCredential { AccessToken = token });
+}
 
 internal static class TestRoot
 {

@@ -157,7 +157,7 @@ public sealed class HsrModuleTests
         check.Available.Should().BeTrue();
         check.Mandatory.Should().BeTrue();
         check.Source.Should().Be("hoyoplay");
-        check.ExternalCommand.Should().Be("rl hsr update open");
+        check.ExternalCommand.Should().Be("rl hsr update open --allow-launch");
         check.Detail.Should().Contain("pinned");
         fixture.Http.Requests.Should().BeEmpty();
     }

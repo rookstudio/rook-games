@@ -19,6 +19,57 @@ namespace Re.Module.Terraria.Tests;
 public sealed class TerrariaModuleTests
 {
     [Fact]
+    public void SandboxGrantsDeclareStorageRootsOriginAndLaunchables()
+    {
+        var directory = Path.GetDirectoryName(typeof(TerrariaModule).Assembly.Location)!;
+        var grantsPath = Path.Combine(directory, "sandbox.grants.json");
+        File.Exists(grantsPath).Should().BeTrue(
+            "the module output must copy sandbox.grants.json");
+
+        ModuleSandboxGrants.TryParse(File.ReadAllText(grantsPath), out var grants, out var error)
+            .Should().BeTrue(error);
+        var parsed = grants!;
+        parsed.State.Should().ContainSingle().Which.Name.Should().Be("state");
+        parsed.State[0].MaxBytes.Should().BeGreaterThan(0)
+            .And.BeLessOrEqualTo(ModuleSandboxGrantsFile.MaxStorageBytes);
+        parsed.Cache.Should().ContainSingle().Which.Name.Should().Be("cache");
+        parsed.Cache[0].MaxBytes.Should().BeGreaterThan(0)
+            .And.BeLessOrEqualTo(ModuleSandboxGrantsFile.MaxStorageBytes);
+        parsed.Roots.Select(root => (root.Name, root.Role, root.Access, root.Optional))
+            .Should().BeEquivalentTo(new[]
+            {
+                ("terraria-data", "user-config", "write", true),
+                ("relib-steam-root", "library", "read", true),
+                ("steam-root", "library", "read", true),
+            });
+        parsed.Origins.Select(origin => (origin.Host, origin.Port, origin.PathPrefix))
+            .Should().Equal(("tmlapis.le0n.dev", 443, "/1.4"));
+        parsed.Launchables.Select(grant => (
+                grant.Name,
+                grant.Target,
+                grant.Schemes is null ? null : string.Join(",", grant.Schemes)))
+            .Should().Equal(
+                ("terraria-vanilla-steam", "store-app", (string?)null),
+                ("terraria-tmodloader-steam", "store-app", (string?)null),
+                ("steam-uri", "external-uri", "steam"));
+
+        var manifestPath = Path.Combine(directory, "module.json");
+        File.Exists(manifestPath).Should().BeTrue("the module output must copy module.json");
+        using var manifest = JsonDocument.Parse(File.ReadAllText(manifestPath));
+        var settings = manifest.RootElement.GetProperty("settings").EnumerateArray()
+            .Select(setting => setting.GetString()!)
+            .ToHashSet(StringComparer.Ordinal);
+        settings.Should().Contain(["RELIB_STEAM_ROOT", "RL_STEAM_ROOT", "RL_TERRARIA_DATA"]);
+        foreach (var root in parsed.Roots)
+        {
+            var setting = root.Name.StartsWith("relib-", StringComparison.Ordinal)
+                ? "RELIB_" + root.Name[6..].Replace('-', '_').ToUpperInvariant()
+                : "RL_" + root.Name.Replace('-', '_').ToUpperInvariant();
+            settings.Should().Contain(setting,
+                $"root grant '{root.Name}' must resolve from a declared manifest setting");
+        }
+    }
+    [Fact]
     public async Task BackupDeclaresWorldsPlayersModsAndExcludesLogs()
     {
         await using var fixture = await TerrariaModuleFixture.StartAsync();
@@ -947,8 +998,10 @@ public sealed class TerrariaModuleTests
 
         fixture.WriteLocalMod("CalamityMod");
         fixture.WriteEnabled("CalamityMod");
-        Directory.CreateDirectory(fixture.Layout.DataRoot);
-        var packFile = Path.Combine(fixture.Layout.DataRoot, "mods.tmodpack");
+        var selected = Path.Combine(
+            Path.GetDirectoryName(fixture.Layout.DataRoot)!, "selected");
+        Directory.CreateDirectory(selected);
+        var packFile = Path.Combine(selected, "mods.tmodpack");
         var exported = await fixture.Ok(
             "--json", "terraria", "mods", "export", packFile, "--allow-write");
         var exportPayload = TerrariaModuleFixture.Payload(exported.StandardOutput);
@@ -966,6 +1019,10 @@ public sealed class TerrariaModuleTests
         importPayload.GetProperty("missing").GetArrayLength().Should().Be(0);
         (await File.ReadAllBytesAsync(fixture.Layout.EnabledFile))
             .Should().Equal(TerrariaEnabledFile.Render(["CalamityMod"]));
+        fixture.SelectedFiles.Exports.Should().ContainSingle()
+            .Which.DestinationPath.Should().Be(Path.GetFullPath(packFile));
+        fixture.SelectedFiles.Stages.Should().ContainSingle()
+            .Which.SourcePath.Should().Be(Path.GetFullPath(packFile));
     }
 
     [Fact]

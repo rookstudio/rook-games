@@ -7,7 +7,6 @@
   "package": {
     "url": "packages/ss14-0.1.0-pre.tar.gz"
   },
-  "dependencies": [],
   "optional": false,
   "default": true,
   "group": "games",

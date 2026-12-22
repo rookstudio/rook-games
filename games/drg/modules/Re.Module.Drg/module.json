@@ -24,7 +24,7 @@
   "settings": [
     "RELIB_STEAM_ROOT",
     "RL_STEAM_ROOT",
-    "RL_MODIO_TOKEN"
+    "RL_DRG_DIR"
   ],
   "capabilities": [
     "drg:profiles",

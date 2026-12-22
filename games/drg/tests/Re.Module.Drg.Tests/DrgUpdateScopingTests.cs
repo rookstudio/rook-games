@@ -95,7 +95,7 @@ public sealed class DrgUpdateScopingTests
         profiles.Save(With(profiles.Read("other"), Mod("Beta", 200, 5, Beta)));
         profiles.Use("default");
         var http = new HttpClient(fixture.Http);
-        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout), http, () => false);
+        var mods = new DrgMods(layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), http, () => false);
         return (profiles, new DrgContentUpdateGame(mods, profiles));
     }
 

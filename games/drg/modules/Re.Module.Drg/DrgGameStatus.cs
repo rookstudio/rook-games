@@ -182,7 +182,8 @@ internal sealed class DrgGameStatus(
                         ? "rl drg mods uninstall --yes"
                         : "rl drg mods apply --allow-write"),
         };
-        var ready = app.Installed
+        var ready = status.SteamFound
+            && app.Installed
             && app.MainPakPresent
             && profile is { Readable: true }
             && integrationReady;
@@ -337,13 +338,16 @@ internal sealed class DrgGameStatus(
         InstallState(DrgStatus status)
     {
         var app = status.App;
+        if (app.Installed)
+        {
+            return (
+                LauncherGameInstallState.Installed,
+                status.SteamFound ? "Steam appmanifest 548430" : "explicit game directory",
+                Evidence(app));
+        }
         if (!status.SteamFound)
             return (LauncherGameInstallState.Unavailable, "Steam", Evidence(app));
-        return (app.Installed
-                ? LauncherGameInstallState.Installed
-                : app.InstallState,
-            "Steam appmanifest 548430",
-            Evidence(app));
+        return (app.InstallState, "Steam appmanifest 548430", Evidence(app));
     }
 
     private static LauncherGameInstallEvidence Evidence(DrgAppState app) =>

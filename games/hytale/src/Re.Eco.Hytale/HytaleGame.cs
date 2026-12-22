@@ -11,6 +11,7 @@ public sealed class HytaleGame
 {
     private readonly Func<bool> _isRunning;
     private readonly IPlayStats? _stats;
+    private readonly IPlatformEnvironment? _environment;
 
     /// <summary>Creates the product over one durable state, one discovery source and the
     /// platform's Java runtime probe.</summary>
@@ -20,7 +21,8 @@ public sealed class HytaleGame
         IJavaRuntimeProbe javaProbe,
         Func<bool>? isRunning = null,
         IProcessQuery? processes = null,
-        IPlayStats? stats = null)
+        IPlayStats? stats = null,
+        IPlatformEnvironment? environment = null)
     {
         State = state ?? throw new ArgumentNullException(nameof(state));
         Discovery = discovery ?? throw new ArgumentNullException(nameof(discovery));
@@ -28,9 +30,10 @@ public sealed class HytaleGame
         Java = new HytaleJava(javaProbe);
         Deployment = new HytaleContentDeployment(this);
         _stats = stats;
+        _environment = environment;
         _isRunning = isRunning
             ?? (processes is null
-                ? HytaleProcess.IsRunning
+                ? static () => false
                 : () => ProcessProbe.IsRunning(processes, ["HytaleClient"]));
     }
 
@@ -571,8 +574,10 @@ public sealed class HytaleGame
         {
             var imported = import.Read(new LauncherImportContext(
                 "hytale",
-                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                _environment?.GetFolderPath(Environment.SpecialFolder.UserProfile)
+                    ?? string.Empty,
+                _environment?.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
+                    ?? string.Empty,
                 Root: root),
                 ct);
             foreach (var profile in imported.Profiles)

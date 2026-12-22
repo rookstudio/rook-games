@@ -12,6 +12,10 @@ internal static class PrismInstanceArchive
     public static Task<InspectedPack> InspectAsync(string path, CancellationToken ct = default)
         => PackInspectionAdapter.InspectAsync(path, ImportPackFormat.MultiMc, "prism", ct);
 
-    public static Task<InspectedPack> InspectAsync(Stream stream, CancellationToken ct = default)
-        => PackInspectionAdapter.InspectAsync(stream, ImportPackFormat.MultiMc, "prism", ct);
+    public static Task<InspectedPack> InspectAsync(
+        Stream stream,
+        string? scratchDirectory = null,
+        CancellationToken ct = default)
+        => PackInspectionAdapter.InspectAsync(
+            stream, ImportPackFormat.MultiMc, "prism", scratchDirectory, ct);
 }

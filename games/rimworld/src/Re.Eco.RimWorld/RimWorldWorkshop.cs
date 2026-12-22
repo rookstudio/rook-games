@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using Re.Platform;
 using Re.Steam;
 
 namespace Re.Eco.RimWorld;
@@ -61,7 +62,7 @@ public sealed record RimWorldWorkshopInstall(
     IReadOnlyList<RimWorldWorkshopRecordItem> Installed,
     IReadOnlyList<RimWorldWorkshopOutdated> Refreshed,
     IReadOnlyList<string> Warnings,
-    SteamCommandResult? Steam)
+    ExternalHandoffResult? Handoff)
 {
     /// <summary>The record to persist, or null when the operation changed nothing.</summary>
     public RimWorldWorkshopRecord? Record { get; init; }
@@ -81,7 +82,7 @@ public sealed class RimWorldWorkshop
     private readonly string _root;
     private readonly string _recordPath;
     private readonly SteamEnvironment? _steam;
-    private readonly SteamClient? _client;
+    private readonly IExternalHandoff? _handoff;
     private readonly RimWorldWorkshopCatalog? _catalog;
     private readonly Func<bool> _isGameRunning;
     private readonly TimeSpan _downloadTimeout;
@@ -90,7 +91,8 @@ public sealed class RimWorldWorkshop
     /// <summary>Creates the manager over the launcher's RimWorld data root.</summary>
     /// <param name="dataRoot">The launcher-owned RimWorld data root.</param>
     /// <param name="steam">The discovered Steam environment, or null when Steam is absent.</param>
-    /// <param name="client">The Steam client boundary, or null when it may not be started.</param>
+    /// <param name="handoff">The host-owned external handoff seam used to ask Steam to download;
+    /// the module never starts the Steam client itself.</param>
     /// <param name="isGameRunning">Whether RimWorld is running, so an enable can be refused.</param>
     /// <param name="downloadTimeout">How long one item may take to settle.</param>
     /// <param name="delay">The wait used between settle samples; tests replace it.</param>
@@ -99,7 +101,7 @@ public sealed class RimWorldWorkshop
     public RimWorldWorkshop(
         string dataRoot,
         SteamEnvironment? steam = null,
-        SteamClient? client = null,
+        IExternalHandoff? handoff = null,
         Func<bool>? isGameRunning = null,
         TimeSpan? downloadTimeout = null,
         Func<TimeSpan, CancellationToken, Task>? delay = null,
@@ -109,7 +111,7 @@ public sealed class RimWorldWorkshop
         _root = Path.GetFullPath(dataRoot);
         _recordPath = Path.Combine(_root, "workshop.json");
         _steam = steam;
-        _client = client;
+        _handoff = handoff;
         _catalog = catalog;
         _isGameRunning = isGameRunning ?? (() => false);
         _downloadTimeout = downloadTimeout ?? TimeSpan.FromMinutes(10);
@@ -221,15 +223,16 @@ public sealed class RimWorldWorkshop
             throw new InvalidOperationException("No Workshop item was named.");
         if (_steam is null)
             throw new InvalidOperationException("Steam was not found; Workshop content cannot be fetched.");
-        if (_client is null)
-        {
-            throw new InvalidOperationException(
-                "Fetching Workshop content starts the Steam client; re-run with the launch consent.");
-        }
         if (!allowLaunch)
         {
             throw new InvalidOperationException(
                 "Fetching Workshop content starts the Steam client; re-run with --allow-launch.");
+        }
+        if (_handoff is null)
+        {
+            throw new InvalidOperationException(
+                "The host has no external handoff service, so the Steam client cannot be asked to "
+                + "download Workshop content.");
         }
 
         var record = Read();
@@ -241,15 +244,21 @@ public sealed class RimWorldWorkshop
                 .Where(id => !recorded.ContainsKey(id) || _steam.WorkshopItem(AppId, id) is null)
                 .ToArray();
         var warnings = new List<string>();
-        SteamCommandResult? steam = null;
+        ExternalHandoffResult? handoff = null;
         if (missing.Length > 0)
         {
-            steam = await _client.DownloadWorkshopAsync(AppId, missing, ct).ConfigureAwait(false);
-            if (!steam.Started)
+            if (string.IsNullOrWhiteSpace(_steam.Executable))
+            {
+                throw new InvalidOperationException(
+                    "The Steam client executable was not found; Workshop content cannot be fetched.");
+            }
+            var request = RimWorldSteamHandoff.DownloadWorkshop(_steam, AppId, missing);
+            handoff = await _handoff.HandoffAsync(request, ct).ConfigureAwait(false);
+            if (!handoff.Started)
             {
                 throw new InvalidOperationException(
                     "The Steam client did not accept the Workshop download request: "
-                    + (string.IsNullOrWhiteSpace(steam.Error) ? steam.Output : steam.Error));
+                    + RimWorldSteamHandoff.ErrorText(handoff));
             }
         }
 
@@ -279,7 +288,7 @@ public sealed class RimWorldWorkshop
             [.. recorded.Values
                 .OrderBy(item => item.PackageId, StringComparer.OrdinalIgnoreCase)
                 .Take(MaximumRecordedItems)]);
-        return new RimWorldWorkshopInstall(installed, [], warnings, steam)
+        return new RimWorldWorkshopInstall(installed, [], warnings, handoff)
         {
             Record = installed.Count > 0 ? next : null,
         };

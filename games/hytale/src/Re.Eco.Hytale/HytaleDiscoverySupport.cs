@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using Re.GameKit.Installs;
+using Re.Platform;
 
 namespace Re.Eco.Hytale;
 
@@ -35,6 +36,13 @@ internal static class HytaleDiscoverySupport
     {
         if (!string.IsNullOrWhiteSpace(options.Home))
             return Path.GetFullPath(options.Home.Trim());
+        if (options.Environment is { } environment)
+        {
+            var platformProfile = environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (!string.IsNullOrWhiteSpace(platformProfile))
+                return platformProfile;
+            return environment.GetEnvironmentVariable("HOME") ?? Environment.CurrentDirectory;
+        }
         var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         if (!string.IsNullOrWhiteSpace(profile))
             return profile;
@@ -45,9 +53,11 @@ internal static class HytaleDiscoverySupport
     {
         if (!string.IsNullOrWhiteSpace(options.LocalAppData))
             return Path.GetFullPath(options.LocalAppData.Trim());
-        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        if (!string.IsNullOrWhiteSpace(local))
-            return local;
+        var platformLocal = options.Environment is { } localEnvironment
+            ? localEnvironment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)
+            : Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (!string.IsNullOrWhiteSpace(platformLocal))
+            return platformLocal;
         return DataHome(options, Home(options));
     }
 
@@ -55,14 +65,18 @@ internal static class HytaleDiscoverySupport
     {
         if (!string.IsNullOrWhiteSpace(options.XdgDataHome))
             return Path.GetFullPath(options.XdgDataHome.Trim());
-        var xdg = Environment.GetEnvironmentVariable("XDG_DATA_HOME");
+        var xdg = options.Environment is { } environment
+            ? environment.GetEnvironmentVariable("XDG_DATA_HOME")
+            : Environment.GetEnvironmentVariable("XDG_DATA_HOME");
         if (!string.IsNullOrWhiteSpace(xdg))
             return Path.GetFullPath(xdg.Trim());
         if (OperatingSystem.IsWindows())
         {
             if (!string.IsNullOrWhiteSpace(options.AppData))
                 return Path.GetFullPath(options.AppData.Trim());
-            var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            var appData = options.Environment is { } windowsEnvironment
+                ? windowsEnvironment.GetFolderPath(Environment.SpecialFolder.ApplicationData)
+                : Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
             if (!string.IsNullOrWhiteSpace(appData))
                 return appData;
         }
@@ -181,7 +195,7 @@ internal static class HytaleDiscoverySupport
         return null;
     }
 
-    public static string? ReadHyprismInstanceRoot(string root)
+    public static string? ReadHyprismInstanceRoot(string root, IPlatformEnvironment? optionsEnvironment = null)
     {
         foreach (var name in new[] { "Config.json", "config.json" })
         {
@@ -196,7 +210,9 @@ internal static class HytaleDiscoverySupport
                 {
                     return null;
                 }
-                value = Environment.ExpandEnvironmentVariables(value.Trim());
+                value = optionsEnvironment is { } platform
+                    ? platform.ExpandEnvironmentVariables(value.Trim())
+                    : Environment.ExpandEnvironmentVariables(value.Trim());
                 return Path.IsPathRooted(value)
                     ? Path.GetFullPath(value)
                     : Path.GetFullPath(Path.Combine(root, value));

@@ -75,10 +75,12 @@ public sealed class ModuleManifestTests
                 registryValue.GetProperty("minHostApi").GetInt32()
                     .Should().Be(ModuleContract.Version);
                 registryValue.GetProperty("version").GetString().Should().Be(versionText!);
-                var dependencies = registryValue.GetProperty("dependencies").EnumerateArray()
-                    .Select(item => item.GetProperty("id").GetString())
-                    .Where(dependency => dependency is not null)
-                    .ToArray();
+                var dependencies = registryValue.TryGetProperty("dependencies", out var dependenciesElement)
+                    ? dependenciesElement.EnumerateArray()
+                        .Select(item => item.GetProperty("id").GetString())
+                        .Where(dependency => dependency is not null)
+                        .ToArray()
+                    : [];
                 var after = value.TryGetProperty("after", out var afterElement)
                     ? afterElement.EnumerateArray()
                         .Select(item => item.GetString())
@@ -169,7 +171,10 @@ public sealed class ModuleManifestTests
         var launch = new LaunchWorkflow(host, workspace, reconciliation);
         services.Provide(launch);
         services.Provide<ILaunchWorkflow>(launch);
-        new TestAccounts().ProvideTo(services);
+        var accounts = new TestAccounts();
+        accounts.ProvideTo(services);
+        services.Provide<IAccountLaunchWorkflow>(
+            new AccountLaunchWorkflow(accounts.Repository, accounts.Service, launch));
         return services;
     }
 
@@ -225,16 +230,52 @@ public sealed class ModuleManifestTests
                     discovered.Add(new DiscoveredModule(
                         Path.GetFileName(gameDirectory)!, moduleDirectory, manifestPath));
                 }
-                else if (Directory.EnumerateFiles(moduleDirectory, "*.csproj").Any())
+                else if (Directory.EnumerateFiles(moduleDirectory, "*.csproj").Any()
+                    && !IsDeclaredComponentProject(gameDirectory, moduleDirectory))
                 {
                     throw new InvalidOperationException(
                         $"{moduleDirectory} has a module project but no module.json; it would "
-                        + "never be packaged or discovered by the gate.");
+                        + "never be packaged or discovered by the gate unless a sibling package "
+                        + "declares it in components.json.");
                 }
             }
         }
 
         return [.. discovered];
+    }
+
+    /// <summary>A component project has no module.json of its own: it is an assembly carried by a
+    /// sibling package's components.json. It is accepted here only when that declaration names the
+    /// project's assembly; an orphan module project is still refused.</summary>
+    private static bool IsDeclaredComponentProject(string gameDirectory, string moduleDirectory)
+    {
+        var project = Directory.EnumerateFiles(moduleDirectory, "*.csproj").Single();
+        var assemblyName = System.Xml.Linq.XDocument.Load(project)
+            .Descendants()
+            .FirstOrDefault(element => element.Name.LocalName == "AssemblyName")?.Value
+            ?? Path.GetFileNameWithoutExtension(project);
+        var assemblyFile = assemblyName + ".dll";
+        foreach (var declaration in Directory.EnumerateFiles(
+                     Path.Combine(gameDirectory, "modules"),
+                     "components.json",
+                     SearchOption.AllDirectories))
+        {
+            using var document = JsonDocument.Parse(File.ReadAllText(declaration));
+            if (!document.RootElement.TryGetProperty("components", out var components)
+                || components.ValueKind != JsonValueKind.Array)
+            {
+                continue;
+            }
+            foreach (var component in components.EnumerateArray())
+            {
+                if (component.TryGetProperty("assembly", out var assembly)
+                    && string.Equals(assembly.GetString(), assemblyFile, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static string RepositoryRoot()

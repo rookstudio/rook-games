@@ -50,7 +50,7 @@ public sealed class TerrariaGameTests : IDisposable
     [Fact]
     public async Task LaunchRefusesASecondTModLoaderSession()
     {
-        var (game, runner) = GameWithRunner(
+        var (game, handoff) = GameWithHandoff(
             tmodLoader: true,
             terraria: true,
             isGameRunning: () => true);
@@ -61,13 +61,13 @@ public sealed class TerrariaGameTests : IDisposable
         result.Accepted.Should().BeFalse();
         result.LaunchOutcome.Should().Be(TerrariaLaunchOutcome.Refused);
         result.Error.Should().Contain("already running");
-        runner.Requests.Should().BeEmpty();
+        handoff.Requests.Should().BeEmpty();
     }
 
     [Fact]
     public async Task LaunchRefusesAManagedTModLoaderSession()
     {
-        var (game, runner) = GameWithRunner(
+        var (game, handoff) = GameWithHandoff(
             tmodLoader: true,
             terraria: true,
             processes: new ManagedRuntimeQuery());
@@ -78,7 +78,7 @@ public sealed class TerrariaGameTests : IDisposable
         result.Accepted.Should().BeFalse();
         result.LaunchOutcome.Should().Be(TerrariaLaunchOutcome.Refused);
         result.Error.Should().Contain("already running");
-        runner.Requests.Should().BeEmpty();
+        handoff.Requests.Should().BeEmpty();
     }
 
     [Fact]
@@ -98,16 +98,62 @@ public sealed class TerrariaGameTests : IDisposable
     [Fact]
     public async Task PlayAsksSteamOnlyWhenBothAppsAreInstalled()
     {
-        var (game, runner) = GameWithRunner(tmodLoader: true, terraria: true);
+        var (game, handoff) = GameWithHandoff(tmodLoader: true, terraria: true);
         var result = await game.LaunchAsync(
             TerrariaEdition.TModLoader, allowLaunch: true, null, default);
 
         result.Accepted.Should().BeTrue();
         result.LaunchOutcome.Should().Be(TerrariaLaunchOutcome.ExternalHandoff);
         result.Steam.Should().NotBeNull();
-        result.Steam!.ExitCode.Should().Be(0);
-        runner.Requests.Should().ContainSingle()
-            .Which.Arguments.Should().Contain("steam://run/1281930");
+        result.Steam!.AwaitingSteam.Should().BeTrue();
+        result.Steam.ExitCode.Should().BeNull("a Steam handoff has no launcher-owned exit code");
+        var request = handoff.Requests.Should().ContainSingle().Subject;
+        request.Target.Should().Be("steam://run/1281930");
+        request.Scheme.Should().Be("steam");
+        request.Name.Should().Be(TerrariaSteamHandoff.SteamUriName);
+        request.Arguments.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task LaunchWithArgumentsHandsOffTheStoreAppInvocation()
+    {
+        var (game, handoff) = GameWithHandoff(tmodLoader: true, terraria: true);
+
+        var result = await game.LaunchAsync(
+            TerrariaEdition.TModLoader,
+            allowLaunch: true,
+            ["-join", "127.0.0.1", "-port", "7777"],
+            default);
+
+        result.Accepted.Should().BeTrue();
+        var request = handoff.Requests.Should().ContainSingle().Subject;
+        Path.GetDirectoryName(request.Target).Should().Be(game.Environment!.Root);
+        request.Target.Should().EndWith(
+            OperatingSystem.IsWindows() ? "steam.exe" : "steam.sh");
+        request.Arguments.Should().Equal(
+            "-applaunch", "1281930", "-join", "127.0.0.1", "-port", "7777");
+        request.Name.Should().Be(TerrariaSteamHandoff.TModLoaderStoreAppName);
+        request.Scheme.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task InstallWithConsentHandsOffBothSteamInstallUris()
+    {
+        var (game, handoff) = GameWithHandoff(tmodLoader: false, terraria: false);
+
+        var result = await game.InstallAsync(
+            TerrariaEdition.TModLoader, allowLaunch: true, default);
+
+        result.Accepted.Should().BeTrue();
+        result.Preview.Should().BeFalse();
+        result.Steam.Should().NotBeNull();
+        result.Steam!.AwaitingSteam.Should().BeTrue();
+        handoff.Requests.Select(request => request.Target)
+            .Should().Equal("steam://install/105600", "steam://install/1281930");
+        handoff.Requests.Should().OnlyContain(request =>
+            request.Scheme == "steam"
+            && request.Name == TerrariaSteamHandoff.SteamUriName
+            && request.Arguments == null);
     }
 
     [Fact]
@@ -127,8 +173,14 @@ public sealed class TerrariaGameTests : IDisposable
     [Fact]
     public async Task RejectedSteamLaunchIsRefusedWithoutAnExitCode()
     {
-        var (game, _) = GameWithRunner(
-            tmodLoader: true, terraria: true, new RecordingRunner { Accept = false });
+        var (game, handoff) = GameWithHandoff(
+            tmodLoader: true,
+            terraria: true,
+            handoff: new FakeExternalHandoff
+            {
+                Accept = false,
+                Error = "Steam did not start.",
+            });
         var result = await game.LaunchAsync(
             TerrariaEdition.TModLoader, allowLaunch: true, null, default);
 
@@ -137,6 +189,8 @@ public sealed class TerrariaGameTests : IDisposable
         result.Steam!.AwaitingSteam.Should().BeFalse();
         result.Steam.ExitCode.Should().BeNull();
         result.Error.Should().Contain("Steam did not start");
+        handoff.Requests.Should().ContainSingle()
+            .Which.Target.Should().Be("steam://run/1281930");
     }
 
     [Fact]
@@ -181,9 +235,23 @@ public sealed class TerrariaGameTests : IDisposable
         status.Vanilla.StateFlags.Should().Be(4);
         status.ReadyToPlay.Should().BeTrue();
         status.SteamClient.Running.Should().BeFalse();
-        status.SteamClient.Detail.Should().Contain("no pid file");
+        status.SteamClient.Detail.Should().Contain("not running");
         status.SteamOwnership.Known.Should().BeFalse();
         status.SteamOwnership.Owned.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task StatusClientStateUsesTheHostProcessQuery()
+    {
+        var processes = new StubProcessQuery().Running("steam", 55);
+        var (game, _) = GameWithHandoff(
+            tmodLoader: true, terraria: true, processes: processes);
+
+        var status = await game.StatusAsync(default);
+
+        status.SteamClient.Running.Should().BeTrue();
+        status.SteamClient.Pid.Should().Be(55);
+        status.SteamClient.Detail.Should().Contain("55");
     }
 
     [Fact]
@@ -237,8 +305,8 @@ public sealed class TerrariaGameTests : IDisposable
         var game = new TerrariaGame(
             layout,
             environment: null,
-            steam: null,
-            mods: new TerrariaMods(layout, environment: null, steam: null, catalog: null),
+            handoff: null,
+            mods: new TerrariaMods(layout, environment: null, handoff: null, catalog: null),
             discovery);
 
         var status = await game.StatusAsync(default);
@@ -253,12 +321,12 @@ public sealed class TerrariaGameTests : IDisposable
     }
 
     private TerrariaGame Game(bool tmodLoader, bool terraria) =>
-        GameWithRunner(tmodLoader, terraria).Game;
+        GameWithHandoff(tmodLoader, terraria).Game;
 
-    private (TerrariaGame Game, RecordingRunner Runner) GameWithRunner(
+    private (TerrariaGame Game, FakeExternalHandoff Handoff) GameWithHandoff(
         bool tmodLoader,
         bool terraria,
-        RecordingRunner? runner = null,
+        FakeExternalHandoff? handoff = null,
         Func<bool>? isGameRunning = null,
         IProcessQuery? processes = null)
     {
@@ -272,19 +340,18 @@ public sealed class TerrariaGameTests : IDisposable
         var environment = SteamEnvironment.Discover(
             [105600, 1281930],
             new SteamDiscoveryOptions(Root: root, Home: _root))!;
-        runner ??= new RecordingRunner();
+        handoff ??= new FakeExternalHandoff();
         var layout = TerrariaLayout.FromDataRoot(Path.Combine(_root, "save"));
-        var mods = new TerrariaMods(
-            layout, environment, new SteamClient(environment, runner), catalog: null);
+        var mods = new TerrariaMods(layout, environment, handoff, catalog: null);
         return (
             new TerrariaGame(
                 layout,
                 environment,
-                new SteamClient(environment, runner),
+                handoff,
                 mods,
                 isGameRunning: isGameRunning,
-                processes: processes),
-            runner);
+                processes: processes ?? new StubProcessQuery()),
+            handoff);
     }
 
     private sealed class ManagedRuntimeQuery : IProcessQuery
@@ -319,18 +386,4 @@ public sealed class TerrariaGameTests : IDisposable
             """);
     }
 
-    private sealed class RecordingRunner : ISteamCommandRunner
-    {
-        public List<SteamCommandSpec> Requests { get; } = [];
-
-        public bool Accept { get; init; } = true;
-
-        public Task<SteamCommandResult> RunAsync(SteamCommandSpec spec, CancellationToken ct)
-        {
-            Requests.Add(spec);
-            return Task.FromResult(Accept
-                ? new SteamCommandResult(true, 0, string.Empty, string.Empty)
-                : new SteamCommandResult(false, null, string.Empty, "Steam did not start."));
-        }
-    }
 }

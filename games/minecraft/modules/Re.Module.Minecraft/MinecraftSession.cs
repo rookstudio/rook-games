@@ -4,29 +4,20 @@ using Re.Eco.Minecraft;
 
 namespace Re.Module.Minecraft;
 
-/// <summary>One provider-derived Minecraft game session for an online launch. The values come from
-/// the account broker's operation-scoped material lease; the launch consumes only the provider's
-/// access-token material and never reads the secret itself. Disposing releases every leased
-/// value.</summary>
-internal sealed class MinecraftSession : IAsyncDisposable
+/// <summary>One provider-derived Minecraft session profile for an online launch. Only the
+/// provider's explicitly non-secret visible facts (username, uuid, user-type) are ever held here;
+/// the access token is mapped to <see cref="MinecraftLaunch.AccessToken"/> and injected by the
+/// host at the process boundary. Nothing in this type can read or expose the token value.</summary>
+internal sealed class MinecraftSession
 {
-    private static readonly string[] RequiredNames =
-        ["username", "uuid", "user-type", "access-token"];
+    private const string DefaultUserType = "msa";
+    private static readonly string[] VisibleNames = ["username", "uuid", "user-type"];
 
-    private readonly AccountSessionLease _lease;
-
-    private MinecraftSession(
-        AccountSessionLease lease,
-        string username,
-        string uuid,
-        string userType,
-        LaunchSecretMaterial accessToken)
+    private MinecraftSession(string username, string uuid, string userType)
     {
-        _lease = lease;
         Username = username;
         Uuid = uuid;
         UserType = userType;
-        AccessToken = accessToken;
     }
 
     /// <summary>The provider-supplied Minecraft profile name.</summary>
@@ -41,91 +32,92 @@ internal sealed class MinecraftSession : IAsyncDisposable
     /// <summary>The generic launch identity the launch pipeline decodes.</summary>
     public string LaunchIdentity => MinecraftLaunch.SessionIdentity(Username, Uuid, UserType);
 
-    /// <summary>The provider-owned access token projected to the launch placeholder.</summary>
-    public LaunchSecretMaterial AccessToken { get; }
+    /// <summary>The mapping from provider secret material names to the launch placeholder the
+    /// ecosystem expects. Only the access token is secret; profile facts are visible values.</summary>
+    internal static AccountLaunchMaterialRequest MaterialRequest(Account account) =>
+        new(
+            account.Id,
+            MinecraftLaunch.SessionCapability,
+            Placeholders: new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["access-token"] = MinecraftLaunch.AccessToken,
+            });
 
-    /// <summary>Acquires the <c>minecraft:game-session</c> material for an account and validates
-    /// the exact provider-supplied value names. Unknown, duplicate, missing or blank values refuse
-    /// the session as incomplete.</summary>
-    public static async Task<MinecraftSession> AcquireAsync(
-        IAccountSessionBroker accountSessions,
-        Account account,
-        CancellationToken ct = default)
+    /// <summary>Builds a syntactically valid provisional identity from account metadata for the
+    /// host-bound launch probe that returns the provider's visible facts. The probe never starts a
+    /// process; its result is discarded and the real launch uses the provider's visible facts.</summary>
+    internal static string ProvisionalLaunchIdentity(Account account)
     {
-        ArgumentNullException.ThrowIfNull(accountSessions);
-        ArgumentNullException.ThrowIfNull(account);
-        var lease = await accountSessions
-            .AcquireMaterialAsync(account, MinecraftLaunch.SessionCapability, ct: ct)
-            .ConfigureAwait(false);
-        try
+        var uuid = account.Profiles?.GetValueOrDefault("minecraft:java") ?? account.ProfileId;
+        if (string.IsNullOrWhiteSpace(uuid) || !Guid.TryParse(uuid, out _))
+            uuid = Guid.Empty.ToString();
+        var username = account.Username;
+        if (username.Length is < 3 or > 16
+            || username.Any(character => !IsAsciiLetterOrDigit(character) && character != '_'))
         {
-            var materials = new Dictionary<string, AccountSecretMaterial>(
-                StringComparer.Ordinal);
-            foreach (var material in lease.Materials)
-            {
-                if (material is null
-                    || !RequiredNames.Contains(material.Name, StringComparer.Ordinal))
-                {
-                    throw Incomplete(
-                        $"Minecraft session returned unknown material '{material?.Name}'.");
-                }
-                if (!materials.TryAdd(material.Name, material))
-                {
-                    throw Incomplete(
-                        $"Minecraft session returned duplicate material '{material.Name}'.");
-                }
-            }
-            foreach (var name in RequiredNames)
-            {
-                if (!materials.ContainsKey(name))
-                    throw Incomplete($"Minecraft session is missing material '{name}'.");
-            }
-
-            var username = await ReadAsync(materials["username"], ct).ConfigureAwait(false);
-            var uuid = await ReadAsync(materials["uuid"], ct).ConfigureAwait(false);
-            var userType = await ReadAsync(materials["user-type"], ct).ConfigureAwait(false);
-            if (!Guid.TryParse(uuid, out _))
-            {
-                throw Incomplete(
-                    $"Minecraft session material 'uuid' is not a UUID: '{uuid}'.");
-            }
-            try
-            {
-                MinecraftLaunch.ValidateSessionUserType(userType);
-            }
-            catch (InvalidOperationException exception)
-            {
-                throw Incomplete(exception.Message);
-            }
-
-            var token = materials["access-token"];
-            if (string.IsNullOrWhiteSpace(token.Reference.Value))
-                throw Incomplete("Minecraft session material 'access-token' is blank.");
-            var accessToken = new LaunchSecretMaterial(
-                token.Provider,
-                token.Source,
-                token.Reference,
-                MinecraftLaunch.AccessToken,
-                lease.ExpiresUtc ?? token.ExpiryUtc);
-            return new MinecraftSession(lease, username, uuid, userType, accessToken);
+            username = "Player";
         }
-        catch
-        {
-            await lease.DisposeAsync().ConfigureAwait(false);
-            throw;
-        }
+        return MinecraftLaunch.SessionIdentity(username, uuid, DefaultUserType);
     }
 
-    private static Task<string> ReadAsync(AccountSecretMaterial material, CancellationToken ct) =>
-        material.Source.UseAsync(
-            material.Reference,
-            value => string.IsNullOrWhiteSpace(value)
-                ? throw Incomplete($"Minecraft session material '{material.Name}' is blank.")
-                : Task.FromResult(value),
-            ct);
+    /// <summary>Acquires only the provider's visible profile facts through the host-owned account
+    /// launch workflow. The workflow maps the secret access token to the launch placeholder and
+    /// disposes its lease before returning.</summary>
+    internal static async Task<MinecraftSession> ResolveAsync(
+        IAccountLaunchWorkflow workflow,
+        Account account,
+        ApplicationLaunchRequest probeRequest,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(workflow);
+        ArgumentNullException.ThrowIfNull(account);
+        ArgumentNullException.ThrowIfNull(probeRequest);
+        var result = await workflow
+            .LaunchAsync(probeRequest, MaterialRequest(account), ct)
+            .ConfigureAwait(false);
+        return FromVisibleValues(result.VisibleValues);
+    }
+
+    internal static MinecraftSession FromVisibleValues(
+        IReadOnlyDictionary<string, string> visibleValues)
+    {
+        ArgumentNullException.ThrowIfNull(visibleValues);
+        var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (name, value) in visibleValues)
+        {
+            if (!VisibleNames.Contains(name, StringComparer.Ordinal))
+                continue;
+            if (string.IsNullOrWhiteSpace(value))
+                throw Incomplete($"Minecraft session material '{name}' is blank.");
+            values[name] = value;
+        }
+        foreach (var name in VisibleNames)
+        {
+            if (!values.ContainsKey(name))
+                throw Incomplete($"Minecraft session is missing visible material '{name}'.");
+        }
+
+        var username = values["username"];
+        var uuid = values["uuid"];
+        var userType = values["user-type"];
+        if (!Guid.TryParse(uuid, out _))
+            throw Incomplete($"Minecraft session material 'uuid' is not a UUID: '{uuid}'.");
+        try
+        {
+            MinecraftLaunch.ValidateSessionUserType(userType);
+        }
+        catch (InvalidOperationException exception)
+        {
+            throw Incomplete(exception.Message);
+        }
+        return new MinecraftSession(username, uuid, userType);
+    }
 
     private static AccountProviderException Incomplete(string message) =>
         new("session-incomplete", message);
 
-    public ValueTask DisposeAsync() => _lease.DisposeAsync();
+    private static bool IsAsciiLetterOrDigit(char character) =>
+        character is >= 'A' and <= 'Z'
+            or >= 'a' and <= 'z'
+            or >= '0' and <= '9';
 }

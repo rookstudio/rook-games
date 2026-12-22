@@ -23,13 +23,13 @@ internal sealed class DrgBackupGame
 
     private readonly DrgLayout _layout;
     private readonly HttpClient? _http;
-    private readonly string? _token;
+    private readonly IDrgPakCodec? _codec;
 
-    internal DrgBackupGame(DrgLayout layout, HttpClient? http = null, string? token = null)
+    internal DrgBackupGame(DrgLayout layout, HttpClient? http = null, IDrgPakCodec? codec = null)
     {
         _layout = layout ?? throw new ArgumentNullException(nameof(layout));
         _http = http;
-        _token = string.IsNullOrWhiteSpace(token) ? null : token.Trim();
+        _codec = codec;
     }
 
     /// <summary>Builds the backup set from the current profile documents. An unreadable profile
@@ -106,8 +106,8 @@ internal sealed class DrgBackupGame
                 throw new InvalidOperationException(
                     "DRG backup restore needs an HTTP client to re-fetch mod.io content.");
             }
-            var client = new DrgModIoClient(_http, _token);
-            var fetcher = new DrgModFetcher(_layout, client, _http);
+            var client = new DrgModIoClient(_http);
+            var fetcher = new DrgModFetcher(_layout, client, _http, _codec);
             foreach (var item in remote)
             {
                 ct.ThrowIfCancellationRequested();

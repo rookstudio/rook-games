@@ -56,7 +56,10 @@ public static class HoYoComposition
         var options = services.Require<ModuleOptions>();
 
         var platform = services.Find<IHoYoPlatform>()
-            ?? new HoYoSystemPlatform(environment, services.Find<IProcessSessions>());
+            ?? new HoYoSystemPlatform(
+                environment,
+                services.Find<IProcessSessions>(),
+                services.Find<IExternalHandoff>());
         var settings = new HoYoSettingsStore(store, game);
         var discovery = new HoYoDiscovery(
             game,

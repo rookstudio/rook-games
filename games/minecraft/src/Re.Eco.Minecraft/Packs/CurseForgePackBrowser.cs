@@ -28,13 +28,12 @@ internal sealed class CurseForgePackBrowser
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
-    private readonly string _apiKey;
+    private readonly string? _apiKey;
     private readonly HttpClient _http;
 
-    public CurseForgePackBrowser(string apiKey, HttpClient http)
+    public CurseForgePackBrowser(string? apiKey, HttpClient http)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(apiKey);
-        _apiKey = apiKey;
+        _apiKey = string.IsNullOrWhiteSpace(apiKey) ? null : apiKey;
         _http = http ?? throw new ArgumentNullException(nameof(http));
     }
 
@@ -251,8 +250,10 @@ internal sealed class CurseForgePackBrowser
         if (!url.StartsWith(ApiBase, StringComparison.Ordinal))
             throw new PackResolutionException("The pack browser refused a non-CurseForge API address.");
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
-        // The key rides only on API requests, never on a CDN archive download and never in output.
-        request.Headers.TryAddWithoutValidation("x-api-key", _apiKey);
+        // A configured key rides only on API requests, never on a CDN archive download and never in
+        // output. In the guest sandbox the host credential grant injects the header instead.
+        if (_apiKey is not null)
+            request.Headers.TryAddWithoutValidation("x-api-key", _apiKey);
         var response = await _http.SendAsync(request, ct).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
         {

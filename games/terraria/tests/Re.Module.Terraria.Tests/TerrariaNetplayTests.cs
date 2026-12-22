@@ -237,6 +237,10 @@ public sealed class TerrariaNetplayTests
         gate.GameIds.Should().Equal("eco:terraria");
         gate.InstanceIds.Should().Equal(ContentInstanceIds.Single);
         fixture.Plays.Started.Should().ContainSingle();
+        var request = fixture.Handoff.Requests.Should().ContainSingle().Subject;
+        request.Arguments.Should().Equal(
+            "-applaunch", "1281930", "-join", "127.0.0.1", "-port", "7777");
+        request.Name.Should().Be(TerrariaSteamHandoff.TModLoaderStoreAppName);
     }
 
     [Fact]

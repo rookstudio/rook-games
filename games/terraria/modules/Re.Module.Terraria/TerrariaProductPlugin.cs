@@ -19,14 +19,17 @@ internal sealed class TerrariaProductPlugin(
     TerrariaModCatalog catalog,
     IProgress<OperationProgress>? operationProgress,
     IExternalPlaySessions? externalPlays = null,
-    IGameLaunchGate? launchGate = null) : IPlugin
+    IGameLaunchGate? launchGate = null,
+    ISelectedFileAccess? selectedFiles = null,
+    string? stagingRoot = null) : IPlugin
 {
     internal static readonly PluginId Id = new("re.product.terraria");
 
     public void Configure(IPluginBuilder builder)
     {
         builder.Export<ITerrariaOperations>(_ => new TerrariaOperations(
-            game, mods, catalog, operationProgress, externalPlays, launchGate));
+            game, mods, catalog, operationProgress, externalPlays, launchGate,
+            selectedFiles, stagingRoot));
         builder.AddCommandsFromAssembly(
             typeof(TerrariaProductPlugin).Assembly, typeof(ITerrariaOperations));
     }
@@ -44,7 +47,9 @@ internal sealed class TerrariaOperations(
     TerrariaModCatalog catalog,
     IProgress<OperationProgress>? operationProgress,
     IExternalPlaySessions? externalPlays = null,
-    IGameLaunchGate? launchGate = null) : ITerrariaOperations
+    IGameLaunchGate? launchGate = null,
+    ISelectedFileAccess? selectedFiles = null,
+    string? stagingRoot = null) : ITerrariaOperations
 {
     public async Task<ProductCommandResult> ExecuteAsync(
         string operation,
@@ -475,12 +480,37 @@ internal sealed class TerrariaOperations(
             return ProductCommandResult.Failure(
                 "Exporting a modpack writes a file. Re-run with --allow-write.");
         var listing = await mods.ListWithIssuesAsync(ct).ConfigureAwait(false);
-        var pack = await TerrariaLocalData.ExportAsync(
-            game.Layout, listing.Mods, input.File, ct).ConfigureAwait(false);
+        var destination = Path.GetFullPath(input.File);
+        TerrariaModpack pack;
+        if (selectedFiles is null)
+        {
+            pack = await TerrariaLocalData.ExportAsync(
+                game.Layout, listing.Mods, destination, ct).ConfigureAwait(false);
+        }
+        else
+        {
+            var directory = StagingDirectory();
+            Directory.CreateDirectory(directory);
+            var staged = Path.Combine(
+                directory,
+                "modpack-" + Guid.NewGuid().ToString("N") + ".tmodpack");
+            try
+            {
+                pack = await TerrariaLocalData.ExportAsync(
+                    game.Layout, listing.Mods, staged, ct).ConfigureAwait(false);
+                await selectedFiles.ExportOutputAsync(
+                    new SelectedFileExportRequest(staged, destination, Replace: true), ct)
+                    .ConfigureAwait(false);
+            }
+            finally
+            {
+                TryDelete(staged);
+            }
+        }
         return new ProductCommandResult(
             true,
             [
-                new ResultField("Modpack", Path.GetFullPath(input.File)),
+                new ResultField("Modpack", destination),
                 new ResultField("Mods", pack.Mods.Count.ToString(CultureInfo.InvariantCulture)),
                 new ResultField("Format", pack.Format),
             ],
@@ -494,8 +524,29 @@ internal sealed class TerrariaOperations(
         if (!input.AllowWrite)
             return ProductCommandResult.Failure(
                 "Importing a modpack rewrites enabled.json. Re-run with --allow-write.");
-        var result = await TerrariaLocalData.ImportAsync(
-            game.Layout, input.File, ct, mods).ConfigureAwait(false);
+        TerrariaModpackImport result;
+        if (selectedFiles is null)
+        {
+            result = await TerrariaLocalData.ImportAsync(
+                game.Layout, Path.GetFullPath(input.File), ct, mods).ConfigureAwait(false);
+        }
+        else
+        {
+            var directory = StagingDirectory();
+            Directory.CreateDirectory(directory);
+            var staged = await selectedFiles.StageInputAsync(
+                new SelectedFileStageRequest(Path.GetFullPath(input.File), directory),
+                ct).ConfigureAwait(false);
+            try
+            {
+                result = await TerrariaLocalData.ImportAsync(
+                    game.Layout, staged.Path, ct, mods).ConfigureAwait(false);
+            }
+            finally
+            {
+                TryDelete(staged.Path);
+            }
+        }
         var fields = new List<ResultField>
         {
             new("Enabled", result.Enabled.Count == 0
@@ -508,6 +559,24 @@ internal sealed class TerrariaOperations(
                 "Not installed locally: " + string.Join(", ", result.Missing)));
         fields.Add(new ResultField("Next", "Start tModLoader to load the enabled set."));
         return new ProductCommandResult(true, fields, result);
+    }
+
+    private string StagingDirectory() =>
+        string.IsNullOrWhiteSpace(stagingRoot)
+            ? Path.Combine(game.Layout.DataRoot, "staging")
+            : stagingRoot;
+
+    private static void TryDelete(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+                File.Delete(path);
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException)
+        {
+        }
     }
 
     private async Task<ProductCommandResult> UpdateModsAsync(

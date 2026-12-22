@@ -13,11 +13,12 @@ using Re.Product;
 
 namespace Re.Module.Hytale;
 
-/// <summary>Hytale's product module: official device-code and archive/mirror installation, the
-/// official account provider, local and catalog content, managed Java, portable instances, saves,
-/// diagnostics, worlds and a supervised offline or authenticated client launch. The module owns
-/// installation and never delegates it to the official launcher or patches the client. The launcher
-/// core never names the game; this module is discovered from the modules directory.</summary>
+/// <summary>Hytale's product module: official device-code and archive/mirror installation, local
+/// and catalog content, managed Java, portable instances, saves, diagnostics, worlds and a
+/// supervised offline or authenticated client launch. Official sign-in lives in the host-trusted
+/// <c>accounts.hytale</c> account-provider package component. The module owns installation and
+/// never delegates it to the official launcher or patches the client. The launcher core never
+/// names the game; this module is discovered from the modules directory.</summary>
 public sealed class HytaleModule : ILauncherModule
 {
     /// <inheritdoc />
@@ -44,37 +45,52 @@ public sealed class HytaleModule : ILauncherModule
         var javaProbe = services.Require<IJavaRuntimeProbe>();
         var http = services.Require<HttpClient>();
         var launch = services.Find<ILaunchWorkflow>();
+        var accountLaunch = services.Find<IAccountLaunchWorkflow>();
         var processes = services.Find<IProcessQuery>();
+        var processSessions = services.Find<IProcessSessions>();
+        var selectedFiles = services.Find<ISelectedFileAccess>();
+        var platformEnvironment = services.Find<IPlatformEnvironment>();
+        var platformPaths = services.Find<IPlatformPaths>();
         var playStats = services.Find<IPlayStats>();
         var launchOutputs = services.Find<ILaunchSessionOutputs>();
         var launchGate = services.Find<IGameLaunchGate>();
+        var isGuest = string.Equals(
+            builder.GetType().FullName,
+            "Re.Sandbox.Guest.GuestModuleConfiguration",
+            StringComparison.Ordinal);
 
+        var officialRoot = options.Setting("RL_HYTALE_ROOT")
+            ?? Path.Combine(paths.Data, "hytale", "official");
         var discovery = new HytaleDiscovery(new HytaleDiscoveryOptions(
-            Root: options.Setting("RL_HYTALE_ROOT"),
+            Root: officialRoot,
             GameDirectory: options.Setting("RL_HYTALE_GAME_DIR"),
             UserDataDirectory: options.Setting("RL_HYTALE_USER_DATA"),
-            JavaExecutable: options.Setting("RL_HYTALE_JAVA")));
+            JavaExecutable: options.Setting("RL_HYTALE_JAVA"),
+            Environment: platformEnvironment));
         var state = new HytaleState(store, Path.Combine(paths.Data, "hytale"));
         var game = new HytaleGame(
-            state, discovery, javaProbe, processes: processes, stats: playStats);
+            state,
+            discovery,
+            javaProbe,
+            processes: processes,
+            stats: playStats,
+            environment: platformEnvironment);
         var installer = new HytaleInstaller(
             http,
-            options.Setting("RL_HYTALE_ROOT") ?? HytaleLayout.OfficialRoot(),
-            auth: new HytaleDownloaderAuth(http));
+            officialRoot,
+            auth: new HytaleDownloaderAuth(http),
+            processSessions: processSessions);
         var mirrors = new HytaleMirrors(store);
 
         var accounts = new HytaleAccounts(
             services.Find<IAccountDirectory>(),
             services.Find<IAccountSessionBroker>());
-        // The official manifest and patch endpoints accept the same account access token the
-        // launcher stores. Reading it here removes a needless device-code prompt when a Hytale
-        // account is already selected, while the installer still falls back to that flow.
-        installer.AccessToken = accounts.SelectedAccessTokenAsync;
-        builder.AddAccountProvider(new HytaleAccountProvider(http));
-
+        // Secret settings are withheld from guest configuration. In the guest the host injects
+        // the CurseForge x-api-key header through the declared HTTP credential grant instead.
         var catalog = new HytaleCatalogClient(
             http,
-            options.Setting(HytaleCatalogClient.CurseForgeKeyVariable));
+            isGuest ? null : options.Setting(HytaleCatalogClient.CurseForgeKeyVariable),
+            curseForgeHostAuth: isGuest);
         var mods = new HytaleModsService(game, catalog);
         var content = new HytaleContentGame(game, mods, catalog);
         var updates = new HytaleContentUpdateGame(mods);
@@ -83,15 +99,21 @@ public sealed class HytaleModule : ILauncherModule
         var clientVersions = new HytaleClientVersions(game, installer, mirrors);
         var saves = new HytaleSaveGame(game);
         var diagnostics = new HytaleDiagnosticGame(game, launchOutputs);
+        var staging = Path.Combine(paths.Cache, "hytale", "staging");
         var runtime = new HytaleRuntimeProvisioner(
             game,
             http,
             Path.Combine(paths.Data, "hytale", "runtime"));
-        var packages = new HytaleInstancePackage(game, installer);
+        var packages = new HytaleInstancePackage(
+            game, installer, selectedFiles, staging);
         var share = new HytaleShareGame(game, mods);
-        var captures = new HytaleCaptureSource(game);
+        var pictures = platformEnvironment?.GetFolderPath(Environment.SpecialFolder.MyPictures);
+        if (string.IsNullOrWhiteSpace(pictures) && platformPaths is not null)
+            pictures = Path.Combine(platformPaths.Home, "Pictures");
+        var captures = new HytaleCaptureSource(game, pictures);
 
-        var ecosystem = new HytalePlugin(game, accounts: accounts, stats: playStats);
+        var ecosystem = new HytalePlugin(
+            game, accounts: accounts, stats: playStats, environment: platformEnvironment);
 
         builder.AddGame(new HytaleGameStatus(
             game: game,
@@ -112,7 +134,6 @@ public sealed class HytaleModule : ILauncherModule
             HytaleProductPlugin.Id,
             new HytaleProductPlugin(
                 game,
-                ecosystem.Launch,
                 installer,
                 mirrors,
                 launch,
@@ -120,7 +141,10 @@ public sealed class HytaleModule : ILauncherModule
                 options.Progress,
                 playStats,
                 accounts,
-                launchGate));
+                launchGate,
+                accountLaunch,
+                selectedFiles,
+                staging));
         builder.AddPlugin(
             HytaleCatalogPlugin.Id,
             new HytaleCatalogPlugin(

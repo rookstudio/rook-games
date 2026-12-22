@@ -2,6 +2,7 @@ using System.Net.Http;
 using Re.Abi;
 using Re.Application.Reconciliation;
 using Re.Eco.Terraria;
+using Re.GameKit;
 using Re.Module.Sdk;
 using Re.Platform.Local;
 using Re.Product.Sharing;
@@ -41,6 +42,8 @@ public sealed class TerrariaModule : ILauncherModule
         var processes = services.Find<IProcessQuery>();
         var externalPlays = services.Find<IExternalPlaySessions>();
         var launchGate = services.Find<IGameLaunchGate>();
+        var handoff = services.Find<IExternalHandoff>();
+        var selectedFiles = services.Find<ISelectedFileAccess>();
 
         var steamRoot = options.Setting("RELIB_STEAM_ROOT")
             ?? options.Setting("RL_STEAM_ROOT");
@@ -55,21 +58,23 @@ public sealed class TerrariaModule : ILauncherModule
                 environment.Libraries.Select(library => library.Root).ToArray(),
                 environment.DiscoveryDetail);
         var betaKey = environment?.FindApp(TerrariaSteam.TModLoaderAppId)?.BetaKey;
+        var dataRoot = options.Setting("RL_TERRARIA_DATA");
         var layout = services.Find<TerrariaLayout>()
-            ?? TerrariaLayout.Discover(betaKey: betaKey);
-        var steam = environment is null ? null : new SteamClient(environment);
+            ?? (string.IsNullOrWhiteSpace(dataRoot)
+                ? TerrariaLayout.Discover(betaKey: betaKey)
+                : TerrariaLayout.FromDataRoot(dataRoot, betaKey));
         var catalog = new TerrariaModCatalog(
             http, Path.Combine(paths.Cache, "terraria"));
         var plugin = new TerrariaPlugin(layout, store);
         var mods = new TerrariaMods(
             layout,
             environment,
-            steam,
+            handoff,
             catalog,
             apply: new KernelModFileApply(reconciliation, plugin.ModSet),
             processes: processes);
         var game = new TerrariaGame(
-            layout, environment, steam, mods, discovery, processes: processes);
+            layout, environment, handoff, mods, discovery, processes: processes);
         var content = new TerrariaContentGame(game, mods, catalog);
 
         var netplay = services.Find<NetplayGameRegistry>();
@@ -128,6 +133,13 @@ public sealed class TerrariaModule : ILauncherModule
         builder.AddPlugin(
             TerrariaProductPlugin.Id,
             new TerrariaProductPlugin(
-                game, mods, catalog, options.Progress, externalPlays, launchGate));
+                game,
+                mods,
+                catalog,
+                options.Progress,
+                externalPlays,
+                launchGate,
+                selectedFiles,
+                Path.Combine(paths.Cache, "terraria", "selected")));
     }
 }

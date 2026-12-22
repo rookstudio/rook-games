@@ -20,17 +20,20 @@ internal sealed class DrgModFetcher
     private readonly DrgLayout _layout;
     private readonly DrgModIoClient _modIo;
     private readonly ContentFetcher _content;
+    private readonly IDrgPakCodec? _codec;
     private readonly IProgress<DrgTransferProgress>? _progress;
 
     public DrgModFetcher(
         DrgLayout layout,
         DrgModIoClient modIo,
         HttpClient http,
+        IDrgPakCodec? codec = null,
         IProgress<DrgTransferProgress>? progress = null)
     {
         _layout = layout ?? throw new ArgumentNullException(nameof(layout));
         _modIo = modIo ?? throw new ArgumentNullException(nameof(modIo));
         ArgumentNullException.ThrowIfNull(http);
+        _codec = codec;
         _content = new ContentFetcher(http);
         _progress = progress;
     }
@@ -239,7 +242,11 @@ internal sealed class DrgModFetcher
             dependencies).ConfigureAwait(false);
         try
         {
-            var info = DrgPak.Inspect(materialized.PakPath);
+            var info = await DrgPak.InspectAsync(
+                DrgPak.RequireCodec(_codec),
+                _layout,
+                materialized.PakPath,
+                ct: ct).ConfigureAwait(false);
             cache.Record(file, info.Sha256, info.Size);
         }
         catch (Exception exception) when (exception is DrgPakException

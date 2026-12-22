@@ -251,7 +251,9 @@ public sealed class TerrariaModsExportCommand(ITerrariaOperations service)
 
 /// <summary>Input for modpack export.</summary>
 public sealed record TerrariaModsExportInput(
-    [property: Argument("file", help: "Destination .tmodpack file.", Control = ParamControl.File)] string File,
+    [property: Argument("file", help: "Destination .tmodpack file.",
+        Control = ParamControl.File, Effect = ParamEffect.Write)]
+    string File,
     [property: Flag("--allow-write", help: "Write the modpack file.",
         Effect = ParamEffect.Write)]
     bool AllowWrite = false);

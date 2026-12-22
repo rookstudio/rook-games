@@ -84,7 +84,8 @@ internal sealed class RimWorldOperations(
                 ("rimworld.mods.sort", RimWorldSortInput value) => Sort(value),
                 ("rimworld.mods.validate", RimWorldValidateInput) => Validate(),
                 ("rimworld.mods.deps", RimWorldModsDepsInput value) => Dependencies(value),
-                ("rimworld.mods.import", RimWorldImportInput value) => Import(value),
+                ("rimworld.mods.import", RimWorldImportInput value) =>
+                    await ImportAsync(value, ct).ConfigureAwait(false),
                 ("rimworld.mods.install", RimWorldWorkshopInstallInput value) =>
                     await InstallWorkshopAsync(value, ct),
                 ("rimworld.mods.update", RimWorldWorkshopUpdateInput value) =>
@@ -96,10 +97,13 @@ internal sealed class RimWorldOperations(
                 ("rimworld.profiles.save", RimWorldProfileSaveInput value) => SaveProfile(value),
                 ("rimworld.profiles.apply", RimWorldProfileApplyInput value) => ApplyProfile(value),
                 ("rimworld.profiles.delete", RimWorldProfileDeleteInput value) => DeleteProfile(value),
-                ("rimworld.profiles.export", RimWorldProfileExportInput value) => ExportProfile(value),
-                ("rimworld.profiles.import", RimWorldProfileImportInput value) => ImportProfile(value),
+                ("rimworld.profiles.export", RimWorldProfileExportInput value) =>
+                    await ExportProfileAsync(value, ct).ConfigureAwait(false),
+                ("rimworld.profiles.import", RimWorldProfileImportInput value) =>
+                    await ImportProfileAsync(value, ct).ConfigureAwait(false),
                 ("rimworld.rules.list", RimWorldRulesListInput value) => RulesList(value),
-                ("rimworld.rules.import", RimWorldRulesImportInput value) => ImportRules(value),
+                ("rimworld.rules.import", RimWorldRulesImportInput value) =>
+                    await ImportRulesAsync(value, ct).ConfigureAwait(false),
                 _ => ProductCommandResult.Failure(
                     $"RimWorld operation '{operation}' is not available in this build."),
             };
@@ -357,35 +361,28 @@ internal sealed class RimWorldOperations(
             return PlayResult(steam, warnings);
         }
 
-        launch.SetArguments(arguments);
+        if (launchWorkflow is null)
+        {
+            return await UnsupervisedPlayAsync(input.AllowLaunch, arguments, warnings, ct)
+                .ConfigureAwait(false);
+        }
+
+        ApplicationLaunchResult launched;
         try
         {
-            if (launchWorkflow is null)
-            {
-                return await UnsupervisedPlayAsync(input.AllowLaunch, warnings, ct)
-                    .ConfigureAwait(false);
-            }
-
-            ApplicationLaunchResult launched;
-            try
-            {
-                launched = await launchWorkflow.LaunchAsync(
-                    new ApplicationLaunchRequest(
-                        new LaunchTarget(RimWorldSubject.InstallId, RimWorldSubject.Kind),
-                        AllowLaunch: input.AllowLaunch),
-                    ct).ConfigureAwait(false);
-            }
-            catch (Exception exception) when (exception is not OperationCanceledException)
-            {
-                return PlayFailure("rimworld.launch-failed", exception.Message);
-            }
-
-            return PlayResult(launched, warnings);
+            launched = await launchWorkflow.LaunchAsync(
+                new ApplicationLaunchRequest(
+                    new LaunchTarget(RimWorldSubject.InstallId, RimWorldSubject.Kind),
+                    AllowLaunch: input.AllowLaunch,
+                    Arguments: arguments),
+                ct).ConfigureAwait(false);
         }
-        finally
+        catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            launch.ClearArguments();
+            return PlayFailure("rimworld.launch-failed", exception.Message);
         }
+
+        return PlayResult(launched, warnings);
     }
 
     /// <summary>Previews the exact native invocation when no shared launch workflow is composed,
@@ -393,6 +390,7 @@ internal sealed class RimWorldOperations(
     /// rather than bypassing the kernel.</summary>
     private async Task<ProductCommandResult> UnsupervisedPlayAsync(
         bool allowLaunch,
+        IReadOnlyList<string> arguments,
         IReadOnlyList<string> warnings,
         CancellationToken ct)
     {
@@ -401,7 +399,7 @@ internal sealed class RimWorldOperations(
         {
             description = await launch.DescribeAsync(
                 new EntityRef(RimWorldSubject.Kind, RimWorldSubject.InstallId),
-                new LaunchRequest(Identity: null),
+                new LaunchRequest(Identity: null, Arguments: arguments),
                 ct).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
@@ -640,8 +638,11 @@ internal sealed class RimWorldOperations(
                 ? "rl rimworld mods enable " + string.Join(",", packageIds)
                 : "rl rimworld mods sort"),
         };
-        if (installed.Steam is { } steam)
-            fields.Add(new ResultField("Steam", steam.AwaitingSteam ? "accepted" : steam.Output));
+        if (installed.Handoff is { } handoff)
+        {
+            fields.Add(new ResultField(
+                "Steam", handoff.Started ? "accepted" : RimWorldSteamHandoff.ErrorText(handoff)));
+        }
         foreach (var warning in warnings)
             fields.Add(new ResultField("Warning", warning));
         return new RichProductResult(
@@ -965,9 +966,13 @@ internal sealed class RimWorldOperations(
         return new RichProductResult(true, fields, presentation, view);
     }
 
-    private ProductCommandResult ImportRules(RimWorldRulesImportInput input)
+    private async Task<ProductCommandResult> ImportRulesAsync(
+        RimWorldRulesImportInput input,
+        CancellationToken ct)
     {
-        var view = workspace.ImportRules(input.Path, input.User, input.Overwrite, input.Yes);
+        var view = await workspace
+            .ImportRulesAsync(input.Path, input.User, input.Overwrite, input.Yes, ct)
+            .ConfigureAwait(false);
         var fields = new List<ResultField>
         {
             new("Source", DisplayText.Home(view.Source)),
@@ -983,9 +988,13 @@ internal sealed class RimWorldOperations(
             view);
     }
 
-    private ProductCommandResult Import(RimWorldImportInput input)
+    private async Task<ProductCommandResult> ImportAsync(
+        RimWorldImportInput input,
+        CancellationToken ct)
     {
-        var result = workspace.ImportMod(input.Path, input.Name, input.Yes);
+        var result = await workspace
+            .ImportModAsync(input.Path, input.Name, input.Yes, ct)
+            .ConfigureAwait(false);
         var view = new RimWorldImportView(
             result.Source,
             result.TargetDir,
@@ -1050,18 +1059,24 @@ internal sealed class RimWorldOperations(
         return ProfileResult("Profile deleted", view, "rl rimworld profiles list");
     }
 
-    private ProductCommandResult ExportProfile(RimWorldProfileExportInput input)
+    private async Task<ProductCommandResult> ExportProfileAsync(
+        RimWorldProfileExportInput input,
+        CancellationToken ct)
     {
         if (!input.Yes)
             return ProductCommandResult.Failure(
                 "Exporting writes a profile file. Re-run with --yes.");
-        var view = workspace.ExportProfile(input.Name, input.Path);
+        var view = await workspace.ExportProfileAsync(input.Name, input.Path, ct)
+            .ConfigureAwait(false);
         return ProfileResult("Profile exported", view, "rl rimworld profiles list");
     }
 
-    private ProductCommandResult ImportProfile(RimWorldProfileImportInput input)
+    private async Task<ProductCommandResult> ImportProfileAsync(
+        RimWorldProfileImportInput input,
+        CancellationToken ct)
     {
-        var view = workspace.ImportProfile(input.Path, input.Name, input.Overwrite);
+        var view = await workspace.ImportProfileAsync(input.Path, input.Name, input.Overwrite, ct)
+            .ConfigureAwait(false);
         return ProfileResult("Profile imported", view, "rl rimworld profiles list");
     }
 

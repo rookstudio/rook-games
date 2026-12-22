@@ -28,7 +28,7 @@ public sealed class DrgRegistryTests
         using var temp = new TempDirectory();
         var layout = DrgLayout.Create(temp.Path, null);
         var profiles = new DrgProfiles(layout);
-        var integrator = new DrgIntegrator(layout, () => false);
+        var integrator = new DrgIntegrator(layout, () => false, codec: TestPakCodec.Instance);
         var game = new DrgGame(layout, null, null, profiles, integrator, () => false);
         var launch = new DrgLaunch(game, null, () => false);
         var result = await launch.LaunchAsync(false, [], CancellationToken.None);
@@ -48,7 +48,7 @@ public sealed class DrgRegistryTests
         Directory.CreateDirectory(Path.GetDirectoryName(mainPak)!);
         File.WriteAllBytes(mainPak, [1, 2, 3]);
         var build = "100";
-        var integrator = new DrgIntegrator(layout, () => false, () => build);
+        var integrator = new DrgIntegrator(layout, () => false, () => build, codec: TestPakCodec.Instance);
 
         var first = integrator.Digest(DrgProfiles.DefaultName);
         File.WriteAllBytes(mainPak, [1, 2, 3, 4]);
@@ -60,16 +60,18 @@ public sealed class DrgRegistryTests
     }
 
     [Fact]
-    public void DigestChangesWithTheProviderRuntimeIdentity()
+    public async Task DigestChangesWithTheProviderRuntimeIdentity()
     {
         using var temp = new TempDirectory();
         var layout = DrgLayout.Create(Path.Combine(temp.Path, "state"), null);
         var profiles = new DrgProfiles(layout);
         profiles.Create(DrgProfiles.DefaultName);
         var withRuntime = new DrgIntegrator(
-            layout, provider: () => new TestIntegrationProvider(withRuntime: true));
+            layout, source: new TestIntegrationProvider(withRuntime: true), codec: TestPakCodec.Instance);
         var withoutRuntime = new DrgIntegrator(
-            layout, provider: () => new TestIntegrationProvider(withRuntime: false));
+            layout, source: new TestIntegrationProvider(withRuntime: false), codec: TestPakCodec.Instance);
+        await withRuntime.RefreshProviderAsync();
+        await withoutRuntime.RefreshProviderAsync();
 
         withRuntime.Digest(DrgProfiles.DefaultName)
             .Should().NotBe(withoutRuntime.Digest(DrgProfiles.DefaultName));
@@ -87,7 +89,7 @@ public sealed class DrgRegistryTests
         Directory.CreateDirectory(Path.GetDirectoryName(mainPak)!);
         await File.WriteAllBytesAsync(mainPak, [1, 2, 3]);
         var integrator = new DrgIntegrator(
-            layout, () => false, provider: () => new TestIntegrationProvider(withRuntime: false));
+            layout, () => false, source: new TestIntegrationProvider(withRuntime: false), codec: TestPakCodec.Instance);
 
         Func<Task> apply = () => integrator.ApplyAsync(
             DrgProfiles.DefaultName,
@@ -117,7 +119,7 @@ public sealed class DrgRegistryTests
             writer.WriteFile("FSD/AssetRegistry.bin", MinimalRegistry());
             writer.WriteIndex();
         }
-        var integrator = new DrgIntegrator(layout, () => false);
+        var integrator = new DrgIntegrator(layout, () => false, codec: TestPakCodec.Instance);
 
         var result = await integrator.ApplyAsync(
             DrgProfiles.DefaultName, [], force: false, CancellationToken.None);
@@ -126,9 +128,19 @@ public sealed class DrgRegistryTests
         File.Exists(result.PakPath).Should().BeTrue();
         File.Exists(layout.RuntimeFile).Should().BeFalse(
             "a plain pak needs no external runtime file");
-        using var pak = DrgPak.Open(result.PakPath);
-        pak.Read(DrgLayout.MarkerPath).Should().NotBeNull();
-        pak.Read(DrgLayout.MetaPath).Should().NotBeNull();
+        using var scratch = DrgScratch.Create(layout, "assert");
+        await DrgPak.ExtractInAsync(
+            TestPakCodec.Instance,
+            result.PakPath,
+            [
+                new DrgPakExtractEntry(DrgLayout.MarkerPath, "marker.json"),
+                new DrgPakExtractEntry(DrgLayout.MetaPath, "meta"),
+            ],
+            scratch.Root,
+            scratch.Root,
+            CancellationToken.None);
+        File.Exists(Path.Combine(scratch.Root, "marker.json")).Should().BeTrue();
+        File.Exists(Path.Combine(scratch.Root, "meta")).Should().BeTrue();
     }
 
     private static byte[] MinimalRegistry()

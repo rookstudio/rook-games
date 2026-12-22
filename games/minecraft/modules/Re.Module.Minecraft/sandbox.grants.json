@@ -1,0 +1,203 @@
+{
+  "schemaVersion": 1,
+  "state": [
+    {
+      "name": "state",
+      "maxBytes": 268435456
+    }
+  ],
+  "cache": [
+    {
+      "name": "cache",
+      "maxBytes": 1073741824
+    }
+  ],
+  "roots": [
+    {
+      "name": "kernel-world",
+      "role": "game",
+      "access": "write"
+    },
+    {
+      "name": "kernel-store",
+      "role": "content-store",
+      "access": "write"
+    },
+    {
+      "name": "prism-instances",
+      "role": "library",
+      "access": "read",
+      "optional": true
+    }
+  ],
+  "origins": [
+    {
+      "name": "mojang-piston-meta",
+      "host": "piston-meta.mojang.com",
+      "port": 443,
+      "pathPrefix": "/"
+    },
+    {
+      "name": "mojang-piston-data",
+      "host": "piston-data.mojang.com",
+      "port": 443,
+      "pathPrefix": "/"
+    },
+    {
+      "name": "mojang-legacy",
+      "host": "launcher.mojang.com",
+      "port": 443,
+      "pathPrefix": "/"
+    },
+    {
+      "name": "mojang-libraries",
+      "host": "libraries.minecraft.net",
+      "port": 443,
+      "pathPrefix": "/"
+    },
+    {
+      "name": "mojang-assets",
+      "host": "resources.download.minecraft.net",
+      "port": 443,
+      "pathPrefix": "/"
+    },
+    {
+      "name": "mojang-java",
+      "host": "launchermeta.mojang.com",
+      "port": 443,
+      "pathPrefix": "/"
+    },
+    {
+      "name": "fabric-meta",
+      "host": "meta.fabricmc.net",
+      "port": 443,
+      "pathPrefix": "/"
+    },
+    {
+      "name": "fabric-maven",
+      "host": "maven.fabricmc.net",
+      "port": 443,
+      "pathPrefix": "/"
+    },
+    {
+      "name": "quilt-meta",
+      "host": "meta.quiltmc.org",
+      "port": 443,
+      "pathPrefix": "/"
+    },
+    {
+      "name": "quilt-maven",
+      "host": "maven.quiltmc.org",
+      "port": 443,
+      "pathPrefix": "/"
+    },
+    {
+      "name": "forge-maven",
+      "host": "maven.minecraftforge.net",
+      "port": 443,
+      "pathPrefix": "/"
+    },
+    {
+      "name": "neoforge-maven",
+      "host": "maven.neoforged.net",
+      "port": 443,
+      "pathPrefix": "/"
+    },
+    {
+      "name": "liteloader-files",
+      "host": "dl.liteloader.com",
+      "port": 443,
+      "pathPrefix": "/"
+    },
+    {
+      "name": "liteloader-maven",
+      "host": "repo.liteloader.com",
+      "port": 443,
+      "pathPrefix": "/"
+    },
+    {
+      "name": "maven-central",
+      "host": "repo.maven.apache.org",
+      "port": 443,
+      "pathPrefix": "/maven2/"
+    },
+    {
+      "name": "maven-central-mirror",
+      "host": "repo1.maven.org",
+      "port": 443,
+      "pathPrefix": "/maven2/"
+    },
+    {
+      "name": "prism-meta",
+      "host": "meta.prismlauncher.org",
+      "port": 443,
+      "pathPrefix": "/v1/"
+    },
+    {
+      "name": "prism-files",
+      "host": "files.prismlauncher.org",
+      "port": 443,
+      "pathPrefix": "/"
+    },
+    {
+      "name": "modrinth-api",
+      "host": "api.modrinth.com",
+      "port": 443,
+      "pathPrefix": "/v2/"
+    },
+    {
+      "name": "modrinth-cdn",
+      "host": "cdn.modrinth.com",
+      "port": 443,
+      "pathPrefix": "/"
+    },
+    {
+      "name": "curseforge-api",
+      "host": "api.curseforge.com",
+      "port": 443,
+      "pathPrefix": "/v1/"
+    },
+    {
+      "name": "curseforge-cdn",
+      "host": "edge.forgecdn.net",
+      "port": 443,
+      "pathPrefix": "/"
+    },
+    {
+      "name": "curseforge-media",
+      "host": "mediafilez.forgecdn.net",
+      "port": 443,
+      "pathPrefix": "/"
+    },
+    {
+      "name": "adoptium-api",
+      "host": "api.adoptium.net",
+      "port": 443,
+      "pathPrefix": "/v3/"
+    },
+    {
+      "name": "adoptium-github",
+      "host": "github.com",
+      "port": 443,
+      "pathPrefix": "/adoptium/"
+    },
+    {
+      "name": "github-release-assets",
+      "host": "objects.githubusercontent.com",
+      "port": 443,
+      "pathPrefix": "/"
+    }
+  ],
+  "credentials": [
+    {
+      "name": "curseforge-key",
+      "origins": [
+        "curseforge-api"
+      ],
+      "usage": "http",
+      "header": "x-api-key",
+      "setting": "RELIB_CURSEFORGE_API_KEY"
+    }
+  ],
+  "launchables": []
+}

@@ -52,7 +52,6 @@
     "ss14:diagnostics",
     "ss14:verify",
     "ss14:backups",
-    "accounts:provider",
     "ss14:session"
   ],
   "packageFormat": 2

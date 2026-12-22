@@ -11,8 +11,12 @@ internal static class MrpackArchive
     public static Task<InspectedPack> InspectAsync(string path, CancellationToken ct = default)
         => PackInspectionAdapter.InspectAsync(path, ImportPackFormat.MrPack, "mrpack", ct);
 
-    public static Task<InspectedPack> InspectAsync(Stream stream, CancellationToken ct = default)
-        => PackInspectionAdapter.InspectAsync(stream, ImportPackFormat.MrPack, "mrpack", ct);
+    public static Task<InspectedPack> InspectAsync(
+        Stream stream,
+        string? scratchDirectory = null,
+        CancellationToken ct = default)
+        => PackInspectionAdapter.InspectAsync(
+            stream, ImportPackFormat.MrPack, "mrpack", scratchDirectory, ct);
 
     /// <summary>The dependency key a component uid is published under in an mrpack, or null when the
     /// format has no key for it. Export names exactly the keys an import resolves.</summary>

@@ -25,7 +25,8 @@ public sealed class HytaleDifferentialUpdateTests
         var root = TestTree.NewRoot();
         try
         {
-            var (installer, game, handler) = Host(root);
+            var (installer, game, handler, sessions) = Host(root);
+            await using var ownedSessions = sessions;
             await InstallAsync(installer, root);
             await SetMarkerAsync(installer, version: "A", build: 70);
             var update = Update(game, installer);
@@ -62,7 +63,8 @@ public sealed class HytaleDifferentialUpdateTests
         var root = TestTree.NewRoot();
         try
         {
-            var (installer, game, handler) = Host(root);
+            var (installer, game, handler, sessions) = Host(root);
+            await using var ownedSessions = sessions;
             await InstallAsync(installer, root);
             await SetMarkerAsync(
                 installer,
@@ -103,7 +105,8 @@ public sealed class HytaleDifferentialUpdateTests
         var root = TestTree.NewRoot();
         try
         {
-            var (installer, game, handler) = Host(root);
+            var (installer, game, handler, sessions) = Host(root);
+            await using var ownedSessions = sessions;
             await InstallAsync(installer, root);
             await SetMarkerAsync(installer, version: "B", build: null);
             var update = Update(game, installer);
@@ -130,7 +133,8 @@ public sealed class HytaleDifferentialUpdateTests
         var root = TestTree.NewRoot();
         try
         {
-            var (installer, game, handler) = Host(root, failPatchEndpoint: true);
+            var (installer, game, handler, sessions) = Host(root, failPatchEndpoint: true);
+            await using var ownedSessions = sessions;
             await InstallAsync(installer, root);
             await SetMarkerAsync(installer, version: "A", build: 70);
             var update = Update(game, installer);
@@ -162,7 +166,8 @@ public sealed class HytaleDifferentialUpdateTests
         var root = TestTree.NewRoot();
         try
         {
-            var (installer, game, handler) = Host(root);
+            var (installer, game, handler, sessions) = Host(root);
+            await using var ownedSessions = sessions;
             await InstallAsync(installer, root);
             await SetMarkerAsync(installer, version: "A", build: 70);
             var client = HytaleLayout.ClientExecutable(installer.GameDirectory("release"));
@@ -193,7 +198,8 @@ public sealed class HytaleDifferentialUpdateTests
         var root = TestTree.NewRoot();
         try
         {
-            var (installer, game, handler) = Host(root);
+            var (installer, game, handler, sessions) = Host(root);
+            await using var ownedSessions = sessions;
             await InstallAsync(installer, root);
             await SetMarkerAsync(
                 installer,
@@ -223,7 +229,8 @@ public sealed class HytaleDifferentialUpdateTests
         var root = TestTree.NewRoot();
         try
         {
-            var (installer, _, _) = Host(root);
+            var (installer, _, _, sessions) = Host(root);
+            await using var ownedSessions = sessions;
             var archive = Path.Combine(root, "70.zip");
             WriteArchive(archive, "Client/HytaleClient", "client", "Assets.zip", "assets");
 
@@ -245,7 +252,8 @@ public sealed class HytaleDifferentialUpdateTests
         var root = TestTree.NewRoot();
         try
         {
-            var (installer, _, handler) = Host(root);
+            var (installer, _, handler, sessions) = Host(root);
+            await using var ownedSessions = sessions;
             var source = new HytaleOfficialPatchSource(installer, "release");
 
             var plan = await source.ResolvePatchPlanAsync("70", "72");
@@ -284,7 +292,8 @@ public sealed class HytaleDifferentialUpdateTests
         var root = TestTree.NewRoot();
         try
         {
-            var (installer, game, handler) = Host(root, failPatchEndpoint: true);
+            var (installer, game, handler, sessions) = Host(root, failPatchEndpoint: true);
+            await using var ownedSessions = sessions;
             await InstallAsync(installer, root);
             await SetMarkerAsync(installer, version: "A", build: 70);
             var mirrors = new HytaleMirrors(new InMemoryStore());
@@ -370,7 +379,8 @@ public sealed class HytaleDifferentialUpdateTests
         });
     }
 
-    private static (HytaleInstaller Installer, HytaleGame Game, PatchHandler Handler) Host(
+    private static (HytaleInstaller Installer, HytaleGame Game, PatchHandler Handler,
+        TestProcessSessions Sessions) Host(
         string root,
         bool failPatchEndpoint = false)
     {
@@ -381,13 +391,15 @@ public sealed class HytaleDifferentialUpdateTests
             "Server/HytaleServer.jar", "server");
         var handler = new PatchHandler(archive, failPatchEndpoint);
         var http = new HttpClient(handler);
+        var sessions = new TestProcessSessions(Path.Combine(root, "sessions"));
         var installer = new HytaleInstaller(
             http,
             officialRoot,
             "https://auth.test",
             "https://data.test",
             static (_, _) => Task.CompletedTask,
-            http)
+            http,
+            processSessions: sessions)
         {
             AccessToken = _ => Task.FromResult<string?>("access-token"),
         };
@@ -400,7 +412,7 @@ public sealed class HytaleDifferentialUpdateTests
             TestTree.Probe(),
             () => false);
         WriteButler(officialRoot);
-        return (installer, game, handler);
+        return (installer, game, handler, sessions);
     }
 
     private static void WriteButler(string officialRoot)

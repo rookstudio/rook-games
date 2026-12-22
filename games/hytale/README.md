@@ -193,9 +193,11 @@ Automatic selection never contacts a disabled mirror; naming one explicitly stil
 
 ## Official accounts
 
-The module contributes the `hytale` account provider. Sign-in uses the official OAuth
-authorization-code flow with PKCE and a loopback callback; the refresh token stays in the launcher
-vault and the account record contains no token.
+The host-trusted `accounts.hytale` account-provider component carried by the Hytale package
+contributes the `hytale` account provider; the game module requests host-owned launch material
+through `IAccountLaunchWorkflow`. Sign-in uses the
+official OAuth authorization-code flow with PKCE and a loopback callback; the refresh token stays
+in the launcher vault and the account record contains no token.
 
 ```text
 rl account login hytale

@@ -13,7 +13,10 @@ public sealed class RimWorldWorkspace
     private readonly string? _environmentGameDir;
     private readonly string? _environmentConfigDir;
     private readonly SteamEnvironment? _steam;
-    private readonly SteamClient? _steamClient;
+    private readonly IExternalHandoff? _externalHandoff;
+    private readonly string _cacheRoot;
+    private readonly ISelectedFileAccess? _selectedFiles;
+    private readonly IImportStaging? _importStaging;
     private readonly Func<bool> _isRunning;
     private readonly RimWorldPlatform? _platform;
     private readonly string? _home;
@@ -22,7 +25,10 @@ public sealed class RimWorldWorkspace
     private IRimWorldJournal? _journal;
     private RimWorldRulesLoad? _rules;
 
-    /// <summary>Creates a workspace over the launcher's durable data root.</summary>
+    /// <summary>Creates a workspace over the launcher's durable data root. The state root is
+    /// <c>&lt;dataRoot&gt;/rimworld</c>; <paramref name="cacheRoot"/> defaults to
+    /// <c>&lt;state root&gt;/cache</c> and the module passes
+    /// <c>&lt;ProductPaths.Cache&gt;/rimworld</c>.</summary>
     public RimWorldWorkspace(
         string dataRoot,
         string? environmentGameDir = null,
@@ -33,16 +39,24 @@ public sealed class RimWorldWorkspace
         string? home = null,
         string? xdgConfigHome = null,
         IProcessQuery? processes = null,
-        Re.Steam.SteamClient? steamClient = null,
+        IExternalHandoff? externalHandoff = null,
         RimWorldWorkshopCatalog? workshopCatalog = null,
-        RimWorldRules? rules = null)
+        RimWorldRules? rules = null,
+        string? cacheRoot = null,
+        ISelectedFileAccess? selectedFiles = null,
+        IImportStaging? importStaging = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(dataRoot);
         SettingsStore = new RimWorldSettingsStore(dataRoot);
+        _cacheRoot = string.IsNullOrWhiteSpace(cacheRoot)
+            ? Path.Combine(SettingsStore.Root, "cache")
+            : Path.GetFullPath(cacheRoot);
         _environmentGameDir = environmentGameDir;
         _environmentConfigDir = environmentConfigDir;
         _steam = steam;
-        _steamClient = steamClient;
+        _externalHandoff = externalHandoff;
+        _selectedFiles = selectedFiles;
+        _importStaging = importStaging;
         _isRunning = isGameRunning
             ?? (processes is null
                 ? RimWorldProcess.IsRunning
@@ -52,7 +66,7 @@ public sealed class RimWorldWorkspace
         _xdgConfigHome = xdgConfigHome;
         _rulesOverride = rules;
         Workshop = new RimWorldWorkshop(
-            dataRoot, steam, steamClient, _isRunning, catalog: workshopCatalog);
+            SettingsStore.Root, steam, externalHandoff, _isRunning, catalog: workshopCatalog);
     }
 
     /// <summary>The Workshop manager over the launcher's RimWorld data root. Steam owns the
@@ -64,6 +78,9 @@ public sealed class RimWorldWorkspace
 
     /// <summary>The launcher-owned RimWorld data root.</summary>
     public string DataRoot => SettingsStore.Root;
+
+    /// <summary>The module-writable cache root used for selected-file staging and import work.</summary>
+    public string CacheRoot => _cacheRoot;
 
     /// <summary>Compares every Workshop item Steam recorded for RimWorld with the bytes in its
     /// content directory. The walk is explicit; status never pays for it.</summary>
@@ -570,12 +587,14 @@ public sealed class RimWorldWorkspace
     }
 
     /// <summary>Validates and copies a RimPy/RimSort rules file into the launcher's RimWorld data
-    /// root. The exact bytes are journaled, so a refused validation writes nothing.</summary>
-    public RimWorldRulesImportView ImportRules(
+    /// root. The exact bytes are journaled, so a refused validation writes nothing. A user-selected
+    /// file is staged through <see cref="ISelectedFileAccess"/> first.</summary>
+    public async Task<RimWorldRulesImportView> ImportRulesAsync(
         string source,
         bool user,
         bool overwrite,
-        bool confirmed)
+        bool confirmed,
+        CancellationToken ct = default)
     {
         if (!confirmed)
         {
@@ -583,33 +602,44 @@ public sealed class RimWorldWorkspace
                 "Importing rules writes into the launcher's RimWorld data. Re-run with --yes.");
         }
         var path = Path.GetFullPath(source);
-        string text;
+        string? staged = null;
         try
         {
-            text = File.ReadAllText(path);
+            var readPath = await StageInputFileAsync(path, ct).ConfigureAwait(false);
+            if (!string.Equals(readPath, path, StringComparison.Ordinal))
+                staged = readPath;
+            string text;
+            try
+            {
+                text = await File.ReadAllTextAsync(readPath, ct).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                throw new InvalidOperationException($"Cannot read {path}: {exception.Message}", exception);
+            }
+            var parsed = RimWorldRules.Parse(text);
+            var name = user ? "userRules.json" : "communityRules.json";
+            var target = Path.Combine(RulesDirectory, name);
+            var replaced = File.Exists(target);
+            if (replaced && !overwrite)
+            {
+                throw new InvalidOperationException(
+                    $"{target} already exists. Re-run with --overwrite to replace it.");
+            }
+            Journal.Apply(
+            [
+                RimWorldSteps.Write(
+                    DataRoot,
+                    $"rules/{name}",
+                    await File.ReadAllBytesAsync(readPath, ct).ConfigureAwait(false)),
+            ]);
+            _rules = null;
+            return new RimWorldRulesImportView(path, target, parsed.Count, replaced);
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        finally
         {
-            throw new InvalidOperationException($"Cannot read {path}: {exception.Message}", exception);
+            TryDeleteFile(staged);
         }
-        var parsed = RimWorldRules.Parse(text);
-        var name = user ? "userRules.json" : "communityRules.json";
-        var target = Path.Combine(RulesDirectory, name);
-        var replaced = File.Exists(target);
-        if (replaced && !overwrite)
-        {
-            throw new InvalidOperationException(
-                $"{target} already exists. Re-run with --overwrite to replace it.");
-        }
-        Journal.Apply(
-        [
-            RimWorldSteps.Write(
-                DataRoot,
-                $"rules/{name}",
-                File.ReadAllBytes(path)),
-        ]);
-        _rules = null;
-        return new RimWorldRulesImportView(path, target, parsed.Count, replaced);
     }
 
     /// <summary>Persists or clears the explicit game and configuration overrides.</summary>
@@ -640,11 +670,21 @@ public sealed class RimWorldWorkspace
         var nextConfig = string.IsNullOrWhiteSpace(configDir)
             ? existing.ConfigDir
             : Path.GetFullPath(configDir);
-        if (!string.IsNullOrWhiteSpace(gameDir) && !RimWorldDiscovery.LooksLikeGame(nextGame))
+        if (!string.IsNullOrWhiteSpace(gameDir))
         {
-            throw new InvalidOperationException(
-                $"{nextGame} does not look like a RimWorld install (no Data, Version.txt or game "
-                + "executable). Point --game-dir at the folder that contains Data/Core.");
+            RequireWithinDeclaredRoot(
+                nextGame!, _environmentGameDir, "--game-dir", "RL_RIMWORLD_DIR");
+            if (!RimWorldDiscovery.LooksLikeGame(nextGame))
+            {
+                throw new InvalidOperationException(
+                    $"{nextGame} does not look like a RimWorld install (no Data, Version.txt or game "
+                    + "executable). Point --game-dir at the folder that contains Data/Core.");
+            }
+        }
+        if (!string.IsNullOrWhiteSpace(configDir))
+        {
+            RequireWithinDeclaredRoot(
+                nextConfig!, _environmentConfigDir, "--config-dir", "RL_RIMWORLD_CONFIG");
         }
         var settings = new RimWorldSettings(nextGame, nextConfig);
         SettingsStore.Save(settings);
@@ -906,8 +946,13 @@ public sealed class RimWorldWorkspace
 
     /// <summary>Writes a copy of a stored profile to an explicit path. A <c>.xml</c> destination
     /// carries the installed official package ids so its <c>knownExpansions</c> matches the game's
-    /// own document; a machine without an install exports an empty list rather than inventing one.</summary>
-    public RimWorldProfileView ExportProfile(string name, string destination)
+    /// own document; a machine without an install exports an empty list rather than inventing one.
+    /// A user-selected destination goes through <see cref="ISelectedFileAccess"/> after the bytes
+    /// are rendered under the module cache.</summary>
+    public async Task<RimWorldProfileView> ExportProfileAsync(
+        string name,
+        string destination,
+        CancellationToken ct = default)
     {
         IReadOnlyList<string> expansions = [];
         var install = ResolveInstall();
@@ -922,19 +967,63 @@ public sealed class RimWorldWorkspace
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToArray();
         }
-        var exported = Profiles.Export(name, destination, expansions);
-        return new RimWorldProfileView("export", exported.Profile, exported.Path);
+        if (_selectedFiles is null)
+        {
+            var exported = Profiles.Export(name, destination, expansions);
+            return new RimWorldProfileView("export", exported.Profile, exported.Path);
+        }
+        var stored = Profiles.Load(name)
+            ?? throw new InvalidOperationException(
+                $"Profile '{name}' does not exist under {Profiles.Directory}. Run: rl rimworld profiles list");
+        var target = Path.GetFullPath(destination);
+        var bytes = RimWorldProfileStore.RenderExport(stored.Profile, target, expansions);
+        var source = WriteCacheExport(bytes);
+        try
+        {
+            var exported = await _selectedFiles.ExportOutputAsync(
+                    new SelectedFileExportRequest(source, target, Replace: true), ct)
+                .ConfigureAwait(false);
+            return new RimWorldProfileView("export", stored.Profile, exported.Path);
+        }
+        finally
+        {
+            TryDeleteFile(source);
+        }
     }
 
-    /// <summary>Imports a profile JSON file into the launcher's profile directory.</summary>
-    public RimWorldProfileView ImportProfile(string path, string? name, bool overwrite)
+    /// <summary>Imports a profile JSON file into the launcher's profile directory. A user-selected
+    /// file is staged through <see cref="ISelectedFileAccess"/> first.</summary>
+    public async Task<RimWorldProfileView> ImportProfileAsync(
+        string path,
+        string? name,
+        bool overwrite,
+        CancellationToken ct = default)
     {
-        var imported = Profiles.Import(path, name, overwrite);
-        return new RimWorldProfileView("import", imported.Profile, imported.Path);
+        var full = Path.GetFullPath(path);
+        string? staged = null;
+        try
+        {
+            var readPath = await StageInputFileAsync(full, ct).ConfigureAwait(false);
+            if (!string.Equals(readPath, full, StringComparison.Ordinal))
+                staged = readPath;
+            var imported = Profiles.Import(
+                readPath, name, overwrite, originalSourcePath: full);
+            return new RimWorldProfileView("import", imported.Profile, imported.Path);
+        }
+        finally
+        {
+            TryDeleteFile(staged);
+        }
     }
 
-    /// <summary>Imports one mod directory or zip into the game's Mods folder.</summary>
-    public RimWorldImportResult ImportMod(string path, string? name, bool confirmed)
+    /// <summary>Imports one mod directory or zip into the game's Mods folder. A selected zip is
+    /// staged through <see cref="ISelectedFileAccess"/>; a selected directory goes through
+    /// <see cref="IImportStaging"/> when the host provides it.</summary>
+    public async Task<RimWorldImportResult> ImportModAsync(
+        string path,
+        string? name,
+        bool confirmed,
+        CancellationToken ct = default)
     {
         var install = RequireInstall();
         if (_isRunning())
@@ -946,7 +1035,47 @@ public sealed class RimWorldWorkspace
         }
         var modsDirectory = install.ModsDir
             ?? throw new InvalidOperationException("The game directory has no Mods folder path.");
-        return new RimWorldModImporter(modsDirectory).Import(path, name);
+        var fullSource = Path.GetFullPath(path);
+        var isZip = string.Equals(
+            Path.GetExtension(fullSource), ".zip", StringComparison.OrdinalIgnoreCase);
+        string? stagedFile = null;
+        string? stagedDirectory = null;
+        try
+        {
+            string sourcePath;
+            if (Directory.Exists(fullSource))
+            {
+                sourcePath = await StageInputDirectoryAsync(fullSource, ct).ConfigureAwait(false);
+                if (!string.Equals(sourcePath, fullSource, StringComparison.Ordinal))
+                    stagedDirectory = sourcePath;
+            }
+            else if (isZip || File.Exists(fullSource))
+            {
+                sourcePath = await StageInputFileAsync(fullSource, ct).ConfigureAwait(false);
+                if (!string.Equals(sourcePath, fullSource, StringComparison.Ordinal))
+                    stagedFile = sourcePath;
+            }
+            else if (_importStaging is not null)
+            {
+                sourcePath = await StageInputDirectoryAsync(fullSource, ct).ConfigureAwait(false);
+                stagedDirectory = sourcePath;
+            }
+            else
+            {
+                sourcePath = await StageInputFileAsync(fullSource, ct).ConfigureAwait(false);
+                if (!string.Equals(sourcePath, fullSource, StringComparison.Ordinal))
+                    stagedFile = sourcePath;
+            }
+            var workRoot = Path.Combine(_cacheRoot, "imports");
+            var result = new RimWorldModImporter(modsDirectory, workRoot)
+                .Import(sourcePath, name, zipArchive: isZip);
+            return result with { Source = path };
+        }
+        finally
+        {
+            TryDeleteFile(stagedFile);
+            TryDeleteDirectory(stagedDirectory);
+        }
     }
 
     /// <summary>Hands a Steam-owned install to the client when no native executable is present. This
@@ -994,13 +1123,44 @@ public sealed class RimWorldWorkspace
                 SteamFallback: $"Steam app {RimWorldDiscovery.SteamAppId}",
                 Error: "RimWorld is already running. Close it before launching another session.");
         }
+        if (_externalHandoff is null)
+        {
+            return new RimWorldPlayResult(
+                "play",
+                Preview: false,
+                Launched: false,
+                Program: null,
+                arguments,
+                SteamFallback: $"Steam app {RimWorldDiscovery.SteamAppId}",
+                Error: "The host has no external handoff service, so the Steam client cannot be started.");
+        }
 
-        var client = _steamClient ?? new SteamClient(environment);
-        var result = await client
-            .LaunchAsync(RimWorldDiscovery.SteamAppId, arguments, ct).ConfigureAwait(false);
-        // A launch is a handoff: Steam's front process returns before the game runs and normally
-        // has no exit code. ExitCode is not the acceptance signal.
-        var accepted = result.AwaitingSteam;
+        ExternalHandoffRequest request;
+        if (arguments.Count == 0)
+        {
+            request = RimWorldSteamHandoff.LaunchUri(RimWorldDiscovery.SteamAppId);
+        }
+        else
+        {
+            if (string.IsNullOrWhiteSpace(environment.Executable))
+            {
+                return new RimWorldPlayResult(
+                    "play",
+                    Preview: false,
+                    Launched: false,
+                    Program: null,
+                    arguments,
+                    SteamFallback: $"Steam app {RimWorldDiscovery.SteamAppId}",
+                    Error: "The Steam client executable was not found, so launch arguments cannot be handed off.");
+            }
+            request = RimWorldSteamHandoff.LaunchExecutable(
+                environment, RimWorldDiscovery.SteamAppId, arguments);
+        }
+
+        var result = await _externalHandoff.HandoffAsync(request, ct).ConfigureAwait(false);
+        // A handoff is accepted when the OS started the short-lived front process; its exit code
+        // is never the game's outcome.
+        var accepted = result.Started;
         return new RimWorldPlayResult(
             "play",
             Preview: false,
@@ -1008,9 +1168,7 @@ public sealed class RimWorldWorkspace
             Program: "steam",
             arguments,
             SteamFallback: $"Steam app {RimWorldDiscovery.SteamAppId}",
-            Error: accepted
-                ? null
-                : string.IsNullOrWhiteSpace(result.Error) ? result.Output : result.Error)
+            Error: accepted ? null : RimWorldSteamHandoff.ErrorText(result))
         {
             Next = "rl rimworld status",
         };
@@ -1237,6 +1395,91 @@ public sealed class RimWorldWorkspace
     {
         Workshop.Save(record, Journal);
         return record;
+    }
+
+    private async Task<string> StageInputFileAsync(string fullPath, CancellationToken ct)
+    {
+        if (_selectedFiles is null)
+            return fullPath;
+        var staging = Directory.CreateDirectory(Path.Combine(_cacheRoot, "staging")).FullName;
+        var staged = await _selectedFiles.StageInputAsync(
+                new SelectedFileStageRequest(fullPath, staging), ct)
+            .ConfigureAwait(false);
+        return Path.GetFullPath(staged.Path);
+    }
+
+    private async Task<string> StageInputDirectoryAsync(string fullPath, CancellationToken ct)
+    {
+        if (_importStaging is null)
+            return fullPath;
+        var staging = Directory.CreateDirectory(Path.Combine(_cacheRoot, "staging")).FullName;
+        var staged = await _importStaging.StageDirectoryAsync(
+                new ImportStagingRequest(fullPath, staging), ct)
+            .ConfigureAwait(false);
+        return Path.GetFullPath(staged.Path);
+    }
+
+    private string WriteCacheExport(byte[] bytes)
+    {
+        var directory = Directory.CreateDirectory(Path.Combine(_cacheRoot, "exports"));
+        var path = Path.Combine(directory.FullName, "export-" + Guid.NewGuid().ToString("n"));
+        File.WriteAllBytes(path, bytes);
+        return path;
+    }
+
+    private static void RequireWithinDeclaredRoot(
+        string path,
+        string? declaredRoot,
+        string parameter,
+        string setting)
+    {
+        if (string.IsNullOrWhiteSpace(declaredRoot))
+            return;
+        var root = Path.GetFullPath(declaredRoot);
+        var full = Path.GetFullPath(path);
+        var relative = Path.GetRelativePath(root, full);
+        var comparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        if (string.Equals(full, root, comparison)
+            || (!Path.IsPathRooted(relative)
+                && relative != ".."
+                && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)))
+        {
+            return;
+        }
+        throw new InvalidOperationException(
+            $"{parameter} '{full}' is outside the granted {setting} root '{root}'. The sandboxed "
+            + $"module can only use paths inside its declared roots; set {setting} to choose the "
+            + "root and keep the path inside it.");
+    }
+
+    private static void TryDeleteFile(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return;
+        try
+        {
+            if (File.Exists(path))
+                File.Delete(path);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private static void TryDeleteDirectory(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return;
+        try
+        {
+            if (Directory.Exists(path))
+                Directory.Delete(path, recursive: true);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+        }
     }
 
     private IRimWorldJournal Journal => _journal

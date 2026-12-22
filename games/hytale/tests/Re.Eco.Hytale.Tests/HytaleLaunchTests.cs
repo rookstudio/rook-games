@@ -269,19 +269,20 @@ public sealed class HytaleLaunchTests
         try
         {
             var (_, launch, instance, profile) = await PrepareAsync(root);
-            launch.SetOverrides(["-windowed", "hello world"], null);
-            try
-            {
-                var local = await launch.DescribeLocalAsync(
-                    new EntityRef(HytalePlugin.Kind, instance.Id),
-                    new LaunchRequest(LaunchIdentity.Named(profile.Id), Offline: true),
-                    CancellationToken.None);
-                local.Arguments.TakeLast(2).Should().Equal("-windowed", "hello world");
-            }
-            finally
-            {
-                launch.ClearOverrides();
-            }
+            var local = await launch.DescribeLocalAsync(
+                new EntityRef(HytalePlugin.Kind, instance.Id),
+                new LaunchRequest(
+                    LaunchIdentity.Named(profile.Id),
+                    Offline: true,
+                    Arguments: ["-windowed", "hello world"]),
+                CancellationToken.None);
+            local.Arguments.TakeLast(2).Should().Equal("-windowed", "hello world");
+            var plain = await launch.DescribeLocalAsync(
+                new EntityRef(HytalePlugin.Kind, instance.Id),
+                new LaunchRequest(LaunchIdentity.Named(profile.Id), Offline: true),
+                CancellationToken.None);
+            plain.Arguments.Should().NotContain("-windowed",
+                "request-carried arguments never mutate later launches");
         }
         finally
         {
@@ -308,22 +309,15 @@ public sealed class HytaleLaunchTests
                         17,
                         "Java 17"),
                 });
-            try
-            {
-                var subject = new EntityRef(HytalePlugin.Kind, instance.Id);
-                var request = new LaunchRequest(LaunchIdentity.Named(profile.Id), Offline: true);
-                var description = await launch.DescribeAsync(
-                    subject, request, CancellationToken.None);
-                var start = () => launch.StartAsync(
-                    subject, request, description, new RecordingStarter(),
-                    CancellationToken.None);
-                await start.Should().ThrowAsync<HytaleException>()
-                    .WithMessage("*Java 25*");
-            }
-            finally
-            {
-                launch.ClearOverrides();
-            }
+            var subject = new EntityRef(HytalePlugin.Kind, instance.Id);
+            var request = new LaunchRequest(LaunchIdentity.Named(profile.Id), Offline: true);
+            var description = await launch.DescribeAsync(
+                subject, request, CancellationToken.None);
+            var start = () => launch.StartAsync(
+                subject, request, description, new RecordingStarter(),
+                CancellationToken.None);
+            await start.Should().ThrowAsync<HytaleException>()
+                .WithMessage("*Java 25*");
         }
         finally
         {

@@ -181,7 +181,8 @@ public sealed record PackExportInput(
     [property: Argument("instance", help: "The instance to export (name or id; Tab-completes)."),
         Completer(typeof(InstanceCompleter))]
     string Instance,
-    [property: Argument("file", help: "Path to write the exported modpack archive to.", Control = ParamControl.File)] string File,
+    [property: Argument("file", help: "Path to write the exported modpack archive to.",
+        Control = ParamControl.File, Effect = ParamEffect.Write)] string File,
     [property: Option("--format", help:
         "Output format: mrpack (default, most portable), prism or curseforge.")]
     PackExportFormat? Format = null,

@@ -15,7 +15,7 @@ public sealed class DrgModsTests
         var layout = DrgLayout.Create(temp.Path, null);
         var profiles = new DrgProfiles(layout);
         var mods = new DrgMods(
-            layout, profiles, new DrgIntegrator(layout), new HttpClient(), () => false);
+            layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), new HttpClient(), () => false);
         var pak = CreatePak(temp.Path, "Test.pak");
         var zip = Path.Combine(temp.Path, "Zipped.zip");
         using (var archive = ZipFile.Open(zip, ZipArchiveMode.Create))
@@ -27,18 +27,18 @@ public sealed class DrgModsTests
         var library = layout.LibraryFile(added.Added[0].Sha256);
         File.Exists(library).Should().BeTrue();
 
-        var listing = mods.List();
+        var listing = await mods.ListAsync();
         listing.Mods.Should().ContainSingle(mod => mod.Name == "Test" && mod.Enabled);
-        mods.SetEnabled(["Test"], false).Mods.Should().ContainSingle(mod => !mod.Enabled);
-        mods.SetEnabled(["Test"], true).Mods.Should().ContainSingle(mod => mod.Enabled);
+        (await mods.SetEnabledAsync(["Test"], false)).Mods.Should().ContainSingle(mod => !mod.Enabled);
+        (await mods.SetEnabledAsync(["Test"], true)).Mods.Should().ContainSingle(mod => mod.Enabled);
 
         var zipped = await mods.AddAsync(
             [new DrgModSource(zip, "Zipped")], false, CancellationToken.None);
         zipped.Added.Should().ContainSingle(mod => mod.Name == "Zipped");
-        mods.List().Mods.Should().HaveCount(2);
+        (await mods.ListAsync()).Mods.Should().HaveCount(2);
         Directory.EnumerateFileSystemEntries(layout.CacheRoot).Should().BeEmpty();
 
-        mods.Remove(["Zipped"]).Mods.Should().ContainSingle();
+        (await mods.RemoveAsync(["Zipped"])).Mods.Should().ContainSingle();
         Func<Task> duplicate = () => mods.AddAsync(
             [new DrgModSource(pak, "Test")], false, CancellationToken.None);
         await duplicate.Should().ThrowAsync<InvalidOperationException>();
@@ -52,14 +52,14 @@ public sealed class DrgModsTests
         var layout = DrgLayout.Create(temp.Path, null);
         var profiles = new DrgProfiles(layout);
         var mods = new DrgMods(
-            layout, profiles, new DrgIntegrator(layout), new HttpClient(), () => false);
+            layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), new HttpClient(), () => false);
         profiles.EnsureDefaultActive();
         await mods.AddAsync([new DrgModSource(CreatePak(temp.Path, "Test.pak"))], false,
             CancellationToken.None);
 
-        Action order = () => mods.MoveToFront(["all"]);
-        order.Should().Throw<InvalidOperationException>().WithMessage("*all*");
-        mods.List().Mods.Should().ContainSingle(mod => mod.Name == "Test");
+        Func<Task> order = () => mods.MoveToFrontAsync(["all"]);
+        await order.Should().ThrowAsync<InvalidOperationException>().WithMessage("*all*");
+        (await mods.ListAsync()).Mods.Should().ContainSingle(mod => mod.Name == "Test");
     }
 
     [Fact]
@@ -69,7 +69,7 @@ public sealed class DrgModsTests
         var layout = DrgLayout.Create(temp.Path, null);
         var profiles = new DrgProfiles(layout);
         var mods = new DrgMods(
-            layout, profiles, new DrgIntegrator(layout), new HttpClient(), () => false);
+            layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), new HttpClient(), () => false);
         profiles.EnsureDefaultActive();
         var first = CreatePak(temp.Path, "First.pak");
         var second = CreatePak(temp.Path, "Second.pak");
@@ -78,7 +78,7 @@ public sealed class DrgModsTests
             CancellationToken.None);
 
         await add.Should().ThrowAsync<InvalidOperationException>();
-        mods.List().Mods.Should().BeEmpty();
+        (await mods.ListAsync()).Mods.Should().BeEmpty();
         Directory.Exists(layout.LibraryRoot).Should().BeFalse();
     }
 
@@ -89,14 +89,14 @@ public sealed class DrgModsTests
         var layout = DrgLayout.Create(temp.Path, null);
         var profiles = new DrgProfiles(layout);
         var mods = new DrgMods(
-            layout, profiles, new DrgIntegrator(layout), new HttpClient(), () => false);
+            layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), new HttpClient(), () => false);
         profiles.EnsureDefaultActive();
         var first = CreatePak(temp.Path, "First.pak", "FSD/Content/Shared/Base.uasset");
         var second = CreatePak(temp.Path, "Second.pak", "FSD/Content/Shared/Base.uasset");
         await mods.AddAsync([new DrgModSource(first, "First")], false, CancellationToken.None);
         await mods.AddAsync([new DrgModSource(second, "Second")], false, CancellationToken.None);
 
-        var audit = mods.Audit();
+        var audit = await mods.AuditAsync();
         audit.Conflicts.Should().Contain(conflict =>
             conflict.Path == "FSD/Content/Shared/Base.uasset" && conflict.Winner == "First");
         audit.Issues.Should().Contain(issue => issue.Code == "drg-path-conflict");
@@ -110,7 +110,7 @@ public sealed class DrgModsTests
         var layout = DrgLayout.Create(temp.Path, null);
         var profiles = new DrgProfiles(layout);
         var mods = new DrgMods(
-            layout, profiles, new DrgIntegrator(layout), new HttpClient(), () => false);
+            layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), new HttpClient(), () => false);
         profiles.EnsureDefaultActive();
         var path = Path.Combine(temp.Path, "Unsafe.pak");
         using (var stream = File.Create(path))
@@ -126,11 +126,11 @@ public sealed class DrgModsTests
         }
         await mods.AddAsync([new DrgModSource(path, "Unsafe")], false, CancellationToken.None);
 
-        var codes = mods.Audit().Issues.Select(issue => issue.Code).ToArray();
+        var codes = (await mods.AuditAsync()).Issues.Select(issue => issue.Code).ToArray();
         codes.Should().Contain("drg-split-asset-pair");
         codes.Should().Contain("drg-shader-file");
         codes.Should().Contain("drg-non-asset-file");
-        mods.Audit().Issues.Should().Contain(issue =>
+        (await mods.AuditAsync()).Issues.Should().Contain(issue =>
             issue.Code == "drg-non-asset-file" && issue.Severity == DrgIssueSeverity.Info);
     }
 
@@ -141,7 +141,7 @@ public sealed class DrgModsTests
         var layout = DrgLayout.Create(temp.Path, null);
         var profiles = new DrgProfiles(layout);
         var mods = new DrgMods(
-            layout, profiles, new DrgIntegrator(layout), new HttpClient(), () => false);
+            layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), new HttpClient(), () => false);
         profiles.EnsureDefaultActive();
         var added = await mods.AddAsync(
             [new DrgModSource(CreatePak(temp.Path, "Test.pak"))], false, CancellationToken.None);
@@ -163,9 +163,9 @@ public sealed class DrgModsTests
         var profiles = new DrgProfiles(layout);
         profiles.EnsureDefaultActive();
         var first = new DrgMods(
-            layout, profiles, new DrgIntegrator(layout), new HttpClient(), () => false);
+            layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), new HttpClient(), () => false);
         var second = new DrgMods(
-            layout, profiles, new DrgIntegrator(layout), new HttpClient(), () => false);
+            layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), new HttpClient(), () => false);
         var a = CreatePak(temp.Path, "A.pak");
         var b = CreatePak(temp.Path, "B.pak");
 
@@ -173,7 +173,7 @@ public sealed class DrgModsTests
             first.AddAsync([new DrgModSource(a, "A")], false, CancellationToken.None),
             second.AddAsync([new DrgModSource(b, "B")], false, CancellationToken.None));
 
-        first.List().Mods.Select(mod => mod.Name).Should().BeEquivalentTo(["A", "B"]);
+        (await first.ListAsync()).Mods.Select(mod => mod.Name).Should().BeEquivalentTo(["A", "B"]);
     }
 
     [Fact]
@@ -183,7 +183,7 @@ public sealed class DrgModsTests
         var layout = DrgLayout.Create(temp.Path, null);
         var profiles = new DrgProfiles(layout);
         var mods = new DrgMods(
-            layout, profiles, new DrgIntegrator(layout), new HttpClient(), () => true);
+            layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), new HttpClient(), () => true);
         Func<Task> apply = () => mods.ApplyAsync(false, CancellationToken.None);
         var exception = await apply.Should().ThrowAsync<InvalidOperationException>();
         exception.WithMessage("*running*");
@@ -200,7 +200,7 @@ public sealed class DrgModsTests
         var bytes = await File.ReadAllBytesAsync(source);
         using var http = new HttpClient(new StubHandler(bytes));
         var mods = new DrgMods(
-            layout, profiles, new DrgIntegrator(layout), http, () => false);
+            layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), http, () => false);
         profiles.EnsureDefaultActive();
 
         Func<Task> noConsent = () => mods.AddAsync(

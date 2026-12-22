@@ -38,10 +38,14 @@ internal sealed class CurseForgePackArchive
 
     /// <summary>Inspects a CurseForge pack read from <paramref name="stream"/>. ReLib's reader is
     /// path-based, so the stream is staged in a temporary file and deleted before returning.</summary>
-    public async Task<InspectedPack> InspectAsync(Stream stream, CancellationToken ct = default)
+    public async Task<InspectedPack> InspectAsync(
+        Stream stream,
+        string? scratchDirectory = null,
+        CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(stream);
-        var path = Path.Combine(Path.GetTempPath(), $"cf-pack-{Guid.NewGuid():N}.zip");
+        var root = PackScratch.Ensure(scratchDirectory);
+        var path = Path.Combine(root, $"cf-pack-{Guid.NewGuid():N}.zip");
         try
         {
             var file = new FileStream(

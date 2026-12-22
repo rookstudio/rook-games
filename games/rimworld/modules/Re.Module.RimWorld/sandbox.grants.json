@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 1,
+  "state": [
+    {
+      "name": "state",
+      "maxBytes": 1073741824
+    }
+  ],
+  "cache": [
+    {
+      "name": "cache",
+      "maxBytes": 268435456
+    }
+  ],
+  "roots": [
+    {
+      "name": "rimworld-dir",
+      "role": "game",
+      "access": "write",
+      "optional": true
+    },
+    {
+      "name": "rimworld-config",
+      "role": "user-config",
+      "access": "write",
+      "optional": true
+    },
+    {
+      "name": "relib-steam-root",
+      "role": "game",
+      "access": "read",
+      "optional": true
+    },
+    {
+      "name": "rl-steam-root",
+      "role": "game",
+      "access": "read",
+      "optional": true
+    }
+  ],
+  "origins": [
+    {
+      "name": "steam-workshop-api",
+      "host": "api.steampowered.com",
+      "port": 443,
+      "pathPrefix": "/ISteamRemoteStorage/"
+    }
+  ],
+  "launchables": [
+    {
+      "name": "rimworld-steam",
+      "target": "store-app"
+    },
+    {
+      "name": "rimworld-steam-uri",
+      "target": "external-uri",
+      "schemes": [
+        "steam"
+      ]
+    }
+  ]
+}

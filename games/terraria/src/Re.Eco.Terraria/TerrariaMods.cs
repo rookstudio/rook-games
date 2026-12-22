@@ -7,12 +7,12 @@ namespace Re.Eco.Terraria;
 
 /// <summary>Reads and writes the mods tModLoader loads. Workshop files stay under Steam's content
 /// directory; the only file this launcher owns is <c>Mods/enabled.json</c>. Installing a named mod
-/// asks the Steam client to download its Workshop item, waits for the content to settle, then adds
-/// its internal name and resolved dependencies to that list.</summary>
+/// asks the host to hand the Workshop download request to the Steam client, waits for the content
+/// to settle, then adds its internal name and resolved dependencies to that list.</summary>
 public sealed class TerrariaMods(
     TerrariaLayout layout,
     SteamEnvironment? environment,
-    SteamClient? steam,
+    IExternalHandoff? handoff,
     TerrariaModCatalog? catalog,
     Func<bool>? isGameRunning = null,
     TimeSpan? downloadTimeout = null,
@@ -165,10 +165,10 @@ public sealed class TerrariaMods(
         ArgumentNullException.ThrowIfNull(specs);
         if (specs.Count == 0)
             throw new ArgumentException("At least one mod id or name is required.", nameof(specs));
-        if (environment is null || steam is null)
+        if (environment is null || handoff is null)
             throw new InvalidOperationException(
                 "Steam was not found. Terraria mods are installed through the Steam client.");
-        if (!steam.Available)
+        if (string.IsNullOrWhiteSpace(environment.Executable))
             throw new InvalidOperationException("The Steam client executable is unavailable.");
 
         var requested = new List<TerrariaModInfo>();
@@ -241,9 +241,14 @@ public sealed class TerrariaMods(
         else
         {
             progress?.Report(new TerrariaProgress("Queuing Steam Workshop downloads", 0.05));
-            steamResult = await steam.DownloadWorkshopAsync(
-                TerrariaSteam.TModLoaderAppId, missing, ct).ConfigureAwait(false);
-            if (!steamResult.Started || steamResult.ExitCode is not 0)
+            var raw = await handoff.HandoffAsync(
+                TerrariaSteamHandoff.DownloadWorkshop(
+                    environment,
+                    TerrariaSteam.TModLoaderAppId,
+                    missing),
+                ct).ConfigureAwait(false);
+            steamResult = TerrariaSteamHandoff.ToSteamCommandResult(raw);
+            if (!steamResult.AwaitingSteam)
             {
                 throw new InvalidOperationException(
                     "Steam did not accept the Workshop download request: "

@@ -58,6 +58,7 @@ public sealed class MinecraftPlugin : IPlugin
     private readonly BindableMinecraftPackState _packs = new();
     private readonly IModSearchProvider _modSearch;
     private readonly string? _curseForgeApiKey;
+    private readonly bool _curseForgeAvailable;
     private MinecraftInstanceRegistry? _registry;
     private IStore? _store;
 
@@ -81,10 +82,13 @@ public sealed class MinecraftPlugin : IPlugin
     /// runtime matching the resolved profile.</param>
     /// <param name="javaLocator">Optional ReLib runtime locator, used to substitute discovery and
     /// exact-target inspection in tests.</param>
-    /// <param name="curseForgeApiKey">The CurseForge API key; null or blank ships without the
-    /// CurseForge mod provider, since its API refuses an unkeyed caller.</param>
+    /// <param name="curseForgeApiKey">The CurseForge API key; null or blank disables the
+    /// CurseForge provider unless <paramref name="curseForgeHostAuth"/> says the host credential
+    /// grant injects the header for the granted CurseForge origin.</param>
     /// <param name="worldRoot">The kernel world root used to materialize local component jars;
     /// null keeps local components unavailable but every metadata-only path works.</param>
+    /// <param name="curseForgeHostAuth">True when the host owns CurseForge header authentication
+    /// (the guest sandbox credential grant); the clients then send no key value themselves.</param>
     public MinecraftPlugin(
         HttpClient? http,
         IMetaSource? metadata,
@@ -92,9 +96,11 @@ public sealed class MinecraftPlugin : IPlugin
         string? javaTarget = null,
         IJavaRuntimeLocator? javaLocator = null,
         string? curseForgeApiKey = null,
-        string? worldRoot = null)
+        string? worldRoot = null,
+        bool curseForgeHostAuth = false)
     {
         _curseForgeApiKey = string.IsNullOrWhiteSpace(curseForgeApiKey) ? null : curseForgeApiKey;
+        _curseForgeAvailable = _curseForgeApiKey is not null || curseForgeHostAuth;
         _ownsHttp = http is null;
         _http = http ?? new HttpClient();
         _metadata = metadata ?? new MergedMetaSource(
@@ -498,7 +504,7 @@ public sealed class MinecraftPlugin : IPlugin
     private IReadOnlyList<IModSearchProvider> SearchProviders()
     {
         var providers = new List<IModSearchProvider> { _modSearch };
-        if (_curseForgeApiKey is not null)
+        if (_curseForgeAvailable)
             providers.Add(new Mods.CurseForge.CurseForgeMetadataProvider(_curseForgeApiKey, _http));
         return providers;
     }
@@ -525,7 +531,7 @@ public sealed class MinecraftPlugin : IPlugin
         {
             new Mods.Modrinth.ModrinthMetadataProvider(_modSearch, _http),
         };
-        if (_curseForgeApiKey is not null)
+        if (_curseForgeAvailable)
             providers.Add(new Mods.CurseForge.CurseForgeMetadataProvider(_curseForgeApiKey, _http));
         return providers;
     }
@@ -551,7 +557,7 @@ public sealed class MinecraftPlugin : IPlugin
     /// them to governed downloads needs the same keyed API the CurseForge mod provider uses; without
     /// a key the pack cannot be resolved and the import path refuses it with a typed diagnostic.</summary>
     internal Packs.CurseForge.ICurseForgePackResolver? CurseForgePackResolver() =>
-        _curseForgeApiKey is null
+        !_curseForgeAvailable
             ? null
             : new Packs.CurseForge.CurseForgePackResolver(_curseForgeApiKey, _http);
 
@@ -561,7 +567,7 @@ public sealed class MinecraftPlugin : IPlugin
     /// diagnostic that names <c>RELIB_CURSEFORGE_API_KEY</c> rather than sending a request that can
     /// only fail.</summary>
     internal Packs.CurseForgePackBrowser? CreateCurseForgePackBrowser() =>
-        _curseForgeApiKey is null
+        !_curseForgeAvailable
             ? null
             : new Packs.CurseForgePackBrowser(_curseForgeApiKey, _http);
 

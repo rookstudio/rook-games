@@ -13,7 +13,7 @@ public sealed class DrgGcTests
         var layout = DrgLayout.Create(temp.Path, null);
         var profiles = new DrgProfiles(layout);
         var mods = new DrgMods(
-            layout, profiles, new DrgIntegrator(layout), new HttpClient(), () => false);
+            layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), new HttpClient(), () => false);
         profiles.EnsureDefaultActive();
         var added = await mods.AddAsync(
             [new DrgModSource(CreatePak(temp.Path, "Kept.pak"))], false, CancellationToken.None);
@@ -42,7 +42,7 @@ public sealed class DrgGcTests
         var layout = DrgLayout.Create(temp.Path, null);
         var profiles = new DrgProfiles(layout);
         var mods = new DrgMods(
-            layout, profiles, new DrgIntegrator(layout), new HttpClient(), () => false);
+            layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), new HttpClient(), () => false);
         profiles.EnsureDefaultActive();
         var added = await mods.AddAsync(
             [new DrgModSource(CreatePak(temp.Path, "Kept.pak"))], false, CancellationToken.None);
@@ -70,7 +70,7 @@ public sealed class DrgGcTests
         var layout = DrgLayout.Create(temp.Path, null);
         var profiles = new DrgProfiles(layout);
         var mods = new DrgMods(
-            layout, profiles, new DrgIntegrator(layout), new HttpClient(), () => false);
+            layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), new HttpClient(), () => false);
         profiles.EnsureDefaultActive();
         var orphan = WriteOrphan(layout, 'b', [1, 2, 3]);
         Directory.CreateDirectory(layout.ProfileRoot("broken"));

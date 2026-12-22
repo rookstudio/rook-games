@@ -1,23 +1,25 @@
 using System.Globalization;
+using Re.Platform;
 using Re.Steam;
 
 namespace Re.Eco.Drg;
 
-/// <summary>Hands a DRG launch to Steam. The game is a Windows UE4 build; there is no native Linux
-/// executable, so Proton (and Steam ownership of the process) is the only supported route. A
-/// separately installed provider may supply additional launch arguments.</summary>
+/// <summary>Hands a DRG launch to Steam through the host-owned external handoff seam. The game is
+/// a Windows UE4 build; there is no native Linux executable, so Proton (and Steam ownership of the
+/// process) is the only supported route. A separately installed provider may supply additional
+/// launch arguments.</summary>
 public sealed class DrgLaunch(
     DrgGame game,
-    SteamClient? steam,
+    IExternalHandoff? handoff = null,
     Func<bool>? isGameRunning = null)
 {
     private readonly DrgGame _game = game ?? throw new ArgumentNullException(nameof(game));
-    private readonly SteamClient? _steam = steam;
+    private readonly IExternalHandoff? _handoff = handoff;
     private readonly Func<bool> _isGameRunning = isGameRunning ?? DrgProcess.IsRunning;
 
-    /// <summary>Builds the exact Steam request and optionally asks the client to start it. A caller
-    /// that already read <paramref name="status"/> passes it in instead of paying for a second
-    /// profile and pak inspection.</summary>
+    /// <summary>Builds the exact Steam handoff request and optionally asks the host to open it. A
+    /// caller that already read <paramref name="status"/> passes it in instead of paying for a
+    /// second profile and pak inspection.</summary>
     public async Task<DrgLaunchResult> LaunchAsync(
         bool allowLaunch,
         IReadOnlyList<string> arguments,
@@ -25,7 +27,14 @@ public sealed class DrgLaunch(
         DrgStatus? status = null)
     {
         ArgumentNullException.ThrowIfNull(arguments);
-        status ??= await _game.StatusAsync(ct).ConfigureAwait(false);
+        if (status is null)
+        {
+            status = await _game.StatusAsync(ct).ConfigureAwait(false);
+        }
+        else if (status.Provider is null)
+        {
+            await _game.RefreshProviderAsync(ct).ConfigureAwait(false);
+        }
         var integration = status.Provider ?? _game.ProviderSnapshot;
         if (integration.Refusal is { } providerRefusal)
         {
@@ -99,8 +108,7 @@ public sealed class DrgLaunch(
                 arguments,
                 status.Integration);
         }
-        var client = _steam;
-        if (client is null)
+        if (_game.Environment is null)
         {
             return Refused(
                 "The Steam client was not found. DRG is supported only through Steam; start Steam "
@@ -108,7 +116,13 @@ public sealed class DrgLaunch(
                 arguments,
                 status.Integration);
         }
-        var providerArguments = integration.Provider?.LaunchArguments ?? [];
+        if (_handoff is null)
+        {
+            throw new DrgIntegrationException(
+                "drg.handoff-unavailable",
+                "The host external handoff service is unavailable; Steam cannot be opened.");
+        }
+        var providerArguments = integration.Descriptor?.LaunchArguments ?? [];
         var invalid = providerArguments.FirstOrDefault(
             argument => !DrgIntegrationPoint.IsAllowedLaunchArgument(argument));
         if (invalid is not null)
@@ -123,8 +137,8 @@ public sealed class DrgLaunch(
         if (managed && provider)
             effective.AddRange(providerArguments);
         effective.AddRange(arguments);
-        var spec = client.LaunchSpec(DrgSteam.AppId, effective);
-        var command = Display(spec.Program, spec.Arguments);
+        var request = DrgSteamHandoff.Launch(_game.Environment, DrgSteam.AppId, effective);
+        var command = DrgSteamHandoff.Display(request);
         var warning = managed
             ? provider
                 ? "Steam applies your configured launch options as well; Rook never edits them. "
@@ -154,18 +168,13 @@ public sealed class DrgLaunch(
                 warning,
                 status.Integration);
         }
-        var result = await client.LaunchAsync(DrgSteam.AppId, effective, ct)
-            .ConfigureAwait(false);
+        var result = await _handoff.HandoffAsync(request, ct).ConfigureAwait(false);
         return new DrgLaunchResult(
             result.Started,
             false,
             result.Started ? "external-handoff" : "refused",
             command,
-            result.Started
-                ? null
-                : string.IsNullOrWhiteSpace(result.Error)
-                    ? "Steam did not accept the launch."
-                    : result.Error,
+            result.Started ? null : DrgSteamHandoff.ErrorText(result),
             "rl drg status",
             effective,
             result.Started ? warning : null,
@@ -196,10 +205,4 @@ public sealed class DrgLaunch(
             arguments,
             null,
             integration);
-
-    private static string Display(string program, IReadOnlyList<string> arguments) =>
-        string.Join(' ', new[] { Quote(program) }.Concat(arguments.Select(Quote)));
-
-    private static string Quote(string value) =>
-        value.Contains(' ', StringComparison.Ordinal) ? $"\"{value}\"" : value;
 }

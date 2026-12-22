@@ -27,7 +27,7 @@ public sealed class GenshinGameTests
         game.LogFileNames.Should().Equal("output_log.txt");
         game.CrashFilePrefix.Should().Be("mihoyocrash");
         game.InstanceId.Should().Be("install");
-        game.UpdateCommand.Should().Be("rl genshin update open");
+        game.UpdateCommand.Should().Be("rl genshin update open --allow-launch");
     }
 
     [Fact]

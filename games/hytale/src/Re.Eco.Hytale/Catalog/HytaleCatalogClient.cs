@@ -5,14 +5,15 @@ using System.Text.Json;
 namespace Re.Eco.Hytale;
 
 /// <summary>Reads the two public Hytale mod catalogs. Modifold is anonymous; CurseForge needs the
-/// user's own key from <c>RL_HYTALE_CURSEFORGE_KEY</c>. Every request names this client, bounds the
-/// response body and observes cancellation, and no failure message ever repeats a key.</summary>
+/// user's own key from <c>RL_HYTALE_CURSEFORGE_KEY</c> (or the host HTTP credential grant in a
+/// guest). Every request names this client, bounds the response body and observes cancellation,
+/// and no failure message ever repeats a key.</summary>
 public sealed class HytaleCatalogClient
 {
     /// <summary>The stable user agent this client sends to every catalog.</summary>
     public const string UserAgent = "rook-hytale/1.0";
 
-    /// <summary>The environment variable that supplies the user's CurseForge key.</summary>
+    /// <summary>The setting that supplies the user's CurseForge key.</summary>
     public const string CurseForgeKeyVariable = "RL_HYTALE_CURSEFORGE_KEY";
 
     private const long MaxJsonBytes = 8 * 1024 * 1024;
@@ -21,29 +22,32 @@ public sealed class HytaleCatalogClient
     private const int CurseForgeGameId = 70216;
     private const int CurseForgePageSize = 50;
 
-    private static readonly HttpClient Shared = new() { Timeout = TimeSpan.FromMinutes(5) };
-
     private readonly HttpClient _http;
     private readonly string? _curseForgeKey;
+    private readonly bool _curseForgeHostAuth;
 
-    /// <summary>Creates a client over an optional transport and an optional CurseForge key. An
-    /// absent key is read from the environment when a CurseForge call needs it.</summary>
-    public HytaleCatalogClient(HttpClient? http = null, string? curseForgeKey = null)
+    /// <summary>Creates a client over the host's HTTP transport. <paramref name="curseForgeKey"/>
+    /// is the user's in-process key; <paramref name="curseForgeHostAuth"/> says the host injects
+    /// the key header for the granted CurseForge origin and the guest must send none itself.</summary>
+    public HytaleCatalogClient(
+        HttpClient http,
+        string? curseForgeKey = null,
+        bool curseForgeHostAuth = false)
     {
-        _http = http ?? Shared;
+        _http = http ?? throw new ArgumentNullException(nameof(http));
         _curseForgeKey = string.IsNullOrWhiteSpace(curseForgeKey)
             ? null
             : curseForgeKey.Trim();
+        _curseForgeHostAuth = curseForgeHostAuth;
     }
 
     /// <summary>The configured transport, kept internal so a caller can share its headers and
     /// proxy with the GameKit content fetcher.</summary>
     internal HttpClient Transport => _http;
 
-    /// <summary>True when this client has a CurseForge key, explicitly or from the environment.</summary>
-    public bool HasCurseForgeKey =>
-        !string.IsNullOrWhiteSpace(_curseForgeKey)
-        || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(CurseForgeKeyVariable));
+    /// <summary>True when CurseForge can be used: the local key is configured or the host owns
+    /// the credential grant for the CurseForge origin.</summary>
+    public bool HasCurseForgeKey => _curseForgeKey is not null || _curseForgeHostAuth;
 
     /// <summary>Searches one catalog. The result is bounded to the requested page and never
     /// claims more pages than the provider reported.</summary>
@@ -82,7 +86,7 @@ public sealed class HytaleCatalogClient
             return ReadModifoldProject(element);
         }
 
-        var key = RequireCurseForgeKey();
+        var key = CurseForgeRequestKey();
         var reference = await ResolveCurseForgeIdAsync(projectId.Trim(), key, ct)
             .ConfigureAwait(false);
         using var projectDocument = await GetJsonAsync(
@@ -109,7 +113,7 @@ public sealed class HytaleCatalogClient
             return project.Files;
         }
 
-        var key = RequireCurseForgeKey();
+        var key = CurseForgeRequestKey();
         var reference = await ResolveCurseForgeIdAsync(projectId.Trim(), key, ct)
             .ConfigureAwait(false);
         return await GetCurseForgeFilesAsync(reference, key, ct).ConfigureAwait(false);
@@ -174,7 +178,7 @@ public sealed class HytaleCatalogClient
     /// search, because the files and project endpoints accept only numeric ids.</summary>
     private async Task<string> ResolveCurseForgeIdAsync(
         string reference,
-        string key,
+        string? key,
         CancellationToken ct)
     {
         if (long.TryParse(reference, NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
@@ -201,7 +205,7 @@ public sealed class HytaleCatalogClient
         int limit,
         CancellationToken ct)
     {
-        var key = RequireCurseForgeKey();
+        var key = CurseForgeRequestKey();
         var pageSize = Math.Min(limit, CurseForgePageSize);
         var index = (page - 1) * pageSize;
         var url = new StringBuilder($"{CurseForgeBase}/v1/mods/search")
@@ -236,7 +240,7 @@ public sealed class HytaleCatalogClient
 
     private async Task<IReadOnlyList<HytaleCatalogFile>> GetCurseForgeFilesAsync(
         string projectId,
-        string key,
+        string? key,
         CancellationToken ct)
     {
         var files = new List<HytaleCatalogFile>();
@@ -589,6 +593,15 @@ public sealed class HytaleCatalogClient
             return response;
         var status = (int)response.StatusCode;
         response.Dispose();
+        if (string.Equals(label, "CurseForge", StringComparison.Ordinal)
+            && status is 401 or 403)
+        {
+            throw new HytaleCatalogException(
+                "CurseForge rejected the request as unauthenticated. Set "
+                + $"{CurseForgeKeyVariable} for an in-process module or enable the host credential "
+                + "grant, or use the Modifold catalog.",
+                status);
+        }
         throw new HytaleCatalogException(
             $"{label} returned HTTP {status.ToString(CultureInfo.InvariantCulture)}.", status);
     }
@@ -629,18 +642,15 @@ public sealed class HytaleCatalogClient
         }
     }
 
-    private string RequireCurseForgeKey()
+    private string? CurseForgeRequestKey()
     {
-        var key = _curseForgeKey
-            ?? Environment.GetEnvironmentVariable(CurseForgeKeyVariable);
-        if (string.IsNullOrWhiteSpace(key))
-        {
-            throw new HytaleException(
-                "CurseForge needs an API key. Set RL_HYTALE_CURSEFORGE_KEY "
-                + "or use the Modifold catalog, which needs none.");
-        }
-
-        return key.Trim();
+        if (_curseForgeKey is not null)
+            return _curseForgeKey;
+        if (_curseForgeHostAuth)
+            return null;
+        throw new HytaleException(
+            "CurseForge needs an API key. Set RL_HYTALE_CURSEFORGE_KEY "
+            + "or use the Modifold catalog, which needs none.");
     }
 
     private static string Normalize(string? source) =>

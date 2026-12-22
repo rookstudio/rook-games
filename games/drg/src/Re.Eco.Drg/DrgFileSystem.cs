@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using Re.GameKit;
 
 namespace Re.Eco.Drg;
@@ -184,10 +183,9 @@ internal static class DrgConfinement
     }
 
     /// <summary>Recursively deletes one directory below <paramref name="root"/>. Files are
-    /// unlinked by one confined set; each directory is removed with a non-recursive
-    /// <c>unlinkat(..., AT_REMOVEDIR)</c> through the same no-follow parent walk on Linux. A tree
-    /// containing a symbolic link, or a component swapped for one before commit, is refused
-    /// instead of followed.</summary>
+    /// unlinked by one confined set; each directory is checked again for symbolic links and
+    /// removed with a non-recursive managed delete. A tree containing a symbolic link, or a
+    /// component swapped for one before commit, is refused instead of followed.</summary>
     public static void DeleteDirectory(string root, string relative)
     {
         var rootFull = Path.GetFullPath(root);
@@ -212,7 +210,7 @@ internal static class DrgConfinement
             set.Commit();
         }
         foreach (var directory in directories)
-            RemoveDirectoryNoFollow(rootFull, directory);
+            RemoveDirectoryChecked(rootFull, directory);
     }
 
     /// <summary>Best-effort <see cref="DeleteDirectory"/> for cleanup paths.</summary>
@@ -251,62 +249,22 @@ internal static class DrgConfinement
         directories.Add(relative);
     }
 
-    private static void RemoveDirectoryNoFollow(string root, string relative)
+    private static void RemoveDirectoryChecked(string root, string relative)
     {
         var rootFull = Path.GetFullPath(root);
-        if (!OperatingSystem.IsLinux())
-        {
-            // Portable fallback: the component check above is lexical plus reparse inspection;
-            // only Linux gets the descriptor-relative AT_REMOVEDIR walk.
-            var portable = Path.Combine(rootFull, ToNative(relative));
-            RefuseLinkedPath(rootFull, relative);
-            if (Directory.Exists(portable))
-                Directory.Delete(portable, recursive: false);
+        RefuseLinkedPath(rootFull, relative);
+        var full = Path.Combine(rootFull, ToNative(relative));
+        if (!Directory.Exists(full))
             return;
-        }
-        var nativeRelative = relative.Replace('/', Path.DirectorySeparatorChar);
-        var parent = Path.GetDirectoryName(nativeRelative);
-        var name = Path.GetFileName(nativeRelative);
-        if (string.IsNullOrEmpty(name))
-            throw new PathSafetyException($"'{relative}' has no directory name.");
-        var handle = Native.open(
-            rootFull, Native.ODirectory | Native.ONoFollow | Native.OCloseOnExec);
-        if (handle < 0)
-        {
-            var error = Marshal.GetLastPInvokeError();
-            if (error == Native.ENoEnt)
-                return;
-            throw Native.Error($"cannot open '{rootFull}'", error);
-        }
+        if (IsLinked(full))
+            throw new PathSafetyException($"'{full}' is a symbolic link.");
         try
         {
-            if (!string.IsNullOrEmpty(parent) && parent != ".")
-            {
-                foreach (var segment in parent.Split(
-                    Path.DirectorySeparatorChar,
-                    StringSplitOptions.RemoveEmptyEntries))
-                {
-                    var next = Native.openat(
-                        handle,
-                        segment,
-                        Native.ODirectory | Native.ONoFollow | Native.OCloseOnExec,
-                        0);
-                    if (next < 0)
-                        throw Native.Error($"cannot open '{segment}' below '{relative}'");
-                    _ = Native.close(handle);
-                    handle = next;
-                }
-            }
-            if (Native.unlinkat(handle, name, Native.ATRemoveDir) != 0)
-            {
-                var error = Marshal.GetLastPInvokeError();
-                if (error != Native.ENoEnt)
-                    throw Native.Error($"cannot remove directory '{relative}'", error);
-            }
+            Directory.Delete(full, recursive: false);
         }
-        finally
+        catch (DirectoryNotFoundException)
         {
-            _ = Native.close(handle);
+            // Another cleanup removed the already-empty directory.
         }
     }
 
@@ -416,29 +374,4 @@ internal static class DrgConfinement
 
     private static string ToNative(string relative) =>
         relative.Replace('/', Path.DirectorySeparatorChar);
-
-    private static class Native
-    {
-        internal const int ODirectory = 0x10000;
-        internal const int ONoFollow = 0x20000;
-        internal const int OCloseOnExec = 0x80000;
-        internal const int ATRemoveDir = 0x200;
-        internal const int ENoEnt = 2;
-
-        [DllImport("libc", SetLastError = true)]
-        internal static extern int open(string path, int flags);
-
-        [DllImport("libc", SetLastError = true)]
-        internal static extern int openat(int dirfd, string path, int flags, int mode);
-
-        [DllImport("libc", SetLastError = true)]
-        internal static extern int unlinkat(int dirfd, string path, int flags);
-
-        [DllImport("libc", SetLastError = true)]
-        internal static extern int close(int fd);
-
-        internal static IOException Error(string message, int? error = null) =>
-            new(message, new System.ComponentModel.Win32Exception(
-                error ?? Marshal.GetLastPInvokeError()));
-    }
 }

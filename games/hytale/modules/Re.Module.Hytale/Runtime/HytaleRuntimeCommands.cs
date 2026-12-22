@@ -61,7 +61,7 @@ public sealed record HytaleInstanceExportInput(
     string Instance,
     [property: Option("--to", required: true, help:
         "The destination file, or a folder that receives a named package.",
-        Control = ParamControl.File)]
+        Control = ParamControl.File, Effect = ParamEffect.Write)]
     string To,
     [property: Option("--mode", help: "build (game, saves, mods), game (game only) or modpack.")]
     string Mode = "build",

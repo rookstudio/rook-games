@@ -51,13 +51,13 @@ Two facts are deliberately **not** guessed:
 | Diagnose | `rl diagnose --game eco:zzz --instance install` reads the verified log folder, crash folder and `config.ini`, tails them with a byte cap and reports stable `hoyo.log.*` findings. It never launches or reaches the network. |
 | Captures | `rl captures list --game eco:zzz --instance install` indexes the `ScreenShot` folder; only suffixes the install actually contains are declared. |
 | Play | `rl zzz play --allow-launch` runs the composed launch gate and hands off to the official HoYoPlay launcher. `--direct` starts `ZenlessZoneZero.exe` itself and bypasses HoYoPlay's anti-cheat and media setup. Without `--allow-launch` it only previews. |
-| Update open | `rl zzz update open` starts `HYP.exe`/`Launcher.exe` under the documented HoYoPlay roots. A missing launcher is a named refusal. |
+| Update open | `rl zzz update open --allow-launch` starts `HYP.exe`/`Launcher.exe` under the documented HoYoPlay roots. A missing launcher is a named refusal. |
 
 ## What the official launcher owns
 
 Rook does **not** download, patch, repair or replace Zenless Zone Zero files. The patch transport
 is Sophon chunks, so `rl game update apply` and `rl game repair` refuse `NotOwned` and name
-`rl zzz update open`. Opening the official launcher is the supported update path.
+`rl zzz update open --allow-launch`. Opening the official launcher is the supported update path.
 
 ## Commands
 
@@ -68,7 +68,7 @@ rl zzz setup --clear
 rl zzz setup --latest-version VERSION
 rl zzz setup --clear-latest-version
 rl zzz play [--allow-launch [--direct]]
-rl zzz update open
+rl zzz update open --allow-launch
 ```
 
 There is no selectable version list, so `rl game versions list --game eco:zzz` answers

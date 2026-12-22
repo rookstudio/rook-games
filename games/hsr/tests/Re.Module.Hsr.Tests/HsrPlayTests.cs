@@ -106,12 +106,19 @@ public sealed class HsrPlayTests
     }
 
     [Fact]
-    public async Task UpdateOpenStartsTheOfficialLauncher()
+    public async Task UpdateOpenPreviewsThenStartsTheOfficialLauncher()
     {
         await using var fixture = await HsrModuleFixture.StartAsync();
         var launcher = fixture.WriteLauncher();
 
-        var run = await fixture.Ok("--json", "hsr", "update", "open");
+        var preview = HsrModuleFixture.Payload(
+            await fixture.Ok("--json", "hsr", "update", "open"));
+        preview.GetProperty("action").GetString().Should().Be("preview");
+        preview.GetProperty("command").GetString().Should().Be(launcher);
+        preview.GetProperty("started").GetBoolean().Should().BeFalse();
+        fixture.Platform.Started.Should().BeEmpty();
+
+        var run = await fixture.Ok("--json", "hsr", "update", "open", "--allow-launch");
 
         var payload = HsrModuleFixture.Payload(run);
         payload.GetProperty("command").GetString().Should().Be(launcher);

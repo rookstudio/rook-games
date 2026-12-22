@@ -1,26 +1,27 @@
+using Re.Eco.Minecraft.Packs.CurseForge;
 using ReLib.Mods.Abstractions;
 using ReLib.Mods.Providers.CurseForge;
 
 namespace Re.Eco.Minecraft.Mods.CurseForge;
 
-/// <summary>Projects ReLib's canonical CurseForge file metadata onto this ecosystem's governed
-/// <see cref="ModArtifact"/> surface. The provider owns the keyed transport, endpoints, exact size,
-/// hashes, loader facets and dependency edges; this adapter only maps the relation enumeration and
-/// refuses a file that cannot become a governed download.</summary>
+/// <summary>Projects CurseForge file metadata onto this ecosystem's governed
+/// <see cref="ModArtifact"/> surface. The key-aware client owns endpoints, exact size, hashes,
+/// loader facets and dependency edges; this adapter only maps the relation enumeration and refuses
+/// a file that cannot become a governed download.</summary>
 internal sealed class CurseForgeMetadataProvider : IModMetadataProvider
 {
     private const int RequiredRelation = 3;
     private const int IncompatibleRelation = 5;
+    private const string ProviderName = "curseforge";
 
-    private readonly CurseForgeModProvider _provider;
+    private readonly CurseForgeApiClient _api;
 
-    public CurseForgeMetadataProvider(string apiKey, HttpClient http)
+    public CurseForgeMetadataProvider(string? apiKey, HttpClient http)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(apiKey);
-        _provider = new CurseForgeModProvider(apiKey, http);
+        _api = new CurseForgeApiClient(apiKey, http);
     }
 
-    public string Provider => "curseforge";
+    public string Provider => ProviderName;
 
     public async Task<IReadOnlyList<ModSearchHit>> SearchAsync(
         string query,
@@ -29,17 +30,25 @@ internal sealed class CurseForgeMetadataProvider : IModMetadataProvider
         CancellationToken ct = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(query);
-        var results = await _provider.SearchAsync(
-            query,
-            limit: 20,
-            offset: 0,
-            mcVersion: minecraftVersion,
-            loader: loader,
-            ct: ct).ConfigureAwait(false);
+        IReadOnlyList<CurseForgeModHit> results;
+        try
+        {
+            results = await _api.SearchAsync(
+                query, limit: 20, offset: 0, minecraftVersion, loader, ct).ConfigureAwait(false);
+        }
+        catch (CurseForgeApiClient.CurseForgeApiException exception)
+        {
+            throw new ModResolutionException(
+                $"The CurseForge API could not search mods: {exception.Message}",
+                exception);
+        }
 
         return results
             .Select(result => new ModSearchHit(
-                Provider, result.ProjectId, result.Name, result.Description))
+                ProviderName,
+                result.ProjectId.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                result.Name,
+                result.Description))
             .ToArray();
     }
 
@@ -54,9 +63,9 @@ internal sealed class CurseForgeMetadataProvider : IModMetadataProvider
         IReadOnlyList<CurseForgeFileMetadata> files;
         try
         {
-            files = await _provider.GetFileMetadataListAsync(modId, ct).ConfigureAwait(false);
+            files = await _api.GetFileMetadataListAsync(modId, ct).ConfigureAwait(false);
         }
-        catch (ModProviderException exception)
+        catch (CurseForgeApiClient.CurseForgeApiException exception)
         {
             throw new ModResolutionException(
                 $"The CurseForge API could not read project {projectId}: {exception.Message}",
@@ -97,13 +106,13 @@ internal sealed class CurseForgeMetadataProvider : IModMetadataProvider
                     continue;
                 }
                 dependencies.Add(new ModDependency(
-                    Provider,
+                    ProviderName,
                     dependency.ProjectId.ToString(System.Globalization.CultureInfo.InvariantCulture),
                     relation.Value));
             }
 
             artifacts.Add(new ModArtifact(
-                Provider: Provider,
+                Provider: ProviderName,
                 ProjectId: projectId,
                 FileId: file.FileId.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 Version: file.DisplayName,

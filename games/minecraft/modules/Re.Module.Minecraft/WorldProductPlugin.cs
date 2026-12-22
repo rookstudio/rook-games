@@ -16,7 +16,9 @@ namespace Re.Module.Minecraft;
 /// and a backup default lands under the launcher's data directory.</summary>
 internal sealed class WorldProductPlugin(
     KernelWorkspace? workspace,
-    string dataDirectory) : IPlugin
+    string dataDirectory,
+    ISelectedFileAccess? selectedFiles = null,
+    string? scratchDirectory = null) : IPlugin
 {
     internal static readonly PluginId Id = new("re.product.world");
     private IStore? _store;
@@ -24,7 +26,7 @@ internal sealed class WorldProductPlugin(
     public void Configure(IPluginBuilder builder)
     {
         builder.Export<IWorldOperations>(_ =>
-            new WorldOperationsAdapter(Store(), workspace, dataDirectory));
+            new WorldOperationsAdapter(Store(), workspace, dataDirectory, selectedFiles, scratchDirectory));
         builder.Export<IWorldListing>(_ => new WorldListing(Store(), workspace));
         builder.AddCommandsFromAssembly(
             typeof(WorldProductPlugin).Assembly, typeof(IWorldOperations));
@@ -90,9 +92,15 @@ internal sealed class WorldListing(IStore store, KernelWorkspace? workspace) : I
 internal sealed class WorldOperationsAdapter(
     IStore store,
     KernelWorkspace? workspace,
-    string dataDirectory) : IWorldOperations
+    string dataDirectory,
+    ISelectedFileAccess? selectedFiles = null,
+    string? scratchDirectory = null) : IWorldOperations
 {
     private readonly MinecraftInstanceRegistry _instances = new(store);
+    private readonly ISelectedFileAccess? _selectedFiles = selectedFiles;
+    private readonly string _scratchDirectory = string.IsNullOrWhiteSpace(scratchDirectory)
+        ? Path.Combine(dataDirectory, "tmp")
+        : Path.GetFullPath(scratchDirectory);
 
     public async Task<ProductCommandResult> ExecuteAsync(
         string operation,
@@ -201,8 +209,7 @@ internal sealed class WorldOperationsAdapter(
         var world = MinecraftWorlds.Find(saves, input.World)
             ?? throw new DirectoryNotFoundException(
                 $"Instance '{instance.Id}' has no world '{input.World}'.");
-        var path = Path.GetFullPath(input.File);
-        var result = await MinecraftWorlds.ExportAsync(world, path, ct);
+        var result = await ExportWorldAsync(world, input.File, ct);
         var fields = new[]
         {
             new ResultField("World", result.World),
@@ -232,7 +239,7 @@ internal sealed class WorldOperationsAdapter(
             ?? throw new DirectoryNotFoundException(
                 $"Instance '{instance.Id}' has no world '{input.World}'.");
         var result = input.Out is { Length: > 0 } given
-            ? await MinecraftWorlds.ExportAsync(world, Path.GetFullPath(given), ct)
+            ? await ExportWorldAsync(world, given, ct)
             : await BackupConfinedAsync(instance, world, ct);
         var fields = new List<ResultField>
         {
@@ -313,8 +320,12 @@ internal sealed class WorldOperationsAdapter(
         CancellationToken ct)
     {
         var (instance, saves) = await ResolveAsync(input.Instance, ct);
+        var source = Path.GetFullPath(input.File);
+        using var staged = await MinecraftStagedInput.StageAsync(
+            source, _selectedFiles, _scratchDirectory, ct).ConfigureAwait(false);
         var result = await MinecraftWorlds.ImportAsync(
-            Path.GetFullPath(input.File), saves, input.Name, ct);
+            staged.Path, saves, input.Name, ct, Path.GetFileName(source));
+        result = result with { SourceArchive = source };
         var fields = new[]
         {
             new ResultField("World", result.Name),
@@ -397,10 +408,33 @@ internal sealed class WorldOperationsAdapter(
     /// <summary>The launcher-owned prefix of a default backup relative to the data directory. Every
     /// segment below the data directory, including the instance directory, is walked without
     /// following a link, so a backup directory swapped for a symbolic link is refused.</summary>
-    private const string BackupFolder = "minecraft/backups";
+    private async Task<WorldArchiveResult> ExportWorldAsync(
+        MinecraftWorld world,
+        string destination,
+        CancellationToken ct)
+    {
+        var target = Path.GetFullPath(destination);
+        if (_selectedFiles is null)
+            return await MinecraftWorlds.ExportAsync(world, target, ct).ConfigureAwait(false);
+        if (PathSafety.IsWithin(world.Path, target))
+            throw new WorldArchiveException(
+                "world.export.inside",
+                $"'{target}' is inside world '{world.Name}'; export to a path outside the world directory.");
+        if (File.Exists(target))
+            throw new WorldArchiveException(
+                "world.export.exists",
+                $"'{target}' already exists; choose a new export path.");
+        var staged = SelectedFileStaging.CreateExportPath(_scratchDirectory, ".zip");
+        var result = await MinecraftWorlds.ExportAsync(world, staged, ct).ConfigureAwait(false);
+        var exported = await SelectedFileStaging.ExportAsync(
+            _selectedFiles, staged, target, replace: false, ct).ConfigureAwait(false);
+        return result with { File = exported.Path };
+    }
+
+    private const string BackupFolder = "backups";
 
     private string BackupDirectory(MinecraftInstance instance) =>
-        Path.Combine(dataDirectory, "minecraft", "backups", instance.Id);
+        Path.Combine(dataDirectory, BackupFolder, instance.Id);
 
     /// <summary>Writes a default backup through <see cref="ConfinedFileSet"/>. The archive is
     /// produced in a scratch file outside the backup tree and published with a no-follow relative
@@ -411,8 +445,9 @@ internal sealed class WorldOperationsAdapter(
         CancellationToken ct)
     {
         var relative = UniqueBackupRelative(instance, world);
+        Directory.CreateDirectory(_scratchDirectory);
         var temporary = Path.Combine(
-            Path.GetTempPath(), $"rook-minecraft-backup-{Guid.NewGuid():N}.zip");
+            _scratchDirectory, $"rook-minecraft-backup-{Guid.NewGuid():N}.zip");
         try
         {
             var result = await MinecraftWorlds.ExportAsync(world, temporary, ct)

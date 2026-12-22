@@ -13,16 +13,18 @@ public sealed class DrgMods
     private readonly DrgIntegrator _integrator;
     private readonly DrgModIoClient _modIo;
     private readonly DrgModFetcher _fetcher;
+    private readonly IDrgPakCodec? _codec;
     private readonly Func<bool> _isGameRunning;
 
-    /// <summary>Creates the library over a layout, its profiles, the integrator and an HTTP client.</summary>
+    /// <summary>Creates the library over a layout, its profiles, the integrator and an HTTP client.
+    /// The pak codec defaults to the integrator's seam; without one pak operations fail closed.</summary>
     public DrgMods(
         DrgLayout layout,
         DrgProfiles profiles,
         DrgIntegrator integrator,
         HttpClient http,
         Func<bool>? isGameRunning = null,
-        string? modIoToken = null,
+        IDrgPakCodec? codec = null,
         IProgress<DrgTransferProgress>? progress = null,
         Func<string, bool, CancellationToken, Task<DrgApplyResult>>? applyOverride = null,
         Func<bool, CancellationToken, Task<DrgUninstallResult>>? uninstallOverride = null)
@@ -30,8 +32,9 @@ public sealed class DrgMods
         _layout = layout ?? throw new ArgumentNullException(nameof(layout));
         _profiles = profiles ?? throw new ArgumentNullException(nameof(profiles));
         _integrator = integrator ?? throw new ArgumentNullException(nameof(integrator));
-        _modIo = new DrgModIoClient(http, modIoToken);
-        _fetcher = new DrgModFetcher(_layout, _modIo, http, progress);
+        _codec = codec ?? integrator.Codec;
+        _modIo = new DrgModIoClient(http);
+        _fetcher = new DrgModFetcher(_layout, _modIo, http, _codec, progress);
         _isGameRunning = isGameRunning ?? DrgProcess.IsRunning;
         _applyOverride = applyOverride;
         _uninstallOverride = uninstallOverride;
@@ -58,6 +61,7 @@ public sealed class DrgMods
         if (sources.Count == 0)
             throw new ArgumentException("At least one mod source is required.", nameof(sources));
         using var mutation = _profiles.Lock();
+        var codec = DrgPak.RequireCodec(_codec);
         var active = _profiles.EnsureDefaultActive();
         var document = _profiles.Read(active);
         var added = new List<DrgProfileMod>();
@@ -84,7 +88,8 @@ public sealed class DrgMods
                 fetchedSources.AddRange(fetchedList);
                 foreach (var fetched in fetchedList)
                 {
-                    var info = DrgPak.Inspect(fetched.PakPath);
+                    var info = await DrgPak.InspectAsync(
+                        codec, _layout, fetched.PakPath, ct: ct).ConfigureAwait(false);
                     var name = NameFor(
                         fetched.IsDependency ? null : source.Name, fetched, info.Sha256);
                     if (fetched.IsDependency)
@@ -189,10 +194,10 @@ public sealed class DrgMods
 
     /// <summary>Lists the active profile's entries and a fast audit. Read-only: an absent
     /// active-profile pointer is reported, not created.</summary>
-    public DrgModsViewResult List()
+    public async Task<DrgModsViewResult> ListAsync(CancellationToken ct = default)
     {
         var (active, document) = ActiveReadOnly();
-        return Listing(active, document);
+        return await ListingAsync(active, document, ct).ConfigureAwait(false);
     }
 
     /// <summary>Searches the public DRG mod.io catalogue. Discovery metadata only: it downloads
@@ -254,7 +259,10 @@ public sealed class DrgMods
     }
 
     /// <summary>Audits the active profile without changing it.</summary>
-    public DrgAuditReport Audit(bool includeBase = false, bool deep = false, CancellationToken ct = default)
+    public async Task<DrgAuditReport> AuditAsync(
+        bool includeBase = false,
+        bool deep = false,
+        CancellationToken ct = default)
     {
         var (active, document) = ActiveReadOnly();
         if (document is null)
@@ -266,7 +274,8 @@ public sealed class DrgMods
                 [],
                 Fix: "rl drg profiles create default")]);
         }
-        return DrgAudit.Analyze(_layout, document, includeBase, deep, ct);
+        return await DrgAudit.AnalyzeAsync(
+            _layout, _codec, document, includeBase, deep, ct).ConfigureAwait(false);
     }
 
     private (string Active, DrgProfileDocument? Document) ActiveReadOnly()
@@ -275,13 +284,18 @@ public sealed class DrgMods
         return (active, _profiles.TryRead(active));
     }
 
-    private DrgModsViewResult Listing(string active, DrgProfileDocument? document)
+    private async Task<DrgModsViewResult> ListingAsync(
+        string active,
+        DrgProfileDocument? document,
+        CancellationToken ct)
     {
         if (document is null)
         {
-            return new DrgModsViewResult([], active, _integrator.Inspect(active));
+            return new DrgModsViewResult(
+                [], active, await _integrator.InspectAsync(active, ct).ConfigureAwait(false));
         }
-        var audit = DrgAudit.Analyze(_layout, document);
+        var audit = await DrgAudit.AnalyzeAsync(_layout, _codec, document, ct: ct)
+            .ConfigureAwait(false);
         var byName = audit.Mods.ToDictionary(mod => mod.Name, StringComparer.Ordinal);
         var mods = document.Mods
             .Select((mod, index) =>
@@ -306,7 +320,8 @@ public sealed class DrgMods
                     mod.ModIoDependencies);
             })
             .ToArray();
-        return new DrgModsViewResult(mods, active, _integrator.Inspect(active))
+        return new DrgModsViewResult(
+            mods, active, await _integrator.InspectAsync(active, ct).ConfigureAwait(false))
         {
             Audit = audit,
         };
@@ -314,7 +329,10 @@ public sealed class DrgMods
 
     /// <summary>Enables or disables entries by name. Enabling a mod.io mod also enables the
     /// dependencies recorded on it; disabling never changes other entries.</summary>
-    public DrgModsViewResult SetEnabled(IReadOnlyCollection<string> names, bool enabled)
+    public async Task<DrgModsViewResult> SetEnabledAsync(
+        IReadOnlyCollection<string> names,
+        bool enabled,
+        CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(names);
         using var mutation = _profiles.Lock();
@@ -362,11 +380,13 @@ public sealed class DrgMods
                 .ToList();
         }
         _profiles.Save(document with { Mods = updated });
-        return List();
+        return await ListAsync(ct).ConfigureAwait(false);
     }
 
     /// <summary>Removes profile entries by name. Library files stay for other profiles.</summary>
-    public DrgModsViewResult Remove(IReadOnlyCollection<string> names)
+    public async Task<DrgModsViewResult> RemoveAsync(
+        IReadOnlyCollection<string> names,
+        CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(names);
         using var mutation = _profiles.Lock();
@@ -377,11 +397,13 @@ public sealed class DrgMods
         if (updated.Count == document.Mods.Count)
             throw new InvalidOperationException("None of the named mods are in the active profile.");
         _profiles.Save(document with { Mods = updated });
-        return List();
+        return await ListAsync(ct).ConfigureAwait(false);
     }
 
     /// <summary>Moves the named entries to the front in the given order (first wins conflicts).</summary>
-    public DrgModsViewResult MoveToFront(IReadOnlyList<string> names)
+    public async Task<DrgModsViewResult> MoveToFrontAsync(
+        IReadOnlyList<string> names,
+        CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(names);
         if (names.Count == 0)
@@ -402,7 +424,7 @@ public sealed class DrgMods
         }
         ordered.AddRange(document.Mods.Where(mod => !wanted.Contains(mod.Name)));
         _profiles.Save(document with { Mods = ordered });
-        return List();
+        return await ListAsync(ct).ConfigureAwait(false);
     }
 
     /// <summary>Re-downloads URL-backed entries of the active profile and updates changed library
@@ -428,6 +450,7 @@ public sealed class DrgMods
     {
         ArgumentNullException.ThrowIfNull(names);
         using var mutation = _profiles.Lock();
+        var codec = DrgPak.RequireCodec(_codec);
         var document = _profiles.Read(profile);
         var wanted = Expand(document, names, profile);
         var updated = new List<DrgProfileMod>();
@@ -472,7 +495,8 @@ public sealed class DrgMods
                         [],
                         resolved.DependenciesOf(dependency.ModId),
                         ct).ConfigureAwait(false);
-                    var depInfo = DrgPak.Inspect(depFetched.PakPath);
+                    var depInfo = await DrgPak.InspectAsync(
+                        codec, _layout, depFetched.PakPath, ct: ct).ConfigureAwait(false);
                     var depName = NameFor(null, depFetched, depInfo.Sha256);
                     if (working.Any(existing => existing.Name == depName))
                     {
@@ -540,7 +564,8 @@ public sealed class DrgMods
                     resolved.Warnings,
                     resolved.DependenciesOf(resolved.Main.ModId),
                     ct).ConfigureAwait(false);
-            var info = DrgPak.Inspect(fetched.PakPath);
+            var info = await DrgPak.InspectAsync(
+                codec, _layout, fetched.PakPath, ct: ct).ConfigureAwait(false);
             warnings.AddRange(fetched.Warnings);
             warnings.AddRange(info.Warnings ?? []);
             if (string.Equals(info.Sha256, mod.Sha256, StringComparison.Ordinal))
@@ -652,7 +677,7 @@ public sealed class DrgMods
                 }
             }
         }
-        var listing = Listing(profile, document);
+        var listing = await ListingAsync(profile, document, ct).ConfigureAwait(false);
         return listing with
         {
             Updates = new DrgModIoUpdateReport(
@@ -773,7 +798,8 @@ public sealed class DrgMods
             throw new InvalidOperationException(
                 $"Profile '{active}' has no enabled mods. Enable at least one, or use "
                 + "'rl drg mods uninstall' to remove the integration.");
-        var audit = DrgAudit.Analyze(_layout, document);
+        var audit = await DrgAudit.AnalyzeAsync(_layout, _codec, document, ct: ct)
+            .ConfigureAwait(false);
         if (audit.ErrorCount > 0)
         {
             throw new InvalidOperationException(
@@ -823,12 +849,16 @@ public sealed class DrgMods
         var actual = AtomicFile.Sha256File(backup.Path);
         if (!string.Equals(actual, backup.Sha256, StringComparison.Ordinal))
             throw new InvalidDataException($"Backup '{backup.Id}' is corrupt.");
-        var runtime = _integrator.PlanRuntimeFile(force: false);
+        var runtime = await _integrator.PlanRuntimeFileAsync(force: false, ct)
+            .ConfigureAwait(false);
         using (var files = new AtomicFileSet())
         {
             await files.CopyFromAsync(destination, backup.Path, ct: ct).ConfigureAwait(false);
             if (runtime is { Install: true })
-                await files.WriteAsync(runtime.Path!, runtime.Payload, ct: ct).ConfigureAwait(false);
+            {
+                await files.CopyFromAsync(runtime.Path!, runtime.Source!, ct: ct)
+                    .ConfigureAwait(false);
+            }
             files.Commit();
         }
         var active = _profiles.ActiveName ?? DrgProfiles.DefaultName;
@@ -836,21 +866,24 @@ public sealed class DrgMods
             true,
             backup.Id,
             backup.Profile,
-            _integrator.Inspect(active),
+            await _integrator.InspectAsync(active, ct).ConfigureAwait(false),
             $"Restored backup '{backup.Id}' from {backup.CreatedAt:u}.");
     }
 
     /// <summary>Removes the Rook-built integration pak.</summary>
-    public DrgUninstallResult Uninstall(bool force)
+    public async Task<DrgUninstallResult> UninstallAsync(
+        bool force,
+        CancellationToken ct = default)
     {
         if (_isGameRunning())
         {
             throw new DrgGameRunningException(
                 "Deep Rock Galactic is running. Close it before removing mods.");
         }
+        await _integrator.RefreshProviderAsync(ct).ConfigureAwait(false);
         return _uninstallOverride is null
-            ? _integrator.Uninstall(force)
-            : _uninstallOverride(force, CancellationToken.None).GetAwaiter().GetResult();
+            ? await _integrator.UninstallAsync(force, ct).ConfigureAwait(false)
+            : await _uninstallOverride(force, ct).ConfigureAwait(false);
     }
 
     /// <summary>Reads the active profile and returns the enabled entries paired with their files.</summary>

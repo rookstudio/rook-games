@@ -1,6 +1,5 @@
 using FluentAssertions;
 using Re.Accounts;
-using Re.Module.Testing;
 
 namespace Re.Eco.Hytale.Tests.Accounts;
 
@@ -96,61 +95,4 @@ public sealed class HytaleAccountsTests
         new((account, capability) =>
             capability == HytaleAccounts.Capability
             && supported.Any(item => string.Equals(item.Id, account.Id, StringComparison.Ordinal)));
-
-    [Fact]
-    public async Task AcquiresAProviderLeaseForTheGameSessionCapability()
-    {
-        var accounts = new TestAccounts();
-        var provider = new SessionProvider();
-        accounts.Providers.Register(provider);
-        var handle = await accounts.Vault.StoreAsync(AccountCredentialCodec.Serialize(
-            new AccountCredential { AccessToken = "access-token" }));
-        var account = AccountTestData.Hytale() with
-        {
-            CredentialHandle = handle.Value,
-            ExpiryUtc = DateTimeOffset.UtcNow.AddHours(1),
-        };
-        await accounts.Repository.SaveAsync(account);
-        var surface = new HytaleAccounts(accounts.Repository, accounts.Service);
-
-        var lease = await surface.AcquireGameSessionAsync(account);
-
-        lease.Materials.Select(material => material.Name)
-            .Should().Equal("identity-token", "session-token");
-        provider.CapabilitySeen.Should().Be(HytaleAccounts.Capability);
-        await lease.DisposeAsync();
-        (await accounts.Vault.UseAsync(handle, value => Task.FromResult(value)))
-            .Should().NotBeNullOrWhiteSpace("the account credential is not leased material");
-    }
-
-    private sealed class SessionProvider : IAccountProvider, IAccountSessionProvider
-    {
-        public string Id => "hytale";
-        public string DisplayName => "Hytale";
-        public IReadOnlyCollection<string> Capabilities => [HytaleAccounts.Capability];
-        public string? CapabilitySeen { get; private set; }
-
-        public Task<AccountLoginResult> LoginAsync(
-            AccountLoginRequest request,
-            CancellationToken ct = default) => throw new NotSupportedException();
-
-        public Task<AccountLoginResult> RefreshAsync(
-            Account account,
-            AccountCredential current,
-            CancellationToken ct = default) => throw new NotSupportedException();
-
-        public Task<AccountSessionResult> CreateSessionAsync(
-            Account account,
-            string accessToken,
-            AccountSessionRequest request,
-            CancellationToken ct = default)
-        {
-            CapabilitySeen = request.Capability;
-            return Task.FromResult(new AccountSessionResult(
-                [
-                    new AccountSessionValue("identity-token", "identity-value"),
-                    new AccountSessionValue("session-token", "session-value"),
-                ]));
-        }
-    }
 }

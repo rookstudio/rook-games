@@ -49,10 +49,12 @@ internal static class PackInspectionAdapter
         Stream stream,
         ImportPackFormat format,
         string formatName,
+        string? scratchDirectory = null,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(stream);
-        var path = Path.Combine(Path.GetTempPath(), $"re-pack-{Guid.NewGuid():N}.zip");
+        var root = PackScratch.Ensure(scratchDirectory);
+        var path = Path.Combine(root, $"re-pack-{Guid.NewGuid():N}.zip");
         try
         {
             var file = new FileStream(

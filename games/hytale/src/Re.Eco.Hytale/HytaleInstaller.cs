@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Re.GameKit;
+using Re.Platform;
 
 namespace Re.Eco.Hytale;
 
@@ -99,7 +100,8 @@ public sealed class HytaleInstaller
         HttpClient httpClient,
         string? officialRoot = null,
         HttpClient? downloadHttpClient = null,
-        IHytaleInstallerAuth? auth = null)
+        IHytaleInstallerAuth? auth = null,
+        IProcessSessions? processSessions = null)
         : this(
             httpClient,
             officialRoot ?? HytaleLayout.OfficialRoot(),
@@ -107,7 +109,8 @@ public sealed class HytaleInstaller
             DefaultAssetBase,
             static (delay, ct) => Task.Delay(delay, ct),
             downloadHttpClient,
-            auth)
+            auth,
+            processSessions)
     {
     }
 
@@ -118,23 +121,18 @@ public sealed class HytaleInstaller
         string assetBase,
         Func<TimeSpan, CancellationToken, Task> delay,
         HttpClient? downloadHttpClient = null,
-        IHytaleInstallerAuth? auth = null)
+        IHytaleInstallerAuth? auth = null,
+        IProcessSessions? processSessions = null)
     {
         _http = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
-        _downloadHttp = downloadHttpClient ?? new HttpClient(new HytaleDownloadRedirects(
-            new SocketsHttpHandler
-            {
-                AllowAutoRedirect = false,
-                ConnectTimeout = TimeSpan.FromSeconds(30),
-            }))
-        {
-            Timeout = Timeout.InfiniteTimeSpan,
-        };
+        // Downloads use the same host-owned HTTP transport. The host bridge owns redirects,
+        // origin revalidation and credential stripping; this module never opens sockets.
+        _downloadHttp = downloadHttpClient ?? _http;
         ArgumentException.ThrowIfNullOrWhiteSpace(officialRoot);
         _officialRoot = Path.GetFullPath(officialRoot);
         _mirrors = new HytaleMirrorResolver(_downloadHttp, _artifactCache);
         _speedTester = new ArtifactSpeedTester(_downloadHttp, _artifactCache);
-        _butler = new HytaleButler(_downloadHttp, _officialRoot);
+        _butler = new HytaleButler(_downloadHttp, _officialRoot, processSessions);
         _patches = new HytalePatches(
             _http,
             _downloadHttp,

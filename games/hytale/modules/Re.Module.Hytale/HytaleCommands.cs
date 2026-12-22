@@ -178,7 +178,8 @@ public sealed class HytaleMirrorAddCommand(IHytaleOperations service)
 public sealed record HytaleMirrorAddInput(
     [property: Argument("name", help: "A display name for this mirror.")]
     string Name,
-    [property: Argument("source", help: "A local .mirror.json path, an HTTPS URL, or inline JSON.")]
+    [property: Argument("source", help: "A local .mirror.json path, an HTTPS URL, or inline JSON.",
+        Control = ParamControl.File)]
     string Source,
     [property: Flag("--allow-download", help:
         "Allow loading a descriptor from an HTTPS URL.",

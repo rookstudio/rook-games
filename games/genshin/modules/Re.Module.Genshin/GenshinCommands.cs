@@ -56,6 +56,6 @@ public sealed class GenshinPlayCommand(IHoYoOperations service)
     Description =
         "Starts HYP.exe or Launcher.exe under the documented HoYoPlay roots. Rook never applies "
         + "the Sophon patch itself.",
-    Examples = new[] { "rl genshin update open" })]
+    Examples = new[] { "rl genshin update open --allow-launch" })]
 public sealed class GenshinUpdateOpenCommand(IHoYoOperations service)
     : ProductCommand<IHoYoOperations, HoYoUpdateOpenInput>(service, "genshin.update.open");

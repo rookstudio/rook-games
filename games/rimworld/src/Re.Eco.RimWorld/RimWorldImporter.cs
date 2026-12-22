@@ -5,20 +5,32 @@ namespace Re.Eco.RimWorld;
 /// <summary>Copies a mod directory or extracts a mod archive into the game's <c>Mods</c> folder.
 /// A wrapper directory is allowed, the About file is validated before the target is committed, an
 /// existing target is never overwritten, and archive entries may not escape the target or be links.</summary>
-public sealed class RimWorldModImporter(string modsDirectory)
+public sealed class RimWorldModImporter(string modsDirectory, string? workRoot = null)
 {
     /// <summary>The destination <c>Mods</c> directory.</summary>
     public string ModsDirectory { get; } = System.IO.Path.GetFullPath(modsDirectory);
 
-    /// <summary>Imports a directory or a <c>.zip</c> archive.</summary>
-    public RimWorldImportResult Import(string source, string? name)
+    private string WorkRoot { get; } = string.IsNullOrWhiteSpace(workRoot)
+        ? System.IO.Path.GetTempPath()
+        : System.IO.Path.GetFullPath(workRoot);
+
+    private string Temporary(string label) =>
+        System.IO.Path.Combine(
+            WorkRoot,
+            $"rook-rimworld-{label}-" + Guid.NewGuid().ToString("n"));
+
+    /// <summary>Imports a directory or a <c>.zip</c> archive. <paramref name="zipArchive"/> lets a
+    /// caller confirm a host-staged private copy is an archive even when its synthetic file name has
+    /// no <c>.zip</c> extension.</summary>
+    public RimWorldImportResult Import(string source, string? name, bool? zipArchive = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(source);
         var fullSource = System.IO.Path.GetFullPath(source);
         if (Directory.Exists(fullSource))
             return ImportDirectory(fullSource, name);
-        if (File.Exists(fullSource)
-            && string.Equals(System.IO.Path.GetExtension(fullSource), ".zip", StringComparison.OrdinalIgnoreCase))
+        var archive = zipArchive ?? string.Equals(
+            System.IO.Path.GetExtension(fullSource), ".zip", StringComparison.OrdinalIgnoreCase);
+        if (File.Exists(fullSource) && archive)
             return ImportZip(fullSource, name);
         throw new InvalidOperationException(
             $"{fullSource} is neither a directory nor a .zip archive. Point the command at an "
@@ -40,9 +52,7 @@ public sealed class RimWorldModImporter(string modsDirectory)
                 $"A mod already exists at {target}. Remove it first or pass --name with a new "
                 + "directory name.");
         }
-        var temp = System.IO.Path.Combine(
-            System.IO.Path.GetTempPath(),
-            "rook-rimworld-import-" + Guid.NewGuid().ToString("n"));
+        var temp = Temporary("import");
         try
         {
             CopyDirectory(root, temp);
@@ -59,9 +69,7 @@ public sealed class RimWorldModImporter(string modsDirectory)
 
     private RimWorldImportResult ImportZip(string source, string? name)
     {
-        var temp = System.IO.Path.Combine(
-            System.IO.Path.GetTempPath(),
-            "rook-rimworld-import-" + Guid.NewGuid().ToString("n"));
+        var temp = Temporary("import");
         try
         {
             System.IO.Directory.CreateDirectory(temp);

@@ -93,7 +93,7 @@ public sealed class HoYoUpdateTests
         check.Available.Should().BeTrue();
         check.Mandatory.Should().BeTrue();
         check.Source.Should().Be("hoyoplay");
-        check.ExternalCommand.Should().Be("rl honkai update open");
+        check.ExternalCommand.Should().Be("rl honkai update open --allow-launch");
         check.Detail.Should().Contain("official HoYoPlay launcher");
         check.Detail.Should().Contain("online services");
         http.Requests.Should().ContainSingle();
@@ -160,7 +160,7 @@ public sealed class HoYoUpdateTests
         check.Available.Should().BeFalse("Steam owns the update");
         check.Mandatory.Should().BeTrue("the ecosystem still refuses a stale client");
         check.Source.Should().Be("steam");
-        check.ExternalCommand.Should().Be("rl honkai update open");
+        check.ExternalCommand.Should().Be("rl honkai update open --allow-launch");
         check.Summary.Should().Contain("not compared");
         check.Detail.Should().Contain("no HYP request");
         http.Requests.Should().BeEmpty("a Steam install never depends on a HYP outage");

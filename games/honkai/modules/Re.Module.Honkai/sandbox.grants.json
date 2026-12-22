@@ -30,6 +30,24 @@
       "role": "user-config",
       "access": "read",
       "optional": true
+    },
+    {
+      "name": "program-files",
+      "role": "runtime",
+      "access": "read",
+      "optional": true
+    },
+    {
+      "name": "program-files-x86",
+      "role": "runtime",
+      "access": "read",
+      "optional": true
+    },
+    {
+      "name": "user-profile",
+      "role": "user-config",
+      "access": "read",
+      "optional": true
     }
   ],
   "origins": [
@@ -38,6 +56,15 @@
       "host": "sg-hyp-api.hoyoverse.com",
       "port": 443,
       "pathPrefix": "/hyp/hyp-connect/api"
+    }
+  ],
+  "launchables": [
+    {
+      "name": "steam-uri",
+      "target": "external-uri",
+      "schemes": [
+        "steam"
+      ]
     }
   ]
 }

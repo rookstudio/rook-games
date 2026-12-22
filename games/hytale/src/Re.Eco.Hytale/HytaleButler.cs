@@ -1,11 +1,14 @@
 using System.Runtime.InteropServices;
 using Re.GameKit;
+using Re.Platform;
 
 namespace Re.Eco.Hytale;
 
 /// <summary>Downloads and applies the public Butler tool used by Hytale's PWR packages. Butler is
-/// only fetched for a PWR mirror install; ZIP packages and the official downloader never need it.</summary>
-internal sealed class HytaleButler(HttpClient http, string root)
+/// only fetched for a PWR mirror install; ZIP packages and the official downloader never need it.
+/// The process runs through the host-owned process-session seam, never through ambient process
+/// APIs, and at most one session starts per dispatch.</summary>
+internal sealed class HytaleButler(HttpClient http, string root, IProcessSessions? processes = null)
 {
     private static readonly TimeSpan ApplyTimeout = TimeSpan.FromMinutes(15);
     private readonly string _root = Path.GetFullPath(root);
@@ -20,9 +23,10 @@ internal sealed class HytaleButler(HttpClient http, string root)
             OperatingSystem.IsWindows() ? "butler.exe" : "butler");
         if (File.Exists(executable))
         {
-            if (await WorksAsync(executable, ct).ConfigureAwait(false))
-                return executable;
-            TryDelete(executable);
+            // A guest may start at most one process session per dispatch. Verification is left
+            // to the apply itself; a corrupt existing tool fails this dispatch and is removed so
+            // the next dispatch repairs it instead of re-running a version probe here.
+            return executable;
         }
 
         Directory.CreateDirectory(directory);
@@ -96,6 +100,13 @@ internal sealed class HytaleButler(HttpClient http, string root)
         CancellationToken ct)
     {
         var executable = await EnsureAsync(progress: null, ct).ConfigureAwait(false);
+        if (processes is null)
+        {
+            throw new HytaleInstallException(
+                "Applying a Hytale PWR package needs the host process-session service. This "
+                + "build does not expose one to the module.");
+        }
+
         Directory.CreateDirectory(target);
         var staging = Path.Combine(target, ".butler-staging");
         if (Directory.Exists(staging))
@@ -103,49 +114,67 @@ internal sealed class HytaleButler(HttpClient http, string root)
         Directory.CreateDirectory(staging);
         try
         {
-            var result = await new ToolRunner().RunAsync(
-                new ToolRequest(
-                    executable,
-                    ["apply", "--staging-dir", staging, pwr, target],
-                    WorkingDirectory: target,
-                    Timeout: ApplyTimeout,
-                    KillTree: true),
-                ct).ConfigureAwait(false);
-            if (result.TimedOut)
-                throw new HytaleInstallException("Butler timed out while applying the PWR package.");
-            if (result.ExitCode != 0)
+            IProcessSession? session = null;
+            try
             {
+                session = await processes.StartAsync(
+                    new ProcessSessionSpec(
+                        executable,
+                        ["apply", "--staging-dir", staging, pwr, target],
+                        target,
+                        new Dictionary<string, string>(StringComparer.Ordinal)),
+                    ct).ConfigureAwait(false);
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeout.CancelAfter(ApplyTimeout);
+                ProcessSessionResult result;
+                try
+                {
+                    result = await session.WaitAsync(timeout.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    await session.StopAsync(CancellationToken.None).ConfigureAwait(false);
+                    TryDelete(executable);
+                    throw new HytaleInstallException(
+                        "Butler timed out while applying the PWR package.");
+                }
+
+                if (!result.Started || !result.Successful || result.ExitCode != 0)
+                {
+                    var output = await session
+                        .ReadOutputAsync(4 * 1024, CancellationToken.None)
+                        .ConfigureAwait(false);
+                    TryDelete(executable);
+                    throw new HytaleInstallException(
+                        $"Butler could not apply the PWR package (exit {result.ExitCode ?? -1}): "
+                        + Tail(output) + (string.IsNullOrWhiteSpace(result.Error)
+                            ? string.Empty
+                            : " " + result.Error));
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (HytaleInstallException)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                TryDelete(executable);
                 throw new HytaleInstallException(
-                    $"Butler could not apply the PWR package (exit {result.ExitCode}): "
-                    + Tail(result.StandardError));
+                    $"Butler could not be started: {exception.Message}", exception);
+            }
+            finally
+            {
+                if (session is not null)
+                    await session.DisposeAsync().ConfigureAwait(false);
             }
         }
         finally
         {
             TryDeleteDirectory(staging);
-        }
-    }
-
-    private static async Task<bool> WorksAsync(string executable, CancellationToken ct)
-    {
-        try
-        {
-            var result = await new ToolRunner().RunAsync(
-                new ToolRequest(
-                    executable,
-                    ["version"],
-                    Timeout: TimeSpan.FromSeconds(10),
-                    KillTree: true),
-                ct).ConfigureAwait(false);
-            return !result.TimedOut && result.ExitCode == 0;
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception)
-        {
-            return false;
         }
     }
 

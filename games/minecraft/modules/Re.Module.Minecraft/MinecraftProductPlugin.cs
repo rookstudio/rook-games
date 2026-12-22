@@ -29,7 +29,8 @@ internal sealed class MinecraftProductPlugin(
     Func<IMinecraftVersionCatalog>? versionCatalog = null,
     IGameLaunchGate? launchGate = null,
     IContentUpdateGate? updateGate = null,
-    MinecraftContentDeployment? deployment = null) : IPlugin
+    MinecraftContentDeployment? deployment = null,
+    IAccountLaunchWorkflow? accountLaunch = null) : IPlugin
 {
     private IStore? _store;
     private IJobs? _jobs;
@@ -73,21 +74,25 @@ internal sealed class MinecraftProductPlugin(
 
     public Task DeactivateAsync(CancellationToken ct) => Task.CompletedTask;
 
-    private IInstanceOperations InstanceOperations() =>
-        _instanceOperations ??= new InstanceOperationsAdapter(
+    private IInstanceOperations InstanceOperations()
+    {
+        if (_instanceOperations is not null)
+            return _instanceOperations;
+        var orchestrator = _jobs is null
+            ? null
+            : new OperationOrchestrator(_jobs, progress: progress);
+        _instanceOperations = new InstanceOperationsAdapter(
             new MinecraftInstanceRegistry(_store ?? throw new InvalidOperationException(
                 "The product instance registry is not active.")),
             accounts,
             accountSessions,
             reconciliation,
-            reconciliation is null || _jobs is null
+            reconciliation is null || orchestrator is null
                 ? null
-                : new ReconciliationOperationWorkflow(
-                    new OperationOrchestrator(_jobs, progress: progress), reconciliation),
-            launch is null || _jobs is null
+                : new ReconciliationOperationWorkflow(orchestrator, reconciliation),
+            launch is null || orchestrator is null
                 ? null
-                : new LaunchOperationWorkflow(
-                    new OperationOrchestrator(_jobs, progress: progress), launch),
+                : new LaunchOperationWorkflow(orchestrator, launch),
             icons,
             machineReadable,
             promptBridge,
@@ -96,7 +101,13 @@ internal sealed class MinecraftProductPlugin(
             _store,
             launchGate,
             updateGate,
-            deployment);
+            deployment,
+            accountLaunch,
+            accountLaunch is null || orchestrator is null
+                ? null
+                : new AccountLaunchOperationWorkflow(orchestrator, accountLaunch));
+        return _instanceOperations;
+    }
 
     /// <summary>Launches an instance selected for a netplay guest through the same product launch
     /// path as <c>minecraft instance launch</c>. The local proxy address is a per-launch override;
@@ -129,6 +140,60 @@ internal sealed class MinecraftProductPlugin(
             return new NetplayJoinResult(true);
         var error = result.Error?.Message ?? "Minecraft launch failed.";
         return new NetplayJoinResult(false, error, result.Error?.Next);
+    }
+}
+
+/// <summary>Runs an account-bound launch through the shared job contract. Secret material stays
+/// host-side; the workflow resolves and disposes the material lease and returns only the launch
+/// result.</summary>
+internal sealed class AccountLaunchOperationWorkflow(
+    OperationOrchestrator orchestrator,
+    IAccountLaunchWorkflow workflow)
+{
+    public Task<OperationResult<ApplicationLaunchResult>> LaunchAsync(
+        string operationId,
+        ApplicationLaunchRequest request,
+        AccountLaunchMaterialRequest materials,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(materials);
+        var plan = new OperationPlan(operationId,
+        [
+            new OperationStage("prepare", "Prepare launch", 1, 1, 0),
+            new OperationStage("launch", "Run supervised process", 8, 1, 0),
+            new OperationStage("finalize", "Finalize launch", 1, 1, 0),
+        ]);
+        return orchestrator.RunResultAsync(
+            plan,
+            "Launch",
+            async (execution, token) =>
+            {
+                token.ThrowIfCancellationRequested();
+                execution.Report("prepare", 1, currentItem: request.Target.Subject);
+                token.ThrowIfCancellationRequested();
+                var outcome = await workflow.LaunchAsync(request, materials, token)
+                    .ConfigureAwait(false);
+                var result = outcome.Launch;
+                execution.Report("launch", 1, currentItem: request.Target.Subject);
+                if (!result.Succeeded)
+                {
+                    execution.AddDiagnostic(new OperationDiagnostic(
+                        OperationDiagnosticSeverity.Error,
+                        result.Refusal?.Code ?? "launch.failed",
+                        result.Refusal?.Message ?? result.Error
+                            ?? "The launched process did not complete successfully.",
+                        Recoverable: result.RecoveryRequired));
+                }
+                token.ThrowIfCancellationRequested();
+                execution.Report("finalize", 1, currentItem: request.Target.Subject);
+                return result.Succeeded
+                    ? OperationWorkResult<ApplicationLaunchResult>.Success(result)
+                    : result.RecoveryRequired
+                        ? OperationWorkResult<ApplicationLaunchResult>.RecoveryRequired(result)
+                        : OperationWorkResult<ApplicationLaunchResult>.Failure(result);
+            },
+            ct: ct);
     }
 }
 
@@ -416,7 +481,9 @@ internal sealed class InstanceOperationsAdapter(
     IStore? store = null,
     IGameLaunchGate? launchGate = null,
     IContentUpdateGate? updateGate = null,
-    MinecraftContentDeployment? deployment = null)
+    MinecraftContentDeployment? deployment = null,
+    IAccountLaunchWorkflow? accountLaunch = null,
+    AccountLaunchOperationWorkflow? accountLaunchOperations = null)
     : IInstanceOperations
 {
     public async Task<ProductCommandResult> ExecuteAsync(
@@ -670,15 +737,27 @@ internal sealed class InstanceOperationsAdapter(
         }
 
         MinecraftSession? session = null;
-        try
         {
-            if (account is { IsOffline: false } && !input.Offline && !input.Demo)
+            var online = account is { IsOffline: false } && !input.Offline && !input.Demo;
+            ApplicationLaunchRequest BuildRequest(string identity, bool allowLaunch) =>
+                new(
+                    new LaunchTarget(instance.Id, MinecraftPlugin.Kind),
+                    LaunchIdentity.Named(identity),
+                    Executable: instance.Java.Mode == MinecraftJavaMode.Explicit
+                        ? instance.Java.Target
+                        : null,
+                    AllowLaunch: allowLaunch,
+                    Offline: input.Offline || input.Demo,
+                    ServerAddress: serverAddress,
+                    ServerPort: serverPort,
+                    Detach: input.Detach);
+            if (online)
             {
-                if (!accountSessions.Supports(account, MinecraftLaunch.SessionCapability))
+                if (!accountSessions.Supports(account!, MinecraftLaunch.SessionCapability))
                 {
                     var sessionRefusal = new ProductError(
                         "minecraft.session-unavailable",
-                        $"Account '{account.Username}' cannot start an online Minecraft session: "
+                        $"Account '{account!.Username}' cannot start an online Minecraft session: "
                         + "its account provider does not advertise Minecraft game sessions. Sign in "
                         + "with an account provider that supports Minecraft: Java Edition, or start "
                         + "the official demo with --demo.",
@@ -699,10 +778,26 @@ internal sealed class InstanceOperationsAdapter(
                             warnings),
                         warnings);
                 }
+                if (accountLaunch is null || accountLaunchOperations is null)
+                {
+                    return WithWarnings(
+                        WithLaunchRefusal(
+                            ProductCommandResult.Failure(
+                                "Online Minecraft launch needs the host account launch workflow, "
+                                + "which this build did not wire."),
+                            instance.Id,
+                            warnings),
+                        warnings);
+                }
                 try
                 {
-                    session = await MinecraftSession.AcquireAsync(
-                        accountSessions, account, ct).ConfigureAwait(false);
+                    session = await MinecraftSession.ResolveAsync(
+                        accountLaunch,
+                        account!,
+                        BuildRequest(
+                            MinecraftSession.ProvisionalLaunchIdentity(account!),
+                            allowLaunch: false),
+                        ct).ConfigureAwait(false);
                 }
                 catch (AccountProviderException exception)
                 {
@@ -720,22 +815,22 @@ internal sealed class InstanceOperationsAdapter(
                 : input.Offline || account!.IsOffline
                     ? MinecraftOfflineIdentity.LaunchIdentity(account!)
                     : session!.LaunchIdentity;
-            var request = new ApplicationLaunchRequest(
-                new LaunchTarget(instance.Id, MinecraftPlugin.Kind),
-                LaunchIdentity.Named(identity),
-                Executable: instance.Java.Mode == MinecraftJavaMode.Explicit
-                    ? instance.Java.Target
-                    : null,
-                AllowLaunch: input.AllowLaunch,
-                Offline: input.Offline || input.Demo,
-                ServerAddress: serverAddress,
-                ServerPort: serverPort,
-                Detach: input.Detach);
+            var request = BuildRequest(identity, input.AllowLaunch);
             var operationId = StableOperationId("launch", instance.Id);
-            OperationResult<ApplicationLaunchResult> operationResult = session is { } online
-                ? await launchOperations!.LaunchAsync(
-                    operationId, request, [online.AccessToken], ct)
-                : await launchOperations!.LaunchAsync(operationId, request, ct);
+            OperationResult<ApplicationLaunchResult> operationResult;
+            if (online)
+            {
+                operationResult = await accountLaunchOperations!.LaunchAsync(
+                    operationId,
+                    request,
+                    MinecraftSession.MaterialRequest(account!),
+                    ct).ConfigureAwait(false);
+            }
+            else
+            {
+                operationResult = await launchOperations!.LaunchAsync(operationId, request, ct)
+                    .ConfigureAwait(false);
+            }
             // A failed or recovery-required launch still carries its domain result; render it so
             // the operator sees the refusal, exit code or recovery decision rather than a bare
             // status.
@@ -839,11 +934,6 @@ internal sealed class InstanceOperationsAdapter(
             {
                 Error = launchFailure,
             };
-        }
-        finally
-        {
-            if (session is not null)
-                await session.DisposeAsync().ConfigureAwait(false);
         }
     }
 

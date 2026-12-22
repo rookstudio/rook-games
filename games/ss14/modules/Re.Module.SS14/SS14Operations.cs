@@ -19,7 +19,8 @@ internal sealed class SS14Operations(
     bool machineReadable = false,
     IProgress<GameProgress>? progress = null,
     SS14LauncherJournal? journal = null,
-    IGameLaunchGate? launchGate = null) : ISS14Operations
+    IGameLaunchGate? launchGate = null,
+    IAccountLaunchWorkflow? accountLaunchWorkflow = null) : ISS14Operations
 {
     private readonly IProgress<SS14Progress>? _progress =
         progress is null ? null : new ProgressAdapter(progress, machineReadable);
@@ -687,6 +688,14 @@ internal sealed class SS14Operations(
 
         if (launchWorkflow is null)
             return ProductCommandResult.Failure("The launch workflow is unavailable.");
+        if (account is not null && info.AcceptsAuth && accountLaunchWorkflow is null)
+        {
+            return ProductCommandResult.Failed(new ProductError(
+                "ss14.account-launch-unavailable",
+                "The host account launch workflow is not available, so SS14 cannot bind the "
+                + "selected account's session material to this launch.",
+                "rl account login ss14"));
+        }
         var warnings = new List<string>();
         if (launchGate is not null)
         {
@@ -759,11 +768,6 @@ internal sealed class SS14Operations(
             input.AllowDownload,
             _progress,
             ct).ConfigureAwait(false);
-        AccountSession? session = null;
-        if (account is not null && info.AcceptsAuth)
-        {
-            session = await game.Accounts!.AcquireAsync(account, ct).ConfigureAwait(false);
-        }
         launch.SetRedialReason(input.RedialReason);
         var request = new ApplicationLaunchRequest(
             new LaunchTarget(parsed.Value, SS14Kinds.Server),
@@ -774,9 +778,27 @@ internal sealed class SS14Operations(
                     : LaunchIdentity.Named(account.Id),
             AllowLaunch: true,
             Offline: input.Anonymous);
-        var result = session is null
-            ? await launchWorkflow.LaunchAsync(request, ct).ConfigureAwait(false)
-            : await launchWorkflow.LaunchAsync(request, Material(session), ct).ConfigureAwait(false);
+        ApplicationLaunchResult result;
+        if (account is not null && info.AcceptsAuth)
+        {
+            var launched = await accountLaunchWorkflow!
+                .LaunchAsync(
+                    request,
+                    new AccountLaunchMaterialRequest(
+                        account.Id,
+                        SS14Accounts.Capability,
+                        Placeholders: new Dictionary<string, string>(StringComparer.Ordinal)
+                        {
+                            [SS14Accounts.AccessTokenMaterial] = SS14Launch.AccessTokenPlaceholder,
+                        }),
+                    ct)
+                .ConfigureAwait(false);
+            result = launched.Launch;
+        }
+        else
+        {
+            result = await launchWorkflow.LaunchAsync(request, ct).ConfigureAwait(false);
+        }
         if (result.Started)
         {
             await game.State.RecordConnectionAsync(parsed.Value, info.Name, ct)
@@ -1173,17 +1195,6 @@ internal sealed class SS14Operations(
             "ss14.accounts-unavailable",
             "The launcher account module is not installed. Install the 'accounts' module first.",
             "rl module registry install accounts"));
-
-    private static LaunchSecretMaterial Material(AccountSession session)
-    {
-        var projection = session.ProjectCredential();
-        return new LaunchSecretMaterial(
-            SS14Kinds.PluginId,
-            projection,
-            projection.Reference,
-            SS14Launch.AccessTokenPlaceholder,
-            session.ExpiryUtc);
-    }
 
     private static SS14HubRow ToRow(SS14Hub hub) => new(
         hub.Id, hub.Name, hub.Url, hub.FallbackUrl, hub.Official, hub.Enabled);

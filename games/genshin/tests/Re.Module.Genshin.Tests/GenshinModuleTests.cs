@@ -157,7 +157,7 @@ public sealed class GenshinModuleTests
         check.Available.Should().BeTrue();
         check.Mandatory.Should().BeTrue();
         check.Source.Should().Be("hoyoplay");
-        check.ExternalCommand.Should().Be("rl genshin update open");
+        check.ExternalCommand.Should().Be("rl genshin update open --allow-launch");
         check.Detail.Should().Contain("pinned");
         fixture.Http.Requests.Should().BeEmpty();
     }

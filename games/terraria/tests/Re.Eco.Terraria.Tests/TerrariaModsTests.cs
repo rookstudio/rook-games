@@ -83,7 +83,7 @@ public sealed class TerrariaModsTests : IDisposable
         var mods = new TerrariaMods(
             layout,
             environment,
-            new SteamClient(environment, new WorkshopRunner(environment)),
+            Handoff(environment),
             catalog: null,
             isGameRunning: () => false,
             installedTModLoaderVersion: () => "2026.6.3.4");
@@ -103,8 +103,7 @@ public sealed class TerrariaModsTests : IDisposable
         var mods = new TerrariaMods(
             layout,
             environment,
-            new SteamClient(environment, new WorkshopRunner(
-                environment, tModLoaderVersion: "2022.9.47.30")),
+            Handoff(environment, tModLoaderVersion: "2022.9.47.30"),
             catalog: null,
             isGameRunning: () => false,
             installedTModLoaderVersion: () => "2026.6.3.4");
@@ -121,12 +120,11 @@ public sealed class TerrariaModsTests : IDisposable
     {
         var layout = TerrariaLayout.FromDataRoot(Path.Combine(_root, "save"));
         var environment = Environment();
-        var runner = new WorkshopRunner(environment);
-        var steam = new SteamClient(environment, runner);
+        var handoff = Handoff(environment);
         var http = new HttpClient(new CatalogHandler());
         var catalog = new TerrariaModCatalog(http, Path.Combine(_root, "cache"));
         var mods = new TerrariaMods(
-            layout, environment, steam, catalog, isGameRunning: () => false);
+            layout, environment, handoff, catalog, isGameRunning: () => false);
 
         var result = await mods.InstallAsync(["CalamityMod"], false, null, default);
 
@@ -190,7 +188,7 @@ public sealed class TerrariaModsTests : IDisposable
             TmodFixture.Write(Path.Combine(directory, "SameName.tmod"), "SameName");
         }
         var mods = new TerrariaMods(
-            layout, environment, new SteamClient(environment, new WorkshopRunner(environment)),
+            layout, environment, Handoff(environment),
             catalog: null, isGameRunning: () => false);
 
         var listing = await mods.ListWithIssuesAsync(default);
@@ -215,14 +213,15 @@ public sealed class TerrariaModsTests : IDisposable
         var mods = new TerrariaMods(
             layout,
             environment,
-            new SteamClient(environment, new WorkshopRunner(environment)),
+            Handoff(environment),
             catalog: null,
             isGameRunning: () => false);
 
         var result = await mods.UpdateAsync(null, default);
 
         result.Steam.Started.Should().BeTrue();
-        result.Steam.ExitCode.Should().Be(0);
+        result.Steam.AwaitingSteam.Should().BeTrue();
+        result.Steam.ExitCode.Should().BeNull();
         result.Requested.Should().ContainSingle(mod => mod.InternalName == "CalamityMod");
         result.Enabled.Should().Contain("CalamityMod");
     }
@@ -232,9 +231,8 @@ public sealed class TerrariaModsTests : IDisposable
     {
         var layout = TerrariaLayout.FromDataRoot(Path.Combine(_root, "save"));
         var environment = Environment();
-        var runner = new PartialRunner(environment);
         var mods = new TerrariaMods(
-            layout, environment, new SteamClient(environment, runner), catalog: null,
+            layout, environment, PartialHandoff(environment), catalog: null,
             isGameRunning: () => false,
             downloadTimeout: TimeSpan.FromMilliseconds(250));
 
@@ -249,11 +247,10 @@ public sealed class TerrariaModsTests : IDisposable
     {
         var layout = TerrariaLayout.FromDataRoot(Path.Combine(_root, "save"));
         var environment = Environment();
-        var partial = new PartialRunner(environment);
         var first = new TerrariaMods(
             layout,
             environment,
-            new SteamClient(environment, partial),
+            PartialHandoff(environment),
             catalog: null,
             isGameRunning: () => false,
             downloadTimeout: TimeSpan.FromMilliseconds(250));
@@ -264,7 +261,7 @@ public sealed class TerrariaModsTests : IDisposable
         var retry = new TerrariaMods(
             layout,
             environment,
-            new SteamClient(environment, new WorkshopRunner(environment)),
+            Handoff(environment),
             catalog: null,
             isGameRunning: () => false);
         var result = await retry.InstallAsync(["1001"], false, null, default);
@@ -288,8 +285,54 @@ public sealed class TerrariaModsTests : IDisposable
     {
         var environment = Environment();
         return new TerrariaMods(
-            layout, environment, new SteamClient(environment, new WorkshopRunner(environment)),
+            layout, environment, Handoff(environment),
             catalog: null, isGameRunning: () => false);
+    }
+
+    private static FakeExternalHandoff Handoff(
+        SteamEnvironment environment,
+        string tModLoaderVersion = "2026.6.3.4")
+    {
+        var handoff = new FakeExternalHandoff();
+        handoff.OnRequest = request =>
+        {
+            if (request.Arguments is not { } arguments)
+                return;
+            var content = environment.WorkshopContent(TerrariaSteam.TModLoaderAppId)!;
+            for (var i = 0; i < arguments.Count - 2; i++)
+            {
+                if (arguments[i] != "+workshop_download_item")
+                    continue;
+                var id = arguments[i + 2];
+                var name = id == "1001" ? "CalamityMod" : "CalamityModMusic";
+                var directory = Path.Combine(content, id, "2026.6");
+                Directory.CreateDirectory(directory);
+                TmodFixture.Write(
+                    Path.Combine(directory, "renamed-" + name + ".tmod"),
+                    name,
+                    version: "2.0",
+                    tModLoaderVersion: tModLoaderVersion);
+            }
+        };
+        return handoff;
+    }
+
+    private static FakeExternalHandoff PartialHandoff(SteamEnvironment environment)
+    {
+        var handoff = new FakeExternalHandoff();
+        handoff.OnRequest = request =>
+        {
+            if (request.Arguments is not { } arguments
+                || !arguments.Contains("+workshop_download_item"))
+            {
+                return;
+            }
+            var content = environment.WorkshopContent(TerrariaSteam.TModLoaderAppId)!;
+            var directory = Path.Combine(content, "1001", "2026.6");
+            Directory.CreateDirectory(directory);
+            File.WriteAllText(Path.Combine(directory, "CalamityMod.tmod"), "partial");
+        };
+        return handoff;
     }
 
     private SteamEnvironment Environment()
@@ -314,43 +357,6 @@ public sealed class TerrariaModsTests : IDisposable
         return SteamEnvironment.Discover(
             [TerrariaSteam.TModLoaderAppId],
             new SteamDiscoveryOptions(Root: root, Home: _root))!;
-    }
-
-    private sealed class PartialRunner(SteamEnvironment environment) : ISteamCommandRunner
-    {
-        public Task<SteamCommandResult> RunAsync(SteamCommandSpec spec, CancellationToken ct)
-        {
-            var content = environment.WorkshopContent(TerrariaSteam.TModLoaderAppId)!;
-            var directory = Path.Combine(content, "1001", "2026.6");
-            Directory.CreateDirectory(directory);
-            File.WriteAllText(Path.Combine(directory, "CalamityMod.tmod"), "partial");
-            return Task.FromResult(new SteamCommandResult(true, 0, string.Empty, string.Empty));
-        }
-    }
-
-    private sealed class WorkshopRunner(
-        SteamEnvironment environment,
-        string tModLoaderVersion = "2026.6.3.4") : ISteamCommandRunner
-    {
-        public Task<SteamCommandResult> RunAsync(SteamCommandSpec spec, CancellationToken ct)
-        {
-            var content = environment.WorkshopContent(TerrariaSteam.TModLoaderAppId)!;
-            for (var i = 0; i < spec.Arguments.Count - 2; i++)
-            {
-                if (spec.Arguments[i] != "+workshop_download_item")
-                    continue;
-                var id = spec.Arguments[i + 2];
-                var name = id == "1001" ? "CalamityMod" : "CalamityModMusic";
-                var directory = Path.Combine(content, id, "2026.6");
-                Directory.CreateDirectory(directory);
-                TmodFixture.Write(
-                    Path.Combine(directory, "renamed-" + name + ".tmod"),
-                    name,
-                    version: "2.0",
-                    tModLoaderVersion: tModLoaderVersion);
-            }
-            return Task.FromResult(new SteamCommandResult(true, 0, string.Empty, string.Empty));
-        }
     }
 
     private sealed class CatalogHandler : HttpMessageHandler
@@ -423,7 +429,7 @@ public sealed class TerrariaModsRunningTests : IDisposable
         Directory.CreateDirectory(layout.Mods);
         TmodFixture.Write(Path.Combine(layout.Mods, "LocalMod.tmod"), "LocalMod");
         var mods = new TerrariaMods(
-            layout, environment: null, steam: null, catalog: null, isGameRunning: () => true);
+            layout, environment: null, handoff: null, catalog: null, isGameRunning: () => true);
 
         var act = () => mods.SetEnabledAsync("LocalMod", true, default);
 
@@ -438,7 +444,7 @@ public sealed class TerrariaModsRunningTests : IDisposable
         Directory.CreateDirectory(layout.Mods);
         TmodFixture.Write(Path.Combine(layout.Mods, "LocalMod.tmod"), "LocalMod");
         var mods = new TerrariaMods(
-            layout, environment: null, steam: null, catalog: null, isGameRunning: () => false);
+            layout, environment: null, handoff: null, catalog: null, isGameRunning: () => false);
 
         (await mods.SetEnabledAsync("LocalMod", true, default)).Should().BeTrue();
         (await File.ReadAllTextAsync(layout.EnabledFile)).Should().Contain("LocalMod");

@@ -26,8 +26,13 @@ internal sealed class MinecraftShareGame(
     MinecraftPlugin minecraft,
     KernelWorkspace workspace,
     IReconciliationWorkflow reconciliation,
-    MinecraftContentDeployment? deployment = null) : IShareGame, IShareGamePayloadContract
+    MinecraftContentDeployment? deployment = null,
+    string? scratchDirectory = null) : IShareGame, IShareGamePayloadContract
 {
+    private readonly string _scratchDirectory = string.IsNullOrWhiteSpace(scratchDirectory)
+        ? Path.Combine(workspace.Root, ".rook-minecraft-scratch")
+        : Path.GetFullPath(scratchDirectory);
+
     internal const string GameIdentifier = "eco:minecraft";
 
     /// <summary>The payload keeps the game-owned mrpack identity and attachment format; the
@@ -710,7 +715,7 @@ internal sealed class MinecraftShareGame(
                 $"The profile declares '{path}' but carries no such attachment.");
     }
 
-    private static async Task<string> WriteTempArchiveAsync(
+    private async Task<string> WriteTempArchiveAsync(
         ShareAttachment attachment, CancellationToken ct)
     {
         if (attachment.Data is null)
@@ -745,7 +750,8 @@ internal sealed class MinecraftShareGame(
                 $"Attachment '{attachment.Path}' does not match its SHA-256.");
         }
 
-        var root = Path.GetTempPath();
+        var root = _scratchDirectory;
+        Directory.CreateDirectory(root);
         var name = $"rook-share-{Guid.NewGuid():N}.{PackFormat}";
         using var set = new ConfinedFileSet(root);
         set.Write(name, bytes);

@@ -116,33 +116,6 @@ internal sealed class HytaleApiHandler : HttpMessageHandler
     }
 }
 
-/// <summary>Supplies an authorization code without opening a listener.</summary>
-internal sealed class FakeAuthorizationReceiver(
-    string code,
-    Func<CancellationToken, Task<string>>? wait = null)
-    : IHytaleAuthorizationReceiver
-{
-    public int Port { get; init; } = 43210;
-
-    public string? ExpectedState { get; private set; }
-
-    public bool Started { get; private set; }
-
-    public Task StartAsync(CancellationToken ct = default)
-    {
-        Started = true;
-        return Task.CompletedTask;
-    }
-
-    public Task<string> WaitForCodeAsync(string expectedState, CancellationToken ct = default)
-    {
-        ExpectedState = expectedState;
-        return wait is null ? Task.FromResult(code) : wait(ct);
-    }
-
-    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
-}
-
 /// <summary>A directory with explicit consumer and default selections for selection-rule tests.</summary>
 internal sealed class FakeAccountDirectory : IAccountDirectory
 {

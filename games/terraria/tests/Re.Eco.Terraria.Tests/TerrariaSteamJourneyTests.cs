@@ -35,12 +35,29 @@ public sealed class TerrariaSteamJourneyTests : IDisposable
         var environment = SteamEnvironment.Discover(
             [105600, 1281930],
             new SteamDiscoveryOptions(Root: root, Home: _root))!;
-        var runner = new JourneyRunner(environment);
-        var steam = new SteamClient(environment, runner);
+        var handoff = new FakeExternalHandoff();
+        handoff.OnRequest = request =>
+        {
+            if (request.Arguments is not { } arguments)
+                return;
+            var content = environment.WorkshopContent(TerrariaSteam.TModLoaderAppId);
+            if (content is null)
+                return;
+            for (var index = 0; index < arguments.Count - 2; index++)
+            {
+                if (arguments[index] != "+workshop_download_item")
+                    continue;
+                var id = arguments[index + 2];
+                var directory = Path.Combine(content, id, "2026.6");
+                Directory.CreateDirectory(directory);
+                TmodFixture.Write(
+                    Path.Combine(directory, "renamed-CalamityMod.tmod"), "CalamityMod");
+            }
+        };
         var layout = TerrariaLayout.FromDataRoot(Path.Combine(_root, "save"));
         var mods = new TerrariaMods(
-            layout, environment, steam, catalog: null, isGameRunning: () => false);
-        var game = new TerrariaGame(layout, environment, steam, mods);
+            layout, environment, handoff, catalog: null, isGameRunning: () => false);
+        var game = new TerrariaGame(layout, environment, handoff, mods);
 
         (await game.InstallAsync(TerrariaEdition.TModLoader, true, default))
             .Accepted.Should().BeTrue();
@@ -50,8 +67,9 @@ public sealed class TerrariaSteamJourneyTests : IDisposable
 
         result.Steam.AwaitingSteam.Should().BeTrue();
         result.Enabled.Should().Contain("CalamityMod");
-        runner.Requests.Should().Contain(spec =>
-            spec.Arguments.Contains("+workshop_download_item"));
+        handoff.Requests.Should().Contain(request =>
+            request.Arguments != null
+            && request.Arguments.Contains("+workshop_download_item"));
         File.ReadAllText(layout.EnabledFile).Should().Contain("CalamityMod");
     }
 
@@ -70,30 +88,5 @@ public sealed class TerrariaSteamJourneyTests : IDisposable
                 "buildid" "1"
             }
             """);
-    }
-
-    private sealed class JourneyRunner(SteamEnvironment environment) : ISteamCommandRunner
-    {
-        public List<SteamCommandSpec> Requests { get; } = [];
-
-        public Task<SteamCommandResult> RunAsync(SteamCommandSpec spec, CancellationToken ct)
-        {
-            Requests.Add(spec);
-            var content = environment.WorkshopContent(TerrariaSteam.TModLoaderAppId);
-            if (content is not null)
-            {
-                for (var index = 0; index < spec.Arguments.Count - 2; index++)
-                {
-                    if (spec.Arguments[index] != "+workshop_download_item")
-                        continue;
-                    var id = spec.Arguments[index + 2];
-                    var directory = Path.Combine(content, id, "2026.6");
-                    Directory.CreateDirectory(directory);
-                    TmodFixture.Write(
-                        Path.Combine(directory, "renamed-CalamityMod.tmod"), "CalamityMod");
-                }
-            }
-            return Task.FromResult(new SteamCommandResult(true, 0, string.Empty, string.Empty));
-        }
     }
 }

@@ -16,8 +16,14 @@ namespace Re.Module.Minecraft;
 /// never in the neutral renderer or vocabulary. An instance id that is a Windows reserved device
 /// stem (<c>con</c>, <c>nul</c>, <c>com1</c>, …) gets an underscore-prefixed file name, so the
 /// portable cache path is the same on every platform; slugs never start with an underscore.</summary>
-internal sealed class InstanceIconStore(string directory)
+internal sealed class InstanceIconStore(string directory, string? scratchDirectory = null)
 {
+    private readonly string _scratchDirectory = string.IsNullOrWhiteSpace(scratchDirectory)
+        ? Path.Combine(
+            Path.GetDirectoryName(Path.GetFullPath(directory)) ?? Path.GetFullPath(directory),
+            "tmp")
+        : Path.GetFullPath(scratchDirectory);
+
     // Cap a bundled icon so a hostile archive cannot write an unbounded file into the cache.
     private const long MaxIconBytes = 4 * 1024 * 1024;
 
@@ -110,8 +116,9 @@ internal sealed class InstanceIconStore(string directory)
     {
         // The drawing helper owns raster encoding but not confinement, so it renders to a scratch
         // file and the icon itself is committed through the confined set.
+        Directory.CreateDirectory(_scratchDirectory);
         var temporary = Path.Combine(
-            Path.GetTempPath(), $"rook-icon-{Guid.NewGuid():N}.png");
+            _scratchDirectory, $"rook-icon-{Guid.NewGuid():N}.png");
         try
         {
             Procedural.WriteIcon(temporary, instance.Id, Brand(instance.Loader?.Uid));

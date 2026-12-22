@@ -163,7 +163,7 @@ public sealed class DrgContentTests
         var layout = DrgLayout.Create(Path.Combine(fixture.Paths.Data, "drg"), null);
         var profiles = new DrgProfiles(layout);
         var mods = new DrgMods(
-            layout, profiles, new DrgIntegrator(layout), http, () => false);
+            layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), http, () => false);
         var content = new DrgContentGame(profiles, mods, _ => Task.CompletedTask);
         var progress = new CaptureProgress();
 
@@ -207,7 +207,7 @@ public sealed class DrgContentTests
         var layout = DrgLayout.Create(Path.Combine(fixture.Paths.Data, "drg"), null);
         var profiles = new DrgProfiles(layout);
         var mods = new DrgMods(
-            layout, profiles, new DrgIntegrator(layout), http, () => false);
+            layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), http, () => false);
         var deployments = 0;
         var content = new DrgContentGame(
             profiles,
@@ -242,7 +242,7 @@ public sealed class DrgContentTests
         var layout = DrgLayout.Create(Path.Combine(fixture.Paths.Data, "drg"), null);
         var profiles = new DrgProfiles(layout);
         var mods = new DrgMods(
-            layout, profiles, new DrgIntegrator(layout), http, () => false);
+            layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), http, () => false);
         var before = profiles.Read("default").Mods;
         var content = new DrgContentGame(
             profiles,
@@ -272,7 +272,7 @@ public sealed class DrgContentTests
         var layout = DrgLayout.Create(Path.Combine(fixture.Paths.Data, "drg"), null);
         var profiles = new DrgProfiles(layout);
         var mods = new DrgMods(
-            layout, profiles, new DrgIntegrator(layout), http, () => false);
+            layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), http, () => false);
         var content = new DrgContentGame(profiles, mods, _ => Task.CompletedTask);
         var request = new ContentApplyRequest(
             "default",
@@ -305,7 +305,7 @@ public sealed class DrgContentTests
         var layout = DrgLayout.Create(Path.Combine(fixture.Paths.Data, "drg"), null);
         var profiles = new DrgProfiles(layout);
         var mods = new DrgMods(
-            layout, profiles, new DrgIntegrator(layout), http, () => false);
+            layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), http, () => false);
         var deployed = 0;
         var content = new DrgContentGame(
             profiles,
@@ -341,7 +341,7 @@ public sealed class DrgContentTests
         var layout = DrgLayout.Create(Path.Combine(fixture.Paths.Data, "drg"), null);
         var profiles = new DrgProfiles(layout);
         var mods = new DrgMods(
-            layout, profiles, new DrgIntegrator(layout), http, () => false);
+            layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), http, () => false);
         var content = new DrgContentGame(
             profiles,
             mods,

@@ -43,7 +43,7 @@ public sealed class DrgConfinementTests
         var pak = CreatePak(temp.Path, "Local.pak");
         var profiles = new DrgProfiles(layout);
         var mods = new DrgMods(
-            layout, profiles, new DrgIntegrator(layout), new HttpClient(), () => false);
+            layout, profiles, new DrgIntegrator(layout, codec: TestPakCodec.Instance), new HttpClient(), () => false);
         profiles.EnsureDefaultActive();
 
         var add = () => mods.AddAsync(

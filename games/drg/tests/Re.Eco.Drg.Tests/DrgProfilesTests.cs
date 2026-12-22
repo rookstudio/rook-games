@@ -80,7 +80,7 @@ public sealed class DrgProfilesTests
         using var temp = new TempDirectory();
         var layout = DrgLayout.Create(temp.Path, null);
         var profiles = new DrgProfiles(layout);
-        var integrator = new DrgIntegrator(layout, () => false);
+        var integrator = new DrgIntegrator(layout, () => false, codec: TestPakCodec.Instance);
         var game = new DrgGame(layout, null, null, profiles, integrator, () => false);
 
         var status = await game.StatusAsync(CancellationToken.None);

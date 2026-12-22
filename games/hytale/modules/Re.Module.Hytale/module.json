@@ -47,7 +47,6 @@
     "hytale:install",
     "hytale:mirrors",
     "hytale:backups",
-    "accounts:provider",
     "hytale:game-session"
   ],
   "afterOptional": [

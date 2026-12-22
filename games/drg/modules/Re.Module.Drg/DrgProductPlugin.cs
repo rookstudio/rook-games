@@ -19,40 +19,59 @@ internal sealed class DrgProductPlugin(
     DrgMods mods,
     DrgIntegrator integrator,
     DrgLaunch launch,
-    SteamClient? steam,
+    IExternalHandoff? handoff,
     DrgIntegrationSlot integration,
     DrgContentDeployment? deployment = null,
     IGameLaunchGate? launchGate = null,
-    IExternalPlaySessions? externalPlays = null) : IPlugin
+    IExternalPlaySessions? externalPlays = null,
+    DrgCodecSlot? codecSlot = null) : IPlugin
 {
     internal static readonly PluginId Id = new("re.product.drg");
 
     public void Configure(IPluginBuilder builder)
     {
-        // The owner declares the slot; the extension contributes statically and the broker
-        // resolves both regardless of module registration order.
-        builder.DefineExtensionPoint<IDrgIntegrationProvider>(
-            DrgIntegrationPoint.Id, DrgIntegrationPoint.Policy);
+        ArgumentNullException.ThrowIfNull(builder);
+        // The owner declares both contract points; providers contribute bounded operations and
+        // the runtime resolves them regardless of module registration order.
+        builder.DefineExtensionPoint(
+            new ExtensionPointContractDeclaration(
+                DrgIntegrationPoint.Contract,
+                DrgIntegrationPoint.Operations),
+            DrgIntegrationPoint.Policy);
+        builder.DefineExtensionPoint(
+            new ExtensionPointContractDeclaration(
+                DrgPakCodecContract.Contract,
+                DrgPakCodecContract.Operations),
+            DrgPakCodecContract.Policy);
         builder.Export<IDrgOperations>(_ => new DrgOperations(
-            game, profiles, mods, integrator, launch, steam, deployment, launchGate,
+            game, profiles, mods, integrator, launch, handoff, deployment, launchGate,
             externalPlays));
         builder.AddCommandsFromAssembly(
             typeof(DrgProductPlugin).Assembly, typeof(IDrgOperations));
     }
 
-    public Task ActivateAsync(IActivationContext context, CancellationToken ct)
+    public async Task ActivateAsync(IActivationContext context, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(context);
-        integration.Bind(
-            context.TryExtensionPoint<IDrgIntegrationProvider>(DrgIntegrationPoint.Id, out var point)
-                ? point
-                : null);
-        return Task.CompletedTask;
+        IExtensionContractRuntime? runtime = null;
+        try
+        {
+            runtime = context.ExtensionContracts;
+        }
+        catch (NotSupportedException)
+        {
+            // A host without an activation-time contract runtime falls back to the service bag.
+        }
+        runtime ??= context.Services.GetService(typeof(IExtensionContractRuntime))
+            as IExtensionContractRuntime;
+        await integration.BindAsync(runtime, ct).ConfigureAwait(false);
+        codecSlot?.Bind(runtime);
     }
 
     public Task DeactivateAsync(CancellationToken ct)
     {
-        integration.Bind(null);
+        integration.Clear();
+        codecSlot?.Clear();
         return Task.CompletedTask;
     }
 }
@@ -65,7 +84,7 @@ internal sealed class DrgOperations(
     DrgMods mods,
     DrgIntegrator integrator,
     DrgLaunch launch,
-    SteamClient? steam,
+    IExternalHandoff? handoff,
     DrgContentDeployment? deployment = null,
     IGameLaunchGate? launchGate = null,
     IExternalPlaySessions? externalPlays = null) : IDrgOperations
@@ -79,11 +98,12 @@ internal sealed class DrgOperations(
     {
         try
         {
+            await integrator.RefreshProviderAsync(ct).ConfigureAwait(false);
             return (operation, input) switch
             {
                 ("drg.status", DrgStatusInput) => await StatusAsync(ct),
                 ("drg.doctor", DrgDoctorInput) => await DoctorAsync(ct),
-                ("drg.mods.lint", DrgModsLintInput value) => Lint(value),
+                ("drg.mods.lint", DrgModsLintInput value) => await LintAsync(value, ct),
                 ("drg.mods.verify", DrgModsVerifyInput) => Verify(),
                 ("drg.mods.gc", DrgModsGcInput value) => Gc(value),
                 ("drg.mods.backups", DrgModsBackupsInput) => Backups(),
@@ -92,28 +112,38 @@ internal sealed class DrgOperations(
                 ("drg.play", DrgPlayInput value) => await PlayAsync(value, ct),
                 ("drg.mods.add", DrgModsAddInput value) => await AddAsync(value, ct),
                 ("drg.mods.install", DrgModsInstallInput value) => await InstallModsAsync(value, ct),
-                ("drg.mods.list", DrgModsListInput) => ListMods(),
+                ("drg.mods.list", DrgModsListInput) => await ListModsAsync(ct),
                 ("drg.mods.enable", DrgModsEnableInput value) =>
-                    Toggle(value.Mods, true),
+                    await ToggleAsync(value.Mods, true, ct),
                 ("drg.mods.disable", DrgModsDisableInput value) =>
-                    Toggle(value.Mods, false),
-                ("drg.mods.remove", DrgModsRemoveInput value) => Remove(value),
-                ("drg.mods.order", DrgModsOrderInput value) => Order(value),
+                    await ToggleAsync(value.Mods, false, ct),
+                ("drg.mods.remove", DrgModsRemoveInput value) => await RemoveAsync(value, ct),
+                ("drg.mods.order", DrgModsOrderInput value) => await OrderAsync(value, ct),
                 ("drg.mods.update", DrgModsUpdateInput value) => await UpdateAsync(value, ct),
                 ("drg.mods.outdated", DrgModsOutdatedInput value) =>
                     await OutdatedAsync(value, ct),
                 ("drg.mods.apply", DrgModsApplyInput value) => await ApplyAsync(value, ct),
-                ("drg.mods.uninstall", DrgModsUninstallInput value) => Uninstall(value),
+                ("drg.mods.uninstall", DrgModsUninstallInput value) =>
+                    await UninstallAsync(value, ct),
                 ("drg.profiles.list", DrgProfilesListInput) => ListProfiles(),
                 ("drg.profiles.create", DrgProfilesCreateInput value) => CreateProfile(value),
                 ("drg.profiles.clone", DrgProfilesCloneInput value) => CloneProfile(value),
-                ("drg.profiles.use", DrgProfilesUseInput value) => UseProfile(value),
+                ("drg.profiles.use", DrgProfilesUseInput value) =>
+                    await UseProfileAsync(value, ct),
                 ("drg.profiles.delete", DrgProfilesDeleteInput value) => DeleteProfile(value),
                 _ => ProductCommandResult.Failure(
                     $"DRG operation '{operation}' is not available in this build."),
             };
         }
         catch (DrgIntegrationException exception)
+        {
+            return ProductCommandResult.Refusal(exception.Code, exception.Message);
+        }
+        catch (DrgPakException exception) when (exception.Code is not null)
+        {
+            return ProductCommandResult.Refusal(exception.Code, exception.Message);
+        }
+        catch (DrgPakCodecException exception)
         {
             return ProductCommandResult.Refusal(exception.Code, exception.Message);
         }
@@ -323,14 +353,20 @@ internal sealed class DrgOperations(
                 [new ResultField("Game", "already installed")],
                 new DrgInstallView("already-installed", Command: null, Detail: "already installed"));
         }
-        if (steam is null)
+        if (!status.SteamFound)
         {
             return ProductCommandResult.Refusal(
                 "drg.steam-missing",
                 "Steam was not found. Deep Rock Galactic is supported only through Steam.");
         }
-        var spec = steam.InstallSpec(DrgSteam.AppId);
-        var command = Display(spec.Program, spec.Arguments);
+        if (handoff is null)
+        {
+            return ProductCommandResult.Refusal(
+                "drg.handoff-unavailable",
+                "The host external handoff service is unavailable; Steam cannot be opened.");
+        }
+        var request = DrgSteamHandoff.Install(DrgSteam.AppId);
+        var command = DrgSteamHandoff.Display(request);
         if (!input.AllowLaunch)
         {
             return new ProductCommandResult(
@@ -338,13 +374,13 @@ internal sealed class DrgOperations(
                 [new ResultField("Action", "preview"), new ResultField("Command", command)],
                 new DrgInstallView("preview", command, Detail: null));
         }
-        var result = await steam.InstallAsync(DrgSteam.AppId, ct).ConfigureAwait(false);
-        var action = result.AwaitingSteam ? "external-handoff" : "refused";
-        var detail = result.AwaitingSteam
+        var result = await handoff.HandoffAsync(request, ct).ConfigureAwait(false);
+        var action = result.Started ? "external-handoff" : "refused";
+        var detail = result.Started
             ? "Steam opened its install flow."
-            : result.Error;
+            : DrgSteamHandoff.ErrorText(result);
         return new ProductCommandResult(
-            result.AwaitingSteam,
+            result.Started,
             [
                 new ResultField("Action", action),
                 new ResultField("Command", command),
@@ -553,7 +589,7 @@ internal sealed class DrgOperations(
         }
         var sources = Sources(input.Sources, input.Name);
         var result = await mods.AddAsync(sources, input.AllowNetwork, ct).ConfigureAwait(false);
-        var listing = mods.List();
+        var listing = await mods.ListAsync(ct).ConfigureAwait(false);
         var fields = new List<ResultField>
         {
             new("Profile", listing.Profile),
@@ -596,7 +632,7 @@ internal sealed class DrgOperations(
         }
         if (apply is null)
         {
-            var pendingListing = mods.List();
+            var pendingListing = await mods.ListAsync(ct).ConfigureAwait(false);
             var pendingFields = new List<ResultField>
             {
                 new("Profile", pendingListing.Profile),
@@ -627,7 +663,7 @@ internal sealed class DrgOperations(
             new("Profile", apply.Profile),
             new("Added", string.Join(", ", added.Added.Select(mod => mod.Name))),
         };
-        var state = integrator.Inspect(apply.Profile);
+        var state = await integrator.InspectAsync(apply.Profile, ct).ConfigureAwait(false);
         fields.Add(new ResultField(
             "Mods", apply.Mods.ToString(CultureInfo.InvariantCulture)));
         fields.Add(new ResultField("Pak", apply.PakPath));
@@ -639,9 +675,9 @@ internal sealed class DrgOperations(
         return new ProductCommandResult(true, fields, new DrgIntegrationView(apply, null, state));
     }
 
-    private ProductCommandResult ListMods()
+    private async Task<ProductCommandResult> ListModsAsync(CancellationToken ct)
     {
-        var listing = mods.List();
+        var listing = await mods.ListAsync(ct).ConfigureAwait(false);
         var fields = new List<ResultField>
         {
             new("Profile", listing.Profile),
@@ -738,9 +774,9 @@ internal sealed class DrgOperations(
         return new RichProductResult(true, fields, view, new DrgDoctorView(report));
     }
 
-    private ProductCommandResult Lint(DrgModsLintInput input)
+    private async Task<ProductCommandResult> LintAsync(DrgModsLintInput input, CancellationToken ct)
     {
-        var report = mods.Audit(input.Base, input.Deep);
+        var report = await mods.AuditAsync(input.Base, input.Deep, ct).ConfigureAwait(false);
         var fields = new List<ResultField>
         {
             new("Profile", report.Profile),
@@ -883,9 +919,12 @@ internal sealed class DrgOperations(
         _ => "fail",
     };
 
-    private ProductCommandResult Toggle(string names, bool enabled)
+    private async Task<ProductCommandResult> ToggleAsync(
+        string names,
+        bool enabled,
+        CancellationToken ct)
     {
-        var listing = mods.SetEnabled(Names(names), enabled);
+        var listing = await mods.SetEnabledAsync(Names(names), enabled, ct).ConfigureAwait(false);
         return new ProductCommandResult(
             true,
             [
@@ -900,7 +939,9 @@ internal sealed class DrgOperations(
             new DrgModsView(listing.Mods, listing.Profile, listing.Integration));
     }
 
-    private ProductCommandResult Remove(DrgModsRemoveInput input)
+    private async Task<ProductCommandResult> RemoveAsync(
+        DrgModsRemoveInput input,
+        CancellationToken ct)
     {
         if (!input.Yes)
         {
@@ -908,7 +949,7 @@ internal sealed class DrgOperations(
                 "drg.confirmation-required",
                 "Removing profile entries needs --yes.");
         }
-        var listing = mods.Remove(Names(input.Mods));
+        var listing = await mods.RemoveAsync(Names(input.Mods), ct).ConfigureAwait(false);
         return new ProductCommandResult(
             true,
             [
@@ -919,9 +960,11 @@ internal sealed class DrgOperations(
             new DrgModsView(listing.Mods, listing.Profile, listing.Integration));
     }
 
-    private ProductCommandResult Order(DrgModsOrderInput input)
+    private async Task<ProductCommandResult> OrderAsync(
+        DrgModsOrderInput input,
+        CancellationToken ct)
     {
-        var listing = mods.MoveToFront(Names(input.Mods));
+        var listing = await mods.MoveToFrontAsync(Names(input.Mods), ct).ConfigureAwait(false);
         return new ProductCommandResult(
             true,
             [
@@ -947,7 +990,7 @@ internal sealed class DrgOperations(
         }
         var result = await mods.RefreshAsync(Names(input.Mods), input.AllowNetwork, ct)
             .ConfigureAwait(false);
-        var listing = mods.List();
+        var listing = await mods.ListAsync(ct).ConfigureAwait(false);
         var fields = new List<ResultField>
         {
             new("Profile", listing.Profile),
@@ -1044,7 +1087,7 @@ internal sealed class DrgOperations(
                 "Applying a profile writes mods_P.pak; pass --allow-write.");
         }
         var apply = await mods.ApplyAsync(input.Force, ct).ConfigureAwait(false);
-        var state = integrator.Inspect(apply.Profile);
+        var state = await integrator.InspectAsync(apply.Profile, ct).ConfigureAwait(false);
         var fields = new List<ResultField>
         {
             new("Profile", apply.Profile),
@@ -1061,7 +1104,9 @@ internal sealed class DrgOperations(
         return new ProductCommandResult(true, fields, new DrgIntegrationView(apply, null, state));
     }
 
-    private ProductCommandResult Uninstall(DrgModsUninstallInput input)
+    private async Task<ProductCommandResult> UninstallAsync(
+        DrgModsUninstallInput input,
+        CancellationToken ct)
     {
         if (!input.Yes)
         {
@@ -1069,8 +1114,9 @@ internal sealed class DrgOperations(
                 "drg.confirmation-required",
                 "Removing mods_P.pak needs --yes.");
         }
-        var result = mods.Uninstall(input.Force);
-        var state = integrator.Inspect(profiles.EnsureDefaultActive());
+        var result = await mods.UninstallAsync(input.Force, ct).ConfigureAwait(false);
+        var state = await integrator.InspectAsync(profiles.EnsureDefaultActive(), ct)
+            .ConfigureAwait(false);
         var fields = new List<ResultField>
         {
             new("Removed", result.Removed ? "yes" : "no"),
@@ -1146,7 +1192,9 @@ internal sealed class DrgOperations(
             new DrgProfileView(profile, profiles.ActiveName, []));
     }
 
-    private ProductCommandResult UseProfile(DrgProfilesUseInput input)
+    private async Task<ProductCommandResult> UseProfileAsync(
+        DrgProfilesUseInput input,
+        CancellationToken ct)
     {
         if (!input.Yes)
         {
@@ -1155,7 +1203,7 @@ internal sealed class DrgOperations(
                 "Switching the active profile needs --yes.");
         }
         var result = profiles.Use(input.Name);
-        var integration = integrator.Inspect(input.Name);
+        var integration = await integrator.InspectAsync(input.Name, ct).ConfigureAwait(false);
         var warnings = new List<string>();
         if (integration.Installed && !integration.IsCurrent)
         {

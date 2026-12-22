@@ -30,7 +30,9 @@ internal sealed class PackProductPlugin(
     string? browserCache = null,
     MinecraftContentDeployment? deployment = null,
     CurseForgePackBrowser? curseForgeBrowser = null,
-    MinecraftPackLifecycle? lifecycle = null) : IPlugin
+    MinecraftPackLifecycle? lifecycle = null,
+    ISelectedFileAccess? selectedFiles = null,
+    string? scratchDirectory = null) : IPlugin
 {
     internal static readonly PluginId Id = new("re.product.pack");
     private IStore? _store;
@@ -54,7 +56,9 @@ internal sealed class PackProductPlugin(
             browserCache,
             deployment,
             curseForgeBrowser,
-            lifecycle));
+            lifecycle,
+            selectedFiles,
+            scratchDirectory));
         builder.Export<Re.Module.Minecraft.IInstanceListing>(_ =>
             new MinecraftInstanceListing(new MinecraftInstanceRegistry(Store())));
 
@@ -110,8 +114,14 @@ internal sealed class PackOperationsAdapter(
     string? browserCache = null,
     MinecraftContentDeployment? deployment = null,
     CurseForgePackBrowser? curseForgeBrowser = null,
-    MinecraftPackLifecycle? lifecycle = null) : IPackOperations
+    MinecraftPackLifecycle? lifecycle = null,
+    ISelectedFileAccess? selectedFiles = null,
+    string? scratchDirectory = null) : IPackOperations
 {
+    private readonly ISelectedFileAccess? _selectedFiles = selectedFiles;
+    private readonly string _scratchDirectory = string.IsNullOrWhiteSpace(scratchDirectory)
+        ? Path.Combine(workspace?.Root ?? ".", ".rook-minecraft-scratch")
+        : Path.GetFullPath(scratchDirectory);
     public async Task<ProductCommandResult> ExecuteAsync(
         string operation,
         object input,
@@ -158,7 +168,10 @@ internal sealed class PackOperationsAdapter(
         PackInspectInput input,
         CancellationToken ct)
     {
-        var pack = await InspectPackAsync(Path.GetFullPath(input.File), input.AllowSources, ct);
+        var source = Path.GetFullPath(input.File);
+        using var staged = await MinecraftStagedInput.StageAsync(
+            source, _selectedFiles, _scratchDirectory, ct).ConfigureAwait(false);
+        var pack = await InspectPackAsync(staged.Path, input.AllowSources, ct);
         var fields = new[]
         {
             new ResultField("Format", pack.Format),
@@ -535,7 +548,12 @@ internal sealed class PackOperationsAdapter(
                 "Background operations are not available in this build."));
         }
 
-        var archivePath = Path.GetFullPath(input.File);
+        using var stagedInput = resolvedProvenance is null
+            ? await MinecraftStagedInput.StageAsync(
+                Path.GetFullPath(input.File), _selectedFiles, _scratchDirectory, ct)
+                .ConfigureAwait(false)
+            : null;
+        var archivePath = stagedInput?.Path ?? Path.GetFullPath(input.File);
         var pack = await InspectPackAsync(archivePath, input.AllowSources, ct);
         var provenance = resolvedProvenance
             ?? await LocalProvenanceAsync(pack, archivePath, ct).ConfigureAwait(false);
@@ -835,20 +853,32 @@ internal sealed class PackOperationsAdapter(
         // export never leaves a truncated archive under the requested name. Confining one level
         // above the requested directory makes a directory swapped for a symbolic link a refusal,
         // while the chosen parent remains the trusted root.
-        var directory = Path.GetDirectoryName(path) ?? path;
-        var root = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(directory))
-            ?? directory;
-        var relative = Path.GetRelativePath(root, path).Replace('\\', '/');
-        using var set = new ConfinedFileSet(root);
-        set.Write(relative, bytes, mode: null, replace: input.Replace);
-        await set.CommitAsync(ct).ConfigureAwait(false);
+        var writtenPath = path;
+        if (_selectedFiles is not null)
+        {
+            var stagedPath = SelectedFileStaging.CreateExportPath(_scratchDirectory, ".archive");
+            await File.WriteAllBytesAsync(stagedPath, bytes, ct).ConfigureAwait(false);
+            var exported = await SelectedFileStaging.ExportAsync(
+                _selectedFiles, stagedPath, path, input.Replace, ct).ConfigureAwait(false);
+            writtenPath = exported.Path;
+        }
+        else
+        {
+            var directory = Path.GetDirectoryName(path) ?? path;
+            var root = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(directory))
+                ?? directory;
+            var relative = Path.GetRelativePath(root, path).Replace('\\', '/');
+            using var set = new ConfinedFileSet(root);
+            set.Write(relative, bytes, mode: null, replace: input.Replace);
+            await set.CommitAsync(ct).ConfigureAwait(false);
+        }
 
         var fields = new[]
         {
             new ResultField("Instance", instance.Id),
             new ResultField("Operation", "pack export"),
             new ResultField("Format", format),
-            new ResultField("File", path),
+            new ResultField("File", writtenPath),
             new ResultField("Generation", recipe.Generation),
             new ResultField("Downloads", recipe.Downloads.Count.ToString()),
             new ResultField("Overrides", recipe.Overrides.Count.ToString()),
@@ -857,7 +887,7 @@ internal sealed class PackOperationsAdapter(
             true, fields, ProductPresentation.Panel($"Exported {instance.Id}", fields),
             new LauncherPackExportView(
                 instance.Id,
-                path,
+                writtenPath,
                 format,
                 recipe.Generation,
                 recipe.Downloads.Count,

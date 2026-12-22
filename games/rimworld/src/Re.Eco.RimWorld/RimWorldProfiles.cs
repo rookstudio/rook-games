@@ -107,19 +107,34 @@ public sealed class RimWorldProfileStore(string profilesDirectory, IRimWorldJour
         var root = System.IO.Path.GetDirectoryName(target)
             ?? throw new InvalidOperationException(
                 $"'{target}' has no parent directory to write into.");
-        var bytes = IsXmlPath(target)
-            ? SerializeModsConfig(stored.Profile, knownExpansions)
-            : RimWorldAtomicFile.SerializeJson(stored.Profile);
+        var bytes = RenderExport(stored.Profile, target, knownExpansions);
         Journal.Apply(
             [RimWorldSteps.Write(root, System.IO.Path.GetFileName(target), bytes)]);
         return new RimWorldProfileFile(stored.Profile, target);
     }
 
+    /// <summary>Renders the exported bytes for one destination path without writing them. A
+    /// <c>.xml</c> destination gets RimWorld's <c>ModsConfig.xml</c> shape; every other destination
+    /// gets the profile JSON.</summary>
+    internal static byte[] RenderExport(
+        RimWorldProfile profile,
+        string destination,
+        IReadOnlyList<string>? knownExpansions = null) =>
+        IsXmlPath(destination)
+            ? SerializeModsConfig(profile, knownExpansions)
+            : RimWorldAtomicFile.SerializeJson(profile);
+
     /// <summary>Imports a profile JSON or <c>ModsConfig.xml</c> file into the store under its own
-    /// or an explicit name.</summary>
-    public RimWorldProfileFile Import(string source, string? name, bool overwrite)
+    /// or an explicit name. <paramref name="originalSourcePath"/> names the host-selected file the
+    /// module staged; it keeps a ModsConfig.xml profile name and error text tied to the selected
+    /// file instead of the private staged copy.</summary>
+    public RimWorldProfileFile Import(
+        string source,
+        string? name,
+        bool overwrite,
+        string? originalSourcePath = null)
     {
-        var profile = ReadExternal(source);
+        var profile = ReadExternal(source, originalSourcePath);
         var effectiveName = string.IsNullOrWhiteSpace(name) ? profile.Name : name;
         var stamped = profile with
         {
@@ -131,13 +146,13 @@ public sealed class RimWorldProfileStore(string profilesDirectory, IRimWorldJour
     }
 
     /// <summary>Reads a profile JSON file or a RimWorld <c>ModsConfig.xml</c> without writing it.</summary>
-    public static RimWorldProfile ReadExternal(string path)
+    public static RimWorldProfile ReadExternal(string path, string? originalSourcePath = null)
     {
         if (LooksLikeXml(path))
-            return ReadModsConfig(path);
+            return ReadModsConfig(path, originalSourcePath);
         var profile = RimWorldAtomicFile.ReadJson<RimWorldProfile>(path)
             ?? throw new InvalidOperationException(
-                $"Cannot read a RimWorld profile from {System.IO.Path.GetFullPath(path)}. "
+                $"Cannot read a RimWorld profile from {System.IO.Path.GetFullPath(originalSourcePath ?? path)}. "
                 + "The file must be JSON with schemaVersion, name, gameVersion, savedAt and activeMods, "
                 + "or ModsConfig.xml with a ModsConfigData root.");
         if (profile.SchemaVersion > RimWorldProfile.CurrentSchemaVersion)
@@ -153,9 +168,10 @@ public sealed class RimWorldProfileStore(string profilesDirectory, IRimWorldJour
     /// <summary>Parses RimWorld's <c>ModsConfig.xml</c>: the version's major.minor pair and the
     /// active package ids in file order. The name comes from the file stem because the document has
     /// no profile name of its own.</summary>
-    private static RimWorldProfile ReadModsConfig(string path)
+    private static RimWorldProfile ReadModsConfig(string path, string? originalSourcePath = null)
     {
         var target = System.IO.Path.GetFullPath(path);
+        var display = System.IO.Path.GetFullPath(originalSourcePath ?? path);
         XDocument document;
         try
         {
@@ -166,7 +182,7 @@ public sealed class RimWorldProfileStore(string profilesDirectory, IRimWorldJour
             or XmlException)
         {
             throw new InvalidOperationException(
-                $"Cannot read a RimWorld ModsConfig.xml from {target}: {exception.Message}. "
+                $"Cannot read a RimWorld ModsConfig.xml from {display}: {exception.Message}. "
                 + "Expected <ModsConfigData> with <version> and an optional "
                 + "<activeMods><li>package.id</li></activeMods> list.", exception);
         }
@@ -175,7 +191,7 @@ public sealed class RimWorldProfileStore(string profilesDirectory, IRimWorldJour
             || !string.Equals(root.Name.LocalName, "ModsConfigData", StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidOperationException(
-                $"Cannot read a RimWorld ModsConfig.xml from {target}. "
+                $"Cannot read a RimWorld ModsConfig.xml from {display}. "
                 + "Expected a <ModsConfigData> root with <version> and <activeMods>.");
         }
         var versionText = root.Elements()
@@ -197,7 +213,7 @@ public sealed class RimWorldProfileStore(string profilesDirectory, IRimWorldJour
         }
         return new RimWorldProfile(
             RimWorldProfile.CurrentSchemaVersion,
-            System.IO.Path.GetFileNameWithoutExtension(target),
+            System.IO.Path.GetFileNameWithoutExtension(originalSourcePath ?? target),
             RimWorldVersion.Parse(versionText)?.MajorMinor,
             DateTimeOffset.UtcNow,
             active);

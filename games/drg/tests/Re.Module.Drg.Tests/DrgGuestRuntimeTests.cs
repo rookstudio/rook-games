@@ -1,0 +1,514 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using FluentAssertions;
+using Re.Eco.Drg;
+using Re.Platform;
+using Re.Product;
+using Re.Sandbox.Guest;
+
+namespace Re.Module.Drg.Tests;
+
+/// <summary>The built DRG module must register and serve its core surface through the real guest
+/// worker boundary. Only the host transport is faked: process status, external handoff, external
+/// play sessions and extension-point resolution stay behind the host seam; profile state, library
+/// and build scratch work inside the granted state root.</summary>
+public sealed class DrgGuestRuntimeTests
+{
+    private static readonly string[] ExpectedRoutes =
+    [
+        "re.product/drg.status",
+        "re.product/drg.doctor",
+        "re.product/drg.mods.lint",
+        "re.product/drg.mods.verify",
+        "re.product/drg.mods.gc",
+        "re.product/drg.mods.backups",
+        "re.product/drg.mods.rollback",
+        "re.product/drg.install",
+        "re.product/drg.play",
+        "re.product/drg.mods.add",
+        "re.product/drg.mods.install",
+        "re.product/drg.mods.list",
+        "re.product/drg.mods.enable",
+        "re.product/drg.mods.disable",
+        "re.product/drg.mods.remove",
+        "re.product/drg.mods.order",
+        "re.product/drg.mods.update",
+        "re.product/drg.mods.outdated",
+        "re.product/drg.mods.apply",
+        "re.product/drg.mods.uninstall",
+        "re.product/drg.profiles.list",
+        "re.product/drg.profiles.create",
+        "re.product/drg.profiles.clone",
+        "re.product/drg.profiles.use",
+        "re.product/drg.profiles.delete",
+    ];
+
+    [Fact]
+    public async Task GuestRuntime_RegistersCommandsGameStorageBoundaryAndContractPoints()
+    {
+        using var temp = new TempRoot();
+        var transport = new FakeGuestHostTransport();
+        await using var runtime = await GuestModuleRuntime.StartAsync(
+            Config(temp).ToJson(), transport);
+
+        runtime.ModuleId.Should().Be("drg");
+        runtime.Groups.Should().Contain(group => group.Name == "drg" && group.Rank == 27);
+
+        var snapshot = runtime.GetRegistrationSnapshot();
+        snapshot.ModuleId.Should().Be("drg");
+        var game = snapshot.Games.Should().ContainSingle(item => item.Id == "eco:drg").Subject;
+        game.DisplayName.Should().Be("Deep Rock Galactic");
+        game.OwnerPluginId.Should().Be("re.product.drg");
+
+        var product = snapshot.Plugins.Should().ContainSingle(plugin =>
+            plugin.Id == "re.product.drg").Subject;
+        product.State.Should().Be(Re.Abi.PluginState.Active);
+        product.Commands.Select(command => command.Id.Value)
+            .Should().BeEquivalentTo(ExpectedRoutes);
+        product.ContractPoints.Should().HaveCount(2);
+        var integration = product.ContractPoints.Should().ContainSingle(point =>
+            point.Point == DrgIntegrationPoint.Id.Value).Subject;
+        integration.ContractId.Should().Be("drg/integration-contract@1");
+        integration.Operations.Should().Equal("describe", "export", "apply-edit");
+        var codec = product.ContractPoints.Should().ContainSingle(point =>
+            point.Point == DrgPakCodecContract.Id.Value).Subject;
+        codec.ContractId.Should().Be("drg/pak-codec-contract@1");
+        codec.Operations.Should().Equal("inspect", "extract", "pack");
+
+        var ecosystem = snapshot.Plugins.Should().ContainSingle(plugin =>
+            plugin.Id == "eco.drg").Subject;
+        ecosystem.State.Should().Be(Re.Abi.PluginState.Active);
+        ecosystem.Exports.Should().Contain(GuestPluginExportNames.StorageBoundary);
+        ecosystem.SubjectKinds.Should().ContainSingle(kind =>
+            kind.Kind == DrgPlugin.Kind);
+        snapshot.UnsupportedContributions.Should().BeEmpty();
+
+        using var document = JsonDocument.Parse(runtime.GetRegistrationSnapshotJson());
+        var plugins = document.RootElement.GetProperty("plugins").EnumerateArray().ToArray();
+        var productJson = plugins.Single(item =>
+            item.GetProperty("id").GetString() == "re.product.drg");
+        productJson.GetProperty("contractPoints").EnumerateArray()
+            .Select(point => point.GetProperty("point").GetString())
+            .Should().BeEquivalentTo([DrgIntegrationPoint.Id.Value, DrgPakCodecContract.Id.Value]);
+    }
+
+    [Fact]
+    public async Task GuestRuntime_StatusUsesExplicitRootWithoutSteamOrMainPak()
+    {
+        using var temp = new TempRoot();
+        Directory.CreateDirectory(temp.Game);
+        var transport = new FakeGuestHostTransport();
+        await using var runtime = await GuestModuleRuntime.StartAsync(
+            Config(temp, steamFound: false).ToJson(), transport);
+
+        var status = SuccessValue(await runtime.InvokeCommandJsonAsync(
+            """{"commandId":"re.product/drg.status","input":{}}"""));
+
+        status.GetProperty("succeeded").GetBoolean().Should().BeTrue();
+        var payload = status.GetProperty("payload");
+        var app = payload.GetProperty("status").GetProperty("app");
+        app.GetProperty("installed").GetBoolean().Should().BeFalse();
+        app.GetProperty("mainPakPresent").GetBoolean().Should().BeFalse();
+        app.GetProperty("installDirectory").GetString().Should().Be(temp.Game);
+        payload.GetProperty("status").GetProperty("steamFound").GetBoolean().Should().BeFalse();
+        payload.GetProperty("status").GetProperty("integration").GetProperty("installed")
+            .GetBoolean().Should().BeFalse();
+        transport.Calls.Should().Contain(call => call.Operation == "process.query");
+        transport.Calls.Should().NotContain(call => call.Operation == "external.handoff");
+    }
+
+    [Fact]
+    public async Task GuestRuntime_PlayPreviewAndHandoffUseDeclaredUrisAndStoreApp()
+    {
+        using var temp = new TempRoot();
+        SeedSteamGame(temp, installed: true, mainPak: true);
+        var transport = new FakeGuestHostTransport();
+        await using var runtime = await GuestModuleRuntime.StartAsync(
+            Config(temp, steamFound: true).ToJson(), transport);
+
+        var preview = SuccessValue(await runtime.InvokeCommandJsonAsync(
+            """{"commandId":"re.product/drg.play","input":{"allowLaunch":false}}"""));
+        var previewPayload = preview.GetProperty("payload");
+        previewPayload.GetProperty("preview").GetBoolean().Should().BeTrue();
+        previewPayload.GetProperty("accepted").GetBoolean().Should().BeFalse();
+        previewPayload.GetProperty("command").GetString().Should().Be("steam://run/548430");
+        transport.Calls.Should().NotContain(call => call.Operation == "external.handoff");
+
+        var played = SuccessValue(await runtime.InvokeCommandJsonAsync(
+            """{"commandId":"re.product/drg.play","input":{"allowLaunch":true}}"""));
+        var playedPayload = played.GetProperty("payload");
+        playedPayload.GetProperty("accepted").GetBoolean().Should().BeTrue();
+        playedPayload.GetProperty("action").GetString().Should().Be("external-handoff");
+        var handoff = transport.Decode<ExternalHandoffRequest>("external.handoff")
+            .Should().ContainSingle().Subject;
+        handoff.Target.Should().Be("steam://run/548430");
+        handoff.Scheme.Should().Be("steam");
+        handoff.Name.Should().Be(DrgSteamHandoff.UriLaunchable);
+        handoff.Arguments.Should().BeNull();
+        transport.Calls.Should().Contain(call => call.Operation == "external-play.begin");
+
+        var withArgs = SuccessValue(await runtime.InvokeCommandJsonAsync(
+            """{"commandId":"re.product/drg.play","input":{"args":"-log -windowed","allowLaunch":true}}"""));
+        withArgs.GetProperty("payload").GetProperty("accepted").GetBoolean().Should().BeTrue();
+        withArgs.GetProperty("payload").GetProperty("command").GetString().Should()
+            .Contain("-applaunch 548430")
+            .And.Contain("-log");
+        var argumentHandoff = transport.Decode<ExternalHandoffRequest>("external.handoff")
+            .Should().HaveCount(2).And.Subject.Last();
+        argumentHandoff.Target.Should().Be(Path.Combine(
+            temp.SteamRoot, OperatingSystem.IsWindows() ? "steam.exe" : "steam.sh"));
+        argumentHandoff.Scheme.Should().BeNull();
+        argumentHandoff.Name.Should().Be(DrgSteamHandoff.StoreAppLaunchable);
+        argumentHandoff.Arguments.Should().Equal("-applaunch", "548430", "-log", "-windowed");
+    }
+
+    [Fact]
+    public async Task GuestRuntime_InstallPreviewAndHandoffUseSteamInstallUri()
+    {
+        using var temp = new TempRoot();
+        SeedSteamGame(temp, installed: false, mainPak: false);
+        var transport = new FakeGuestHostTransport();
+        await using var runtime = await GuestModuleRuntime.StartAsync(
+            Config(temp, steamFound: true).ToJson(), transport);
+
+        var preview = SuccessValue(await runtime.InvokeCommandJsonAsync(
+            """{"commandId":"re.product/drg.install","input":{"allowLaunch":false}}"""));
+        var previewPayload = preview.GetProperty("payload");
+        previewPayload.GetProperty("action").GetString().Should().Be("preview");
+        previewPayload.GetProperty("command").GetString().Should().Contain("steam://install/548430");
+        transport.Calls.Should().NotContain(call => call.Operation == "external.handoff");
+
+        var installed = SuccessValue(await runtime.InvokeCommandJsonAsync(
+            """{"commandId":"re.product/drg.install","input":{"allowLaunch":true}}"""));
+        installed.GetProperty("succeeded").GetBoolean().Should().BeTrue();
+        var installedPayload = installed.GetProperty("payload");
+        installedPayload.GetProperty("action").GetString().Should().Be("external-handoff");
+        var handoff = transport.Decode<ExternalHandoffRequest>("external.handoff")
+            .Should().ContainSingle().Subject;
+        handoff.Target.Should().Be("steam://install/548430");
+        handoff.Scheme.Should().Be("steam");
+        handoff.Name.Should().Be(DrgSteamHandoff.UriLaunchable);
+        handoff.Arguments.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task GuestRuntime_PakCodecRefusalRoutesThroughExtensionResolveAndStaysTyped()
+    {
+        using var temp = new TempRoot();
+        Directory.CreateDirectory(temp.StateRoot);
+        var localPak = Path.Combine(temp.StateRoot, "Local.pak");
+        await File.WriteAllBytesAsync(localPak, [1, 2, 3, 4]);
+        var transport = new FakeGuestHostTransport();
+        await using var runtime = await GuestModuleRuntime.StartAsync(
+            Config(temp, steamFound: false).ToJson(), transport);
+
+        var added = SuccessValue(await runtime.InvokeCommandJsonAsync(
+            JsonSerializer.Serialize(new
+            {
+                commandId = "re.product/drg.mods.add",
+                input = new Dictionary<string, object?>
+                {
+                    ["sources"] = localPak,
+                    ["allowWrite"] = true,
+                },
+            }, Json)));
+
+        added.GetProperty("succeeded").GetBoolean().Should().BeFalse(added.GetRawText());
+        added.GetProperty("error").GetProperty("code").GetString()
+            .Should().Be(DrgPakCodecContract.UnavailableCode);
+        var codecResolve = transport.Calls.Where(call => call.Operation == "extension.resolve")
+            .Select(call => JsonSerializer.Deserialize<Dictionary<string, string>>(
+                call.Arguments, Json)!)
+            .Where(request => request.TryGetValue("point", out var point)
+                && point == DrgPakCodecContract.Id.Value)
+            .ToArray();
+        codecResolve.Should().ContainSingle(
+            "the pak operation must resolve the declared codec point through the host broker");
+    }
+
+    private static string Reply(object value) =>
+        GuestHostReplyCodec.Serialize(new GuestHostCallReply(
+            true,
+            JsonSerializer.SerializeToElement(value, Json)));
+
+    private static string Failure(string code, string message) =>
+        GuestHostReplyCodec.Serialize(new GuestHostCallReply(false, null, code, message));
+
+    private static JsonElement SuccessValue(string json)
+    {
+        var reply = GuestHostReplyCodec.Parse(json);
+        reply.Ok.Should().BeTrue(reply.ErrorMessage);
+        reply.Value.Should().NotBeNull();
+        return reply.Value!.Value;
+    }
+
+    private static GuestBootstrapConfig Config(TempRoot temp, bool steamFound = false)
+    {
+        var moduleDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(AppContext.BaseDirectory));
+        var steamRoot = steamFound ? temp.SteamRoot : temp.NoSteam;
+        return new GuestBootstrapConfig
+        {
+            ModuleId = "drg",
+            ModulePath = moduleDir,
+            Assembly = "Re.Module.Drg.dll",
+            Entry = "Re.Module.Drg.DrgModule",
+            StateRoot = temp.StateRoot,
+            CacheRoot = temp.CacheRoot,
+            ModuleOptions = new GuestModuleOptionsSnapshot
+            {
+                MachineReadable = true,
+                PromptBridge = false,
+                IsDaemon = false,
+                Configuration = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["RL_DRG_DIR"] = temp.Game,
+                    ["RELIB_STEAM_ROOT"] = steamRoot,
+                    ["RL_STEAM_ROOT"] = steamRoot,
+                },
+                DeclaredSettings = ["RELIB_STEAM_ROOT", "RL_STEAM_ROOT", "RL_DRG_DIR"],
+            },
+            Platform = new GuestPlatformSnapshot
+            {
+                IsWindows = OperatingSystem.IsWindows(),
+                IsLinux = OperatingSystem.IsLinux(),
+                SpecialFolders = new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    [nameof(Environment.SpecialFolder.UserProfile)] = temp.Home,
+                },
+                EnvironmentVariables = new Dictionary<string, string>(StringComparer.Ordinal),
+                UserName = "drg-tester",
+            },
+            Paths = new GuestPathsSnapshot
+            {
+                Home = temp.Home,
+                DataHome = Path.Combine(temp.Root, "user-data"),
+                ConfigHome = Path.Combine(temp.Root, "config-home"),
+                CacheHome = Path.Combine(temp.Root, "cache-home"),
+            },
+            HostInfo = new GuestHostInfoSnapshot
+            {
+                Executable = "rl",
+                BaseDirectory = moduleDir,
+                ProductData = temp.ProductData,
+                ActiveRoot = null,
+                DaemonSocket = Path.Combine(temp.Root, "run", "rook.sock"),
+                IsDaemon = false,
+            },
+            ProductPaths = new GuestProductPathsSnapshot
+            {
+                Data = temp.StateParent,
+                Config = Path.Combine(temp.Root, "product-config"),
+                Cache = temp.CacheParent,
+                RuntimeRoot = Path.Combine(temp.Root, "product-run"),
+            },
+            AvailableServices =
+            [
+                "process-query",
+                "external-handoff",
+                "external-play-sessions",
+            ],
+            Origin = new GuestOriginSnapshot
+            {
+                ManifestVersion = "0.1.0-pre",
+                SchemaVersion = 5,
+                GenerationId = "drg-guest-test",
+                Verification = "Signed",
+            },
+        };
+    }
+
+    private static void SeedSteamGame(TempRoot temp, bool installed, bool mainPak)
+    {
+        Directory.CreateDirectory(temp.Game);
+        var steamApps = Path.Combine(temp.SteamRoot, "steamapps");
+        Directory.CreateDirectory(steamApps);
+        var wrapper = Path.Combine(
+            temp.SteamRoot, OperatingSystem.IsWindows() ? "steam.exe" : "steam.sh");
+        File.WriteAllText(wrapper, OperatingSystem.IsWindows() ? string.Empty : "#!/bin/sh\nexit 0\n");
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(
+                wrapper,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+        if (!installed)
+            return;
+        var game = Path.Combine(steamApps, "common", DrgSteam.InstallDirectoryName);
+        Directory.CreateDirectory(game);
+        if (mainPak)
+        {
+            var path = Path.Combine(game, DrgSteam.MainPak);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllBytes(path, [1, 2, 3, 4]);
+        }
+        File.WriteAllText(
+            Path.Combine(steamApps, $"appmanifest_{DrgSteam.AppId}.acf"),
+            $$"""
+            "AppState"
+            {
+              "appid" "{{DrgSteam.AppId}}"
+              "name" "{{DrgSteam.DisplayName}}"
+              "StateFlags" "4"
+              "installdir" "{{DrgSteam.InstallDirectoryName}}"
+              "buildid" "7654321"
+              "LastUpdated" "1700000000"
+            }
+            """);
+    }
+
+    private static readonly JsonSerializerOptions Json = CreateJson();
+
+    private static JsonSerializerOptions CreateJson()
+    {
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web)
+        {
+            MaxDepth = 64,
+        };
+        options.Converters.Add(new JsonStringEnumConverter());
+        return options;
+    }
+
+    private sealed record HostCall(string Operation, string? ResourceId, string Arguments);
+
+    private sealed class FakeGuestHostTransport : IGuestHostTransport
+    {
+        private readonly object _gate = new();
+        private readonly List<HostCall> _calls = [];
+        private readonly Dictionary<string, Func<string, string>> _handlers =
+            new(StringComparer.Ordinal);
+
+        public FakeGuestHostTransport()
+        {
+            On("process.query", _ => Reply(new { running = false, processIds = Array.Empty<int>() }));
+            On("extension.resolve", _ => Failure("extension.point-unknown", "missing point"));
+            On("external.handoff", _ => Reply(new ExternalHandoffResult(true, ProcessId: 42)));
+            On("external-play.begin", _ => Reply(new PlaySession(
+                "session-1",
+                DrgGameStatus.EcosystemId,
+                DrgSteam.DisplayName,
+                "install",
+                DrgProfiles.DefaultName,
+                null,
+                "7654321",
+                null,
+                PlaySessionSources.External,
+                PlayTrackingModes.External,
+                PlaySessionStates.Running,
+                DateTimeOffset.UnixEpoch,
+                null,
+                0,
+                null,
+                null,
+                null,
+                null,
+                null)));
+        }
+
+        public IReadOnlyList<HostCall> Calls
+        {
+            get
+            {
+                lock (_gate)
+                    return [.. _calls];
+            }
+        }
+
+        public FakeGuestHostTransport On(string operation, Func<string, string> handler)
+        {
+            lock (_gate)
+                _handlers[operation] = handler;
+            return this;
+        }
+
+        public IReadOnlyList<T> Decode<T>(string operation)
+        {
+            var results = new List<T>();
+            foreach (var call in Calls.Where(call => call.Operation == operation))
+            {
+                var value = JsonSerializer.Deserialize<T>(call.Arguments, Json);
+                if (value is not null)
+                    results.Add(value);
+            }
+            return results;
+        }
+
+        public ValueTask<string> CallAsync(
+            string operation,
+            string? resourceId,
+            string arguments,
+            CancellationToken ct = default)
+        {
+            ct.ThrowIfCancellationRequested();
+            Func<string, string>? handler;
+            lock (_gate)
+            {
+                _calls.Add(new HostCall(operation, resourceId, arguments));
+                _handlers.TryGetValue(operation, out handler);
+            }
+            if (handler is null)
+                throw new InvalidOperationException($"Unexpected host call '{operation}'.");
+            return ValueTask.FromResult(handler(arguments));
+        }
+    }
+
+    private sealed class TempRoot : IDisposable
+    {
+        public TempRoot()
+        {
+            Root = Path.Combine(
+                Path.GetTempPath(),
+                "re-drg-guest-runtime-tests",
+                Guid.NewGuid().ToString("n"));
+            Directory.CreateDirectory(Root);
+            ProductData = Path.Combine(Root, "product-data");
+            StateParent = Path.Combine(ProductData, "module-state");
+            StateRoot = Path.Combine(StateParent, "drg");
+            CacheParent = Path.Combine(Root, "product-cache", "module-cache");
+            CacheRoot = Path.Combine(CacheParent, "drg");
+            SteamRoot = Path.Combine(Root, "steam");
+            NoSteam = Path.Combine(Root, "no-steam");
+            Game = Path.Combine(SteamRoot, "steamapps", "common", DrgSteam.InstallDirectoryName);
+            Home = Path.Combine(Root, "home");
+            foreach (var directory in new[]
+                     {
+                         StateRoot, CacheRoot, Home, ProductData,
+                     })
+            {
+                Directory.CreateDirectory(directory);
+            }
+        }
+
+        public string Root { get; }
+
+        public string ProductData { get; }
+
+        public string StateParent { get; }
+
+        public string StateRoot { get; }
+
+        public string CacheParent { get; }
+
+        public string CacheRoot { get; }
+
+        public string SteamRoot { get; }
+
+        public string NoSteam { get; }
+
+        public string Game { get; }
+
+        public string Home { get; }
+
+        public void Dispose()
+        {
+            try
+            {
+                if (Directory.Exists(Root))
+                    Directory.Delete(Root, recursive: true);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                // A leftover temp tree is not a test failure.
+            }
+        }
+    }
+}

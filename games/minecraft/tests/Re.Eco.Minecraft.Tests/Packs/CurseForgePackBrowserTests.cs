@@ -262,13 +262,19 @@ public sealed class CurseForgePackBrowserTests
     }
 
     [Fact]
-    public void Refuses_a_blank_api_key()
+    public async Task Blank_api_key_relies_on_host_credential_injection_without_sending_a_header()
     {
-        using var handler = new StubHandler(_ => Json(new { data = Array.Empty<object>() }));
+        using var handler = new StubHandler(request =>
+        {
+            request.Headers.Contains("x-api-key").Should().BeFalse(
+                "the host credential grant injects the admitted header");
+            return Json(new { data = Array.Empty<object>() });
+        });
+        var browser = new CurseForgePackBrowser("  ", new HttpClient(handler));
 
-        var act = () => new CurseForgePackBrowser("  ", new HttpClient(handler));
+        var hits = await browser.SearchAsync("pack");
 
-        act.Should().Throw<ArgumentException>();
+        hits.Should().BeEmpty();
     }
 
     private static ModpackVersion Version(byte[] packBytes) => new(

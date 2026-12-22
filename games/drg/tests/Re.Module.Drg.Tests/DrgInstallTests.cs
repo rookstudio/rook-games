@@ -22,7 +22,7 @@ public sealed class DrgInstallTests
         result.Fields.Should().Contain(field => field.Label == "Pending");
         result.Fields.Should().Contain(field =>
             field.Label == "Next" && field.Value == "rl drg play --allow-launch --allow-write");
-        mods.List().Mods.Should().ContainSingle(mod => mod.Name == "Test");
+        (await mods.ListAsync()).Mods.Should().ContainSingle(mod => mod.Name == "Test");
         layout.ModsPak.Should().BeNull("this fixture has no game install to rebuild");
         result.Payload.Should().BeOfType<DrgIntegrationView>()
             .Which.Apply.Should().BeNull();
@@ -45,6 +45,6 @@ public sealed class DrgInstallTests
 
         result.Succeeded.Should().BeTrue();
         result.Fields.Should().Contain(field => field.Label == "Pending");
-        mods.List().Mods.Should().ContainSingle(mod => mod.Name == "Test");
+        (await mods.ListAsync()).Mods.Should().ContainSingle(mod => mod.Name == "Test");
     }
 }

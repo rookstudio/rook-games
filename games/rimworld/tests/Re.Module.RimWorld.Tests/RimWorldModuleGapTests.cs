@@ -208,6 +208,28 @@ public sealed class RimWorldModuleGapTests
     }
 
     [Fact]
+    public async Task PlayPreviewCarriesArgumentsThroughTheSharedLaunchWorkflow()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+        using var fixture = new RimWorldFixture();
+        fixture.WriteConfig(["ludeon.rimworld"]);
+        await using var host = await fixture.StartAsync();
+
+        var play = await host.RunAsync(
+            "--json", "rimworld", "play", "--args", "-quicktest \"multi word\"");
+
+        play.Succeeded.Should().BeTrue(play.StandardOutput + play.StandardError);
+        var payload = Payload(play.StandardOutput);
+        payload.GetProperty("preview").GetBoolean().Should().BeTrue();
+        payload.GetProperty("launched").GetBoolean().Should().BeFalse();
+        payload.GetProperty("program").GetString().Should().Be(Path.Combine(fixture.Game, "RimWorldLinux"));
+        payload.GetProperty("arguments").EnumerateArray()
+            .Select(item => item.GetString())
+            .Should().Equal("-quicktest", "multi word");
+    }
+
+    [Fact]
     public async Task PlayStopsWhenTheComposedLaunchGateBlocks()
     {
         if (OperatingSystem.IsWindows())

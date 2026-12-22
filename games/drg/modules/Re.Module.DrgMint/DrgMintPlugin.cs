@@ -3,8 +3,9 @@ using Re.Eco.Drg;
 
 namespace Re.Module.DrgMint;
 
-/// <summary>Exports the Mint integration plan through the plugin broker. The export is late-bound,
-/// so the DRG product plugin sees it even though this module registers afterwards.</summary>
+/// <summary>Exports the Mint integration contract contribution through the plugin broker. This
+/// module is an independent package: it cannot change DRG source and is late-bound through the
+/// public point declared by the DRG product plugin.</summary>
 internal sealed class DrgMintPlugin : IPlugin
 {
     internal static readonly PluginId Id = new("re.product.drg-mint");
@@ -12,8 +13,15 @@ internal sealed class DrgMintPlugin : IPlugin
     public void Configure(IPluginBuilder builder)
     {
         ArgumentNullException.ThrowIfNull(builder);
-        builder.Contribute<IDrgIntegrationProvider>(
-            DrgIntegrationPoint.Id, new DrgMintProvider());
+        builder.Contribute(
+            DrgIntegrationPoint.Id,
+            new ExtensionContractContribution(
+                DrgMintContract.DescriptorText,
+                DrgMintContract.HandleAsync),
+            new ContributionMeta(0, "DRG Mint cooked-asset plan and runtime file")
+            {
+                Id = "mint",
+            });
     }
 
     public Task ActivateAsync(IActivationContext context, CancellationToken ct) =>

@@ -1,6 +1,7 @@
 using Re.Abi;
 using Re.Contracts.Commands;
 using Re.Eco.Hytale;
+using Re.GameKit;
 using Re.Module.Sdk;
 using Re.Product;
 using Re.Vocab.Core;
@@ -11,7 +12,10 @@ namespace Re.Module.Hytale;
 public interface IHytaleInstanceAdminOperations : IProductOperations;
 
 /// <summary>Renames an instance or edits its free-form notes without touching its id or files.</summary>
-internal sealed class HytaleInstanceAdminOperations(HytaleGame game)
+internal sealed class HytaleInstanceAdminOperations(
+    HytaleGame game,
+    ISelectedFileAccess? selectedFiles = null,
+    string? stagingRoot = null)
     : IHytaleInstanceAdminOperations
 {
     public async Task<ProductCommandResult> ExecuteAsync(
@@ -88,7 +92,10 @@ internal sealed class HytaleInstanceAdminOperations(HytaleGame game)
         string path,
         CancellationToken ct)
     {
-        var instance = await game.SetInstanceIconAsync(instanceReference, path, ct)
+        using var staged = await HytaleSelectedFiles
+            .StageAsync(selectedFiles, path, stagingRoot, ct)
+            .ConfigureAwait(false);
+        var instance = await game.SetInstanceIconAsync(instanceReference, staged.Path, ct)
             .ConfigureAwait(false);
         return Result(instance);
     }

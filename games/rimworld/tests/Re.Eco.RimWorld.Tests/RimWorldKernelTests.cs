@@ -111,9 +111,9 @@ public sealed class RimWorldKernelTests : IDisposable
     {
         var game = _tree.CreateGame();
         var workspace = Workspace(game, _tree.Combine("config"));
-        var launch = new RimWorldLaunch(workspace, ["--quicktest"]);
+        var launch = new RimWorldLaunch(workspace);
         var subject = new EntityRef(RimWorldSubject.Kind, "local");
-        var request = new LaunchRequest(Identity: null);
+        var request = new LaunchRequest(Identity: null, Arguments: ["--quicktest"]);
 
         var description = await launch.DescribeAsync(subject, request, default);
 
@@ -145,6 +145,29 @@ public sealed class RimWorldKernelTests : IDisposable
             .Which.Should().Be(new KeyValuePair<string, string>("STEAM_APP_ID", "294100"));
         spec.Ownership.Should().Be(ProcessOwnership.Detached);
         spec.WaitForExit.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task AnApprovedLaunchRefusesArgumentsThatDifferFromTheRequest()
+    {
+        var game = _tree.CreateGame();
+        var workspace = Workspace(game, _tree.Combine("config"));
+        var launch = new RimWorldLaunch(workspace);
+        var subject = new EntityRef(RimWorldSubject.Kind, RimWorldSubject.InstallId);
+        var approved = await launch.DescribeAsync(
+            subject, new LaunchRequest(Arguments: ["--quicktest"]), default);
+        var starter = new CapturingStarter();
+
+        var outcome = await launch.StartAsync(
+            subject,
+            new LaunchRequest(Arguments: ["--different"]),
+            approved,
+            starter,
+            default);
+
+        outcome.Started.Should().BeFalse();
+        outcome.Error.Should().Contain("does not match");
+        starter.Spec.Should().BeNull();
     }
 
     [Fact]

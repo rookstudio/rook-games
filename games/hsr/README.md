@@ -49,13 +49,13 @@ Two facts are deliberately **not** guessed:
 | Diagnose | `rl diagnose --game eco:hsr --instance install` reads the verified `Player.log`/`output_log.txt`, crash files and `config.ini`, tails them with a byte cap and reports stable `hoyo.log.*` findings. It never launches or reaches the network. |
 | Captures | `rl captures list --game eco:hsr --instance install` indexes `StarRail_Data/ScreenShots`; only image suffixes the install actually contains are declared. |
 | Play | `rl hsr play --allow-launch` runs the composed launch gate and hands off to the official HoYoPlay launcher. `--direct` starts `StarRail.exe` itself and bypasses HoYoPlay's ACE/media setup. Without `--allow-launch` it only previews. |
-| Update open | `rl hsr update open` starts `HYP.exe`/`Launcher.exe` under the documented HoYoPlay roots. A missing launcher is a named refusal. |
+| Update open | `rl hsr update open --allow-launch` starts `HYP.exe`/`Launcher.exe` under the documented HoYoPlay roots. A missing launcher is a named refusal. |
 
 ## What the official launcher owns
 
 Rook does **not** download, patch, repair or replace Honkai: Star Rail files. The patch transport is
 Sophon chunks, so `rl game update apply` and `rl game repair` refuse `NotOwned` and name
-`rl hsr update open`. Opening the official launcher is the supported update path.
+`rl hsr update open --allow-launch`. Opening the official launcher is the supported update path.
 
 ## Commands
 
@@ -66,7 +66,7 @@ rl hsr setup --clear
 rl hsr setup --latest-version VERSION
 rl hsr setup --clear-latest-version
 rl hsr play [--allow-launch [--direct]]
-rl hsr update open
+rl hsr update open --allow-launch
 ```
 
 There is no selectable version list, so `rl game versions list --game eco:hsr` answers

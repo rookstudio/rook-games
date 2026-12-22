@@ -25,70 +25,63 @@ public sealed class DrgIntegrator
     private readonly Func<bool> _isGameRunning;
     private readonly Func<string?>? _baseVersion;
     private readonly IProgress<DrgBuildProgress>? _progress;
-    private readonly Func<IDrgIntegrationProvider?>? _provider;
-    private readonly Func<ExtensionPointStatus>? _providerStatus;
+    private readonly IDrgIntegrationSource? _source;
+    private readonly IDrgPakCodec? _codec;
+    private DrgIntegrationSnapshot _snapshot = DrgIntegrationSnapshot.NoProvider;
 
-    /// <summary>Creates the integrator over one layout. The optional <paramref name="provider"/>
-    /// resolves late, after every startup module has registered, so a separately installed
-    /// provider may supply the cooked-asset plan without the official module depending on it.
-    /// <paramref name="providerStatus"/> distinguishes absence from a refused point.</summary>
+    /// <summary>Creates the integrator over one layout. The optional <paramref name="source"/>
+    /// resolves the contract point fresh through the plugin broker, so a separately installed
+    /// provider may supply its plan without the official module depending on it. The optional
+    /// <paramref name="codec"/> is the bounded pak codec seam; absent, pak operations fail closed
+    /// with <c>drg.codec-unavailable</c>.</summary>
     public DrgIntegrator(
         DrgLayout layout,
         Func<bool>? isGameRunning = null,
         Func<string?>? baseVersion = null,
         IProgress<DrgBuildProgress>? progress = null,
-        Func<IDrgIntegrationProvider?>? provider = null,
-        Func<ExtensionPointStatus>? providerStatus = null)
+        IDrgIntegrationSource? source = null,
+        IDrgPakCodec? codec = null)
     {
         _layout = layout ?? throw new ArgumentNullException(nameof(layout));
         _isGameRunning = isGameRunning ?? DrgProcess.IsRunning;
         _baseVersion = baseVersion;
         _progress = progress;
-        _provider = provider;
-        _providerStatus = providerStatus;
+        _source = source;
+        _codec = codec;
     }
 
-    /// <summary>The provider, or null in the official-only composition or a refused point.</summary>
-    internal IDrgIntegrationProvider? Provider => _provider?.Invoke();
+    /// <summary>The pak codec seam shared with the audit and library surfaces.</summary>
+    internal IDrgPakCodec? Codec => _codec;
 
-    /// <summary>The point-level status supplied by the composition; ready when unwired.</summary>
-    public ExtensionPointStatus ProviderStatus =>
-        _providerStatus?.Invoke() ?? ExtensionPointStatus.Ready;
-
-    /// <summary>One immutable view for an operation. Provider identity and runtime bytes are
-    /// fixed here so a build digest, marker and install plan name the same provider.</summary>
-    public DrgIntegrationSnapshot Snapshot()
+    /// <summary>Refreshes the cached provider snapshot for one operation. A provider failure is
+    /// recorded as a misconfigured snapshot so write paths fail closed instead of falling back to
+    /// a plain pak.</summary>
+    public async ValueTask RefreshProviderAsync(CancellationToken ct = default)
     {
-        var status = ProviderStatus;
-        if (status != ExtensionPointStatus.Ready)
+        if (_source is null)
         {
-            return new DrgIntegrationSnapshot(
-                status, null, string.Empty, string.Empty, string.Empty,
-                DrgIntegrationPoint.Refusal(status));
+            _snapshot = DrgIntegrationSnapshot.NoProvider;
+            return;
         }
-
         try
         {
-            if (Provider is not { } provider)
-            {
-                return new DrgIntegrationSnapshot(
-                    ExtensionPointStatus.Ready, null, string.Empty, string.Empty, string.Empty);
-            }
-
-            var runtime = provider.RuntimeFile;
-            var key = runtime is { Length: > 0 }
-                ? AtomicFile.Sha256(runtime)
-                : "no-runtime";
-            return new DrgIntegrationSnapshot(
-                ExtensionPointStatus.Ready,
-                provider,
-                provider.Id,
-                provider.Version,
-                key);
+            var snapshot = await _source.SnapshotAsync(ct).ConfigureAwait(false);
+            _snapshot = snapshot
+                ?? new DrgIntegrationSnapshot(
+                    ExtensionPointStatus.Misconfigured,
+                    null,
+                    string.Empty,
+                    string.Empty,
+                    string.Empty,
+                    "The DRG integration provider failed to supply its plan: the snapshot was null.");
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            return new DrgIntegrationSnapshot(
+            throw;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            _snapshot = new DrgIntegrationSnapshot(
                 ExtensionPointStatus.Misconfigured,
                 null,
                 string.Empty,
@@ -98,14 +91,20 @@ public sealed class DrgIntegrator
         }
     }
 
+    /// <summary>The cached snapshot for synchronous state inspection.</summary>
+    internal DrgIntegrationSnapshot Snapshot() => _snapshot;
+
+    /// <summary>The point-level status; ready when unwired or no provider is installed.</summary>
+    public ExtensionPointStatus ProviderStatus => _snapshot.Status;
+
     /// <summary>True when a provider supplied an integration plan.</summary>
-    internal bool HasProvider => Provider is not null;
+    internal bool HasProvider => _snapshot.HasProvider;
 
     /// <summary>Refuses a write when the provider point is conflicted, denied, misconfigured or
     /// throwing. Absence stays valid: the official module builds a plain pak.</summary>
     internal DrgIntegrationSnapshot EnsureProviderUsable()
     {
-        var snapshot = Snapshot();
+        var snapshot = _snapshot;
         if (snapshot.Refusal is { } refusal)
         {
             throw new DrgIntegrationException(
@@ -114,84 +113,357 @@ public sealed class DrgIntegrator
         return snapshot;
     }
 
-    /// <summary>Plans a runtime-file write from the provider without touching the game directory.</summary>
-    internal DrgRuntimeFilePlan? PlanRuntimeFile(bool force)
+    /// <summary>Refreshes the point and plans a runtime-file write from its descriptor and
+    /// bounded export without touching the game directory.</summary>
+    internal async ValueTask<DrgRuntimeFilePlan?> PlanRuntimeFileAsync(
+        bool force,
+        CancellationToken ct = default)
     {
-        var provider = Snapshot().Provider;
-        return provider is null ? null : PlanRuntimeFile(provider, force);
+        await RefreshProviderAsync(ct).ConfigureAwait(false);
+        var snapshot = EnsureProviderUsable();
+        return await PlanRuntimeFileCoreAsync(snapshot, force, ct).ConfigureAwait(false);
     }
 
-    private DrgRuntimeFilePlan PlanRuntimeFile(IDrgIntegrationProvider provider, bool force)
+    private async ValueTask<DrgRuntimeFilePlan?> PlanRuntimeFileCoreAsync(
+        DrgIntegrationSnapshot snapshot,
+        bool force,
+        CancellationToken ct)
     {
-        if (provider.RuntimeFile is not { Length: > 0 } payload)
-            return new DrgRuntimeFilePlan(null, false, false, []);
-        _ = RuntimeFileName(provider);
+        var descriptor = snapshot.Descriptor;
+        if (descriptor is null || !descriptor.HasRuntime)
+            return null;
+        var name = RuntimeFileName(descriptor);
         var path = _layout.RuntimeFile
             ?? throw new InvalidOperationException("Deep Rock Galactic is not installed.");
         if (File.Exists(path))
         {
-            if (RuntimeMatches(provider, path))
-                return new DrgRuntimeFilePlan(path, false, false, payload);
+            if (RuntimeMatches(descriptor, path))
+                return new DrgRuntimeFilePlan(path, false, false, null);
             if (!force)
             {
                 throw new InvalidOperationException(
                     "A different runtime file is already installed at "
                     + $"'{path}'. Pass --force to replace it.");
             }
-            return new DrgRuntimeFilePlan(path, true, true, payload);
+            var source = await MaterializeDescriptorRuntimeAsync(snapshot, descriptor, name, ct)
+                .ConfigureAwait(false);
+            return new DrgRuntimeFilePlan(path, true, true, source);
         }
-        return new DrgRuntimeFilePlan(path, true, false, payload);
+        var installSource = await MaterializeDescriptorRuntimeAsync(snapshot, descriptor, name, ct)
+            .ConfigureAwait(false);
+        return new DrgRuntimeFilePlan(path, true, false, installSource);
     }
 
-    private DrgRuntimeFileRemoval PlanRemoveRuntimeFile(IDrgIntegrationProvider provider)
+    private DrgRuntimeFileRemoval PlanRemoveRuntimeFile(DrgIntegrationDescriptor? descriptor)
     {
         var path = _layout.RuntimeFile;
         if (path is null || !File.Exists(path))
             return new DrgRuntimeFileRemoval(null, false, false);
-        return RuntimeMatches(provider, path)
+        return descriptor is not null && RuntimeMatches(descriptor, path)
             ? new DrgRuntimeFileRemoval(path, true, false)
             : new DrgRuntimeFileRemoval(path, false, true);
     }
 
-    /// <summary>Writes the provider runtime file into the launcher cache for a deployment plan,
-    /// or null when no provider supplied one.</summary>
-    internal string? MaterializeRuntimeFile()
+    /// <summary>Materializes and verifies the descriptor runtime file into the launcher cache and
+    /// returns its path, or null when the provider declares no runtime file.</summary>
+    internal async Task<string?> MaterializeRuntimeFileAsync(CancellationToken ct = default)
     {
-        var provider = Snapshot().Provider;
-        if (provider?.RuntimeFile is not { Length: > 0 } payload)
+        await RefreshProviderAsync(ct).ConfigureAwait(false);
+        var snapshot = EnsureProviderUsable();
+        var descriptor = snapshot.Descriptor;
+        if (descriptor is null || !descriptor.HasRuntime)
             return null;
-        var name = RuntimeFileName(provider);
-        DrgConfinement.EnsureDirectory(_layout.CacheRoot, "runtime");
-        var relative = "runtime/" + name;
-        var expected = AtomicFile.Sha256(payload);
-        var path = Path.Combine(_layout.CacheRoot, "runtime", name);
-        if (!File.Exists(path)
-            || !string.Equals(
-                AtomicFile.Sha256File(path), expected, StringComparison.Ordinal))
-        {
-            DrgConfinement.WriteFile(_layout.CacheRoot, relative, payload);
-        }
-        return path;
+        var name = RuntimeFileName(descriptor);
+        return await MaterializeDescriptorRuntimeAsync(snapshot, descriptor, name, ct)
+            .ConfigureAwait(false);
     }
 
-    /// <summary>True only when the active provider's bytes own the runtime file at this path.</summary>
+    private async Task<string> MaterializeDescriptorRuntimeAsync(
+        DrgIntegrationSnapshot snapshot,
+        DrgIntegrationDescriptor descriptor,
+        string runtimeFileName,
+        CancellationToken ct)
+    {
+        DrgConfinement.EnsureDirectory(_layout.LauncherRoot, "cache");
+        DrgConfinement.EnsureDirectory(_layout.LauncherRoot, "cache/runtime");
+        var cachePath = Path.Combine(_layout.CacheRoot, "runtime", runtimeFileName);
+        if (RuntimeMatches(descriptor, cachePath))
+            return cachePath;
+        using var exported = await ExportProviderAsync(snapshot, descriptor, ct)
+            .ConfigureAwait(false);
+        if (exported.RuntimePath is not { } exportedRuntime)
+        {
+            throw new DrgIntegrationException(
+                "drg.export-invalid",
+                "The DRG integration provider exported no runtime file.");
+        }
+        DrgConfinement.CopyFile(
+            _layout.LauncherRoot,
+            "cache/runtime/" + runtimeFileName,
+            exportedRuntime,
+            replace: true);
+        if (!RuntimeMatches(descriptor, cachePath))
+        {
+            throw new DrgIntegrationException(
+                "drg.export-invalid",
+                "The exported runtime file does not match the provider descriptor.");
+        }
+        return cachePath;
+    }
+
+    private sealed class DrgProviderExportLease(
+        string launcherRoot,
+        string scratchRelative,
+        string? runtimePath,
+        IReadOnlyList<(string Path, byte[] Bytes)> files) : IDisposable
+    {
+        public string? RuntimePath { get; } = runtimePath;
+
+        public IReadOnlyList<(string Path, byte[] Bytes)> Files { get; } = files;
+
+        public void Dispose() =>
+            DrgConfinement.TryDeleteDirectory(launcherRoot, scratchRelative);
+    }
+
+    private async Task<DrgProviderExportLease> ExportProviderAsync(
+        DrgIntegrationSnapshot snapshot,
+        DrgIntegrationDescriptor descriptor,
+        CancellationToken ct)
+    {
+        if (_source is not { } source)
+        {
+            throw new DrgIntegrationException(
+                "drg.provider-unavailable",
+                "The DRG integration point has no provider.");
+        }
+        DrgConfinement.EnsureDirectory(_layout.LauncherRoot, "cache");
+        var relative = "cache/provider-export-" + Guid.NewGuid().ToString("n");
+        DrgConfinement.EnsureDirectory(_layout.LauncherRoot, relative);
+        var target = Path.Combine(_layout.LauncherRoot, relative);
+        try
+        {
+            var export = await source.ExportAsync(target, ct).ConfigureAwait(false);
+            var runtimePath = ValidateExportRuntime(descriptor, target, export);
+            var files = ReadExportFiles(target, export.FilesRoot, descriptor);
+            return new DrgProviderExportLease(
+                _layout.LauncherRoot, relative, runtimePath, files);
+        }
+        catch
+        {
+            DrgConfinement.TryDeleteDirectory(_layout.LauncherRoot, relative);
+            throw;
+        }
+    }
+
+    private static string? ValidateExportRuntime(
+        DrgIntegrationDescriptor descriptor,
+        string targetDirectory,
+        DrgIntegrationExport export)
+    {
+        var target = Path.GetFullPath(targetDirectory);
+        var runtimePath = export.RuntimePath;
+        if (!descriptor.HasRuntime)
+        {
+            if (!string.IsNullOrEmpty(runtimePath))
+            {
+                throw new DrgIntegrationException(
+                    "drg.export-invalid",
+                    "The DRG integration provider exported an undeclared runtime file.");
+            }
+            return null;
+        }
+        if (string.IsNullOrWhiteSpace(runtimePath))
+        {
+            throw new DrgIntegrationException(
+                "drg.export-invalid",
+                "The DRG integration provider exported no runtime file.");
+        }
+        var full = RequireContainedPath(target, runtimePath, "runtime file");
+        if (!File.Exists(full))
+        {
+            throw new DrgIntegrationException(
+                "drg.export-invalid",
+                "The exported runtime file is missing.");
+        }
+        if (IsLink(full))
+        {
+            throw new DrgIntegrationException(
+                "drg.export-invalid",
+                "The exported runtime file is a symbolic link.");
+        }
+        var length = new FileInfo(full).Length;
+        if (length <= 0 || length > DrgIntegrationJson.MaxRuntimeBytes
+            || length != descriptor.RuntimeSize)
+        {
+            throw new DrgIntegrationException(
+                "drg.export-invalid",
+                "The exported runtime file does not match the descriptor size.");
+        }
+        if (!string.Equals(
+                AtomicFile.Sha256File(full),
+                descriptor.RuntimeSha256,
+                StringComparison.OrdinalIgnoreCase))
+        {
+            throw new DrgIntegrationException(
+                "drg.export-invalid",
+                "The exported runtime file does not match the descriptor hash.");
+        }
+        return full;
+    }
+
+    private static IReadOnlyList<(string Path, byte[] Bytes)> ReadExportFiles(
+        string targetDirectory,
+        string filesRoot,
+        DrgIntegrationDescriptor descriptor)
+    {
+        var target = Path.GetFullPath(targetDirectory);
+        var root = RequireContainedPath(target, filesRoot, "files root");
+        if (!Directory.Exists(root))
+        {
+            throw new DrgIntegrationException(
+                "drg.export-invalid",
+                "The exported files root is missing.");
+        }
+        var files = new List<(string Path, byte[] Bytes)>();
+        var total = 0L;
+        Walk(root, string.Empty);
+        if (files.Count != descriptor.FilesCount)
+        {
+            throw new DrgIntegrationException(
+                "drg.export-invalid",
+                "The exported provider files do not match the descriptor file count.");
+        }
+        if (!string.Equals(
+                DrgIntegrationJson.ComputeFilesDigest(files),
+                descriptor.FilesDigest,
+                StringComparison.OrdinalIgnoreCase))
+        {
+            throw new DrgIntegrationException(
+                "drg.export-invalid",
+                "The exported provider files do not match the descriptor digest.");
+        }
+        return files;
+
+        void Walk(string directory, string prefix)
+        {
+            if (IsLink(directory))
+            {
+                throw new DrgIntegrationException(
+                    "drg.export-invalid",
+                    "The exported provider files contain a symbolic link.");
+            }
+            foreach (var entry in Directory.EnumerateFileSystemEntries(directory))
+            {
+                if (IsLink(entry))
+                {
+                    throw new DrgIntegrationException(
+                        "drg.export-invalid",
+                        "The exported provider files contain a symbolic link.");
+                }
+                var name = Path.GetFileName(entry);
+                var relative = prefix.Length == 0 ? name : prefix + "/" + name;
+                if (Directory.Exists(entry))
+                {
+                    Walk(entry, relative);
+                    continue;
+                }
+                if (!File.Exists(entry))
+                    continue;
+                if (files.Count >= DrgIntegrationJson.MaxFiles)
+                {
+                    throw new DrgIntegrationException(
+                        "drg.export-invalid",
+                        "The DRG integration provider exported too many files.");
+                }
+                var length = new FileInfo(entry).Length;
+                if (length < 0 || length > DrgIntegrationJson.MaxFileBytes)
+                {
+                    throw new DrgIntegrationException(
+                        "drg.export-invalid",
+                        "An exported provider file exceeds the bounded size.");
+                }
+                total += length;
+                if (total > DrgIntegrationJson.MaxTotalBytes)
+                {
+                    throw new DrgIntegrationException(
+                        "drg.export-invalid",
+                        "The exported provider files exceed the bounded total size.");
+                }
+                var normalized = DrgIntegrationJson.NormalizeRelativePath(relative);
+                files.Add((NormalizeProviderFile(normalized), File.ReadAllBytes(entry)));
+            }
+        }
+    }
+
+    private static string RequireContainedPath(string root, string path, string subject)
+    {
+        if (!Path.IsPathFullyQualified(path))
+        {
+            throw new DrgIntegrationException(
+                "drg.export-invalid",
+                $"The exported {subject} path is not absolute.");
+        }
+        var rootFull = Path.GetFullPath(root);
+        var full = Path.GetFullPath(path);
+        if (IsLink(rootFull))
+        {
+            throw new DrgIntegrationException(
+                "drg.export-invalid",
+                $"The exported {subject} path traverses a symbolic link.");
+        }
+        var relative = Path.GetRelativePath(rootFull, full);
+        if (relative == ".."
+            || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)
+            || relative.StartsWith(".." + Path.AltDirectorySeparatorChar, StringComparison.Ordinal)
+            || Path.IsPathRooted(relative))
+        {
+            throw new DrgIntegrationException(
+                "drg.export-invalid",
+                $"The exported {subject} path escapes the export target.");
+        }
+        var current = rootFull;
+        foreach (var segment in relative.Split(
+                     [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
+                     StringSplitOptions.RemoveEmptyEntries))
+        {
+            current = Path.Combine(current, segment);
+            if (IsLink(current))
+            {
+                throw new DrgIntegrationException(
+                    "drg.export-invalid",
+                    $"The exported {subject} path traverses a symbolic link.");
+            }
+        }
+        return full;
+    }
+
+    private static bool IsLink(string path) =>
+        new FileInfo(path).LinkTarget is not null
+        || new DirectoryInfo(path).LinkTarget is not null;
+
+    /// <summary>True only when the active provider's descriptor hash owns the runtime file at this path.</summary>
     internal bool IsCurrentRuntimeFile(string path) =>
         IsCurrentRuntimeFile(path, Snapshot());
 
     /// <summary>True when the snapshot's provider owns the runtime file at this path.</summary>
     internal bool IsCurrentRuntimeFile(string path, DrgIntegrationSnapshot snapshot) =>
-        snapshot.Provider is { } provider && RuntimeMatches(provider, path);
+        snapshot.Descriptor is { } descriptor && RuntimeMatches(descriptor, path);
 
     /// <summary>Reads the installed pak's marker and compares it with the active profile.</summary>
-    public DrgIntegrationState Inspect(string activeProfile) =>
-        Inspect(activeProfile, Snapshot());
+    public Task<DrgIntegrationState> InspectAsync(
+        string activeProfile,
+        CancellationToken ct = default) =>
+        InspectAsync(activeProfile, Snapshot(), includeDigest: true, ct);
 
     /// <summary>Reads the marker against one provider snapshot from the caller. A read-only status
     /// surface can skip the pak digest: the Current/Stale decision compares the marker's input
     /// digest, never the artifact bytes, and the digest of a 300 MB pak is the dominant cost of a
     /// status probe. Write paths still request it for their result and backup records.</summary>
-    internal DrgIntegrationState Inspect(
-        string activeProfile, DrgIntegrationSnapshot snapshot, bool includeDigest = true)
+    internal async Task<DrgIntegrationState> InspectAsync(
+        string activeProfile,
+        DrgIntegrationSnapshot snapshot,
+        bool includeDigest = true,
+        CancellationToken ct = default)
     {
         var path = _layout.ModsPak;
         if (path is null || !File.Exists(path))
@@ -200,6 +472,7 @@ public sealed class DrgIntegrator
                 DrgIntegrationKind.None, path, null, null, null, 0, [], null,
                 "No integration pak is installed.");
         }
+        var codec = DrgPak.RequireCodec(_codec);
         string? PakDigest() => includeDigest ? AtomicFile.Sha256File(path) : null;
         var length = FileLength(path);
         string? cacheKey = null;
@@ -211,7 +484,7 @@ public sealed class DrgIntegrator
                 var digest = Digest(activeProfile, snapshot);
                 cacheKey = string.Create(
                     System.Globalization.CultureInfo.InvariantCulture,
-                    $"{length}:{File.GetLastWriteTimeUtc(path).Ticks}:{digest}:{snapshot.Provider?.Id}:{snapshot.Provider?.Version}:{snapshot.CacheKey}");
+                    $"{length}:{File.GetLastWriteTimeUtc(path).Ticks}:{digest}:{snapshot.ProviderId}:{snapshot.ProviderVersion}:{snapshot.CacheKey}");
                 cachePath = Path.Combine(_layout.LauncherRoot, ".integration-state.json");
                 if (TryReadIntegrationCache(cachePath, cacheKey, path, out var cached))
                     return cached!;
@@ -223,9 +496,12 @@ public sealed class DrgIntegrator
         }
         try
         {
-            using var pak = DrgPak.Open(path);
-            var markerBytes = pak.Read(DrgLayout.MarkerPath);
-            if (markerBytes is null)
+            using var scratch = DrgScratch.Create(_layout, "marker");
+            var listing = await DrgPak.ListInAsync(codec, path, scratch.Root, ct)
+                .ConfigureAwait(false);
+            var markerRaw = listing.Files.FirstOrDefault(file =>
+                string.Equals(file, DrgLayout.MarkerPath, StringComparison.Ordinal));
+            if (markerRaw is null)
             {
                 return new DrgIntegrationState(
                     DrgIntegrationKind.Foreign,
@@ -238,6 +514,15 @@ public sealed class DrgIntegrator
                     null,
                     "mods_P.pak has no Rook marker; another integrator owns it.");
             }
+            await DrgPak.ExtractInAsync(
+                codec,
+                path,
+                [new DrgPakExtractEntry(markerRaw, "marker.json")],
+                scratch.Root,
+                scratch.Root,
+                ct).ConfigureAwait(false);
+            var markerBytes = await File.ReadAllBytesAsync(
+                Path.Combine(scratch.Root, "marker.json"), ct).ConfigureAwait(false);
             var marker = JsonSerializer.Deserialize<DrgIntegrationMarker>(markerBytes, Json)
                 ?? throw new InvalidDataException("The Rook marker is empty.");
             if (marker.Mods is null || marker.Schema <= 0)
@@ -278,6 +563,10 @@ public sealed class DrgIntegrator
             WriteIntegrationCache(cachePath, cacheKey, state);
             return state;
         }
+        catch (DrgPakException exception) when (DrgPak.IsCodecRefusal(exception.Code))
+        {
+            throw;
+        }
         catch (Exception exception) when (exception is DrgPakException
             or IOException
             or JsonException
@@ -306,6 +595,7 @@ public sealed class DrgIntegrator
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(profile);
         ArgumentNullException.ThrowIfNull(mods);
+        await RefreshProviderAsync(ct).ConfigureAwait(false);
         var snapshot = EnsureProviderUsable();
         if (_isGameRunning())
         {
@@ -319,17 +609,18 @@ public sealed class DrgIntegrator
             throw new InvalidOperationException(
                 "FSD-WindowsNoEditor.pak is missing; verify the Steam install first.");
         }
-        var current = Inspect(profile);
+        var current = await InspectAsync(profile, snapshot, ct: ct).ConfigureAwait(false);
         if ((current.Kind is DrgIntegrationKind.Foreign or DrgIntegrationKind.Invalid) && !force)
         {
             throw new InvalidOperationException(
                 current.Detail + " Pass --force to replace it.");
         }
-        var provider = snapshot.Provider;
         var stopwatch = Stopwatch.StartNew();
         var warnings = new List<string>();
         DrgBackups.Capture(_layout, current, warnings);
-        var runtime = provider is null ? null : PlanRuntimeFile(provider, force);
+        var runtime = snapshot.HasProvider
+            ? await PlanRuntimeFileCoreAsync(snapshot, force, ct).ConfigureAwait(false)
+            : null;
         var digest = Digest(profile, mods, snapshot);
         var artifact = await BuildAsync(profile, mods, digest, snapshot, warnings, ct)
             .ConfigureAwait(false);
@@ -339,7 +630,10 @@ public sealed class DrgIntegrator
             _progress?.Report(new DrgBuildProgress("Installing mods pak", "mods_P.pak", 0, 1));
             await files.CopyFromAsync(destination, artifact.Path, ct: ct).ConfigureAwait(false);
             if (runtime is { Install: true })
-                await files.WriteAsync(runtime.Path!, runtime.Payload, ct: ct).ConfigureAwait(false);
+            {
+                await files.CopyFromAsync(runtime.Path!, runtime.Source!, ct: ct)
+                    .ConfigureAwait(false);
+            }
             if (_isGameRunning())
             {
                 throw new DrgGameRunningException(
@@ -371,9 +665,12 @@ public sealed class DrgIntegrator
 
     /// <summary>Removes the integration pak and the provider's runtime file. A foreign pak is
     /// removed only with <paramref name="force"/>; a foreign runtime file is always preserved.</summary>
-    public DrgUninstallResult Uninstall(bool force)
+    public async Task<DrgUninstallResult> UninstallAsync(
+        bool force,
+        CancellationToken ct = default)
     {
-        _ = EnsureProviderUsable();
+        await RefreshProviderAsync(ct).ConfigureAwait(false);
+        var snapshot = EnsureProviderUsable();
         if (_isGameRunning())
         {
             throw new DrgGameRunningException(
@@ -383,22 +680,23 @@ public sealed class DrgIntegrator
         var pakExists = path is not null && File.Exists(path);
         if (pakExists)
         {
-            var state = Inspect(_layout.ActiveProfileName() ?? "default");
+            var state = await InspectAsync(
+                _layout.ActiveProfileName() ?? "default", snapshot, ct: ct).ConfigureAwait(false);
             if ((state.Kind is DrgIntegrationKind.Foreign or DrgIntegrationKind.Invalid) && !force)
             {
                 throw new InvalidOperationException(
                     state.Detail + " Pass --force to remove it.");
             }
         }
-        var provider = Provider;
-        var runtime = provider is null ? null : PlanRemoveRuntimeFile(provider);
+        var hasProvider = snapshot.HasProvider;
+        var runtime = hasProvider ? PlanRemoveRuntimeFile(snapshot.Descriptor) : null;
         var warnings = new List<string>();
         if (runtime is { Foreign: true })
         {
             warnings.Add(
                 "A different runtime file remains in FSD/Binaries/Win64; it was not removed.");
         }
-        if (provider is null && _layout.RuntimeFile is { } existing && File.Exists(existing))
+        if (!hasProvider && _layout.RuntimeFile is { } existing && File.Exists(existing))
         {
             warnings.Add(
                 "A runtime file remains in FSD/Binaries/Win64; it was not created by this module.");
@@ -437,6 +735,7 @@ public sealed class DrgIntegrator
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(profile);
         ArgumentNullException.ThrowIfNull(mods);
+        await RefreshProviderAsync(ct).ConfigureAwait(false);
         var snapshot = EnsureProviderUsable();
         var digest = Digest(profile, mods, snapshot);
         var artifact = await BuildAsync(profile, mods, digest, snapshot, [], ct)
@@ -452,9 +751,9 @@ public sealed class DrgIntegrator
         List<string> warnings,
         CancellationToken ct)
     {
-        DrgNative.Ensure();
-        var provider = snapshot.Provider;
-        var edits = provider?.Edits ?? Array.Empty<DrgAssetEdit>();
+        var codec = DrgPak.RequireCodec(_codec);
+        var descriptor = snapshot.Descriptor;
+        var edits = descriptor?.Edits ?? Array.Empty<DrgAssetEdit>();
         DrgConfinement.EnsureDirectory(_layout.LauncherRoot, "build");
         DrgConfinement.EnsureDirectory(_layout.LauncherRoot, "cache");
         var finalPath = _layout.BuildFile(profile, digest);
@@ -463,13 +762,13 @@ public sealed class DrgIntegrator
             return new DrgBuildArtifact(
                 finalPath, new FileInfo(finalPath).Length, AtomicFile.Sha256File(finalPath));
         }
-        var buildRelative = DrgConfinement.Relative(_layout.LauncherRoot, finalPath);
-        // PakBuilder and UAssetAPI write by path, so their scratch tree lives outside launcher
-        // state. Only the finished pak is staged through the confined launcher root.
-        var scratch = Directory.CreateTempSubdirectory("rook-drg-build-").FullName;
-        var scratchPak = Path.Combine(scratch, "mods_P.pak");
+        using var scratch = DrgScratch.Create(_layout, "build");
+        var work = scratch.EnsureDirectory("work");
+        var tree = scratch.EnsureDirectory("tree");
+        var baseRoot = scratch.EnsureDirectory("base");
         try
         {
+            var modListings = new List<(DrgProfileMod Mod, string Path, DrgPakListing Listing)>(mods.Count);
             var modFileTotal = 0L;
             foreach (var mod in mods)
             {
@@ -479,41 +778,66 @@ public sealed class DrgIntegrator
                     throw new InvalidDataException(
                         $"The library file for '{mod.Name}' is missing ({path}).");
                 }
-                using var pak = DrgPak.Open(path);
-                modFileTotal += pak.Files().Count;
+                var listing = await DrgPak.ListInAsync(codec, path, work, ct).ConfigureAwait(false);
+                modListings.Add((mod, path, listing));
+                modFileTotal += listing.Files.Count;
             }
-            await using var output = new FileStream(
-                scratchPak, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None,
-                81920, FileOptions.Asynchronous);
-            var writer = new PakBuilder()
-                .Compression([PakCompression.Zlib])
-                .Writer(output, PakVersion.V11, "../../../");
-            using var game = DrgPak.Open(_layout.MainPak
-                ?? throw new InvalidOperationException("The main pak is missing."));
-            var registryBytes = game.Read("FSD/AssetRegistry.bin")
+
+            var mainPak = _layout.MainPak
+                ?? throw new InvalidOperationException("The main pak is missing.");
+            var baseListing = await DrgPak.ListInAsync(codec, mainPak, work, ct).ConfigureAwait(false);
+            var registryRaw = FindRaw(baseListing, "FSD/AssetRegistry.bin")
                 ?? throw new InvalidDataException("FSD/AssetRegistry.bin is missing from the game pak.");
+            var baseEntries = new List<DrgPakExtractEntry>
+            {
+                new(registryRaw, "FSD/AssetRegistry.bin"),
+            };
+            var editPlans = new List<(DrgAssetEdit Edit, int PatchIndex, string RelativeUasset, string RelativeUexp)>();
+            var baseCounter = 0;
+            for (var patchIndex = 0; patchIndex < edits.Count; patchIndex++)
+            {
+                ct.ThrowIfCancellationRequested();
+                var patch = edits[patchIndex];
+                var assetPath = patch.Path;
+                var headerRaw = FindRaw(baseListing, assetPath + ".uasset");
+                var bulkRaw = FindRaw(baseListing, assetPath + ".uexp");
+                if (headerRaw is null || bulkRaw is null)
+                {
+                    if (patch.Required)
+                    {
+                        throw new InvalidDataException(
+                            $"The game pak has no '{assetPath}'; this DRG build is not supported yet.");
+                    }
+                    warnings.Add($"The game pak has no '{assetPath}'; the optional patch was skipped.");
+                    continue;
+                }
+                var stem = "patch-" + baseCounter++.ToString("x8");
+                var relativeAsset = stem + ".uasset";
+                var relativeBulk = stem + ".uexp";
+                baseEntries.Add(new DrgPakExtractEntry(headerRaw, relativeAsset));
+                baseEntries.Add(new DrgPakExtractEntry(bulkRaw, relativeBulk));
+                editPlans.Add((patch, patchIndex, relativeAsset, relativeBulk));
+            }
+            await DrgPak.ExtractInAsync(codec, mainPak, baseEntries, baseRoot, work, ct)
+                .ConfigureAwait(false);
+            var registryBytes = await File.ReadAllBytesAsync(
+                Path.Combine(baseRoot, "FSD", "AssetRegistry.bin"), ct).ConfigureAwait(false);
             var registry = DrgAssetRegistry.Read(registryBytes);
             var deferred = new HashSet<string>(
                 edits.Select(patch => patch.Path),
                 StringComparer.OrdinalIgnoreCase);
             var added = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var assetCounter = 0;
             var processed = 0L;
             _progress?.Report(new DrgBuildProgress(
                 "Building mods pak", "reading the game pak", 0, modFileTotal));
 
-            foreach (var mod in mods)
+            foreach (var (mod, path, listing) in modListings)
             {
                 ct.ThrowIfCancellationRequested();
-                var path = _layout.LibraryFile(mod.Sha256);
-                if (!File.Exists(path))
-                {
-                    throw new InvalidDataException(
-                        $"The library file for '{mod.Name}' is missing ({path}).");
-                }
-                using var pak = DrgPak.Open(path);
-                var rawFiles = pak.Files();
+                var rawFiles = listing.Files;
                 var rawSet = rawFiles.ToHashSet(StringComparer.Ordinal);
+                var selected = new List<DrgPakExtractEntry>();
+                var assetPairs = new List<string>();
                 foreach (var raw in rawFiles)
                 {
                     ct.ThrowIfCancellationRequested();
@@ -525,7 +849,7 @@ public sealed class DrgIntegrator
                     string normalized;
                     try
                     {
-                        normalized = pak.Normalize(raw);
+                        normalized = DrgPak.Normalize(raw, listing.MountPoint);
                     }
                     catch (DrgPakException exception)
                     {
@@ -544,88 +868,87 @@ public sealed class DrgIntegrator
                         continue;
                     if (!added.Add(normalized))
                         continue;
-                    var bytes = pak.Read(raw)
-                        ?? throw new DrgPakException(
-                            $"'{raw}' disappeared from '{path}' while reading.");
+                    selected.Add(new DrgPakExtractEntry(raw, normalized));
                     if ((normalized.EndsWith(".uasset", StringComparison.OrdinalIgnoreCase)
                             || normalized.EndsWith(".umap", StringComparison.OrdinalIgnoreCase))
                         && rawSet.Contains(ReplaceExtension(raw, ".uexp")))
                     {
-                        var bulk = pak.Read(ReplaceExtension(raw, ".uexp"));
-                        if (bulk is not null)
-                        {
-                            var assetPath = Path.Combine(
-                                scratch, "asset-" + assetCounter++.ToString("x8") + ".uasset");
-                            File.WriteAllBytes(assetPath, bytes);
-                            File.WriteAllBytes(Path.ChangeExtension(assetPath, ".uexp"), bulk);
-                            try
-                            {
-                                var asset = new UAsset(assetPath, EngineVersion.VER_UE4_27);
-                                registry.AddAsset(DrgPak.GamePath(normalized), asset);
-                            }
-                            catch (Exception exception) when (exception is not OperationCanceledException)
-                            {
-                                warnings.Add(
-                                    $"{mod.Name}: could not register '{normalized}': "
-                                    + exception.Message);
-                            }
-                        }
+                        assetPairs.Add(normalized);
                     }
-                    writer.WriteFile(normalized, bytes);
+                }
+                if (selected.Count > 0)
+                {
+                    await DrgPak.ExtractInAsync(codec, path, selected, tree, work, ct)
+                        .ConfigureAwait(false);
+                }
+                foreach (var normalized in assetPairs)
+                {
+                    var assetPath = Path.Combine(
+                        tree, normalized.Replace('/', Path.DirectorySeparatorChar));
+                    try
+                    {
+                        var asset = new UAsset(assetPath, EngineVersion.VER_UE4_27);
+                        registry.AddAsset(DrgPak.GamePath(normalized), asset);
+                    }
+                    catch (Exception exception) when (exception is not OperationCanceledException)
+                    {
+                        warnings.Add(
+                            $"{mod.Name}: could not register '{normalized}': "
+                            + exception.Message);
+                    }
                 }
                 _progress?.Report(new DrgBuildProgress(
                     "Building mods pak", mod.Name, processed, modFileTotal));
             }
 
-            var baseCounter = 0;
-            for (var patchIndex = 0; patchIndex < edits.Count; patchIndex++)
+            foreach (var plan in editPlans)
             {
-                var patch = edits[patchIndex];
                 ct.ThrowIfCancellationRequested();
-                var assetPath = patch.Path;
-                var header = game.Read(assetPath + ".uasset");
-                var bulk = game.Read(assetPath + ".uexp");
-                if (header is null || bulk is null)
-                {
-                    if (patch.Required)
-                    {
-                        throw new InvalidDataException(
-                            $"The game pak has no '{assetPath}'; this DRG build is not supported yet.");
-                    }
-                    warnings.Add($"The game pak has no '{assetPath}'; the optional patch was skipped.");
-                    continue;
-                }
-                var stem = Path.Combine(scratch, "base-" + baseCounter++.ToString("x8"));
-                var assetFile = stem + ".uasset";
-                File.WriteAllBytes(assetFile, header);
-                File.WriteAllBytes(stem + ".uexp", bulk);
+                var assetPath = plan.Edit.Path;
+                var assetFile = Path.Combine(
+                    baseRoot,
+                    plan.RelativeUasset.Replace('/', Path.DirectorySeparatorChar));
                 try
                 {
-                    patch.Apply(assetFile);
+                    if (_source is not { } source)
+                    {
+                        throw new DrgIntegrationException(
+                            "drg.provider-unavailable",
+                            "The DRG integration point has no provider.");
+                    }
+                    await source.ApplyEditAsync(plan.Edit.Edit, assetFile, ct).ConfigureAwait(false);
                 }
                 catch (Exception exception) when (exception is not OperationCanceledException)
                 {
                     throw new InvalidDataException(
                         $"Cannot patch '{assetPath}': {exception.Message}", exception);
                 }
-                writer.WriteFile(assetPath + ".uasset", File.ReadAllBytes(assetFile));
-                writer.WriteFile(assetPath + ".uexp", File.ReadAllBytes(stem + ".uexp"));
+                var patchedHeader = await File.ReadAllBytesAsync(assetFile, ct).ConfigureAwait(false);
+                var patchedBulk = await File.ReadAllBytesAsync(
+                    Path.Combine(
+                        baseRoot,
+                        plan.RelativeUexp.Replace('/', Path.DirectorySeparatorChar)),
+                    ct).ConfigureAwait(false);
+                scratch.WriteFile("tree/" + assetPath + ".uasset", patchedHeader);
+                scratch.WriteFile("tree/" + assetPath + ".uexp", patchedBulk);
                 _progress?.Report(new DrgBuildProgress(
                     "Patching game assets", Path.GetFileName(assetPath),
-                    patchIndex + 1, edits.Count));
+                    plan.PatchIndex + 1, edits.Count));
             }
 
-            if (provider is not null)
+            if (descriptor is not null)
             {
-                foreach (var (rawPath, bytes) in provider.Files)
+                using var exported = await ExportProviderAsync(snapshot, descriptor, ct)
+                    .ConfigureAwait(false);
+                foreach (var (rawPath, bytes) in exported.Files)
                 {
                     var path = NormalizeProviderFile(rawPath);
                     if (added.Add(path))
-                        writer.WriteFile(path, bytes);
+                        scratch.WriteFile("tree/" + path, bytes);
                 }
             }
-            writer.WriteFile("FSD/AssetRegistry.bin", registry.Write());
-            writer.WriteFile(DrgLayout.MetaPath, DrgMeta.Build(IntegrationVersion, mods));
+            scratch.WriteFile("tree/FSD/AssetRegistry.bin", registry.Write());
+            scratch.WriteFile("tree/" + DrgLayout.MetaPath, DrgMeta.Build(IntegrationVersion, mods));
 
             var marker = new DrgIntegrationMarker(
                 1,
@@ -640,49 +963,55 @@ public sealed class DrgIntegrator
                 ProviderId = snapshot.ProviderId,
                 ProviderVersion = snapshot.ProviderVersion,
                 ProviderCacheKey = snapshot.CacheKey,
+                ProviderFilesDigest = descriptor?.FilesDigest,
             };
-            writer.WriteFile(DrgLayout.MarkerPath,
+            scratch.WriteFile(
+                "tree/" + DrgLayout.MarkerPath,
                 JsonSerializer.SerializeToUtf8Bytes(marker, Json));
-            writer.WriteIndex();
-            output.Flush(flushToDisk: true);
-            await output.DisposeAsync().ConfigureAwait(false);
 
             _progress?.Report(new DrgBuildProgress(
-                "Finalizing mods pak", "computing sha256", 0, 1));
-            var size = new FileInfo(scratchPak).Length;
-            var hash = AtomicFile.Sha256File(scratchPak);
-            await using (var source = new FileStream(
-                scratchPak, FileMode.Open, FileAccess.Read, FileShare.Read,
-                81920, FileOptions.Asynchronous | FileOptions.SequentialScan))
+                "Finalizing mods pak", "packing", 0, 1));
+            var packed = await DrgPak.PackInAsync(
+                codec, tree, finalPath, "../../../", ct).ConfigureAwait(false);
+            if (!File.Exists(finalPath))
+                throw new DrgPakException($"The DRG pak codec did not write '{finalPath}'.");
+            var size = new FileInfo(finalPath).Length;
+            var hash = AtomicFile.Sha256File(finalPath);
+            if (packed.Size != size
+                || !string.Equals(packed.Sha256, hash, StringComparison.OrdinalIgnoreCase))
             {
-                using var files = DrgConfinement.Files(_layout.LauncherRoot);
-                await files.WriteAsync(
-                    buildRelative,
-                    source,
-                    DrgConfinement.ExistingMode(finalPath) ?? DrgConfinement.DefaultMode,
-                    replace: true,
-                    ct: ct).ConfigureAwait(false);
-                await files.CommitAsync(ct).ConfigureAwait(false);
+                throw new DrgPakException(
+                    "The DRG pak codec pack result does not match the written artifact.");
             }
             return new DrgBuildArtifact(finalPath, size, hash);
         }
-        finally
+        catch (DrgPakException exception) when (DrgPak.IsCodecRefusal(exception.Code))
         {
-            TryDeleteScratch(scratch);
+            throw;
         }
     }
 
-    private static void TryDeleteScratch(string path)
+    private static string? FindRaw(DrgPakListing listing, string normalizedTarget)
     {
-        try
+        if (listing.Files.Contains(normalizedTarget, StringComparer.Ordinal))
+            return normalizedTarget;
+        foreach (var raw in listing.Files)
         {
-            if (Directory.Exists(path))
-                Directory.Delete(path, recursive: true);
+            try
+            {
+                if (string.Equals(
+                        DrgPak.Normalize(raw, listing.MountPoint),
+                        normalizedTarget,
+                        StringComparison.Ordinal))
+                {
+                    return raw;
+                }
+            }
+            catch (DrgPakException)
+            {
+            }
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            // Best effort; the scratch tree is outside launcher state.
-        }
+        return null;
     }
 
     private static bool TryReadIntegrationCache(
@@ -747,7 +1076,7 @@ public sealed class DrgIntegrator
     internal string Digest(string profile, IReadOnlyList<DrgProfileMod> mods) =>
         Digest(profile, mods, Snapshot());
 
-    private string Digest(
+    internal string Digest(
         string profile,
         IReadOnlyList<DrgProfileMod> mods,
         DrgIntegrationSnapshot snapshot)
@@ -773,9 +1102,9 @@ public sealed class DrgIntegrator
             Json));
     }
 
-    private static string RuntimeFileName(IDrgIntegrationProvider provider)
+    private static string RuntimeFileName(DrgIntegrationDescriptor descriptor)
     {
-        var name = provider.RuntimeFileName;
+        var name = descriptor.RuntimeFileName;
         if (string.IsNullOrWhiteSpace(name)
             || name is "." or ".."
             || Path.IsPathRooted(name)
@@ -790,16 +1119,19 @@ public sealed class DrgIntegrator
         return name;
     }
 
-    private static bool RuntimeMatches(IDrgIntegrationProvider provider, string path)
+    private static bool RuntimeMatches(DrgIntegrationDescriptor descriptor, string path)
     {
-        if (!File.Exists(path) || provider.RuntimeFile is not { Length: > 0 } payload)
+        if (descriptor.RuntimeSha256 is not { Length: > 0 } expected || !File.Exists(path))
             return false;
         try
         {
+            var length = new FileInfo(path).Length;
+            if (descriptor.RuntimeSize > 0 && length != descriptor.RuntimeSize)
+                return false;
             return string.Equals(
                 AtomicFile.Sha256File(path),
-                AtomicFile.Sha256(payload),
-                StringComparison.Ordinal);
+                expected,
+                StringComparison.OrdinalIgnoreCase);
         }
         catch (Exception exception) when (exception is IOException
             or UnauthorizedAccessException
@@ -897,6 +1229,9 @@ internal sealed record DrgIntegrationMarker(
 
     /// <summary>The provider runtime/cache identity that produced this artifact.</summary>
     public string? ProviderCacheKey { get; init; }
+
+    /// <summary>The descriptor digest of the provider's exported extra files.</summary>
+    public string? ProviderFilesDigest { get; init; }
 }
 
 /// <summary>One mod named by the marker.</summary>

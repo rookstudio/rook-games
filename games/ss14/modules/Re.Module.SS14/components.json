@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "components": [
+    {
+      "id": "accounts.ss14",
+      "assembly": "Re.Module.Accounts.SS14.dll",
+      "entry": "Re.Module.Accounts.SS14.SS14AccountsModule",
+      "placement": "host-trusted"
+    }
+  ]
+}

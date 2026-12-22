@@ -1,0 +1,128 @@
+{
+  "schemaVersion": 1,
+  "state": [
+    {
+      "name": "state",
+      "maxBytes": 1073741824
+    }
+  ],
+  "cache": [
+    {
+      "name": "cache",
+      "maxBytes": 1073741824
+    }
+  ],
+  "roots": [
+    {
+      "name": "hytale-root",
+      "role": "game",
+      "access": "write",
+      "optional": true
+    },
+    {
+      "name": "hytale-game-dir",
+      "role": "game",
+      "access": "write",
+      "optional": true
+    },
+    {
+      "name": "hytale-user-data",
+      "role": "user-config",
+      "access": "write",
+      "optional": true
+    }
+  ],
+  "origins": [
+    {
+      "name": "hytale-oauth",
+      "host": "oauth.accounts.hytale.com",
+      "port": 443,
+      "pathPrefix": "/oauth2/"
+    },
+    {
+      "name": "hytale-launcher",
+      "host": "launcher.hytale.com",
+      "port": 443,
+      "pathPrefix": "/version/"
+    },
+    {
+      "name": "hytale-account-data",
+      "host": "account-data.hytale.com",
+      "port": 443,
+      "pathPrefix": "/"
+    },
+    {
+      "name": "hytale-cdn",
+      "host": "cdn.hytale.com",
+      "port": 443,
+      "pathPrefix": "/"
+    },
+    {
+      "name": "butler",
+      "host": "broth.itch.zone",
+      "port": 443,
+      "pathPrefix": "/butler/"
+    },
+    {
+      "name": "modifold-api",
+      "host": "api.modifold.com",
+      "port": 443,
+      "pathPrefix": "/projects"
+    },
+    {
+      "name": "modifold-cdn",
+      "host": "cdn.modifold.com",
+      "port": 443,
+      "pathPrefix": "/"
+    },
+    {
+      "name": "curseforge-api",
+      "host": "api.curseforge.com",
+      "port": 443,
+      "pathPrefix": "/v1/"
+    },
+    {
+      "name": "curseforge-cdn",
+      "host": "edge.forgecdn.net",
+      "port": 443,
+      "pathPrefix": "/files/"
+    },
+    {
+      "name": "adoptium-api",
+      "host": "api.adoptium.net",
+      "port": 443,
+      "pathPrefix": "/v3/assets/latest/"
+    },
+    {
+      "name": "adoptium-github",
+      "host": "github.com",
+      "port": 443,
+      "pathPrefix": "/adoptium/"
+    },
+    {
+      "name": "github-release-assets",
+      "host": "release-assets.githubusercontent.com",
+      "port": 443,
+      "pathPrefix": "/"
+    },
+    {
+      "name": "github-objects",
+      "host": "objects.githubusercontent.com",
+      "port": 443,
+      "pathPrefix": "/"
+    }
+  ],
+  "credentials": [
+    {
+      "name": "curseforge-api-key",
+      "origins": [
+        "curseforge-api"
+      ],
+      "usage": "http",
+      "header": "x-api-key",
+      "setting": "RL_HYTALE_CURSEFORGE_KEY",
+      "optional": true
+    }
+  ],
+  "launchables": []
+}
