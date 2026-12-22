@@ -13,15 +13,17 @@ account-provider components carried inside the single signed `hytale` and `ss14`
 (`components.json`). `drg-mint` is a separate optional package and is not a component or
 compile-time reference of `drg`. The game account-provider components and DRG's host-trusted
 component are refused/skipped under `force-guest`; DRG pak operations then fail closed while the
-main guest module still loads, and Hytale/SS14 account sign-in is absent while local play remains. On platforms without a guest runtime (currently Windows and macOS), `official-guest`
-resolves admitted official add-ons in-process even with grants; publisher/third-party registry
-modules require a valid per-module unsandboxed grant or refuse with
-`module.placement.guest-unavailable`; `force-guest` refuses grants-bearing modules with no
-in-process fallback. On Linux, missing controls or missing approval still refuse guest placement
+main guest module still loads, and Hytale/SS14 account sign-in is absent while local play remains.
+On platforms without a guest runtime (currently Windows and macOS), granted and ungranted modules
+resolve in-process under the non-strict policies while `force-guest` refuses with no in-process
+fallback. On Linux, missing controls or missing approval still refuse guest placement
 (`sandbox.unavailable` / `sandbox.grant-consent-required`) rather than falling back to in-process
-loading. Publisher/third-party registry modules are guest-only by default, with an explicit
-per-module unsandboxed grant as the sole exception outside `force-guest`
-(CLI/API/backend/desktop UI). Guest limits (post-dispatch storage budget checks, restricted process
+loading. Official and third-party registry modules follow the same grant/no-grant ladder:
+ungranted third-party packages run in-process with the full `IModuleConfiguration` API, signed
+grants opt them into guest placement, `modules.placement=in-process` disables the guest sandbox
+for every admitted module, and an explicit per-module unsandboxed grant overrides guest placement
+for a granted package outside `in-process`/`force-guest` (CLI/API/backend/desktop UI). Guest limits
+(post-dispatch storage budget checks, restricted process
 syscall allowlist, 2 GiB guest HTTP streaming cap, unsupported guest contributions, explicit guest
 root settings, DRG guest fixed origins/local-source limits, and clean-slate pre-release state
 without migration) are documented in
