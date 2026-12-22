@@ -2,6 +2,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using Re.Accounts;
+using Re.Accounts.Hytale;
 
 namespace Re.Eco.Hytale.Tests.Accounts;
 
@@ -114,6 +115,33 @@ internal sealed class HytaleApiHandler : HttpMessageHandler
             Content = new StringContent($"no route for {request.Method} {request.RequestUri}"),
         };
     }
+}
+
+/// <summary>Supplies an authorization code without opening a listener.</summary>
+internal sealed class FakeAuthorizationReceiver(
+    string code,
+    Func<CancellationToken, Task<string>>? wait = null)
+    : IHytaleAuthorizationReceiver
+{
+    public int Port { get; init; } = 43210;
+
+    public string? ExpectedState { get; private set; }
+
+    public bool Started { get; private set; }
+
+    public Task StartAsync(CancellationToken ct = default)
+    {
+        Started = true;
+        return Task.CompletedTask;
+    }
+
+    public Task<string> WaitForCodeAsync(string expectedState, CancellationToken ct = default)
+    {
+        ExpectedState = expectedState;
+        return wait is null ? Task.FromResult(code) : wait(ct);
+    }
+
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 }
 
 /// <summary>A directory with explicit consumer and default selections for selection-rule tests.</summary>

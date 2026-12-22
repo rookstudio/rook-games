@@ -46,8 +46,10 @@
   <Folder Name="/games/hytale/" />
   <Folder Name="/games/hytale/modules/">
     <Project Path="games/hytale/modules/Re.Module.Hytale/Re.Module.Hytale.csproj" />
+    <Project Path="games/hytale/modules/Re.Module.Hytale.Accounts/Re.Module.Hytale.Accounts.csproj" />
   </Folder>
   <Folder Name="/games/hytale/src/">
+    <Project Path="games/hytale/src/Re.Accounts.Hytale/Re.Accounts.Hytale.csproj" />
     <Project Path="games/hytale/src/Re.Eco.Hytale/Re.Eco.Hytale.csproj" />
   </Folder>
   <Folder Name="/games/hytale/tests/">
@@ -78,8 +80,10 @@
   <Folder Name="/games/ss14/" />
   <Folder Name="/games/ss14/modules/">
     <Project Path="games/ss14/modules/Re.Module.SS14/Re.Module.SS14.csproj" />
+    <Project Path="games/ss14/modules/Re.Module.SS14.Accounts/Re.Module.SS14.Accounts.csproj" />
   </Folder>
   <Folder Name="/games/ss14/src/">
+    <Project Path="games/ss14/src/Re.Accounts.SS14/Re.Accounts.SS14.csproj" />
     <Project Path="games/ss14/src/Re.Eco.SS14/Re.Eco.SS14.csproj" />
   </Folder>
   <Folder Name="/games/ss14/tests/">

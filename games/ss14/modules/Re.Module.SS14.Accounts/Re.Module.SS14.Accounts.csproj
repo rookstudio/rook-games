@@ -8,7 +8,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="$(RookRoot)\src\Re.Accounts\Re.Accounts.csproj" />
-    <ProjectReference Include="$(ModulesRoot)\src\Re.Accounts.SS14\Re.Accounts.SS14.csproj" />
+    <ProjectReference Include="..\..\src\Re.Accounts.SS14\Re.Accounts.SS14.csproj" />
     <ProjectReference Include="$(RookRoot)\src\Re.Module.Sdk\Re.Module.Sdk.csproj" />
     <ProjectReference Include="$(CoreRoot)\src\Re.Abi\Re.Abi.csproj" />
   </ItemGroup>
