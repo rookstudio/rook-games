@@ -20,11 +20,11 @@ modules require a valid per-module unsandboxed grant or refuse with
 in-process fallback. On Linux, missing controls or missing approval still refuse guest placement
 (`sandbox.unavailable` / `sandbox.grant-consent-required`) rather than falling back to in-process
 loading. Publisher/third-party registry modules are guest-only by default, with an explicit
-per-module unsandboxed grant as the sole exception outside `force-guest` (CLI/API/backend; desktop
-UI pending). Guest limits (post-dispatch storage budget checks, restricted process syscall
-allowlist, 2 GiB guest HTTP streaming cap, unsupported guest contributions, explicit guest root
-settings, DRG guest fixed origins/local-source limits, and no legacy SQLite state migration) are
-documented in
+per-module unsandboxed grant as the sole exception outside `force-guest`
+(CLI/API/backend/desktop UI). Guest limits (post-dispatch storage budget checks, restricted process
+syscall allowlist, 2 GiB guest HTTP streaming cap, unsupported guest contributions, explicit guest
+root settings, DRG guest fixed origins/local-source limits, and clean-slate pre-release state
+without migration) are documented in
 [`rook/docs/known-gaps.md`](https://github.com/rookstudio/rook/blob/main/docs/known-gaps.md).
 Manifest signatures and digests control admission, and the current signature version 6 descriptor
 binds the package contents, but they are not isolation by themselves; there is no per-module hot

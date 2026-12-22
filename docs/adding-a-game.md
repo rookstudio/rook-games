@@ -106,8 +106,8 @@ per-module unsandboxed grant overrides guest placement for that exact identity),
 publisher/third-party registry module) or `force-guest` (emergency/strict; all official and
 publisher-registry modules must run guest, packages without grants are refused with no in-process
 fallback, and every unsandboxed grant is ignored). Publisher/third-party registry modules are
-guest-only by default, with an explicit per-module unsandboxed grant (CLI/API/backend; desktop UI
-pending) as the sole exception outside `force-guest`; protected release members stay in-process and
+guest-only by default, with an explicit per-module unsandboxed grant
+(CLI/API/backend/desktop UI) as the sole exception outside `force-guest`; protected release members stay in-process and
 are not grant-eligible; guest placement is qualified on Linux x86-64 only. On platforms without a
 guest runtime, `official-guest` resolves admitted official add-ons in-process, while
 publisher/third-party modules require a valid per-module unsandboxed grant or refuse with
@@ -117,7 +117,8 @@ startup or the next generation, never per invocation. The per-module unsandboxed
 launcher-user rights; signature is admission control, not a sandbox), requires a reviewed plan hash
 + explicit confirmation (API `ConsentGrant` with `Write` + `Execute`), is bound to exact module
 identity/profile, fails closed on malformed store, is invalidated by any update/identity change, has
-no guest-failure fallback and leaves an audited tombstone; desktop UI wiring is pending.
+no guest-failure fallback and leaves an audited tombstone; desktop UI exposes reviewed plan, grant
+and revoke flows with exact plan-hash acknowledgement.
 
 One signed official package carrying grants must run in-process under normal policy or in the
 guest under policy/emergency without a different codebase. CI must exercise both placements for
@@ -153,9 +154,12 @@ extensions, plugin attachments, vocabulary and fixed plugin exports; unsupported
 use the generic bounded-JSON lane (`DefineExtensionPoint(ExtensionPointContractDeclaration, …)` +
 `Contribute(…, ExtensionContractContribution, …)` + `IExtensionContractRuntime`); legacy CLR
 generic extension points are in-process only and guest registration rejects them with
-`guest.legacy-extension-point`, and there is no ContractGen v2 generated schema validation for the
-lane yet. Large share payloads over the 64 KiB worker envelope fail closed and host share apply that
-needs process consent (for example Workshop downloads) has a dispatch-consent gap. Persistent setup
+`guest.legacy-extension-point`; ContractGen schema v2 accepts optional `extensionPoints`
+declarations and generates typed provider/client adapters with payload validation for their named
+operations, while the generic lane still carries bounded opaque strict JSON. Large share payloads
+and documents use host-owned chunked blob staging under the unchanged 48 KiB inner request and
+64 KiB host-call envelopes; guest share apply receives host-derived one-shot dispatch consent only
+for declared source prefixes and launchables needed by the approved apply. Persistent setup
 roots require explicit module settings rather than ambient home discovery: RimWorld uses
 `RL_RIMWORLD_DIR`/`RL_RIMWORLD_CONFIG`; Terraria uses `RL_TERRARIA_DATA`; Minecraft uses
 `RL_PRISM_INSTANCES`; Hytale uses `RL_HYTALE_ROOT`/`RL_HYTALE_GAME_DIR`/`RL_HYTALE_USER_DATA`; the
