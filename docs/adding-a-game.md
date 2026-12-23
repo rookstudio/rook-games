@@ -4,7 +4,7 @@ Status: current · Owner: rook-games · Read next: [../README.md](../README.md)
 
 First check whether the game is a typical Steam + BepInEx 5 + Thunderstore game. Those are **generated data packs** in `recipes`, not compiled modules: `rook-modules/tools/Re.Tool.EcosystemSync` emits `packs/<id>.json` when the game has a Steam app, a BepInEx 5 loader archive, an executable and a data folder; `rl recipe catalog` lists every Thunderstore game and its support reason. To add one, refresh the supply in `rook-modules` (`scripts/ecosystem-refresh.sh; ./gate.sh`). Do not edit a generated pack; add a reviewed exception to `Re.Module.Recipes/catalog/overrides.json` only when automation cannot express it. A compiled module is for behaviour outside the family: Minecraft Java, Hytale, SS14, custom installers/protocols, native paths not a closed primitive, BepInEx 6 IL2CPP or another loader family.
 
-A compiled game is a self-contained corner under `games/<id>/`; this guide is the release checklist.
+A compiled game is a self-contained corner under `games/<id>/` (or a shared descriptor-driven family corner such as `games/hoyo/`); this guide is the release checklist.
 
 ## 1. Own one corner
 
@@ -17,11 +17,13 @@ games/<id>/
   scripts/package-module.sh   delegates to shared package pipeline
 ```
 
+A compiled module normally owns one game. A shared descriptor-driven family may be one module contributing multiple `contributes.games` entries and multiple command roots; HoYo is the precedent (`games/hoyo/modules/Re.Module.HoYo` contributes four games with roots `genshin`, `honkai`, `hsr`, `zzz`, one shared library and one package/registry/grants union). Declare each game root in that game's `contributes.games[].roots`; put unrelated shared roots such as `library` in `contributes.commandRoots`; never declare the same root in both.
+
 Never put a game name, package, adapter or branch in `rook/`, `rook-core/` or `Re.Module.Sdk`; move shared primitives to the SDK or a shared module first.
 
 ## 2. Make the module real
 
-The module project must target the repository `net10.0` settings with `<ModuleProject>true</ModuleProject>`, reference `Re.Module.Sdk`, `Re.Product` and only needed shared services, declare `[assembly: LauncherModuleContract(ModuleContract.Version)]`, implement `ILauncherModule` (stable `Id`, one `ModuleCommandGroup`, commands `re.product/<id>.…`), call `builder.AddGame(new <Game>GameStatus(...))`, and register a separate product plugin for `rl <id>`.
+The module project must target the repository `net10.0` settings with `<ModuleProject>true</ModuleProject>`, reference `Re.Module.Sdk`, `Re.Product` and only needed shared services, declare `[assembly: LauncherModuleContract(ModuleContract.Version)]`, implement `ILauncherModule` (stable `Id`, one `ModuleCommandGroup` per owned command root, commands `re.product/<root>.…`), call `builder.AddGame(new <Game>GameStatus(...))` for each contributed game, and register a product plugin per command root. A shared family reuses the same module, assembly and composition seam across its contributed games.
 
 ```json
 {
@@ -37,12 +39,19 @@ The module project must target the repository `net10.0` settings with `<ModulePr
   "settings": [],
   "capabilities": [],
   "contributes": {
-    "games": [{ "id": "eco:<id>", "name": "<Game>", "storeIds": { "steam": "<appid>" } }]
+    "games": [
+      {
+        "id": "eco:<id>",
+        "name": "<Game>",
+        "roots": ["<id>"],
+        "storeIds": { "steam": "<appid>" }
+      }
+    ]
   }
 }
 ```
 
-`version` drives assembly version and archive name; the registry source entry must match version/package file. `contributes.games` is read without loading the assembly; `storeIds` is optional but should name the Steam app id when Steam-discovered. Schema 5 requires a non-empty catalog for `kind: "game"`. An offline-capable game that does not require accounts declares `"afterOptional": ["accounts"]` (ordering when present, ignored when absent), never a required `after` edge.
+`version` drives assembly version and archive name; the registry source entry must match version/package file. `contributes.games` is read without loading the assembly; `roots` lists each game's owned command roots (a game module normally has one), while unrelated shared roots such as `library` belong in `contributes.commandRoots` and must never overlap; `storeIds` is optional but should name the Steam app id when Steam-discovered. Schema 5 requires a non-empty catalog for `kind: "game"`. An offline-capable game that does not require accounts declares `"afterOptional": ["accounts"]` (ordering when present, ignored when absent), never a required `after` edge.
 
 ### 2a. One module model, signed grants and placement
 
@@ -88,7 +97,7 @@ Add module, ecosystem and test projects to `rook-games.slnx` (the build graph; p
 - [ ] Signed `sandbox.grants.json` ships beside `module.json`; one shared model; generic guest seams used (`IExternalHandoff`, `ISelectedFileAccess`, launch `Arguments`, `IAccountLaunchWorkflow` with declared capabilities, host-resolved `usage: http/launch/tool` credential grants with declared secret-looking settings, supported contributions, contract extension points); passes guest registration/acceptance.
 - [ ] Guest-migrated modules with persistent roots declare/document explicit settings (`RL_RIMWORLD_DIR`, `RL_RIMWORLD_CONFIG`, `RL_TERRARIA_DATA`, `RL_PRISM_INSTANCES` plus `RL_KERNEL_STORE_ROOTS` under `kernel-store` grant, `RL_HYTALE_ROOT`, `RL_GENSHIN_DIR`, `RL_HOYOPLAY_DIR`, `RL_DRG_DIR`, `RELIB_STEAM_ROOT`/`RL_STEAM_ROOT`) instead of ambient paths. Game-specific account providers live in-package as host-trusted components (`components.json`), not add-on modules; shared game-agnostic providers remain `rook-modules`; required game-specific codecs/rich patch providers live in-package, optional independent providers like Mint are separate packages consuming public contracts (publisher packages need valid unsandboxed grant, refused under `force-guest`).
 - [ ] CI exercises both in-process and guest placements for the grants-bearing official module; migration status reflects both passing.
-- [ ] `builder.AddGame(...)` present and game card read-only.
+- [ ] `builder.AddGame(...)` present for every declared game and each game card read-only.
 - [ ] `rl <id> status` returns fields plus `FetchView`.
 - [ ] Real 32×32 `FetchArt` logo with provenance recorded.
 - [ ] No game name leaked into shared launcher code.
