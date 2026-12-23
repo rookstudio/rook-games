@@ -132,6 +132,8 @@ internal sealed class MinecraftReadiness(
     /// <inheritdoc />
     public string DisplayName => "Minecraft";
 
+    private static readonly GameBranding Branding = new() { Lettering = GameLettering.Block };
+
     /// <summary>The sections Minecraft fills: launcher instances, the shared account broker, mods,
     /// and a launcher-managed install and supervised launch. Minecraft is launcher-owned and has
     /// no external store.</summary>
@@ -282,6 +284,7 @@ internal sealed class MinecraftReadiness(
                 : null,
             NextCommand = setup.NextCommand,
             Capabilities = Capabilities,
+            Branding = Branding,
             OwningStore = null,
             Source = GameCardSources.Module,
             Kind = ModuleKinds.Game,

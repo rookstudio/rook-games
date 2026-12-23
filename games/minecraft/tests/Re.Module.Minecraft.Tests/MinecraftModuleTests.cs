@@ -135,6 +135,7 @@ public sealed class MinecraftModuleTests
         var account = await fixture.Accounts.Repository.GetSelectedAsync("minecraft");
 
         var after = await game.InspectAsync();
+        after.Branding!.Lettering.Should().Be(GameLettering.Block);
         after.SelectedIdentity.Should().NotBeNull();
         after.SelectedIdentity!.Kind.Should().Be(LauncherIdentityKinds.Account);
         after.SelectedIdentity.Id.Should().Be(account!.Id);
