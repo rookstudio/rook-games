@@ -3,10 +3,12 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using FluentAssertions;
 using Re.GameKit;
+using Re.Games.Tests.Support;
 using Re.Module.RimWorld;
 using Re.Platform;
 using Re.Product;
 using Re.Sandbox.Guest;
+using FakeGuestHostTransportBase = Re.Games.Tests.Support.FakeGuestHostTransport;
 
 namespace Re.Module.RimWorld.Tests;
 
@@ -517,67 +519,24 @@ public sealed class RimWorldGuestRuntimeTests
         Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() },
     };
 
-    private sealed record HostCall(string Operation, string? ResourceId, string Arguments);
-
-    private sealed class FakeGuestHostTransport : IGuestHostTransport
+    private sealed class FakeGuestHostTransport : FakeGuestHostTransportBase
     {
-        private readonly object _gate = new();
-        private readonly List<HostCall> _calls = [];
-        private readonly Dictionary<string, Func<string, string>> _handlers =
-            new(StringComparer.Ordinal);
-
-        public IReadOnlyList<HostCall> Calls
+        public FakeGuestHostTransport ProcessIdle()
         {
-            get
-            {
-                lock (_gate)
-                    return [.. _calls];
-            }
-        }
-
-        public FakeGuestHostTransport ProcessIdle() =>
             On("process.query", _ => Reply(new
             {
                 running = false,
                 processIds = Array.Empty<int>(),
             }));
-
-        public FakeGuestHostTransport On(string operation, Func<string, string> handler)
-        {
-            lock (_gate)
-                _handlers[operation] = handler;
             return this;
-        }
-
-        public ValueTask<string> CallAsync(
-            string operation,
-            string? resourceId,
-            string arguments,
-            CancellationToken ct = default)
-        {
-            ct.ThrowIfCancellationRequested();
-            Func<string, string>? handler;
-            lock (_gate)
-            {
-                _calls.Add(new HostCall(operation, resourceId, arguments));
-                _handlers.TryGetValue(operation, out handler);
-            }
-
-            if (handler is null)
-                throw new InvalidOperationException($"Unexpected host call '{operation}'.");
-            return ValueTask.FromResult(handler(arguments));
         }
     }
 
-    private sealed class TempRoot : IDisposable
+    private sealed class TempRoot : GuestRuntimeTempRoot
     {
         public TempRoot()
+            : base("re-rimworld-guest-runtime-tests")
         {
-            Root = Path.Combine(
-                Path.GetTempPath(),
-                "re-rimworld-guest-runtime-tests",
-                Guid.NewGuid().ToString("n"));
-            Directory.CreateDirectory(Root);
             ProductData = Path.Combine(Root, "product-data");
             StateParent = Path.Combine(ProductData, "module-state");
             StateRoot = Path.Combine(StateParent, "rimworld");
@@ -589,8 +548,6 @@ public sealed class RimWorldGuestRuntimeTests
             SteamRoot = Path.Combine(Root, "steam");
             NoSteam = Path.Combine(Root, "no-steam");
         }
-
-        public string Root { get; }
 
         public string ProductData { get; }
 
@@ -611,20 +568,5 @@ public sealed class RimWorldGuestRuntimeTests
         public string SteamRoot { get; }
 
         public string NoSteam { get; }
-
-        public void Dispose()
-        {
-            try
-            {
-                if (Directory.Exists(Root))
-                    Directory.Delete(Root, recursive: true);
-            }
-            catch (IOException)
-            {
-            }
-            catch (UnauthorizedAccessException)
-            {
-            }
-        }
     }
 }

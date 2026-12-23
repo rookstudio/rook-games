@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Using Include="Xunit" />
+    <Compile Include="..\..\..\..\tests\Shared\GuestRuntimeTestHarness.cs" Link="GuestRuntimeTestHarness.cs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\modules\Re.Module.Minecraft\Re.Module.Minecraft.csproj" />

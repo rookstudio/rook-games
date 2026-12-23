@@ -9,6 +9,7 @@ using Re.Accounts;
 using Re.Application.Launching;
 using Re.Contracts.Commands;
 using Re.Eco.SS14;
+using Re.Games.Tests.Support;
 using Re.Kernel.Contracts;
 using Re.Module.Sdk;
 using Re.Module.SS14;
@@ -16,6 +17,7 @@ using Re.Platform;
 using Re.Product;
 using Re.Sandbox.Guest;
 using Re.Vocab.Core;
+using FakeGuestHostTransportBase = Re.Games.Tests.Support.FakeGuestHostTransport;
 
 namespace Re.Module.SS14.Tests;
 
@@ -611,31 +613,8 @@ public sealed class SS14GuestRuntimeTests
         };
     }
 
-    private sealed record HostCall(string Operation, string? ResourceId, string Arguments);
-
-    private sealed class FakeGuestHostTransport : IGuestHostTransport
+    private sealed class FakeGuestHostTransport : FakeGuestHostTransportBase
     {
-        private readonly object _gate = new();
-        private readonly List<HostCall> _calls = [];
-        private readonly Dictionary<string, Func<string, string>> _handlers =
-            new(StringComparer.Ordinal);
-
-        public IReadOnlyList<HostCall> Calls
-        {
-            get
-            {
-                lock (_gate)
-                    return [.. _calls];
-            }
-        }
-
-        public FakeGuestHostTransport On(string operation, Func<string, string> handler)
-        {
-            lock (_gate)
-                _handlers[operation] = handler;
-            return this;
-        }
-
         public IReadOnlyList<JsonElement> DecodeJson(string operation)
         {
             var results = new List<JsonElement>();
@@ -646,35 +625,13 @@ public sealed class SS14GuestRuntimeTests
             }
             return results;
         }
-
-        public ValueTask<string> CallAsync(
-            string operation,
-            string? resourceId,
-            string arguments,
-            CancellationToken ct = default)
-        {
-            ct.ThrowIfCancellationRequested();
-            Func<string, string>? handler;
-            lock (_gate)
-            {
-                _calls.Add(new HostCall(operation, resourceId, arguments));
-                _handlers.TryGetValue(operation, out handler);
-            }
-            if (handler is null)
-                throw new InvalidOperationException($"Unexpected host call '{operation}'.");
-            return ValueTask.FromResult(handler(arguments));
-        }
     }
 
-    private sealed class TempRoot : IDisposable
+    private sealed class TempRoot : GuestRuntimeTempRoot
     {
         public TempRoot()
+            : base("re-ss14-guest-runtime-tests")
         {
-            Root = Path.Combine(
-                Path.GetTempPath(),
-                "re-ss14-guest-runtime-tests",
-                Guid.NewGuid().ToString("n"));
-            Directory.CreateDirectory(Root);
             ProductData = Path.Combine(Root, "product-data");
             StateRoot = Path.Combine(ProductData, "ss14");
             Ss14Root = StateRoot;
@@ -701,7 +658,6 @@ public sealed class SS14GuestRuntimeTests
             }
         }
 
-        public string Root { get; }
         public string ProductData { get; }
         public string Ss14Root { get; }
         public string StateRoot { get; }
@@ -717,19 +673,5 @@ public sealed class SS14GuestRuntimeTests
         public string LocalAppData { get; }
         public string AppData { get; }
         public string Pictures { get; }
-
-        public void Dispose()
-        {
-            try
-            {
-                Directory.Delete(Root, recursive: true);
-            }
-            catch (IOException)
-            {
-            }
-            catch (UnauthorizedAccessException)
-            {
-            }
-        }
     }
 }

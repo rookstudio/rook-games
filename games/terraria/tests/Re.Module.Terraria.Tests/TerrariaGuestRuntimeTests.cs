@@ -7,9 +7,11 @@ using FluentAssertions;
 using Re.Contracts.Commands;
 using Re.Eco.Terraria;
 using Re.GameKit;
+using Re.Games.Tests.Support;
 using Re.Platform;
 using Re.Product;
 using Re.Sandbox.Guest;
+using FakeGuestHostTransportBase = Re.Games.Tests.Support.FakeGuestHostTransport;
 
 namespace Re.Module.Terraria.Tests;
 
@@ -467,15 +469,8 @@ public sealed class TerrariaGuestRuntimeTests
         return reply.Value!.Value;
     }
 
-    private sealed record HostCall(string Operation, string? ResourceId, string Arguments);
-
-    private sealed class FakeGuestHostTransport : IGuestHostTransport
+    private sealed class FakeGuestHostTransport : FakeGuestHostTransportBase
     {
-        private readonly object _gate = new();
-        private readonly List<HostCall> _calls = [];
-        private readonly Dictionary<string, Func<string, string>> _handlers =
-            new(StringComparer.Ordinal);
-
         public FakeGuestHostTransport(TempRoot temp)
         {
             On("process.query", _ => Reply(new ProcessQueryResult(false, [])));
@@ -531,52 +526,6 @@ public sealed class TerrariaGuestRuntimeTests
             });
         }
 
-        public IReadOnlyList<HostCall> Calls
-        {
-            get
-            {
-                lock (_gate)
-                    return [.. _calls];
-            }
-        }
-
-        public FakeGuestHostTransport On(string operation, Func<string, string> handler)
-        {
-            lock (_gate)
-                _handlers[operation] = handler;
-            return this;
-        }
-
-        public IReadOnlyList<T> Decode<T>(string operation)
-        {
-            var results = new List<T>();
-            foreach (var call in Calls.Where(call => call.Operation == operation))
-            {
-                var value = JsonSerializer.Deserialize<T>(call.Arguments, Json);
-                if (value is not null)
-                    results.Add(value);
-            }
-            return results;
-        }
-
-        public ValueTask<string> CallAsync(
-            string operation,
-            string? resourceId,
-            string arguments,
-            CancellationToken ct = default)
-        {
-            ct.ThrowIfCancellationRequested();
-            Func<string, string>? handler;
-            lock (_gate)
-            {
-                _calls.Add(new HostCall(operation, resourceId, arguments));
-                _handlers.TryGetValue(operation, out handler);
-            }
-            if (handler is null)
-                throw new InvalidOperationException($"Unexpected host call '{operation}'.");
-            return ValueTask.FromResult(handler(arguments));
-        }
-
         private static string Reply(object? value) =>
             GuestHostReplyCodec.Serialize(new GuestHostCallReply(
                 true,
@@ -590,15 +539,11 @@ public sealed class TerrariaGuestRuntimeTests
         }
     }
 
-    private sealed class TempRoot : IDisposable
+    private sealed class TempRoot : GuestRuntimeTempRoot
     {
         public TempRoot()
+            : base("re-terraria-guest-runtime-tests")
         {
-            Root = Path.Combine(
-                Path.GetTempPath(),
-                "re-terraria-guest-runtime-tests",
-                Guid.NewGuid().ToString("n"));
-            Directory.CreateDirectory(Root);
             State = Path.Combine(Root, "state");
             Cache = Path.Combine(Root, "cache");
             TerrariaData = Path.Combine(Root, "terraria-data");
@@ -618,8 +563,6 @@ public sealed class TerrariaGuestRuntimeTests
                 Directory.CreateDirectory(directory);
             }
         }
-
-        public string Root { get; }
 
         public string State { get; }
 
@@ -643,20 +586,5 @@ public sealed class TerrariaGuestRuntimeTests
 
         public static string EnabledFile(TempRoot temp) =>
             Path.Combine(temp.TerrariaData, "tModLoader", "Mods", "enabled.json");
-
-        public void Dispose()
-        {
-            try
-            {
-                if (Directory.Exists(Root))
-                    Directory.Delete(Root, recursive: true);
-            }
-            catch (IOException)
-            {
-            }
-            catch (UnauthorizedAccessException)
-            {
-            }
-        }
     }
 }

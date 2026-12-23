@@ -9,6 +9,9 @@
     <Using Include="Xunit" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="..\..\..\hoyo\tests\Shared\*.cs" Link="Shared\%(Filename)%(Extension)" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\..\modules\Re.Module.Hsr\Re.Module.Hsr.csproj" />
     <ProjectReference Include="..\..\..\hoyo\src\Re.Eco.HoYo\Re.Eco.HoYo.csproj" />
     <ProjectReference Include="$(RookRoot)\src\Re.Module.Sdk\Re.Module.Sdk.csproj" />

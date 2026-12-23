@@ -1,6 +1,8 @@
 using System.Text.Json;
 using FluentAssertions;
+using Re.Games.Tests.Support;
 using Re.Sandbox.Guest;
+using FakeGuestHostTransportBase = Re.Games.Tests.Support.FakeGuestHostTransport;
 
 namespace Re.Module.Sunrise.Tests;
 
@@ -261,64 +263,21 @@ public sealed class SunriseGuestRuntimeTests
         return reply.Value!.Value;
     }
 
-    private sealed record HostCall(string Operation, string? ResourceId, string Arguments);
-
-    private sealed class FakeGuestHostTransport : IGuestHostTransport
+    private sealed class FakeGuestHostTransport : FakeGuestHostTransportBase
     {
-        private readonly object _gate = new();
-        private readonly List<HostCall> _calls = [];
-        private readonly Dictionary<string, Func<string, string>> _handlers =
-            new(StringComparer.Ordinal);
-
-        public IReadOnlyList<HostCall> Calls
+        public FakeGuestHostTransport Null(string operation)
         {
-            get
-            {
-                lock (_gate)
-                    return [.. _calls];
-            }
-        }
-
-        public FakeGuestHostTransport Null(string operation) =>
             On(operation, _ => GuestHostReplyCodec.Serialize(
                 new GuestHostCallReply(true, null)));
-
-        public FakeGuestHostTransport On(string operation, Func<string, string> handler)
-        {
-            lock (_gate)
-                _handlers[operation] = handler;
             return this;
-        }
-
-        public ValueTask<string> CallAsync(
-            string operation,
-            string? resourceId,
-            string arguments,
-            CancellationToken ct = default)
-        {
-            ct.ThrowIfCancellationRequested();
-            Func<string, string>? handler;
-            lock (_gate)
-            {
-                _calls.Add(new HostCall(operation, resourceId, arguments));
-                _handlers.TryGetValue(operation, out handler);
-            }
-
-            if (handler is null)
-                throw new InvalidOperationException($"Unexpected host call '{operation}'.");
-            return ValueTask.FromResult(handler(arguments));
         }
     }
 
-    private sealed class TempRoot : IDisposable
+    private sealed class TempRoot : GuestRuntimeTempRoot
     {
         public TempRoot()
+            : base("re-sunrise-guest-runtime-tests")
         {
-            Root = Path.Combine(
-                Path.GetTempPath(),
-                "re-sunrise-guest-runtime-tests",
-                Guid.NewGuid().ToString("n"));
-            Directory.CreateDirectory(Root);
             State = Path.Combine(Root, "state");
             Cache = Path.Combine(Root, "cache");
             ProductData = Path.Combine(Root, "product-data");
@@ -327,27 +286,10 @@ public sealed class SunriseGuestRuntimeTests
             Directory.CreateDirectory(ProductData);
         }
 
-        public string Root { get; }
-
         public string State { get; }
 
         public string Cache { get; }
 
         public string ProductData { get; }
-
-        public void Dispose()
-        {
-            try
-            {
-                if (Directory.Exists(Root))
-                    Directory.Delete(Root, recursive: true);
-            }
-            catch (IOException)
-            {
-            }
-            catch (UnauthorizedAccessException)
-            {
-            }
-        }
     }
 }

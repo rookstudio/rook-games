@@ -10,11 +10,13 @@ using Re.Application.Launching;
 using Re.Contracts.Commands;
 using Re.Eco.Minecraft;
 using Re.GameKit;
+using Re.Games.Tests.Support;
 using Re.Kernel.Contracts;
 using Re.Module.Sdk;
 using Re.Product;
 using Re.Sandbox.Guest;
 using Re.Vocab.Core;
+using FakeGuestHostTransportBase = Re.Games.Tests.Support.FakeGuestHostTransport;
 
 namespace Re.Module.Minecraft.Tests;
 
@@ -649,24 +651,8 @@ public sealed class MinecraftGuestRuntimeTests
         Converters = { new JsonStringEnumConverter() },
     };
 
-    private sealed record HostCall(string Operation, string? ResourceId, string Arguments);
-
-    private sealed class FakeGuestHostTransport : IGuestHostTransport
+    private sealed class FakeGuestHostTransport : FakeGuestHostTransportBase
     {
-        private readonly object _gate = new();
-        private readonly List<HostCall> _calls = [];
-        private readonly Dictionary<string, Func<string, string>> _handlers =
-            new(StringComparer.Ordinal);
-
-        public IReadOnlyList<HostCall> Calls
-        {
-            get
-            {
-                lock (_gate)
-                    return [.. _calls];
-            }
-        }
-
         public IReadOnlyList<SelectedFileStageRequest> StageRequests
         {
             get
@@ -683,55 +669,13 @@ public sealed class MinecraftGuestRuntimeTests
                 return requests;
             }
         }
-
-        public FakeGuestHostTransport On(string operation, Func<string, string> handler)
-        {
-            lock (_gate)
-                _handlers[operation] = handler;
-            return this;
-        }
-
-        public IReadOnlyList<T> Decode<T>(string operation)
-        {
-            var results = new List<T>();
-            foreach (var call in Calls.Where(call => call.Operation == operation))
-            {
-                var value = JsonSerializer.Deserialize<T>(call.Arguments, JsonOptions);
-                if (value is not null)
-                    results.Add(value);
-            }
-            return results;
-        }
-
-        public ValueTask<string> CallAsync(
-            string operation,
-            string? resourceId,
-            string arguments,
-            CancellationToken ct = default)
-        {
-            ct.ThrowIfCancellationRequested();
-            Func<string, string>? handler;
-            lock (_gate)
-            {
-                _calls.Add(new HostCall(operation, resourceId, arguments));
-                _handlers.TryGetValue(operation, out handler);
-            }
-
-            if (handler is null)
-                throw new InvalidOperationException($"Unexpected host call '{operation}'.");
-            return ValueTask.FromResult(handler(arguments));
-        }
     }
 
-    private sealed class TempRoot : IDisposable
+    private sealed class TempRoot : GuestRuntimeTempRoot
     {
         public TempRoot()
+            : base("re-minecraft-guest-runtime-tests")
         {
-            Root = Path.Combine(
-                Path.GetTempPath(),
-                "re-minecraft-guest-runtime-tests",
-                Guid.NewGuid().ToString("n"));
-            Directory.CreateDirectory(Root);
             ProductData = Path.Combine(Root, "product-data");
             StateParent = Path.Combine(ProductData, "module-state");
             StateRoot = Path.Combine(StateParent, "minecraft");
@@ -749,7 +693,6 @@ public sealed class MinecraftGuestRuntimeTests
             Directory.CreateDirectory(PrismInstances);
         }
 
-        public string Root { get; }
         public string ProductData { get; }
         public string StateParent { get; }
         public string StateRoot { get; }
@@ -760,20 +703,5 @@ public sealed class MinecraftGuestRuntimeTests
         public string Home { get; }
         public string UserSelected { get; }
         public string PrismInstances { get; }
-
-        public void Dispose()
-        {
-            try
-            {
-                if (Directory.Exists(Root))
-                    Directory.Delete(Root, recursive: true);
-            }
-            catch (IOException)
-            {
-            }
-            catch (UnauthorizedAccessException)
-            {
-            }
-        }
     }
 }

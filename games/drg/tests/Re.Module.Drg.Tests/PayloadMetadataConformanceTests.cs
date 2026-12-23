@@ -1,7 +1,5 @@
-using System.Reflection;
-using FluentAssertions;
-using Re.Abi;
 using Re.Module.Drg;
+using Re.Module.Testing;
 
 namespace Re.Module.Drg.Tests;
 
@@ -9,29 +7,12 @@ namespace Re.Module.Drg.Tests;
 /// source-generated metadata rather than the reflection fallback.</summary>
 public sealed class PayloadMetadataConformanceTests
 {
-    private static readonly MethodInfo HasGeneratedMetadata =
-        Type.GetType("Re.Product.PayloadJson, Re.Product", throwOnError: true)!
-            .GetMethod(
-                "HasGeneratedMetadata",
-                BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)!;
-
-    private static bool Generated(Type type) =>
-        (bool)HasGeneratedMetadata.Invoke(null, [type])!;
-
     [Fact]
     public async Task EveryDeclaredPayloadHasRegisteredSourceGeneratedMetadata()
     {
         await using var fixture = await DrgModuleFixture.StartAsync(steam: false);
-        var declared = typeof(DrgModule).Assembly.GetTypes()
-            .SelectMany(type => type.GetCustomAttributes<PayloadAttribute>(inherit: false))
-            .Select(attribute => attribute.PayloadType)
-            .Where(type => type != typeof(void) && !type.ContainsGenericParameters)
-            .Distinct()
-            .ToArray();
-
-        declared.Should().NotBeEmpty();
-        foreach (var type in declared)
-            Generated(type).Should().BeTrue(
-                $"{type.FullName} must have registered source-generated payload metadata");
+        ModulePayloadConformance.AssertGenerated(
+            typeof(DrgModule).Assembly,
+            inheritAttributes: false);
     }
 }
