@@ -7,8 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Re.Eco.HoYo.Tests" />
-    <InternalsVisibleTo Include="Re.Module.Honkai.Tests" />
-    <InternalsVisibleTo Include="Re.Module.Hsr.Tests" />
+    <InternalsVisibleTo Include="Re.Module.HoYo.Tests" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="$(RookRoot)\src\Re.Module.Contracts\Re.Module.Contracts.csproj" />

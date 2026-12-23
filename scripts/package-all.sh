@@ -40,8 +40,8 @@ export RL_MODULE_PORTABLE=$portable
 
 if [ ${#games[@]} -eq 0 ]; then
   for dir in games/*/; do
-    # A shared ecosystem library (games/hoyo) has no module of its own; only directories that
-    # carry modules/ are games the packager builds and publishes.
+    # Only directories that carry modules/ are games the packager builds and publishes; shared
+    # libraries without a module directory are skipped.
     [ -d "$dir/modules" ] || continue
     games+=("$(basename "$dir")")
   done

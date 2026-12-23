@@ -1,0 +1,21 @@
+{
+  "id": "hoyo",
+  "version": "0.1.0-pre",
+  "kind": "game",
+  "displayName": "HoYo Family",
+  "summary": "Unified HoYoPlay integration for Genshin Impact, Honkai Impact 3rd, Honkai: Star Rail and Zenless Zone Zero: explicit install discovery, the public HYP mandatory-version check, presence verification and consented launcher or Steam hand-off; the official launcher owns updates.",
+  "package": {
+    "url": "packages/hoyo-0.1.0-pre.tar.gz"
+  },
+  "dependencies": [],
+  "optional": false,
+  "default": true,
+  "group": "games",
+  "tags": [
+    "hoyoverse",
+    "steam",
+    "update"
+  ],
+  "license": "MPL-2.0",
+  "minHostApi": 5
+}

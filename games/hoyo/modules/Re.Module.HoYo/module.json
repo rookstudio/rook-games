@@ -1,0 +1,75 @@
+{
+  "schemaVersion": 5,
+  "kind": "game",
+  "contributes": {
+    "games": [
+      {
+        "id": "eco:genshin",
+        "name": "Genshin Impact",
+        "roots": [
+          "genshin"
+        ]
+      },
+      {
+        "id": "eco:honkai",
+        "name": "Honkai Impact 3rd",
+        "roots": [
+          "honkai"
+        ]
+      },
+      {
+        "id": "eco:hsr",
+        "name": "Honkai: Star Rail",
+        "roots": [
+          "hsr"
+        ]
+      },
+      {
+        "id": "eco:zzz",
+        "name": "Zenless Zone Zero",
+        "roots": [
+          "zzz"
+        ]
+      }
+    ],
+    "commandRoots": [
+      "library"
+    ]
+  },
+  "distribution": "registry",
+  "version": "0.1.0-pre",
+  "id": "hoyo",
+  "assembly": "Re.Module.HoYo.dll",
+  "entry": "Re.Module.HoYo.HoYoModule",
+  "minHostApi": 5,
+  "settings": [
+    "RL_GENSHIN_DIR",
+    "RL_HONKAI_DIR",
+    "RL_HSR_DIR",
+    "RL_ZZZ_DIR",
+    "RL_HOYOPLAY_DIR"
+  ],
+  "capabilities": [
+    "genshin:install",
+    "genshin:update",
+    "genshin:verify",
+    "genshin:play",
+    "genshin:launcher",
+    "honkai:install",
+    "honkai:update",
+    "honkai:verify",
+    "honkai:play",
+    "honkai:launcher",
+    "hsr:install",
+    "hsr:update",
+    "hsr:verify",
+    "hsr:play",
+    "hsr:launcher",
+    "zzz:install",
+    "zzz:update",
+    "zzz:verify",
+    "zzz:play",
+    "zzz:launcher"
+  ],
+  "packageFormat": 2
+}
