@@ -1,19 +1,8 @@
 # Honkai: Star Rail
 
-Honkai: Star Rail is a Windows HoYoPlay client with a global branch. Rook owns **discovery**, the
-**mandatory-version check**, **read-only presence verification**, **diagnostics** and a
-**screenshot index**; the official HoYoPlay launcher owns the client files, the Sophon patch
-transport and the launch process.
-
-The module is thin: `HsrGame.Descriptor` carries every HSR-specific fact and the behaviours live in
-the shared [`games/hoyo`](../hoyo/README.md) library. The commands are mounted under `rl hsr`; the
-launcher core does not reference the game.
+Windows HoYoPlay client (global branch). Rook owns discovery, mandatory-version check, read-only presence verification, diagnostics and screenshot index; HoYoPlay owns client files, Sophon transport and launch. `HsrGame.Descriptor` carries facts; behaviour lives in [`games/hoyo`](../hoyo/README.md); commands mount under `rl hsr`.
 
 ## Verified facts
-
-Sources: live HoYoPlay `getGameBranches`/`getGameConfigs` (`launcher_id=VYTpXlbWo8`), Starward's
-generic HoYo install reader, and a public HSR manual-install guide. The full record is in the
-wave-5 fact sheet; the descriptor is the code truth.
 
 | Fact | Value |
 |---|---|
@@ -21,73 +10,33 @@ wave-5 fact sheet; the descriptor is the code truth.
 | HYP `biz` / branch `game.id` | `hkrpg_global` / `4ziysqXOQ8` |
 | Launcher id | `VYTpXlbWo8` |
 | Executable / data folder | `StarRail.exe` / `StarRail_Data` |
-| Local version | `config.ini` `[General] game_version` (raw; lowercase `[general]` occurs in the wild and the reader is case-insensitive) |
-| Default root | `%ProgramFiles%\HoYoPlay\games\Star Rail Games` (confirmed by the live HYP `installation_dir`) |
-| Diagnostics | `Player.log` / `output_log.txt` under `%USERPROFILE%\AppData\LocalLow\COGNOSPHERE\Star Rail`, crash files under `%LOCALAPPDATA%\Temp\COGNOSPHERE\Star Rail`, and `config.ini` |
-| Screenshots | `StarRail_Data/ScreenShots` under the install root (HYP `game_screenshot_dir`) |
-| Env override / settings namespace | `RL_HSR_DIR` / `hsr` |
+| Local version | `config.ini` `[General] game_version` (raw; lowercase `[general]` occurs; reader case-insensitive) |
+| Default root | `%ProgramFiles%\HoYoPlay\games\Star Rail Games` |
+| Diagnostics | `Player.log` / `output_log.txt` under `%USERPROFILE%\AppData\LocalLow\COGNOSPHERE\Star Rail`, crash files under `%LOCALAPPDATA%\Temp\COGNOSPHERE\Star Rail`, `config.ini` |
+| Screenshots | `StarRail_Data/ScreenShots` under install root |
+| Env / settings | `RL_HSR_DIR` / `hsr` |
 | User data | `%LOCALAPPDATA%Low\COGNOSPHERE\Star Rail` |
-| Steam app | none verified — the descriptor has no Steam app id and the Steam path is inactive |
+| Steam app | none verified (Steam path inactive) |
 
-Two facts are deliberately **not** guessed:
+Not guessed: `StarRail_Data/app.info` is unverified, so no app-info check; no verified Steam edition, so no Steam registry key/URL/branch (adding an app id to the descriptor would be the whole change).
 
-- `StarRail_Data/app.info` is not a verified part of the layout, so HSR declares no app-info check
-  and verification never looks for it.
-- No Steam edition could be verified, so there is no Steam registry key, hand-off URL or not-owned
-  Steam branch for HSR. If a Steam edition appears, adding its app id to the descriptor is the
-  whole change.
-
-## What rl owns
+## Behaviour
 
 | Step | Behaviour |
 |---|---|
-| Setup | `rl hsr setup --game-dir DIR` validates and persists the explicit install root (the folder containing `StarRail.exe`). `--clear` forgets it. Without one, discovery probes the HoYoPlay games root, then `RL_HSR_DIR`. It never invents a path. |
-| Local facts | The shared INI reader reports `game_version`, `channel`, `sub_channel`, `cps` and `sdk_version`. |
-| Update check | `rl game update check --game eco:hsr` reads the newest global HSR tag from the public HYP `getGameBranches` endpoint, selecting `game.id == 4ziysqXOQ8`. A response without that branch is a `CheckFailed` refusal. `rl hsr setup --latest-version VERSION` pins the available version durably. |
-| Mandatory gate | The check is `Mandatory` and the capability declares `RequiresCurrentVersion`, so the composed launch gate blocks a stale client under the strict policy and names the fix. |
-| Verify | `rl game verify --game eco:hsr` checks the executable (present and larger than 64 KiB), `StarRail_Data/`, `config.ini` readability and `game_version`. It reports `ChecksKind = "presence"` and a presence-only warning; a missing user-data folder is a warning. Verification never writes. |
-| Diagnose | `rl diagnose --game eco:hsr --instance install` reads the verified `Player.log`/`output_log.txt`, crash files and `config.ini`, tails them with a byte cap and reports stable `hoyo.log.*` findings. It never launches or reaches the network. |
-| Captures | `rl captures list --game eco:hsr --instance install` indexes `StarRail_Data/ScreenShots`; only image suffixes the install actually contains are declared. |
-| Play | `rl hsr play --allow-launch` runs the composed launch gate and hands off to the official HoYoPlay launcher. `--direct` starts `StarRail.exe` itself and bypasses HoYoPlay's ACE/media setup. Without `--allow-launch` it only previews. |
-| Update open | `rl hsr update open --allow-launch` starts `HYP.exe`/`Launcher.exe` under the documented HoYoPlay roots. A missing launcher is a named refusal. |
-
-## What the official launcher owns
-
-Rook does **not** download, patch, repair or replace Honkai: Star Rail files. The patch transport is
-Sophon chunks, so `rl game update apply` and `rl game repair` refuse `NotOwned` and name
-`rl hsr update open --allow-launch`. Opening the official launcher is the supported update path.
-
-## Commands
+| Setup | `rl hsr setup --game-dir DIR` validates/persists root containing `StarRail.exe`; `--clear`; `--latest-version VERSION`; `--clear-latest-version`. Discovery: explicit, HoYoPlay games root, then `RL_HSR_DIR`. INI reader reports `game_version`, `channel`, `sub_channel`, `cps`, `sdk_version`. |
+| Update check | `rl game update check --game eco:hsr` selects `game.id == 4ziysqXOQ8` from public HYP `getGameBranches`; missing branch `CheckFailed`; mandatory (`RequiresCurrentVersion`). |
+| Verify | Checks exe (>64 KiB), `StarRail_Data/`, `config.ini` readability, `game_version`; `ChecksKind="presence"` warning; missing user-data warning; read-only. |
+| Diagnose / captures | Bounded redacted diagnostics from `Player.log`/`output_log.txt`, crash files + `config.ini` (`hoyo.log.*`); captures index `StarRail_Data/ScreenShots` (only present suffixes). |
+| Play | `rl hsr play --allow-launch` runs launch gate and hands off to HoYoPlay; `--direct` starts `StarRail.exe` bypassing ACE/media setup; preview without `--allow-launch`. `rl hsr update open --allow-launch` starts `HYP.exe`/`Launcher.exe` under documented roots; missing launcher is named refusal. `update apply`/`repair` refuse `NotOwned` and name update open. |
 
 ```text
 rl hsr status
-rl hsr setup --game-dir DIR
-rl hsr setup --clear
-rl hsr setup --latest-version VERSION
-rl hsr setup --clear-latest-version
+rl hsr setup --game-dir DIR | --clear | --latest-version VERSION | --clear-latest-version
 rl hsr play [--allow-launch [--direct]]
 rl hsr update open --allow-launch
 ```
 
-There is no selectable version list, so `rl game versions list --game eco:hsr` answers
-`game-update.versions-unavailable` honestly. Diagnostics and captures use the single `install`
-instance: `rl diagnose --game eco:hsr --instance install` and
-`rl captures list --game eco:hsr --instance install`.
+No version list (`game-update.versions-unavailable`). Diagnostics/captures use `install` instance (`rl diagnose --game eco:hsr --instance install`, `rl captures list --game eco:hsr --instance install`). Durable state: explicit directory + latest-version override in journal-backed `hsr.settings`; no game-directory writes.
 
-## Durable state
-
-Only two settings are written, each as its own journal-backed store entity under `hsr.settings`:
-the explicit game directory and the latest-version override. No file in the game directory is
-created or changed by a command.
-
-## Tests
-
-- `games/hoyo/tests/Re.Eco.HoYo.Tests` covers the shared code, including diagnostics/captures on a
-  temporary install and the HYP `getGameConfigs` screenshot/log/crash parsing.
-- `Re.Module.Hsr.Tests`: descriptor facts, conformance and routes, local status, setup, HYP branch
-  tag, mandatory Play refusal, official-launcher hand-off, `--direct`, update open, presence
-  verification (no invented `app.info`), `NotOwned` apply, and the
-  `IDiagnostics`/`ICaptureSource` registration.
-
-No real HSR client, live Windows launch or Sophon patch was run: the automated rows use a fake
-install, a fake public HYP response and a fake process starter.
+Tests: `Re.Eco.HoYo.Tests` (shared) and `Re.Module.Hsr.Tests` (descriptor, conformance/routes, local status, setup, HYP tag, mandatory Play refusal, handoff, `--direct`, update open, presence verify with no invented app.info, `NotOwned` apply, diagnostics/captures). No live client/launch/Sophon run; automated rows use fakes.
