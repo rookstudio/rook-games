@@ -20,13 +20,13 @@ public sealed record DrgRollbackResult(
     DrgIntegrationState State,
     string Detail);
 
-/// <summary>Keeps the previous few Rook-built <c>mods_P.pak</c> files beside the launcher state,
-/// so a broken mod update can be reversed without rebuilding. Captures only a pak inspected as
-/// Rook's own; foreign paks are never copied into the backup store.</summary>
+/// <summary>Keeps the previous <see cref="Keep"/> Rook-built <c>mods_P.pak</c> files beside the
+/// launcher state, so a broken mod update can be reversed without rebuilding. Captures only a
+/// pak inspected as Rook's own; foreign paks are never copied into the backup store.</summary>
 public static class DrgBackups
 {
     /// <summary>The number of retained backups.</summary>
-    public const int Keep = 5;
+    public const int Keep = 3;
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
