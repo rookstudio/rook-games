@@ -23,6 +23,8 @@
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="UAssetAPI" />
+    <!-- Resolve UAssetAPI's transitive dependency to the same binary as the other game modules. -->
+    <PackageReference Include="ZstdSharp.Port" />
     <PackageReference Include="CityHash.Net" />
   </ItemGroup>
 </Project>
