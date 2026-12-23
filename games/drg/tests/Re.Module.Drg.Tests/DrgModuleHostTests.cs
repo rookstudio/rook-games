@@ -1,7 +1,9 @@
+using System.Net;
 using System.Reflection;
 using System.Text.Json;
 using FluentAssertions;
 using Re.Abi;
+using Re.Contracts.Commands;
 using Re.Eco.Drg;
 using Re.Module.Sdk;
 using Re.Module.Testing;
@@ -109,7 +111,7 @@ public sealed class DrgModuleHostTests
         status.Next.Should().StartWith("rl drg mods add");
         status.NextCommand.Should().NotBeNull();
         status.NextCommand!.Route.Should().Be("drg mods add");
-        status.NextCommand.Arguments.Should().Equal("<path-or-url>");
+        status.NextCommand.Arguments.Should().Equal("--file", "<path>");
         var target = status.Targets.Should().ContainSingle().Subject;
         target.Id.Should().Be("default");
         target.Kind.Should().Be(GameTargetKind.Profile);
@@ -381,6 +383,129 @@ public sealed class DrgModuleHostTests
         File.Exists(Path.Combine(fixture.LibraryRoot, sha256 + ".pak")).Should().BeTrue();
         Directory.EnumerateFiles(fixture.LibraryRoot).Should().ContainSingle();
         fixture.Http.Requests.Should().BeEmpty("a local pak never needs the network");
+    }
+
+    [Fact]
+    public async Task ModsCommandsExposeOptionalFileParameterAndStageSelectedFile()
+    {
+        var selectedFiles = new TestSelectedFileAccess();
+        await using var fixture = await DrgModuleFixture.StartAsync(
+            steam: false, selectedFiles: selectedFiles);
+        foreach (var route in new[] { "re.product/drg.mods.add", "re.product/drg.mods.install" })
+        {
+            var declaration = fixture.Host.Commands
+                .Single(command => command.Route == route).Declaration;
+            var sources = declaration.Params.Single(param => param.Name == "sources");
+            sources.Kind.Should().Be(ParamKind.Argument);
+            sources.Required.Should().BeFalse();
+            sources.Control.Should().Be(ParamControl.Text);
+            var file = declaration.Params.Single(param => param.Name == "file");
+            file.Kind.Should().Be(ParamKind.Option);
+            file.Required.Should().BeFalse();
+            file.Control.Should().Be(ParamControl.File);
+        }
+
+        var pak = fixture.CreatePak("Selected.pak");
+        var added = await fixture.Ok(
+            "--json", "drg", "mods", "add", "--file", pak, "--allow-write");
+        var payload = DrgModuleFixture.Payload(added);
+        payload.GetProperty("mods")[0].GetProperty("name").GetString().Should().Be("Selected");
+        payload.GetProperty("mods")[0].GetProperty("source").GetString()
+            .Should().Be(Path.GetFullPath(pak));
+        var request = selectedFiles.Stages.Should().ContainSingle().Subject;
+        Path.GetFullPath(request.SourcePath).Should().Be(Path.GetFullPath(pak));
+        Path.GetFullPath(request.DestinationRoot).Should().StartWith(
+            Path.GetFullPath(Path.Combine(fixture.LayoutRoot, "cache", "staging")));
+        Directory.Exists(request.DestinationRoot).Should().BeFalse();
+        selectedFiles.StagedPaths.Should().OnlyContain(path => !File.Exists(path));
+
+        fixture.Processes.Set("FSD-Win64-Shipping", 4242);
+        var installPak = fixture.CreatePak("Installed.pak");
+        await fixture.Ok(
+            "--json", "drg", "mods", "install", "--file", installPak, "--allow-write");
+        var installRequest = selectedFiles.Stages.Should().HaveCount(2).And.Subject.Last();
+        Path.GetFullPath(installRequest.SourcePath).Should().Be(Path.GetFullPath(installPak));
+        Directory.Exists(installRequest.DestinationRoot).Should().BeFalse();
+        selectedFiles.StagedPaths.Should().OnlyContain(path => !File.Exists(path));
+    }
+
+    [Fact]
+    public async Task ModsAddRequiresSourceOrFileAndRefusesRawLocalPathsWithSelectedFileSeam()
+    {
+        var selectedFiles = new TestSelectedFileAccess();
+        await using var fixture = await DrgModuleFixture.StartAsync(
+            steam: false, selectedFiles: selectedFiles);
+
+        var empty = await fixture.Host.RunAsync(
+            "--json", "drg", "mods", "add", "--allow-write");
+        empty.Succeeded.Should().BeFalse();
+        (empty.StandardOutput + empty.StandardError)
+            .Should().Contain("At least one mod source or --file is required");
+
+        var pak = fixture.CreatePak("Raw.pak");
+        var raw = await fixture.Host.RunAsync(
+            "--json", "drg", "mods", "add", pak, "--allow-write");
+        raw.Succeeded.Should().BeFalse();
+        (raw.StandardOutput + raw.StandardError)
+            .Should().Contain("must be passed with --file");
+        selectedFiles.Stages.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ModsAddStillAcceptsDirectUrlAndModIoLinkSources()
+    {
+        await using var fixture = await DrgModuleFixture.StartAsync(steam: false);
+        var directBytes = await File.ReadAllBytesAsync(fixture.CreatePak("Direct.pak"));
+        const string directUrl = "https://cdn.test/Direct.pak";
+        fixture.Http.Map(
+            request => request.RequestUri == new Uri(directUrl),
+            _ => new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(directBytes),
+            });
+
+        var modIoBytes = await File.ReadAllBytesAsync(fixture.CreatePak("ModHub.pak"));
+        const string downloadUrl = "https://cdn.test/ModHub.pak";
+        fixture.Http.Map(
+            "https://mod.io/v1/games/@drg/mods/@mod-hub",
+            $$"""
+            {
+              "id": 1792770,
+              "name": "Mod Hub",
+              "name_id": "mod-hub",
+              "dependencies": false,
+              "modfile": {
+                "id": 4904179,
+                "filename": "ModHub.pak",
+                "filesize": {{modIoBytes.Length}},
+                "version": "1.2.5",
+                "download": { "binary_url": "{{downloadUrl}}" }
+              }
+            }
+            """);
+        fixture.Http.Map(
+            request => request.RequestUri == new Uri(downloadUrl),
+            _ => new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(modIoBytes),
+            });
+
+        var direct = await fixture.Ok(
+            "--json", "drg", "mods", "add", directUrl, "--allow-network", "--allow-write");
+        DrgModuleFixture.Payload(direct).GetProperty("add").GetProperty("added")[0]
+            .GetProperty("name").GetString().Should().Be("Direct");
+
+        var modIo = await fixture.Ok(
+            "--json", "drg", "mods", "add", "https://mod.io/g/drg/m/mod-hub",
+            "--allow-network", "--allow-write");
+        DrgModuleFixture.Payload(modIo).GetProperty("add").GetProperty("added")[0]
+            .GetProperty("name").GetString().Should().Be("Mod Hub");
+
+        var listing = DrgModuleFixture.Payload(
+            await fixture.Ok("--json", "drg", "mods", "list"));
+        listing.GetProperty("mods").EnumerateArray()
+            .Select(mod => mod.GetProperty("name").GetString())
+            .Should().BeEquivalentTo(["Direct", "Mod Hub"]);
     }
 
     [Fact]

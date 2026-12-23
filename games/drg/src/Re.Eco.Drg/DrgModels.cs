@@ -306,7 +306,10 @@ public sealed record DrgStatus(
     public DrgIntegrationSnapshot? Provider { get; init; }
 }
 
-/// <summary>A request to add one source. <see cref="Name"/> is the profile-local display name.</summary>
+/// <summary>A request to add one source. <see cref="Name"/> is the profile-local display name.
+/// <see cref="ReadPath"/> is an optional host-staged local file read instead of
+/// <see cref="Value"/>; the profile records <see cref="Value"/>.</summary>
 public sealed record DrgModSource(
     string Value,
-    string? Name = null);
+    string? Name = null,
+    string? ReadPath = null);

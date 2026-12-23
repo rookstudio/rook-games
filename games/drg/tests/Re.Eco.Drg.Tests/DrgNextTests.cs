@@ -33,7 +33,7 @@ public sealed class DrgNextTests
         var typed = DrgNext.TypedCommand(status);
         typed.Should().NotBeNull();
         typed!.Route.Should().Be("drg mods add");
-        typed.Arguments.Should().Equal("<path-or-url>");
+        typed.Arguments.Should().Equal("--file", "<path>");
         DrgNext.Command(status).Should().StartWith("rl drg mods add");
     }
 

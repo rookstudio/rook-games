@@ -142,15 +142,18 @@ not a component of `drg`; it contributes through `drg/integration@2` without mod
 Guest-migrated games use the generic host-owned seams: request-carried launch `Arguments`,
 `IExternalHandoff` for declared `store-app`/`external-uri` launchables with one-shot per-dispatch
 process consent, `ISelectedFileAccess` for exact selected-file stage/export (2 GiB bound, no
-links/special files; output parameters need `ParamEffect.Write`/`Delete`, CLI paths must be fully
-qualified), `IImportStaging` for directory imports, `IAccountLaunchWorkflow` for account-derived
+links/special files; output parameters need `ParamEffect.Write`/`Delete`; the CLI normalizes
+relative file/directory parameters against host cwd while daemon-originated relative invocations
+remain uncovered), `IImportStaging` for directory imports, `IAccountLaunchWorkflow` for account-derived
 launch secrets (declare the capability in manifest `capabilities`; map secret material names to
 distinct placeholders; the host injects at the process boundary and returns only explicitly
 non-secret visible facts; direct broker material/token calls stay refused) and `sandbox.grants.json`
-`credentials[]` with `usage: "http"` for host-held HTTP header auth (required `header` and
-secret-looking declared host `setting`, optional printable-ASCII `prefix`; injected per
-request/redirect hop only for granted origins, never visible to the guest; `usage: launch`/`tool`
-remain unsupported). Supported guest contributions are
+`credentials[]` for host-resolved auth: `usage: "http"` header bindings (`header` + secret-looking
+declared host `setting`, optional printable-ASCII `prefix`; injected per request/redirect hop only
+for granted origins, never guest-visible), `usage: "launch"` placeholder material injected through
+approved launch workflows (merged with account material), and `usage: "tool"` placeholder
+substitution/censoring at `process-session.start`; values never reach guest configuration/bootstrap,
+and `launchable.process-start` does not inject credentials. Supported guest contributions are
 game/status, doctor probes, content-sort, share, netplay, server-browser (including join), launch
 extensions, plugin attachments, vocabulary and fixed plugin exports; unsupported families remain
 `accountProvider`, `storeIntegration` and `daemonHandler`. Module-defined contract extension points
@@ -281,12 +284,14 @@ Pages without a bundled logo use the neutral placeholder.
 - [ ] `sandbox.grants.json` is signed and shipped beside `module.json`, the module uses the one
       shared authoring/integration model (no official-only API surface) and the generic guest seams
       (`IExternalHandoff`, `ISelectedFileAccess`, launch `Arguments`, `IAccountLaunchWorkflow` with
-      manifest-declared capabilities, `usage: http` credential grants with secret-looking declared
-      host settings, supported contributions, contract extension points where used), and it passes
+      manifest-declared capabilities, host-resolved `usage: http`/`launch`/`tool` credential grants
+      with declared secret-looking host settings, supported contributions, contract extension
+      points where used), and it passes
       guest-runtime registration and acceptance.
 - [ ] Guest-migrated modules with persistent game/config/data roots declare and document explicit
       settings (for example `RL_RIMWORLD_DIR`, `RL_RIMWORLD_CONFIG`, `RL_TERRARIA_DATA`,
-      `RL_PRISM_INSTANCES`, `RL_HYTALE_ROOT`, `RL_GENSHIN_DIR`, `RL_HOYOPLAY_DIR`, `RL_DRG_DIR`,
+      `RL_PRISM_INSTANCES` (with `RL_KERNEL_STORE_ROOTS` additional content-store roots available
+      under an approved `kernel-store` grant), `RL_HYTALE_ROOT`, `RL_GENSHIN_DIR`, `RL_HOYOPLAY_DIR`, `RL_DRG_DIR`,
       `RELIB_STEAM_ROOT`/`RL_STEAM_ROOT`) instead of relying on ambient home paths. Game-specific
       official account providers belong inside the game package as host-trusted components
       (`components.json`), not separate add-on modules; shared game-agnostic providers remain

@@ -2,6 +2,7 @@ using System.Text.Json;
 using FluentAssertions;
 using Re.Abi;
 using Re.Eco.Drg;
+using Re.GameKit;
 using Re.Kernel;
 using Re.Module.DrgCodec;
 using Re.Module.Sdk;
@@ -87,7 +88,8 @@ internal sealed class DrgModuleFixture : IAsyncDisposable
         bool mainPak = true,
         IGameLaunchGate? launchGate = null,
         bool withProvider = true,
-        bool secondProvider = false)
+        bool secondProvider = false,
+        ISelectedFileAccess? selectedFiles = null)
     {
         var root = Path.Combine(
             Path.GetTempPath(), "re-drg-module-tests", Guid.NewGuid().ToString("n"));
@@ -111,6 +113,8 @@ internal sealed class DrgModuleFixture : IAsyncDisposable
         services.Provide<IExternalPlaySessions>(plays);
         var handoff = new RecordingExternalHandoff();
         services.Provide<IExternalHandoff>(handoff);
+        if (selectedFiles is not null)
+            services.Provide<ISelectedFileAccess>(selectedFiles);
         var configuration = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["RELIB_STEAM_ROOT"] = steamRoot,

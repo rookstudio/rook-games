@@ -177,15 +177,15 @@ public sealed record DrgPlayInput(
 [Command("re.product/drg.mods.add", Summary = "Add DRG mods to the active profile",
     Execution = CommandExecution.LongRunning,
     Description =
-        "Copies a local .pak or a zip containing one into the content-addressed library, downloads "
-        + "a direct HTTP(S) pak/zip, or resolves a Deep Rock Galactic mod.io catalogue link "
-        + "(https://mod.io/g/drg/m/<slug>) and adds the mod with its declared dependencies. mod.io "
-        + "needs no account or token. Adding does not touch the game; run: "
+        "Copies a local .pak or a zip containing one passed with --file into the content-addressed "
+        + "library, downloads a direct HTTP(S) pak/zip, or resolves a Deep Rock Galactic mod.io "
+        + "catalogue link (https://mod.io/g/drg/m/<slug>) and adds the mod with its declared "
+        + "dependencies. mod.io needs no account or token. Adding does not touch the game; run: "
         + "rl drg mods apply --allow-write.",
     Examples = new[]
     {
-        "rl drg mods add ./MyMod.pak --allow-write",
-        "rl drg mods add ./MyMod.zip --name \"My Mod\" --allow-write",
+        "rl drg mods add --file ./MyMod.pak --allow-write",
+        "rl drg mods add --file ./MyMod.zip --name \"My Mod\" --allow-write",
         "rl drg mods add https://example.org/MyMod.pak --allow-network --allow-write",
         "rl drg mods add https://mod.io/g/drg/m/russian-dub-for-mcdwarves --allow-network --allow-write",
     })]
@@ -194,9 +194,13 @@ public sealed class DrgModsAddCommand(IDrgOperations service)
 
 /// <summary>Input for adding mods.</summary>
 public sealed record DrgModsAddInput(
-    [property: Argument("sources", help:
-        "One or more local paths, direct URLs or DRG mod.io links, comma-separated.")]
-    string Sources,
+    [property: Argument("sources", required: false, help:
+        "One or more direct URLs or DRG mod.io links, comma-separated.")]
+    string? Sources = null,
+    [property: Option("--file", help:
+        "A local .pak or .zip mod file; the host stages it before the module reads it.",
+        Control = ParamControl.File)]
+    string? File = null,
     [property: Option("--name", help:
         "Profile display name for a single source; defaults to the file or mod.io name.")]
     string? Name = null,
@@ -212,13 +216,13 @@ public sealed record DrgModsAddInput(
 [Command("re.product/drg.mods.install", Summary = "Add and install DRG mods",
     Execution = CommandExecution.LongRunning,
     Description =
-        "Adds the sources to the active profile and immediately builds and installs mods_P.pak. "
-        + "mod.io catalogue links resolve with their dependencies. When the game is running, the "
-        + "sources are still added and the rebuild is reported as pending; the next "
-        + "rl drg play --allow-launch --allow-write rebuilds and installs it.",
+        "Adds the URL/mod.io sources or the local --file to the active profile and immediately "
+        + "builds and installs mods_P.pak. mod.io catalogue links resolve with their dependencies. "
+        + "When the game is running, the sources are still added and the rebuild is reported as "
+        + "pending; the next rl drg play --allow-launch --allow-write rebuilds and installs it.",
     Examples = new[]
     {
-        "rl drg mods install ./MyMod.pak --allow-write",
+        "rl drg mods install --file ./MyMod.pak --allow-write",
         "rl drg mods install https://example.org/MyMod.pak --allow-network --allow-write",
         "rl drg mods install https://mod.io/g/drg/m/shout-framework --allow-network --allow-write",
     })]
@@ -227,9 +231,13 @@ public sealed class DrgModsInstallCommand(IDrgOperations service)
 
 /// <summary>Input for install.</summary>
 public sealed record DrgModsInstallInput(
-    [property: Argument("sources", help:
-        "One or more local paths, direct URLs or DRG mod.io links, comma-separated.")]
-    string Sources,
+    [property: Argument("sources", required: false, help:
+        "One or more direct URLs or DRG mod.io links, comma-separated.")]
+    string? Sources = null,
+    [property: Option("--file", help:
+        "A local .pak or .zip mod file; the host stages it before the module reads it.",
+        Control = ParamControl.File)]
+    string? File = null,
     [property: Option("--name", help:
         "Profile display name for a single source; defaults to the file or mod.io name.")]
     string? Name = null,

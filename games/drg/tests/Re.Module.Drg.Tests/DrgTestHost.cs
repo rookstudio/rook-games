@@ -2,6 +2,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Re.Abi;
 using Re.Eco.Drg;
+using Re.GameKit;
 using UAssetAPI;
 
 namespace Re.Module.Drg.Tests;
@@ -10,7 +11,9 @@ internal static class DrgTestHost
 {
     public static (DrgOperations Operations, DrgMods Mods, DrgLayout Layout) Create(
         string root,
-        Func<bool> running)
+        Func<bool> running,
+        ISelectedFileAccess? selectedFiles = null,
+        string? stagingRoot = null)
     {
         var layout = DrgLayout.Create(Path.Combine(root, "state"), null);
         var profiles = new DrgProfiles(layout);
@@ -19,7 +22,10 @@ internal static class DrgTestHost
         var mods = new DrgMods(layout, profiles, integrator, new HttpClient(), running);
         var game = new DrgGame(layout, null, null, profiles, integrator, running);
         var launch = new DrgLaunch(game, null, running);
-        return (new DrgOperations(game, profiles, mods, integrator, launch, null), mods, layout);
+        return (new DrgOperations(
+            game, profiles, mods, integrator, launch, null,
+            selectedFiles: selectedFiles,
+            stagingRoot: stagingRoot), mods, layout);
     }
 
     public static string CreatePak(string directory, string name = "Test.pak")
@@ -78,8 +84,39 @@ internal static class DrgTestHost
             CancellationToken ct = default) => throw new NotSupportedException();
     }
 
-    private sealed class NoServices : IServiceProvider
+    internal sealed class NoServices : IServiceProvider
     {
         public object? GetService(Type serviceType) => null;
     }
+}
+
+internal sealed class TestSelectedFileAccess : ISelectedFileAccess
+{
+    public List<SelectedFileStageRequest> Stages { get; } = [];
+
+    public List<string> StagedPaths { get; } = [];
+
+    public Task<StagedSelectedFile> StageInputAsync(
+        SelectedFileStageRequest request,
+        CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        Stages.Add(request);
+        Directory.CreateDirectory(request.DestinationRoot);
+        var path = Path.Combine(
+            Path.GetFullPath(request.DestinationRoot),
+            ".selected-file-stage-" + Guid.NewGuid().ToString("N"));
+        var bytes = File.ReadAllBytes(request.SourcePath);
+        File.WriteAllBytes(path, bytes);
+        StagedPaths.Add(path);
+        return Task.FromResult(new StagedSelectedFile(
+            path,
+            bytes.LongLength,
+            Convert.ToHexStringLower(
+                System.Security.Cryptography.SHA256.HashData(bytes))));
+    }
+
+    public Task<ExportedSelectedFile> ExportOutputAsync(
+        SelectedFileExportRequest request,
+        CancellationToken ct = default) => throw new NotSupportedException();
 }

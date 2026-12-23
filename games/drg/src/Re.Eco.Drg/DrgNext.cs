@@ -119,7 +119,7 @@ public static class DrgNext
             "The external integration is installed without its runtime file; run: "
             + "rl drg mods apply --allow-write",
         Step.NoMods =>
-            "rl drg mods add <path-or-url>, then: rl drg mods apply --allow-write",
+            "rl drg mods add --file <path> (or a URL), then: rl drg mods apply --allow-write",
         Step.AuditErrors => "rl drg mods lint",
         Step.DisableMods => "rl drg mods uninstall --yes",
         Step.Apply => "rl drg mods apply --allow-write",
@@ -131,7 +131,7 @@ public static class DrgNext
     {
         Step.Invalid => new LauncherNextCommand("drg mods apply", ["--allow-write", "--force"]),
         Step.MissingRuntimeFile => new LauncherNextCommand("drg mods apply", ["--allow-write"]),
-        Step.NoMods => new LauncherNextCommand("drg mods add", ["<path-or-url>"]),
+        Step.NoMods => new LauncherNextCommand("drg mods add", ["--file", "<path>"]),
         Step.AuditErrors => new LauncherNextCommand("drg mods lint", []),
         Step.DisableMods => new LauncherNextCommand("drg mods uninstall", ["--yes"]),
         Step.Apply => new LauncherNextCommand("drg mods apply", ["--allow-write"]),

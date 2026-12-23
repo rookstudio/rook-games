@@ -24,7 +24,9 @@ internal sealed class DrgProductPlugin(
     DrgContentDeployment? deployment = null,
     IGameLaunchGate? launchGate = null,
     IExternalPlaySessions? externalPlays = null,
-    DrgCodecSlot? codecSlot = null) : IPlugin
+    DrgCodecSlot? codecSlot = null,
+    ISelectedFileAccess? selectedFiles = null,
+    string? stagingRoot = null) : IPlugin
 {
     internal static readonly PluginId Id = new("re.product.drg");
 
@@ -45,7 +47,7 @@ internal sealed class DrgProductPlugin(
             DrgPakCodecContract.Policy);
         builder.Export<IDrgOperations>(_ => new DrgOperations(
             game, profiles, mods, integrator, launch, handoff, deployment, launchGate,
-            externalPlays));
+            externalPlays, selectedFiles, stagingRoot));
         builder.AddCommandsFromAssembly(
             typeof(DrgProductPlugin).Assembly, typeof(IDrgOperations));
     }
@@ -87,8 +89,14 @@ internal sealed class DrgOperations(
     IExternalHandoff? handoff,
     DrgContentDeployment? deployment = null,
     IGameLaunchGate? launchGate = null,
-    IExternalPlaySessions? externalPlays = null) : IDrgOperations
+    IExternalPlaySessions? externalPlays = null,
+    ISelectedFileAccess? selectedFiles = null,
+    string? stagingRoot = null) : IDrgOperations
 {
+    private string StagingRoot => string.IsNullOrWhiteSpace(stagingRoot)
+        ? Path.Combine(mods.Layout.CacheRoot, "staging")
+        : Path.GetFullPath(stagingRoot);
+
     /// <inheritdoc />
     public async Task<ProductCommandResult> ExecuteAsync(
         string operation,
@@ -587,8 +595,19 @@ internal sealed class DrgOperations(
                 "drg.write-not-allowed",
                 "Adding a mod writes the launcher library; pass --allow-write.");
         }
-        var sources = Sources(input.Sources, input.Name);
-        var result = await mods.AddAsync(sources, input.AllowNetwork, ct).ConfigureAwait(false);
+        var staged = new List<DrgStagedInput>();
+        DrgModAddResult result;
+        try
+        {
+            var sources = await SourcesAsync(
+                input.Sources, input.File, input.Name, staged, ct).ConfigureAwait(false);
+            result = await mods.AddAsync(sources, input.AllowNetwork, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            foreach (var item in staged)
+                item.Dispose();
+        }
         var listing = await mods.ListAsync(ct).ConfigureAwait(false);
         var fields = new List<ResultField>
         {
@@ -615,8 +634,19 @@ internal sealed class DrgOperations(
                 "drg.write-not-allowed",
                 "Installing writes the library and mods_P.pak; pass --allow-write.");
         }
-        var sources = Sources(input.Sources, input.Name);
-        var added = await mods.AddAsync(sources, input.AllowNetwork, ct).ConfigureAwait(false);
+        var staged = new List<DrgStagedInput>();
+        DrgModAddResult added;
+        try
+        {
+            var sources = await SourcesAsync(
+                input.Sources, input.File, input.Name, staged, ct).ConfigureAwait(false);
+            added = await mods.AddAsync(sources, input.AllowNetwork, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            foreach (var item in staged)
+                item.Dispose();
+        }
         DrgApplyResult? apply = null;
         if (!mods.IsGameRunning)
         {
@@ -1244,19 +1274,59 @@ internal sealed class DrgOperations(
                 []));
     }
 
-    private static IReadOnlyList<DrgModSource> Sources(string sources, string? name)
+    private async Task<IReadOnlyList<DrgModSource>> SourcesAsync(
+        string? sources,
+        string? file,
+        string? name,
+        List<DrgStagedInput> staged,
+        CancellationToken ct)
     {
-        var values = sources.Split(
-            [',', '\n', '\r'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        if (values.Length == 0)
-            throw new ArgumentException("At least one mod source is required.", nameof(sources));
-        if (values.Length > 1 && !string.IsNullOrWhiteSpace(name))
+        var values = string.IsNullOrWhiteSpace(sources)
+            ? []
+            : sources.Split(
+                [',', '\n', '\r'],
+                StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var files = new List<string>();
+        if (!string.IsNullOrWhiteSpace(file))
+            files.Add(file.Trim());
+        if (values.Length == 0 && files.Count == 0)
+        {
+            throw new ArgumentException(
+                "At least one mod source or --file is required.", nameof(sources));
+        }
+        if (values.Length + files.Count > 1 && !string.IsNullOrWhiteSpace(name))
         {
             throw new ArgumentException(
                 "--name can only be used when adding one source at a time.", nameof(name));
         }
-        return values.Select(value => new DrgModSource(value, name)).ToArray();
+        var result = new List<DrgModSource>(values.Length + files.Count);
+        foreach (var value in values)
+        {
+            if (selectedFiles is not null && IsLocalSource(value))
+            {
+                throw new InvalidOperationException(
+                    $"Local mod file '{value}' must be passed with --file so the host can stage "
+                    + "it.");
+            }
+            result.Add(new DrgModSource(value, name));
+        }
+        foreach (var path in files)
+        {
+            var stagedFile = await DrgSelectedFiles.StageAsync(
+                selectedFiles, path, StagingRoot, ct).ConfigureAwait(false);
+            staged.Add(stagedFile);
+            result.Add(new DrgModSource(
+                stagedFile.OriginalPath,
+                name,
+                stagedFile.Staged ? stagedFile.Path : null));
+        }
+        return result;
     }
+
+    private static bool IsLocalSource(string value) =>
+        !DrgModIoLink.TryParse(value, out _)
+        && !(Uri.TryCreate(value, UriKind.Absolute, out var uri)
+            && uri.Scheme is "http" or "https");
 
     private static IReadOnlyList<string> Names(string values) =>
         values.Split(

@@ -46,6 +46,20 @@ internal sealed class DrgModFetcher
         CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(source);
+        if (source.ReadPath is not null)
+        {
+            var staged = source.ReadPath.Trim();
+            if (staged.Length == 0)
+                throw new ArgumentException("A mod source cannot be empty.", nameof(source));
+            var localPath = Path.GetFullPath(staged);
+            if (!File.Exists(localPath))
+                throw new FileNotFoundException(
+                    $"Mod source '{source.Value}' does not exist.", localPath);
+            if (new FileInfo(localPath).Length > MaxSourceBytes)
+                throw new InvalidOperationException(
+                    $"Mod source '{source.Value}' is larger than 2 GiB.");
+            return [await MaterializeAsync(localPath, null, ct).ConfigureAwait(false)];
+        }
         var value = source.Value.Trim();
         if (value.Length == 0)
             throw new ArgumentException("A mod source cannot be empty.", nameof(source));

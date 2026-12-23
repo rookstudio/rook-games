@@ -18,7 +18,8 @@ nor shipped inside the `drg` package.
 - Builds one `mods_P.pak` from the enabled profile entries and the game's current registry, then
   installs it atomically.
 - Stores named profiles, a content-addressed mod library, backups and a profile audit.
-- Adds mods from a standalone `.pak`, a `.zip` containing one, a direct HTTP(S) URL, or a DRG
+- Adds mods from an explicit `--file` local path (a standalone `.pak` or a `.zip` containing one,
+  host-staged through `ISelectedFileAccess` in guest placement), a direct HTTP(S) URL, or a DRG
   mod.io catalogue link. A mod.io link resolves through the public web API and pulls its declared
   dependencies.
 - Verifies library blobs, lints path conflicts and pak metadata, lists outdated mod.io entries, and
@@ -33,8 +34,10 @@ rl drg doctor
 rl drg install --allow-launch
 rl drg play [--allow-launch] [--args "..."] [--allow-write]
 
-rl drg mods add <source...> [--name NAME] [--allow-network] [--allow-write]
-rl drg mods install <source...> [--name NAME] [--allow-network] [--allow-write]
+rl drg mods add --file ./MyMod.pak [--name NAME] [--allow-write]
+rl drg mods add <url...> [--name NAME] [--allow-network] [--allow-write]
+rl drg mods install --file ./MyMod.pak [--name NAME] [--allow-write]
+rl drg mods install <url...> [--name NAME] [--allow-network] [--allow-write]
 rl drg mods apply [--allow-write] [--force]
 rl drg mods uninstall [--yes] [--force]
 rl drg mods list
@@ -79,15 +82,17 @@ arguments; the official module does not alter them.
 
 ## Sources and limits
 
-- Supported sources: a standalone `.pak`, a `.zip` containing a `.pak`, a direct HTTP(S) URL to
-  either, or a DRG mod.io catalogue link. Downloads are size-capped at 2 GiB.
+- Supported sources: a local `.pak` or `.zip` containing one passed with `--file` (host-staged
+  through `ISelectedFileAccess` in guest placement; raw local paths in `sources` are rejected when
+  that seam is present), a direct HTTP(S) URL to either, or a DRG mod.io catalogue link. Downloads
+  are size-capped at 2 GiB.
 - A mod.io link (`https://mod.io/g/drg/m/<slug>`, optionally pinned with `#<mod id>/<file id>`)
   resolves through the same public web API the mod.io site uses; no account or token is needed.
 - A mod.io entry records its mod id, file id, file version and dependency mod ids. Duplicates are
   refused, dependencies are added or enabled together, and `mods lint` reports a missing or
   disabled dependency.
 - Other mod.io games, Workshop URLs and account-gated listings are not resolved. Supply the actual
-  pak or zip file instead.
+  pak or zip with `--file` instead.
 - `FSD/Mods` is not used. The module does not run a background update loop and does not modify
   `FSD/Saved`.
 
@@ -97,8 +102,9 @@ The game module ships signed `sandbox.grants.json` and runs as a guest under the
 `official-guest` policy. Set explicit roots for guest use: `RL_DRG_DIR` for the game install and
 `RELIB_STEAM_ROOT`/`RL_STEAM_ROOT` for Steam discovery; Steam launches/installs use the declared
 `drg-steam` (store-app) and `steam-uri` handoff launchables. Guest mod.io access is limited to the
-declared public origins; local mod files outside granted roots and arbitrary third-party URLs fail
-closed, and state/cache grants are 1 GiB each.
+declared public origins; local mod files are passed with `--file` and host-staged through
+`ISelectedFileAccess` into module staging (raw local paths in `sources` are rejected when that seam
+is present), arbitrary third-party URLs fail closed, and state/cache grants are 1 GiB each.
 
 The `drg` package declares only its required `drg-codec` pak codec as a host-trusted component
 in `components.json` (no grants). DRG reaches it through `drg/pak-codec@1`, exchanging on-disk

@@ -38,6 +38,7 @@ public sealed class DrgModule : ILauncherModule
         var processes = services.Find<IProcessQuery>();
         var externalPlays = services.Find<IExternalPlaySessions>();
         var handoff = services.Find<IExternalHandoff>();
+        var selectedFiles = services.Find<ISelectedFileAccess>();
 
         var steamRoot = options.Setting("RELIB_STEAM_ROOT")
             ?? options.Setting("RL_STEAM_ROOT");
@@ -137,7 +138,8 @@ public sealed class DrgModule : ILauncherModule
             DrgProductPlugin.Id,
             new DrgProductPlugin(
                 game, profiles, mods, integrator, launch, handoff, integration, deployment,
-                services.Find<IGameLaunchGate>(), externalPlays, codecSlot));
+                services.Find<IGameLaunchGate>(), externalPlays, codecSlot, selectedFiles,
+                Path.Combine(layout.CacheRoot, "staging")));
     }
 
     private sealed class DelegateProgress<T>(Action<T> report) : IProgress<T>

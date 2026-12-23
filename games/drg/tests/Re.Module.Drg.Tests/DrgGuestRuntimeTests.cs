@@ -1,7 +1,9 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using FluentAssertions;
 using Re.Eco.Drg;
+using Re.GameKit;
 using Re.Platform;
 using Re.Product;
 using Re.Sandbox.Guest;
@@ -226,6 +228,139 @@ public sealed class DrgGuestRuntimeTests
             "the pak operation must resolve the declared codec point through the host broker");
     }
 
+    [Fact]
+    public async Task GuestRuntime_AddsLocalFileOutsideStateRootThroughSelectedFileStaging()
+    {
+        using var temp = new TempRoot();
+        var selected = Path.Combine(temp.Root, "selected");
+        Directory.CreateDirectory(selected);
+        var pak = DrgTestHost.CreatePak(selected, "GuestMod.pak");
+        var stages = new List<SelectedFileStageRequest>();
+        var stagedPaths = new List<string>();
+        var transport = new FakeGuestHostTransport();
+        transport.On("selected-file.stage-input", arguments =>
+        {
+            using var document = JsonDocument.Parse(arguments);
+            var request = document.RootElement;
+            var source = request.GetProperty("sourcePath").GetString()!;
+            var destinationRoot = request.GetProperty("destinationRoot").GetString()!;
+            stages.Add(new SelectedFileStageRequest(source, destinationRoot));
+            Directory.CreateDirectory(destinationRoot);
+            var bytes = File.ReadAllBytes(source);
+            var path = Path.Combine(
+                Path.GetFullPath(destinationRoot),
+                ".selected-file-stage-" + Guid.NewGuid().ToString("N"));
+            File.WriteAllBytes(path, bytes);
+            stagedPaths.Add(path);
+            return Reply(new
+            {
+                Path = path,
+                Bytes = bytes.LongLength,
+                Sha256 = Convert.ToHexStringLower(SHA256.HashData(bytes)),
+            });
+        });
+        StubCodec(transport);
+        await using var runtime = await GuestModuleRuntime.StartAsync(
+            Config(temp, steamFound: false, selectedFile: true).ToJson(), transport);
+
+        var added = SuccessValue(await runtime.InvokeCommandJsonAsync(
+            JsonSerializer.Serialize(new
+            {
+                commandId = "re.product/drg.mods.add",
+                input = new Dictionary<string, object?>
+                {
+                    ["file"] = pak,
+                    ["allowWrite"] = true,
+                },
+            }, Json)));
+
+        added.GetProperty("succeeded").GetBoolean().Should().BeTrue(added.GetRawText());
+        var payload = added.GetProperty("payload");
+        var mod = payload.GetProperty("mods")[0];
+        mod.GetProperty("name").GetString().Should().Be("GuestMod");
+        mod.GetProperty("source").GetString().Should().Be(Path.GetFullPath(pak));
+        var stage = stages.Should().ContainSingle().Subject;
+        Path.GetFullPath(stage.SourcePath).Should().Be(Path.GetFullPath(pak));
+        Path.GetFullPath(stage.DestinationRoot).Should().StartWith(
+            Path.GetFullPath(temp.StateRoot));
+        Directory.Exists(stage.DestinationRoot).Should().BeFalse(
+            "the staged scratch directory is removed after the add");
+        stagedPaths.Should().OnlyContain(path => !File.Exists(path));
+        transport.Calls.Should().Contain(call => call.Operation == "selected-file.stage-input");
+    }
+
+    private static void StubCodec(FakeGuestHostTransport transport)
+    {
+        transport.On("extension.resolve", arguments =>
+        {
+            using var document = JsonDocument.Parse(arguments);
+            if (document.RootElement.GetProperty("point").GetString()
+                != DrgPakCodecContract.Id.Value)
+            {
+                return Failure("extension.point-unknown", "missing point");
+            }
+            return Reply(new
+            {
+                Id = DrgPakCodecContract.Id.Value,
+                Contract = new
+                {
+                    Point = DrgPakCodecContract.Id.Value,
+                    Id = "drg/pak-codec-contract@1",
+                    Version = 1,
+                    Digest = (string?)null,
+                },
+                Operations = new[] { "inspect", "extract", "pack" },
+                Contributions = new[]
+                {
+                    new
+                    {
+                        ContributionId = "re.product.drg-codec/codec",
+                        Source = "re.product.drg-codec",
+                        Meta = new
+                        {
+                            Id = "codec",
+                            Priority = 0,
+                            Description = (string?)null,
+                        },
+                        Descriptor = "{}",
+                    },
+                },
+                Status = "Ready",
+                Verdicts = Array.Empty<object>(),
+            });
+        });
+        transport.On("extension.invoke", arguments =>
+        {
+            using var document = JsonDocument.Parse(arguments);
+            var root = document.RootElement;
+            if (root.GetProperty("operation").GetString()
+                != DrgPakCodecContract.InspectOperation)
+            {
+                return Failure("extension.operation-unknown", "only inspect is stubbed");
+            }
+            var request = root.GetProperty("request");
+            var pakPath = request.GetProperty("pakPath").GetString()!;
+            var workDir = request.GetProperty("workDir").GetString()!;
+            var listing = TestPakCodec.Instance
+                .InspectAsync(pakPath, workDir, CancellationToken.None)
+                .GetAwaiter().GetResult();
+            Directory.CreateDirectory(workDir);
+            var listingPath = Path.Combine(
+                workDir, "listing-" + Guid.NewGuid().ToString("N") + ".json");
+            File.WriteAllBytes(
+                listingPath, DrgPakCodecContract.SerializeListing(listing.Files));
+            return Reply(new
+            {
+                ListingPath = listingPath,
+                Version = listing.PakVersion,
+                MountPoint = listing.MountPoint,
+                Sha256 = listing.Sha256,
+                Size = listing.Size,
+                Count = listing.Files.Count,
+            });
+        });
+    }
+
     private static string Reply(object value) =>
         GuestHostReplyCodec.Serialize(new GuestHostCallReply(
             true,
@@ -242,10 +377,21 @@ public sealed class DrgGuestRuntimeTests
         return reply.Value!.Value;
     }
 
-    private static GuestBootstrapConfig Config(TempRoot temp, bool steamFound = false)
+    private static GuestBootstrapConfig Config(
+        TempRoot temp,
+        bool steamFound = false,
+        bool selectedFile = false)
     {
         var moduleDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(AppContext.BaseDirectory));
         var steamRoot = steamFound ? temp.SteamRoot : temp.NoSteam;
+        var services = new List<string>
+        {
+            "process-query",
+            "external-handoff",
+            "external-play-sessions",
+        };
+        if (selectedFile)
+            services.Add("selected-file");
         return new GuestBootstrapConfig
         {
             ModuleId = "drg",
@@ -301,12 +447,7 @@ public sealed class DrgGuestRuntimeTests
                 Cache = temp.CacheParent,
                 RuntimeRoot = Path.Combine(temp.Root, "product-run"),
             },
-            AvailableServices =
-            [
-                "process-query",
-                "external-handoff",
-                "external-play-sessions",
-            ],
+            AvailableServices = services,
             Origin = new GuestOriginSnapshot
             {
                 ManifestVersion = "0.1.0-pre",
