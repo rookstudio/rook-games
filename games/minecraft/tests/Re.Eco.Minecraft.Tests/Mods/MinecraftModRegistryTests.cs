@@ -110,25 +110,121 @@ public sealed class MinecraftModRegistryTests
         (await registry.GetAsync("main")).Revision.Should().Be(0);
     }
 
+    [Fact]
+    public async Task MergeAddsToExistingRootsSharingDependenciesAndPreservingDisabledAndPins()
+    {
+        var store = new InMemoryStore();
+        var instances = new MinecraftInstanceRegistry(store);
+        await instances.CreateAsync(new CreateMinecraftInstance(
+            "main", "Main", Minecraft, MinecraftLoader.Fabric("0.16")));
+        var registry = Registry(
+            store,
+            instances,
+            Artifact("pinned", version: "1", fileId: "pinned-old", rank: 1),
+            Artifact("pinned", version: "2", fileId: "pinned-new", rank: 2),
+            Artifact("off", version: "1", fileId: "off-1", rank: 1),
+            Artifact("lib", version: "1", fileId: "lib-1", rank: 1),
+            Artifact(
+                "first",
+                version: "1",
+                fileId: "first-1",
+                rank: 1,
+                dependencies: [new ModDependency("modrinth", "lib", ModRelation.Required)]),
+            Artifact(
+                "second",
+                version: "1",
+                fileId: "second-1",
+                rank: 1,
+                dependencies: [new ModDependency("modrinth", "lib", ModRelation.Required)]));
+        await registry.AddAsync("main", "modrinth", "pinned", pinnedVersion: "pinned-old");
+        await registry.AddAsync("main", "modrinth", "off");
+        await registry.DisableAsync("main", "modrinth", "off");
+        var before = await registry.GetAsync("main");
+        var selections = new[]
+        {
+            new RequestedModRoot("modrinth", "first"),
+            new RequestedModRoot("modrinth", "second"),
+            // A repeated selection is collapsed rather than refused as a duplicate.
+            new RequestedModRoot("modrinth", "first"),
+        };
+
+        var planned = await registry.PlanAsync("main", selections);
+        var merged = await registry.MergeAsync("main", selections);
+
+        planned.Recipe.Generation.Should().Be(merged.Recipe.Generation);
+        merged.State.Revision.Should().Be(before.Revision + 1);
+        merged.State.Requested.Select(root =>
+                (root.ProjectId, root.Enabled, root.PinnedFileId))
+            .Should().Equal(
+                ("first", true, (string?)null),
+                ("off", false, (string?)null),
+                ("pinned", true, (string?)"pinned-old"),
+                ("second", true, (string?)null));
+        merged.Lock.Mods.Select(pin => pin.Artifact.ProjectId).Should()
+            .Equal("first", "lib", "pinned", "second");
+        merged.Lock.Mods.Single(pin => pin.Artifact.ProjectId == "lib")
+            .Artifact.FileId.Should().Be("lib-1");
+        merged.Lock.Mods.Single(pin => pin.Artifact.ProjectId == "pinned")
+            .Artifact.FileId.Should().Be("pinned-old");
+        merged.Lock.Mods.Should().NotContain(pin => pin.Artifact.ProjectId == "off");
+
+        var again = await registry.MergeAsync(
+            "main", [new RequestedModRoot("modrinth", "pinned")]);
+        again.State.Requested.Single(root => root.ProjectId == "pinned")
+            .PinnedFileId.Should().Be("pinned-old");
+        var addDuplicate = async () => await registry.AddAsync("main", "modrinth", "pinned");
+        await addDuplicate.Should().ThrowAsync<ModResolutionException>()
+            .WithMessage("*already requested*");
+    }
+
+    [Fact]
+    public async Task MergeRefusalDoesNotPersistTheRootsThatResolvedBeforeTheFailure()
+    {
+        var store = new InMemoryStore();
+        var instances = new MinecraftInstanceRegistry(store);
+        await instances.CreateAsync(new CreateMinecraftInstance(
+            "main", "Main", Minecraft, MinecraftLoader.Fabric("0.16")));
+        var registry = Registry(store, instances, Artifact("first"));
+        await registry.AddAsync("main", "modrinth", "first");
+        var before = await registry.GetAsync("main");
+
+        var merge = async () => await registry.MergeAsync(
+            "main",
+            [
+                new RequestedModRoot("modrinth", "first"),
+                new RequestedModRoot("modrinth", "missing"),
+            ]);
+
+        await merge.Should().ThrowAsync<ModResolutionException>();
+        (await registry.GetAsync("main")).Should().Be(before);
+        before.Requested.Should().ContainSingle().Which.ProjectId.Should().Be("first");
+    }
+
     private static MinecraftModRegistry Registry(
         InMemoryStore store,
         MinecraftInstanceRegistry instances,
         params ModArtifact[] artifacts) =>
         new(store, instances, [new FakeProvider(artifacts)]);
 
-    private static ModArtifact Artifact(string projectId, bool closureKnown = true) => new(
+    private static ModArtifact Artifact(
+        string projectId,
+        bool closureKnown = true,
+        string version = "1",
+        string? fileId = null,
+        long rank = 1,
+        IReadOnlyList<ModDependency>? dependencies = null) => new(
         "modrinth",
         projectId,
-        projectId + "-file",
-        "1",
+        fileId ?? projectId + "-file",
+        version,
         new Uri($"https://cdn.modrinth.com/{projectId}.jar"),
-        new Uri($"https://modrinth.com/mod/{projectId}/version/1"),
+        new Uri($"https://modrinth.com/mod/{projectId}/version/{version}"),
         new Dictionary<string, string> { ["sha512"] = new('a', 128) },
         12,
         projectId + ".jar",
         new([Minecraft], [Fabric]),
-        [],
-        1,
+        dependencies ?? [],
+        rank,
         closureKnown);
 
     private sealed class FakeProvider(params ModArtifact[] artifacts) : IModMetadataProvider

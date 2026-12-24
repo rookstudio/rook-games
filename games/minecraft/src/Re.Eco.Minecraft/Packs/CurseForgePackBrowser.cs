@@ -47,10 +47,10 @@ internal sealed class CurseForgePackBrowser
         string? loader = null,
         CancellationToken ct = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(query);
+        ArgumentNullException.ThrowIfNull(query);
         limit = Math.Clamp(limit, 1, MaxSearchLimit);
         var url = $"{ApiBase}mods/search?gameId={MinecraftGameId}&classId={ModpackClassId}"
-            + $"&searchFilter={Uri.EscapeDataString(query.Trim())}"
+            + (string.IsNullOrWhiteSpace(query) ? "" : $"&searchFilter={Uri.EscapeDataString(query.Trim())}")
             + $"&pageSize={limit}&sortField={SortByPopularity}&sortOrder=desc";
         if (!string.IsNullOrWhiteSpace(minecraftVersion))
             url += $"&gameVersion={Uri.EscapeDataString(minecraftVersion.Trim())}";

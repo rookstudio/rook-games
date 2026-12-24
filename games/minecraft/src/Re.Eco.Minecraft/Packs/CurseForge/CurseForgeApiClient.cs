@@ -8,7 +8,12 @@ using ReLib.Mods.Providers.CurseForge;
 namespace Re.Eco.Minecraft.Packs.CurseForge;
 
 /// <summary>One CurseForge mod listing returned by the catalogue search endpoint.</summary>
-internal sealed record CurseForgeModHit(int ProjectId, string Name, string Description);
+internal sealed record CurseForgeModHit(
+    int ProjectId, string? Name, string? Summary, string? Slug, string? Author,
+    long? Downloads, string? WebsiteUrl, int? ClassId);
+
+internal sealed record CurseForgeProjectFiles(
+    CurseForgeModHit? Project, IReadOnlyList<CurseForgeFileMetadata> Files);
 
 /// <summary>Minimal key-aware CurseForge API transport for the Minecraft ecosystem. A configured
 /// key is sent as <c>x-api-key</c>; in the guest sandbox the host credential grant injects that
@@ -18,7 +23,6 @@ internal sealed class CurseForgeApiClient
     internal const string BaseUrl = "https://api.curseforge.com/v1/";
     private const int MinecraftGameId = 432;
     private const int PageSize = 50;
-    private const string ProviderName = "curseforge";
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
@@ -45,24 +49,42 @@ internal sealed class CurseForgeApiClient
         string? loader,
         CancellationToken ct = default)
     {
-        limit = Math.Clamp(limit, 1, 50);
-        offset = Math.Clamp(offset, 0, 10_000 - limit);
-        var url = $"{BaseUrl}mods/search?gameId={MinecraftGameId}"
-            + $"&searchFilter={Uri.EscapeDataString(query)}"
-            + $"&pageSize={limit}&index={offset}";
-        if (!string.IsNullOrWhiteSpace(minecraftVersion))
-            url += $"&gameVersion={Uri.EscapeDataString(minecraftVersion)}";
+        limit = Math.Clamp(limit, 1, 100);
+        offset = Math.Max(offset, 0);
+        if (offset >= 10_000)
+            return [];
+
+        var hits = new List<CurseForgeModHit>();
+        var index = offset;
+        var remaining = limit;
         var loaderType = LoaderType(loader);
-        if (loaderType != 0)
-            url += $"&modLoaderType={loaderType}";
-        var body = await GetJsonAsync<CurseForgeSearchResponse>(url, ct).ConfigureAwait(false);
-        return (body?.Data ?? [])
-            .Where(mod => mod.Id > 0 && mod.IsAvailable != false)
-            .Select(mod => new CurseForgeModHit(
-                mod.Id,
-                mod.Name ?? mod.Slug ?? mod.Id.ToString(CultureInfo.InvariantCulture),
-                mod.Summary ?? string.Empty))
-            .ToArray();
+        while (remaining > 0 && index < 10_000)
+        {
+            ct.ThrowIfCancellationRequested();
+            var pageSize = Math.Min(Math.Min(remaining, PageSize), 10_000 - index);
+            if (pageSize <= 0)
+                break;
+            var url = $"{BaseUrl}mods/search?gameId={MinecraftGameId}"
+                + $"&searchFilter={Uri.EscapeDataString(query ?? string.Empty)}"
+                + $"&pageSize={pageSize}&index={index}";
+            if (!string.IsNullOrWhiteSpace(minecraftVersion))
+                url += $"&gameVersion={Uri.EscapeDataString(minecraftVersion)}";
+            if (loaderType != 0)
+                url += $"&modLoaderType={loaderType}";
+            var body = await GetJsonAsync<CurseForgeSearchResponse>(url, ct).ConfigureAwait(false);
+            IReadOnlyList<CurseForgeModDto> page = body?.Data ?? [];
+            // The API filters unavailable mods on our side, so the returned hit count can be
+            // smaller than the requested page even when a later page exists; only a short raw
+            // response proves the result set ended.
+            hits.AddRange(page
+                .Where(mod => mod.Id > 0 && mod.IsAvailable != false)
+                .Select(MapProject));
+            index += pageSize;
+            remaining -= pageSize;
+            if (page.Count < pageSize)
+                break;
+        }
+        return hits.Take(limit).ToArray();
     }
 
     public async Task<CurseForgeFileMetadata?> GetFileMetadataAsync(
@@ -88,7 +110,7 @@ internal sealed class CurseForgeApiClient
         return MapFileMetadata(file, project, projectId);
     }
 
-    public async Task<IReadOnlyList<CurseForgeFileMetadata>> GetFileMetadataListAsync(
+    public async Task<CurseForgeProjectFiles> GetFilesAsync(
         int projectId,
         CancellationToken ct = default)
     {
@@ -113,15 +135,22 @@ internal sealed class CurseForgeApiClient
         }
         catch (CurseForgeApiException exception) when (exception.Status == HttpStatusCode.NotFound)
         {
-            return [];
+            return new(null, []);
         }
         if (files.Count == 0)
-            return [];
+            return new(null, []);
         var project = await TryGetProjectAsync(projectId, ct).ConfigureAwait(false);
-        return files.Select(file => MapFileMetadata(file, project, projectId)).ToArray();
+        return new(project is null ? null : MapProject(project),
+            files.Select(file => MapFileMetadata(file, project, projectId)).ToArray());
     }
 
-    private async Task<CurseForgeProjectDto?> TryGetProjectAsync(
+    private static CurseForgeModHit MapProject(CurseForgeModDto mod) => new(
+        mod.Id, mod.Name, mod.Summary, mod.Slug,
+        mod.Authors?.FirstOrDefault(author => !string.IsNullOrWhiteSpace(author.Name))?.Name,
+        mod.DownloadCount is >= 0 and < long.MaxValue ? (long)mod.DownloadCount.Value : null,
+        mod.Links?.WebsiteUrl, mod.ClassId);
+
+    private async Task<CurseForgeModDto?> TryGetProjectAsync(
         int projectId,
         CancellationToken ct)
     {
@@ -168,7 +197,7 @@ internal sealed class CurseForgeApiClient
 
     private static CurseForgeFileMetadata MapFileMetadata(
         CurseForgeFileDto file,
-        CurseForgeProjectDto? project,
+        CurseForgeModDto? project,
         int requestedProjectId)
     {
         var facets = file.GameVersions ?? [];
@@ -250,7 +279,7 @@ internal sealed class CurseForgeApiClient
     private sealed record CurseForgeProjectResponse
     {
         [JsonPropertyName("data")]
-        public CurseForgeProjectDto? Data { get; init; }
+        public CurseForgeModDto? Data { get; init; }
     }
 
     private sealed record CurseForgeFilesResponse
@@ -281,16 +310,16 @@ internal sealed class CurseForgeApiClient
 
         [JsonPropertyName("isAvailable")]
         public bool? IsAvailable { get; init; }
-    }
 
-    private sealed record CurseForgeProjectDto
-    {
-        [JsonPropertyName("id")]
-        public int Id { get; init; }
-
+        public IReadOnlyList<AuthorDto>? Authors { get; init; }
+        public double? DownloadCount { get; init; }
+        public LinksDto? Links { get; init; }
         [JsonPropertyName("classId")]
         public int? ClassId { get; init; }
     }
+
+    private sealed record AuthorDto(string? Name);
+    private sealed record LinksDto(string? WebsiteUrl);
 
     private sealed record CurseForgeFileDto
     {

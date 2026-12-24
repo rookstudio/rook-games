@@ -84,8 +84,58 @@ public sealed class CurseForgeMetadataProviderTests
         await act.Should().ThrowAsync<ModResolutionException>();
     }
 
+    [Fact]
+    public async Task ProjectResponseEnrichesInstalledArtifactWithoutAnExtraRequest()
+    {
+        const string project =
+            """
+            {"data":{"id":9,"name":"Just Enough Items","slug":"jei",
+            "summary":"Recipe browser","classId":6,"downloadCount":123456,
+            "links":{"websiteUrl":"https://www.curseforge.com/minecraft/mc-mods/jei"},
+            "authors":[{"name":"mezz"}]}}
+            """;
+        var handler = new CannedHandler(Files(File(
+            id: 500, modId: 9, name: "JEI 15.2", fileName: "jei.jar",
+            downloadUrl: "https://edge.forgecdn.net/files/500/1/jei.jar")), project);
+        var provider = new CurseForgeMetadataProvider("test-key", new HttpClient(handler));
+
+        var artifact = (await provider.GetVersionsAsync("9")).Should().ContainSingle().Subject;
+
+        artifact.Title.Should().Be("Just Enough Items");
+        artifact.DisplayName.Should().Be("JEI 15.2");
+        artifact.Author.Should().Be("mezz");
+        artifact.Downloads.Should().Be(123456);
+        artifact.Description.Should().Be("Recipe browser");
+        artifact.ProjectUrl.Should()
+            .Be(new Uri("https://www.curseforge.com/minecraft/mc-mods/jei"));
+        handler.Requests.Should().Be(
+            2, "the files page and the project response the API already returns for the list");
+    }
+
+    [Fact]
+    public async Task UnrelatedProjectWebsiteUrlIsRejectedInFavourOfTheOfficialSlugPage()
+    {
+        const string project =
+            """
+            {"data":{"id":9,"name":"Project","slug":"project","summary":"",
+            "classId":6,"links":{"websiteUrl":"https://evil.example/minecraft/mc-mods/project"}}}
+            """;
+        var handler = new CannedHandler(Files(File(
+            id: 1, modId: 9, name: "m", fileName: "m.jar",
+            downloadUrl: "https://edge.forgecdn.net/files/1/0/m.jar")), project);
+        var provider = new CurseForgeMetadataProvider("test-key", new HttpClient(handler));
+
+        var artifact = (await provider.GetVersionsAsync("9")).Single();
+
+        artifact.ProjectUrl.Should()
+            .Be(new Uri("https://www.curseforge.com/minecraft/mc-mods/project"));
+    }
+
     private static CurseForgeMetadataProvider Provider(string filesJson) =>
         new("test-key", new HttpClient(new CannedHandler(filesJson)));
+
+    private const string DefaultProjectJson =
+        """{"data":{"id":9,"name":"Project","slug":"project","summary":"","classId":6}}""";
 
     private static string Files(params string[] files) =>
         $$"""{ "data": [{{string.Join(",", files)}}] }""";
@@ -120,18 +170,20 @@ public sealed class CurseForgeMetadataProviderTests
     private static string Dependency(int modId, int relationType) =>
         $$"""{ "modId": {{modId}}, "relationType": {{relationType}} }""";
 
-    private sealed class CannedHandler(string filesJson) : HttpMessageHandler
+    private sealed class CannedHandler(
+        string filesJson,
+        string projectJson = CurseForgeMetadataProviderTests.DefaultProjectJson) : HttpMessageHandler
     {
-        private const string ProjectJson =
-            """{"data":{"id":9,"name":"Project","slug":"project","summary":"","classId":6}}""";
+        public int Requests { get; private set; }
 
         protected override Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            Requests++;
             var path = request.RequestUri?.AbsolutePath ?? "";
             var json = path.EndsWith("/files", StringComparison.Ordinal)
                 ? filesJson
-                : ProjectJson;
+                : projectJson;
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent(json, Encoding.UTF8, "application/json"),

@@ -137,7 +137,8 @@ public sealed class InstanceModSearchServiceTests
     public async Task ReLibAdapterForwardsCompatibilityCancellationAndReturnsMetadataOnlyProjection()
     {
         var reLib = new FakeReLibProvider();
-        var adapter = new ReLibModrinthSearchProvider(reLib);
+        using var http = new HttpClient();
+        var adapter = new ReLibModrinthSearchProvider(reLib, http);
         using var cancellation = new CancellationTokenSource();
 
         var results = await adapter.SearchAsync(
@@ -147,9 +148,14 @@ public sealed class InstanceModSearchServiceTests
             .Be(("optimization", 20, 0, "1.20.1", "fabric"));
         reLib.LastCancellationToken.Should().Be(cancellation.Token);
         results.Should().Equal(new ModSearchHit(
-            "modrinth", "sodium", "Sodium", "Renderer optimization"));
+            "modrinth", "sodium", "Sodium", "Renderer optimization")
+        {
+            Author = "author",
+            Downloads = 42,
+            ProjectUrl = "https://modrinth.com/project/sodium",
+        });
         typeof(ModSearchHit).GetProperties().Select(property => property.Name).Should()
-            .Equal("Provider", "ProjectId", "Title", "Summary");
+            .Equal("Provider", "ProjectId", "Title", "Summary", "Author", "Downloads", "ProjectUrl");
     }
 
     private sealed class FakeSearchProvider(

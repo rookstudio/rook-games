@@ -79,6 +79,18 @@ internal sealed class MinecraftModRegistry
                 state, provider, projectId, instance.GameVersion, Loader(instance), token),
             ct);
 
+    /// <summary>Toggles several requested roots in one revision, refusing the whole batch before a
+    /// write when any root is unknown or a disabled root remains required by an enabled mod.</summary>
+    public Task<PendingModRevision> SetEnabledAsync(
+        string instanceId,
+        IReadOnlyList<(string Provider, string ProjectId)> mods,
+        bool enabled,
+        CancellationToken ct = default) => ChangeAsync(
+            instanceId,
+            (state, instance, token) => _planner.SetEnabledAsync(
+                state, mods, enabled, instance.GameVersion, Loader(instance), token),
+            ct);
+
     public Task<PendingModRevision> UpdateAsync(
         string instanceId,
         string provider,
@@ -97,9 +109,9 @@ internal sealed class MinecraftModRegistry
                 state, instance.GameVersion, Loader(instance), token),
             ct);
 
-    /// <summary>Resolves an explicit desired set without writing the pending revision. The content
-    /// capability uses this to answer what an install would do while the game's existing command
-    /// remains the only mutation path.</summary>
+    /// <summary>Resolves the incoming roots against the instance's existing roots without writing
+    /// the pending revision. Existing unrelated roots keep their disabled state and pins, a
+    /// repeated selection is idempotent, and every enabled root resolves in one shared closure.</summary>
     public async Task<PendingModRevision> PlanAsync(
         string instanceId,
         IReadOnlyList<RequestedModRoot> roots,
@@ -108,22 +120,72 @@ internal sealed class MinecraftModRegistry
         ArgumentNullException.ThrowIfNull(roots);
         var instance = await InstanceAsync(instanceId, ct).ConfigureAwait(false);
         var current = await GetAsync(instance.Id, ct).ConfigureAwait(false);
-        var merged = current.Requested
-            .ToDictionary(
-                root => (root.Provider, root.ProjectId),
-                root => root);
-        foreach (var root in roots)
-            merged[(root.Provider, root.ProjectId)] = root;
-        return await _planner.PlanAsync(
-                current,
-                merged.Values
-                    .OrderBy(root => root.Provider, StringComparer.Ordinal)
-                    .ThenBy(root => root.ProjectId, StringComparer.Ordinal)
-                    .ToArray(),
-                instance.GameVersion,
-                Loader(instance),
+        return await ResolveMergedAsync(current, roots, instance, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>The platform catalog's additive install path: merges the selections into the
+    /// instance's existing requested roots, resolves the whole desired set once, and writes one
+    /// pending revision. Unlike <see cref="AddAsync"/> — the single-root CLI add that refuses a
+    /// duplicate — a selection that is already requested is idempotent, and a refusal leaves the
+    /// durable state untouched because nothing is written until the full closure resolves.</summary>
+    public async Task<PendingModRevision> MergeAsync(
+        string instanceId,
+        IReadOnlyList<RequestedModRoot> roots,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(roots);
+        return await ChangeAsync(
+                instanceId,
+                (state, instance, token) => ResolveMergedAsync(state, roots, instance, token),
                 ct)
             .ConfigureAwait(false);
+    }
+
+    private Task<PendingModRevision> ResolveMergedAsync(
+        MinecraftModDesiredState current,
+        IReadOnlyList<RequestedModRoot> roots,
+        MinecraftInstance instance,
+        CancellationToken ct) =>
+        _planner.PlanAsync(
+            current,
+            MergeRoots(current.Requested, roots),
+            instance.GameVersion,
+            Loader(instance),
+            ct);
+
+    /// <summary>Adds the incoming roots to the existing requested set by provider:project key.
+    /// Existing unrelated roots are carried over unchanged; a selected existing root keeps its pin
+    /// unless the selection names a new one, and the selection's enabled flag applies to it.</summary>
+    internal static RequestedModRoot[] MergeRoots(
+        IReadOnlyList<RequestedModRoot> existing,
+        IReadOnlyList<RequestedModRoot> incoming)
+    {
+        ArgumentNullException.ThrowIfNull(existing);
+        ArgumentNullException.ThrowIfNull(incoming);
+        var merged = new Dictionary<(string Provider, string ProjectId), RequestedModRoot>();
+        foreach (var root in existing)
+            merged[(root.Provider, root.ProjectId)] = root;
+        foreach (var root in incoming)
+        {
+            var key = (root.Provider, root.ProjectId);
+            string? pin;
+            if (!string.IsNullOrWhiteSpace(root.PinnedFileId))
+            {
+                pin = root.PinnedFileId.Trim();
+            }
+            else
+            {
+                pin = merged.TryGetValue(key, out var prior) ? prior.PinnedFileId : null;
+            }
+
+            merged[key] = new RequestedModRoot(
+                root.Provider, root.ProjectId, root.Enabled, pin);
+        }
+
+        return merged.Values
+            .OrderBy(root => root.Provider, StringComparer.Ordinal)
+            .ThenBy(root => root.ProjectId, StringComparer.Ordinal)
+            .ToArray();
     }
 
     public async Task<MinecraftModDesiredState> ConfirmAppliedAsync(

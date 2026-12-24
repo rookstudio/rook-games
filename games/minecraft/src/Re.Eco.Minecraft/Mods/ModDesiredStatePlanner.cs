@@ -35,7 +35,10 @@ internal sealed class ModDesiredStatePlanner
         var root = new ModKey(provider, projectId);
         var requested = Roots(current);
         if (requested.ContainsKey(root))
-            throw new ModResolutionException($"Mod '{root}' is already requested.");
+            throw new ModResolutionException(
+                $"Mod '{root}' is already requested.",
+                ModConflictKind.Duplicate,
+                root.ToString());
         var pin = string.IsNullOrWhiteSpace(pinnedVersion) ? null : pinnedVersion.Trim();
         requested.Add(root, new RequestedModRoot(root.Provider, root.ProjectId, PinnedFileId: pin));
         var pending = await ResolveAsync(current, requested.Values, minecraftVersion, loader, ct)
@@ -88,7 +91,8 @@ internal sealed class ModDesiredStatePlanner
         var requested = Roots(current);
         var key = new ModKey(provider, projectId);
         if (!requested.Remove(key))
-            throw new ModResolutionException($"Mod '{key}' is not requested.");
+            throw new ModResolutionException(
+                $"Mod '{key}' is not requested.", ModConflictKind.Missing, key.ToString());
         return ResolveAsync(current, requested.Values, minecraftVersion, loader, ct);
     }
 
@@ -99,7 +103,7 @@ internal sealed class ModDesiredStatePlanner
         string minecraftVersion,
         string loader,
         CancellationToken ct = default) =>
-        SetEnabledAsync(current, new(provider, projectId), true, minecraftVersion, loader, ct);
+        SetEnabledAsync(current, [(provider, projectId)], true, minecraftVersion, loader, ct);
 
     public Task<PendingModRevision> DisableAsync(
         MinecraftModDesiredState current,
@@ -108,7 +112,7 @@ internal sealed class ModDesiredStatePlanner
         string minecraftVersion,
         string loader,
         CancellationToken ct = default) =>
-        SetEnabledAsync(current, new(provider, projectId), false, minecraftVersion, loader, ct);
+        SetEnabledAsync(current, [(provider, projectId)], false, minecraftVersion, loader, ct);
 
     public Task<PendingModRevision> UpdateAsync(
         MinecraftModDesiredState current,
@@ -122,7 +126,8 @@ internal sealed class ModDesiredStatePlanner
         var key = new ModKey(provider, projectId);
         var requested = Roots(current);
         if (!requested.TryGetValue(key, out var existing))
-            throw new ModResolutionException($"Mod '{key}' is not requested.");
+            throw new ModResolutionException(
+                $"Mod '{key}' is not requested.", ModConflictKind.Missing, key.ToString());
         // An explicit update means "bring this root to its newest compatible release"; keeping the
         // old pin would silently make the command a no-op.
         requested[key] = existing with { PinnedFileId = null };
@@ -162,10 +167,16 @@ internal sealed class ModDesiredStatePlanner
                 root.PinnedFileId))
             .OrderBy(root => new ModKey(root.Provider, root.ProjectId))
             .ToArray();
-        if (roots.Select(root => new ModKey(root.Provider, root.ProjectId)).Distinct().Count()
-            != roots.Length)
+        var duplicates = roots
+            .Select(root => new ModKey(root.Provider, root.ProjectId))
+            .GroupBy(key => key)
+            .Where(group => group.Count() > 1)
+            .Select(group => group.Key.ToString())
+            .ToArray();
+        if (duplicates.Length != 0)
         {
-            throw new ModResolutionException("Requested mod roots must be unique.");
+            throw new ModResolutionException(
+                "Requested mod roots must be unique.", ModConflictKind.Duplicate, duplicates);
         }
         var rootPins = roots.ToDictionary(
             root => new ModKey(root.Provider, root.ProjectId),
@@ -173,15 +184,32 @@ internal sealed class ModDesiredStatePlanner
         var resolved = new Dictionary<ModKey, ModArtifact>();
         foreach (var root in roots.Where(root => root.Enabled))
         {
-            foreach (var artifact in await ResolveClosureAsync(
-                new(root.Provider, root.ProjectId), minecraftVersion, loader, rootPins, ct).ConfigureAwait(false))
+            IReadOnlyList<ModArtifact> closure;
+            try
+            {
+                closure = await ResolveClosureAsync(
+                        new(root.Provider, root.ProjectId), minecraftVersion, loader, rootPins, ct)
+                    .ConfigureAwait(false);
+            }
+            catch (ModResolutionException exception)
+            {
+                var rootId = $"{root.Provider}:{root.ProjectId}";
+                throw exception.InvolvedIds.Contains(rootId, StringComparer.Ordinal)
+                    ? exception
+                    : exception.WithInvolved(rootId);
+            }
+
+            foreach (var artifact in closure)
             {
                 var key = Key(artifact);
                 if (resolved.TryGetValue(key, out var existing)
                     && (!string.Equals(existing.FileId, artifact.FileId, StringComparison.Ordinal)
                         || !string.Equals(existing.Version, artifact.Version, StringComparison.Ordinal)))
                 {
-                    throw new ModResolutionException($"Incompatible versions were resolved for '{key}'.");
+                    throw new ModResolutionException(
+                        $"Incompatible versions were resolved for '{key}'.",
+                        ModConflictKind.Incompatible,
+                        key.ToString());
                 }
                 resolved[key] = artifact;
             }
@@ -190,6 +218,7 @@ internal sealed class ModDesiredStatePlanner
         var pins = resolved.OrderBy(pair => pair.Key)
             .Select(pair => new ModPin(pair.Value))
             .ToArray();
+        ValidateDisabledRequestedAreNotRequired(roots, resolved);
         ValidateRelations(pins);
         var revision = checked(current.Revision + 1);
         var recipe = ModGeneration.Build(pins);
@@ -218,8 +247,11 @@ internal sealed class ModDesiredStatePlanner
             if (resolved.ContainsKey(key)) return;
             if (!visiting.Add(key))
             {
-                var cycle = path.Reverse().Append(key).Select(value => value.ToString());
-                throw new ModResolutionException("Required dependency cycle: " + string.Join(" -> ", cycle));
+                var cycle = path.Reverse().Append(key).Select(value => value.ToString()).ToArray();
+                throw new ModResolutionException(
+                    "Required dependency cycle: " + string.Join(" -> ", cycle),
+                    ModConflictKind.Cycle,
+                    cycle);
             }
 
             path.Push(key);
@@ -264,7 +296,9 @@ internal sealed class ModDesiredStatePlanner
                 .FirstOrDefault();
             if (artifact is null)
                 throw new ModResolutionException(
-                    $"No version of '{key}' supports Minecraft '{minecraftVersion}' with '{loader}'.");
+                    $"No version of '{key}' supports Minecraft '{minecraftVersion}' with '{loader}'.",
+                    ModConflictKind.Missing,
+                    key.ToString());
         }
         else
         {
@@ -280,7 +314,9 @@ internal sealed class ModDesiredStatePlanner
             if (artifact is null)
                 throw new ModResolutionException(
                     $"No version of '{key}' matches pinned version '{pinnedFileId}' for Minecraft "
-                    + $"'{minecraftVersion}' with '{loader}'.");
+                    + $"'{minecraftVersion}' with '{loader}'.",
+                    ModConflictKind.Missing,
+                    key.ToString());
         }
         ValidateArtifact(artifact);
         return artifact;
@@ -293,25 +329,76 @@ internal sealed class ModDesiredStatePlanner
         {
             var key = new ModKey(root.Provider, root.ProjectId);
             if (!result.TryAdd(key, root))
-                throw new ModResolutionException($"Duplicate requested mod root '{key}'.");
+                throw new ModResolutionException(
+                    $"Duplicate requested mod root '{key}'.",
+                    ModConflictKind.Duplicate,
+                    key.ToString());
         }
         return result;
     }
 
-    private Task<PendingModRevision> SetEnabledAsync(
+    /// <summary>Enables or disables every named requested root in one revision. Every selector is
+    /// validated before any state is built, and a disabled root that the enabled closure still
+    /// requires is refused instead of being reported as disabled while remaining in the lock.</summary>
+    public Task<PendingModRevision> SetEnabledAsync(
         MinecraftModDesiredState current,
-        ModKey key,
+        IReadOnlyList<(string Provider, string ProjectId)> mods,
         bool enabled,
         string minecraftVersion,
         string loader,
-        CancellationToken ct)
+        CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(current);
+        ArgumentNullException.ThrowIfNull(mods);
+        if (mods.Count == 0)
+            throw new ModResolutionException("Select at least one requested mod to toggle.");
         var requested = Roots(current);
-        if (!requested.TryGetValue(key, out var existing))
-            throw new ModResolutionException($"Mod '{key}' is not requested.");
-        requested[key] = existing with { Enabled = enabled };
+        var keys = new List<ModKey>(mods.Count);
+        foreach (var (provider, projectId) in mods)
+        {
+            var key = new ModKey(provider, projectId);
+            if (!requested.ContainsKey(key))
+                throw new ModResolutionException(
+                    $"Mod '{key}' is not requested.",
+                    ModConflictKind.Missing,
+                    key.ToString());
+            keys.Add(key);
+        }
+        foreach (var key in keys.Distinct())
+            requested[key] = requested[key] with { Enabled = enabled };
         return ResolveAsync(current, requested.Values, minecraftVersion, loader, ct);
+    }
+
+    /// <summary>A disabled requested root that the enabled closure still needs would be reported as
+    /// disabled while its exact file stays in the lock. Refuse it before a revision is built, naming
+    /// the enabled mods that require it.</summary>
+    private static void ValidateDisabledRequestedAreNotRequired(
+        IReadOnlyList<RequestedModRoot> roots,
+        IReadOnlyDictionary<ModKey, ModArtifact> resolved)
+    {
+        foreach (var root in roots.Where(root => !root.Enabled))
+        {
+            var key = new ModKey(root.Provider, root.ProjectId);
+            if (!resolved.ContainsKey(key))
+                continue;
+            var dependents = resolved.Values
+                .Where(artifact => artifact.Dependencies.Any(dependency =>
+                    dependency.Relation == ModRelation.Required
+                    && new ModKey(dependency.Provider, dependency.ProjectId) == key))
+                .Select(Key)
+                .Distinct()
+                .OrderBy(value => value)
+                .Select(value => value.ToString())
+                .ToArray();
+            var reason = dependents.Length == 0
+                ? "another enabled mod requires it"
+                : string.Join(", ", dependents.Select(id => $"'{id}'"))
+                    + (dependents.Length == 1 ? " requires it" : " require it");
+            throw new ModResolutionException(
+                $"Mod '{key}' cannot be disabled because {reason}.",
+                ModConflictKind.Missing,
+                [key.ToString(), .. dependents]);
+        }
     }
 
     private static void ValidateRelations(IEnumerable<ModPin> pins)
@@ -323,9 +410,21 @@ internal sealed class ModDesiredStatePlanner
             var related = new ModKey(dependency.Provider, dependency.ProjectId);
             if (dependency.Relation == ModRelation.Required
                 && (!enabled.TryGetValue(related, out var required) || !required.Enabled))
-                throw new ModResolutionException($"'{Key(pin.Artifact)}' requires enabled mod '{related}'.");
+            {
+                throw new ModResolutionException(
+                    $"'{Key(pin.Artifact)}' requires enabled mod '{related}'.",
+                    ModConflictKind.Missing,
+                    Key(pin.Artifact).ToString(),
+                    related.ToString());
+            }
             if (dependency.Relation == ModRelation.Conflicts && enabled.ContainsKey(related))
-                throw new ModResolutionException($"'{Key(pin.Artifact)}' conflicts with '{related}'.");
+            {
+                throw new ModResolutionException(
+                    $"'{Key(pin.Artifact)}' conflicts with '{related}'.",
+                    ModConflictKind.Incompatible,
+                    Key(pin.Artifact).ToString(),
+                    related.ToString());
+            }
         }
     }
 
@@ -338,11 +437,17 @@ internal sealed class ModDesiredStatePlanner
 
     internal static void ValidateArtifact(ModArtifact artifact)
     {
+        var id = $"{artifact.Provider}:{artifact.ProjectId}";
         if (!artifact.DependencyClosureKnown)
             throw new ModAuthorityException(
-                $"'{Key(artifact)}' does not publish a provably complete dependency closure.");
+                $"'{Key(artifact)}' does not publish a provably complete dependency closure.",
+                ModConflictKind.Other,
+                id);
         if (artifact.ExactSize <= 0)
-            throw new ModAuthorityException($"'{Key(artifact)}' publishes no positive exact byte size.");
+            throw new ModAuthorityException(
+                $"'{Key(artifact)}' publishes no positive exact byte size.",
+                ModConflictKind.Other,
+                id);
         Required(artifact.Provider, "provider name");
         Required(artifact.ProjectId, "project id");
         Required(artifact.FileId, "file id");
@@ -351,15 +456,23 @@ internal sealed class ModDesiredStatePlanner
             || artifact.DownloadUrl.Scheme != Uri.UriSchemeHttps
             || !string.IsNullOrEmpty(artifact.DownloadUrl.UserInfo))
             throw new ModAuthorityException(
-                $"'{Key(artifact)}' publishes no official credential-free HTTPS download URL.");
+                $"'{Key(artifact)}' publishes no official credential-free HTTPS download URL.",
+                ModConflictKind.Other,
+                id);
         if (artifact.ProvenanceUrl is null || !artifact.ProvenanceUrl.IsAbsoluteUri
             || artifact.ProvenanceUrl.Scheme != Uri.UriSchemeHttps
             || !string.IsNullOrEmpty(artifact.ProvenanceUrl.UserInfo))
-            throw new ModAuthorityException($"'{Key(artifact)}' publishes no credential-free HTTPS provenance URL.");
+            throw new ModAuthorityException(
+                $"'{Key(artifact)}' publishes no credential-free HTTPS provenance URL.",
+                ModConflictKind.Other,
+                id);
         FileName(artifact.FileName);
         if (!SupportedHashes.Any(algorithm =>
             artifact.Hashes.TryGetValue(algorithm, out var digest) && ValidDigest(algorithm, digest)))
-            throw new ModAuthorityException($"'{Key(artifact)}' publishes no supported digest.");
+            throw new ModAuthorityException(
+                $"'{Key(artifact)}' publishes no supported digest.",
+                ModConflictKind.Other,
+                id);
     }
 
     internal static (string Algorithm, string Digest) PreferredHash(ModArtifact artifact)

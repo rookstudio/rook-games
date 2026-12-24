@@ -114,13 +114,7 @@ public sealed class MinecraftPlugin : IPlugin
         _worldRoot = worldRoot;
         _engine = new MinecraftEngine(_http, _metadata, _metadataCache, _javaLocator);
 
-        // ReLib's Modrinth provider claims two one-time properties on the transport it is given -
-        // BaseAddress and a User-Agent - and BaseAddress may only be set before that client sends
-        // its first request. Building it here, once, while the plugin is assembled, keeps that
-        // claim out of whichever command happens to run first and, more importantly, stops every
-        // later command from building a second provider over an already-used client, which throws
-        // rather than searches. The plugin owns the transport, so it settles this here.
-        _modSearch = new ReLibModrinthSearchProvider(new ModrinthModProvider(_http));
+        _modSearch = new ReLibModrinthSearchProvider(new ModrinthModProvider(_http), _http);
     }
 
     /// <inheritdoc />
@@ -207,6 +201,11 @@ public sealed class MinecraftPlugin : IPlugin
     /// than capture the raw registration store, which is not the store the host exposes.</summary>
     internal IStore ActiveStore => _store ?? throw new InvalidOperationException(
         "The Minecraft plugin store is not active.");
+
+    /// <summary>Whether mod and content discovery may query CurseForge in this deployment: a
+    /// configured key or the guest host credential grant is available. A profile reports the
+    /// catalog as unavailable otherwise rather than offering a search that can only be refused.</summary>
+    internal bool CurseForgeSearchAvailable => _curseForgeAvailable;
 
     /// <summary>The active instance registry, so a snapshot resolves an instance's storage root and
     /// game version from the same durable descriptors every other command reads.</summary>

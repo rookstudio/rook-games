@@ -168,6 +168,33 @@ public sealed class ModDesiredStatePlannerTests
     }
 
     [Fact]
+    public async Task DisablingARequestedRootRequiredByAnotherRootIsRefusedButBulkDisableTogetherSucceeds()
+    {
+        var root = Artifact("root", dependencies: [new("modrinth", "library", ModRelation.Required)]);
+        var library = Artifact("library");
+        var planner = new ModDesiredStatePlanner([new FakeProvider(root, library)]);
+        var addedLibrary = (await planner.AddAsync(
+            new(), "modrinth", "library", Minecraft, Fabric)).State;
+        var state = (await planner.AddAsync(
+            addedLibrary, "modrinth", "root", Minecraft, Fabric)).State;
+
+        var disable = async () => await planner.DisableAsync(
+            state, "modrinth", "library", Minecraft, Fabric);
+        await disable.Should().ThrowAsync<ModResolutionException>()
+            .WithMessage("*cannot be disabled*require*");
+
+        var together = await planner.SetEnabledAsync(
+            state,
+            [("modrinth", "library"), ("modrinth", "root")],
+            enabled: false,
+            minecraftVersion: Minecraft,
+            loader: Fabric);
+
+        together.State.Requested.Should().OnlyContain(request => !request.Enabled);
+        together.Lock.Mods.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task ConflictingEnabledModsAreRefused()
     {
         var first = Artifact("first", dependencies: [new("modrinth", "second", ModRelation.Conflicts)]);

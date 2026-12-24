@@ -132,7 +132,11 @@ internal sealed class ModrinthMetadataProvider : IModMetadataProvider
             Dependencies: dependencies,
             // Recency is the "latest" signal: the planner picks the highest rank first.
             Rank: version.DatePublished.UtcTicks,
-            DependencyClosureKnown: closureKnown);
+            DependencyClosureKnown: closureKnown)
+        {
+            DisplayName = string.IsNullOrWhiteSpace(version.Name) ? null : version.Name.Trim(),
+            ProjectUrl = ModProjectUrls.Modrinth(projectId),
+        };
     }
 }
 
@@ -146,6 +150,9 @@ internal sealed record ModrinthVersion
 
     [JsonPropertyName("version_number")]
     public string VersionNumber { get; init; } = string.Empty;
+
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
 
     [JsonPropertyName("game_versions")]
     public IReadOnlyList<string>? GameVersions { get; init; }

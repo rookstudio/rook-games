@@ -62,20 +62,9 @@ internal sealed class ModrinthPackBrowser
         string? loader = null,
         CancellationToken ct = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(query);
+        ArgumentNullException.ThrowIfNull(query);
         limit = Math.Clamp(limit, 1, MaxSearchLimit);
-        var facets = new List<IReadOnlyList<string>>
-        {
-            new[] { "project_type:modpack" },
-        };
-        if (!string.IsNullOrWhiteSpace(minecraftVersion))
-            facets.Add([$"versions:{minecraftVersion}"]);
-        if (!string.IsNullOrWhiteSpace(loader))
-            facets.Add([$"categories:{loader}"]);
-
-        var url = $"{ApiBase}search?query={Uri.EscapeDataString(query.Trim())}"
-            + $"&limit={limit}&index=relevance"
-            + $"&facets={Uri.EscapeDataString(JsonSerializer.Serialize(facets))}";
+        var url = ModrinthSearchResponse.Url("modpack", query, limit, 0, minecraftVersion, loader);
         using var response = await GetAsync(url, ct).ConfigureAwait(false);
         var body = await response.Content.ReadFromJsonAsync<ModrinthSearchResponse>(Json, ct)
             .ConfigureAwait(false)
@@ -341,6 +330,17 @@ internal sealed record ModrinthSearchResponse
 {
     [JsonPropertyName("hits")]
     public IReadOnlyList<ModrinthHit>? Hits { get; init; }
+
+    internal static string Url(string type, string query, int limit, int offset, string? version, string? loader)
+    {
+        var facets = new List<string[]> { new[] { $"project_type:{type}" } };
+        if (!string.IsNullOrWhiteSpace(version)) facets.Add([$"versions:{version}"]);
+        if (!string.IsNullOrWhiteSpace(loader)) facets.Add([$"categories:{loader}"]);
+        return $"https://api.modrinth.com/v2/search?query={Uri.EscapeDataString(query.Trim())}"
+            + $"&limit={limit}&index={(string.IsNullOrWhiteSpace(query) ? "downloads" : "relevance")}"
+            + (offset > 0 ? $"&offset={offset}" : "")
+            + $"&facets={Uri.EscapeDataString(JsonSerializer.Serialize(facets))}";
+    }
 }
 
 internal sealed record ModrinthHit

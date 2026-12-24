@@ -155,6 +155,19 @@ public sealed class ModrinthMetadataProviderTests
     }
 
     [Fact]
+    public async Task VersionDisplayNameAndCanonicalProjectPageAreCaptured()
+    {
+        var provider = Provider(Versions(Version(id: "ver-1", name: "Sodium 0.5.11")));
+
+        var artifact = (await provider.GetVersionsAsync("root")).Single();
+
+        artifact.DisplayName.Should().Be("Sodium 0.5.11");
+        artifact.ProjectUrl.Should().Be(new Uri("https://modrinth.com/project/root"));
+        artifact.Author.Should().BeNull();
+        artifact.Downloads.Should().BeNull();
+    }
+
+    [Fact]
     public async Task SearchIsDelegatedToTheNeutralDiscoverySeam()
     {
         var search = new RecordingSearch();
@@ -179,11 +192,15 @@ public sealed class ModrinthMetadataProviderTests
         string versionNumber = "1.0",
         string[]? files = null,
         string[]? dependencies = null,
-        string published = "2021-01-01T00:00:00Z") =>
-        $$"""
+        string published = "2021-01-01T00:00:00Z",
+        string? name = null)
+    {
+        var nameField = name is null ? "" : $"\"name\": \"{name}\",";
+        return $$"""
         {
           "id": "{{id}}",
           "project_id": "canonical-{{id}}",
+          {{nameField}}
           "version_number": "{{versionNumber}}",
           "game_versions": ["1.20.1"],
           "loaders": ["fabric"],
@@ -192,6 +209,7 @@ public sealed class ModrinthMetadataProviderTests
           "dependencies": [{{string.Join(",", dependencies ?? [])}}]
         }
         """;
+    }
 
     private static string File(
         string filename,

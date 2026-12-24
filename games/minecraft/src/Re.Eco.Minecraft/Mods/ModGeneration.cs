@@ -40,7 +40,9 @@ internal static class ModGeneration
                 .Count();
             if (files > 1)
                 throw new ModResolutionException(
-                    $"Mod file name collision '{group.Key}' in a complete generation.");
+                    $"Mod file name collision '{group.Key}' in a complete generation.",
+                    ModConflictKind.Incompatible,
+                    group.Select(pin => $"{pin.Artifact.Provider}:{pin.Artifact.ProjectId}").ToArray());
             distinct.Add(group.First());
         }
 
