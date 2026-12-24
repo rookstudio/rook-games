@@ -14,6 +14,9 @@ internal static class MinecraftLauncherView
 {
     /// <summary>Stable fact keys a surface may render without parsing a label.</summary>
     internal const string LoaderFact = "loader";
+    internal const string LoaderUidFact = "loaderUid";
+    internal const string LoaderVersionFact = "loaderVersion";
+    internal const string LoaderNameFact = "loaderName";
     internal const string LoaderSummaryFact = "loaderSummary";
     internal const string SideFact = "side";
     internal const string JavaFact = "java";
@@ -40,8 +43,32 @@ internal static class MinecraftLauncherView
     public static LauncherInstanceView Instance(
         MinecraftInstance instance,
         bool selected,
-        ImageRef? image = null) =>
-        new(
+        ImageRef? image = null)
+    {
+        var facts = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [LoaderFact] = LoaderToken(instance.Loader),
+            [LoaderSummaryFact] = LoaderSummary(instance.Loader),
+            [SideFact] = "client",
+            [JavaFact] = JavaSummary(instance.Java),
+            [MemoryFact] =
+                $"{instance.Launch.MinimumMemoryMiB}-{instance.Launch.MaximumMemoryMiB} MiB",
+            [WindowFact] = WindowSummary(instance.Launch),
+            [ServerFact] = ServerSummary(instance.Launch),
+            [QuickPlayWorldFact] = QuickPlaySummary(instance.Launch),
+            [JvmArgsFact] = JvmArgsSummary(instance.Launch),
+            [EnvironmentFact] = EnvironmentSummary(instance.Launch),
+            [HooksFact] = HooksSummary(instance.Launch),
+            [GroupFact] = instance.Group ?? "ungrouped",
+            [NotesFact] = instance.Notes ?? "none",
+            [ComponentsFact] = ComponentsSummary(instance),
+        };
+        if (instance.Loader is { } loader)
+        {
+            facts[LoaderUidFact] = loader.Uid;
+            facts[LoaderVersionFact] = loader.Version;
+        }
+        return new LauncherInstanceView(
             instance.Id,
             instance.DisplayName,
             MinecraftReadiness.EcosystemId,
@@ -51,26 +78,10 @@ internal static class MinecraftLauncherView
             instance.Install.PendingSeal is not null,
             instance.SelectedAccountId)
         {
-            Facts = new Dictionary<string, string>(StringComparer.Ordinal)
-            {
-                [LoaderFact] = LoaderToken(instance.Loader),
-                [LoaderSummaryFact] = LoaderSummary(instance.Loader),
-                [SideFact] = "client",
-                [JavaFact] = JavaSummary(instance.Java),
-                [MemoryFact] =
-                    $"{instance.Launch.MinimumMemoryMiB}-{instance.Launch.MaximumMemoryMiB} MiB",
-                [WindowFact] = WindowSummary(instance.Launch),
-                [ServerFact] = ServerSummary(instance.Launch),
-                [QuickPlayWorldFact] = QuickPlaySummary(instance.Launch),
-                [JvmArgsFact] = JvmArgsSummary(instance.Launch),
-                [EnvironmentFact] = EnvironmentSummary(instance.Launch),
-                [HooksFact] = HooksSummary(instance.Launch),
-                [GroupFact] = instance.Group ?? "ungrouped",
-                [NotesFact] = instance.Notes ?? "none",
-                [ComponentsFact] = ComponentsSummary(instance),
-            },
+            Facts = facts,
             Image = image,
         };
+    }
 
     /// <summary>The human loader name for a pinned loader uid. Falls back to the raw uid for a
     /// loader this surface does not name, so an unexpected pin is shown honestly rather than
@@ -84,6 +95,11 @@ internal static class MinecraftLauncherView
         WellKnownUids.LiteLoader => "LiteLoader",
         _ => uid,
     };
+
+    /// <summary>The human loader name a target shows, including Vanilla when no loader is pinned.
+    /// Unlike <see cref="LoaderToken"/>, this value is display text and never a machine token.</summary>
+    public static string LoaderDisplayName(MinecraftLoader? loader) =>
+        loader is null ? "Vanilla" : LoaderName(loader.Uid);
 
     /// <summary>The lowercase loader token a diagnostics rule filter matches, or vanilla.</summary>
     public static string LoaderToken(MinecraftLoader? loader) =>

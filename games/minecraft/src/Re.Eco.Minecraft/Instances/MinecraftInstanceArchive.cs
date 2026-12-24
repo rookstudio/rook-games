@@ -291,7 +291,7 @@ internal sealed class MinecraftInstanceArchive
             var launch = ParseLaunch(config);
             var (java, javaDeclared) = ParseJava(config);
             var displayName = ResolveDisplayName(name, config, pack.Name, source);
-            var id = MinecraftInstanceRules.Canonicalize(displayName, nameof(name));
+            var id = MinecraftInstanceRules.CreateId(displayName, nameof(name));
 
             MinecraftInstance? existing;
             try
@@ -356,10 +356,10 @@ internal sealed class MinecraftInstanceArchive
                     MaxTotalBytes = MaxTotalBytes,
                     RejectLinks = true,
                 },
-                index.GameRoot,
+                index.ExtractPrefix,
                 ct).ConfigureAwait(false);
 
-            var (files, bytes) = PruneStaging(staging);
+            var (files, bytes) = PruneStaging(staging, index.FlatGameRoot);
             if (created && !rootExisted)
             {
                 Directory.Move(staging, storageRoot);
@@ -768,7 +768,8 @@ internal sealed class MinecraftInstanceArchive
     // ── Import helpers ─────────────────────────────────────────────────────
 
     private sealed record ArchiveIndex(
-        string GameRoot,
+        string? ExtractPrefix,
+        bool FlatGameRoot,
         ZipArchiveEntry ComponentEntry,
         ZipArchiveEntry? ConfigEntry);
 
@@ -779,11 +780,9 @@ internal sealed class MinecraftInstanceArchive
                 ImportErrorCode,
                 $"The archive has more than {MaxArchiveEntries} entries.");
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        ZipArchiveEntry? components = null;
-        ZipArchiveEntry? config = null;
+        var entries = new List<(ZipArchiveEntry Entry, string Path)>(archive.Entries.Count);
+        var files = new Dictionary<string, ZipArchiveEntry>(StringComparer.Ordinal);
         long total = 0;
-        var hasDotRoot = false;
-        var hasPlainRoot = false;
         foreach (var entry in archive.Entries)
         {
             if (!PathSafety.TryRelative(entry.FullName, out var normalized))
@@ -813,31 +812,121 @@ internal sealed class MinecraftInstanceArchive
                     ImportErrorCode,
                     $"Duplicate or case-colliding archive entries: '{entry.FullName}'.");
 
-            if (string.Equals(normalized, ComponentIndex, StringComparison.Ordinal))
-                components = entry;
-            else if (string.Equals(normalized, InstanceConfig, StringComparison.Ordinal))
-                config = entry;
-
-            if (string.Equals(normalized, GameRoot, StringComparison.Ordinal)
-                || normalized.StartsWith(GameRoot + "/", StringComparison.Ordinal))
-                hasDotRoot = true;
-            else if (string.Equals(normalized, AlternateGameRoot, StringComparison.Ordinal)
-                     || normalized.StartsWith(AlternateGameRoot + "/", StringComparison.Ordinal))
-                hasPlainRoot = true;
+            entries.Add((entry, normalized));
+            if (!entry.FullName.EndsWith('/'))
+                files[normalized] = entry;
         }
 
-        if (components is null)
-            throw Refuse(
-                ImportErrorCode,
-                "The archive has no 'mmc-pack.json'; it is not a Prism or MultiMC instance export.");
+        // MultiMC/Prism exports carry their markers at the zip root. Some archives wrap the whole
+        // instance folder in one top-level directory, so accept that single wrapper too and reject
+        // an ambiguous or mixed layout rather than guessing which files belong to the instance.
+        var prefix = string.Empty;
+        ZipArchiveEntry? components = null;
+        if (files.TryGetValue(ComponentIndex, out var rootComponents))
+        {
+            components = rootComponents;
+        }
+        else
+        {
+            string? wrapper = null;
+            foreach (var (entry, normalized) in entries)
+            {
+                if (entry.FullName.EndsWith('/')
+                    || !TryNestedMarker(normalized, ComponentIndex, out var candidate))
+                    continue;
+                if (wrapper is not null
+                    && !string.Equals(wrapper, candidate, StringComparison.Ordinal))
+                    throw Refuse(
+                        ImportErrorCode,
+                        "The archive has more than one nested instance root.");
+                wrapper = candidate;
+            }
+            if (wrapper is null)
+                throw Refuse(
+                    ImportErrorCode,
+                    "The archive has no 'mmc-pack.json'; it is not a Prism or MultiMC instance export.");
+            if (entries.Any(item => !IsUnderPrefix(item.Path, wrapper)))
+                throw Refuse(
+                    ImportErrorCode,
+                    "The archive mixes entries at its root with a nested instance root.");
+            prefix = wrapper;
+            if (!files.TryGetValue(prefix + "/" + ComponentIndex, out var nestedComponents))
+                throw Refuse(
+                    ImportErrorCode,
+                    "The archive has no 'mmc-pack.json'; it is not a Prism or MultiMC instance export.");
+            components = nestedComponents;
+        }
+        ZipArchiveEntry? config = null;
+        var configPath = prefix.Length == 0 ? InstanceConfig : prefix + "/" + InstanceConfig;
+        if (files.TryGetValue(configPath, out var configEntry))
+            config = configEntry;
+
+        var hasDotRoot = false;
+        var hasPlainRoot = false;
+        var hasContent = false;
+        foreach (var (entry, normalized) in entries)
+        {
+            var relative = RelativeToPrefix(normalized, prefix);
+            if (relative is null or "")
+                continue;
+            if (string.Equals(relative, GameRoot, StringComparison.Ordinal)
+                || relative.StartsWith(GameRoot + "/", StringComparison.Ordinal))
+                hasDotRoot = true;
+            else if (string.Equals(relative, AlternateGameRoot, StringComparison.Ordinal)
+                     || relative.StartsWith(AlternateGameRoot + "/", StringComparison.Ordinal))
+                hasPlainRoot = true;
+            else if (!entry.FullName.EndsWith('/')
+                     && !string.Equals(relative, ComponentIndex, StringComparison.Ordinal)
+                     && !string.Equals(relative, InstanceConfig, StringComparison.Ordinal))
+                hasContent = true;
+        }
+
         // An archive exported before the instance's first install carries the component/config
         // metadata and no game tree. That is still a valid instance bundle: the import creates an
-        // empty game directory and the first install converges it.
-        var gameRoot = hasDotRoot
-            ? GameRoot
-            : hasPlainRoot ? AlternateGameRoot : GameRoot;
-        return new ArchiveIndex(gameRoot, components, config);
+        // empty game directory and the first install converges it. A flat instance export keeps
+        // its game files beside the markers rather than below .minecraft/ or minecraft/.
+        var flat = !hasDotRoot && !hasPlainRoot && hasContent;
+        string? extractPrefix;
+        if (hasDotRoot)
+            extractPrefix = JoinPrefix(prefix, GameRoot);
+        else if (hasPlainRoot)
+            extractPrefix = JoinPrefix(prefix, AlternateGameRoot);
+        else if (flat)
+            extractPrefix = prefix.Length == 0 ? null : prefix;
+        else
+            extractPrefix = JoinPrefix(prefix, GameRoot);
+        return new ArchiveIndex(extractPrefix, flat, components, config);
     }
+
+    private static bool TryNestedMarker(string normalizedPath, string marker, out string prefix)
+    {
+        prefix = string.Empty;
+        var slash = normalizedPath.IndexOf('/');
+        if (slash <= 0 || slash == normalizedPath.Length - 1)
+            return false;
+        if (!string.Equals(normalizedPath[(slash + 1)..], marker, StringComparison.Ordinal))
+            return false;
+        prefix = normalizedPath[..slash];
+        return true;
+    }
+
+    private static bool IsUnderPrefix(string path, string prefix) =>
+        string.Equals(path, prefix, StringComparison.Ordinal)
+        || path.StartsWith(prefix + "/", StringComparison.Ordinal);
+
+    private static string? RelativeToPrefix(string path, string prefix)
+    {
+        if (prefix.Length == 0)
+            return path;
+        if (string.Equals(path, prefix, StringComparison.Ordinal))
+            return string.Empty;
+        return path.StartsWith(prefix + "/", StringComparison.Ordinal)
+            ? path[(prefix.Length + 1)..]
+            : null;
+    }
+
+    private static string JoinPrefix(string prefix, string name) =>
+        prefix.Length == 0 ? name : prefix + "/" + name;
 
     private static bool IsLinkOrSpecial(ZipArchiveEntry entry)
     {
@@ -1324,7 +1413,7 @@ internal sealed class MinecraftInstanceArchive
 
     // ── Staging / merge ────────────────────────────────────────────────────
 
-    private static (long Files, long Bytes) PruneStaging(string staging)
+    private static (long Files, long Bytes) PruneStaging(string staging, bool stripMetadata)
     {
         long files = 0;
         long bytes = 0;
@@ -1343,7 +1432,11 @@ internal sealed class MinecraftInstanceArchive
                     TryDeleteTree(entry);
                     continue;
                 }
-                if (depth == 0 && IsLauncherManaged(name))
+                if (depth == 0
+                    && (IsLauncherManaged(name)
+                        || stripMetadata
+                        && (string.Equals(name, ComponentIndex, StringComparison.Ordinal)
+                            || string.Equals(name, InstanceConfig, StringComparison.Ordinal))))
                 {
                     TryDeleteTree(entry);
                     continue;

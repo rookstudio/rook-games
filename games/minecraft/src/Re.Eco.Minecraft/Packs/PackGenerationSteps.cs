@@ -1,3 +1,4 @@
+using Re.Eco.Minecraft.Content;
 using Re.Kernel.Contracts;
 using Re.Vocab.Core;
 
@@ -22,15 +23,33 @@ internal static class PackGenerationSteps
     {
         ArgumentNullException.ThrowIfNull(recipe);
         ArgumentException.ThrowIfNullOrWhiteSpace(subject);
-        return [.. recipe.Downloads.Select(download => Fetch(subject, download))];
+        return [.. recipe.Downloads.Select(download => Fetch(subject, recipe.Generation, download))];
     }
 
-    private static PlannedStep Fetch(string subject, PlannedPackDownload download)
+    // Reconciliation can repair a verified source, never the player's live copy.
+    internal static ContentPackKind? AssetKind(string target)
     {
-        // The recipe stores a pack-relative path, because that is what the archive declared and what
-        // the format means; the realm address is the instance root joined to it, exactly the way a
-        // library's address is built.
-        var target = Layout.Target(subject, download.Target);
+        if (!target.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+            return null;
+        var slash = target.IndexOf('/');
+        if (slash < 0 || target.LastIndexOf('/') != slash)
+            return null;
+        return target[..slash] switch
+        {
+            "resourcepacks" => ContentPackKind.Resource,
+            "shaderpacks" => ContentPackKind.Shader,
+            _ => null,
+        };
+    }
+
+    internal static string AssetSource(string generation, string target) =>
+        $"pack-assets/{generation}/{target}";
+
+    private static PlannedStep Fetch(string subject, string generation, PlannedPackDownload download)
+    {
+        var target = Layout.Target(subject, AssetKind(download.Target) is null
+            ? download.Target
+            : AssetSource(generation, download.Target));
 
         // The first mirror is the primary address; a pack declares mirrors in preference order, and
         // the platform's own retry reaches the rest. Each is proven credential-free HTTPS by the

@@ -109,6 +109,11 @@ internal sealed class MinecraftProductPlugin(
         return _instanceOperations;
     }
 
+    internal Task<ProductCommandResult> ConfigureInstanceAsync(
+        InstanceConfigureInput input,
+        CancellationToken ct) =>
+        ((InstanceOperationsAdapter)InstanceOperations()).ConfigureAsync(input, ct);
+
     /// <summary>Launches an instance selected for a netplay guest through the same product launch
     /// path as <c>minecraft instance launch</c>. The local proxy address is a per-launch override;
     /// it is never written into the instance descriptor.</summary>
@@ -2245,7 +2250,7 @@ internal sealed class InstanceOperationsAdapter(
         _ => null,
     };
 
-    private async Task<ProductCommandResult> ConfigureAsync(
+    internal async Task<ProductCommandResult> ConfigureAsync(
         InstanceConfigureInput input,
         CancellationToken ct)
     {

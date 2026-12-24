@@ -66,6 +66,22 @@ internal static partial class MinecraftInstanceRules
             : slug;
     }
 
+    /// <summary>Derives the durable id a free-form display name creates: an existing slug is kept,
+    /// a name with ASCII letters or digits is canonicalized, and an entirely non-ASCII name gets a
+    /// stable hashed id so it still names a confined storage root without changing existing ids.</summary>
+    public static string CreateId(string value, string parameter)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(value, parameter);
+        var trimmed = value.Trim();
+        if (IsSlug(trimmed))
+            return trimmed;
+        if (trimmed.Any(char.IsAsciiLetterOrDigit))
+            return Canonicalize(trimmed, parameter);
+        return "instance-" + Convert.ToHexStringLower(
+            System.Security.Cryptography.SHA256.HashData(
+                System.Text.Encoding.UTF8.GetBytes(trimmed)))[..24];
+    }
+
     /// <summary>A group label is trimmed and bounded, and a blank value means "ungrouped". It is
     /// deliberately not a path or an id: the label is display metadata that never names storage.</summary>
     public static string? Group(string? value, string parameter)

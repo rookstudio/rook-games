@@ -1,0 +1,15 @@
+<Project>
+  <!-- Trusted build-time wiring for compiled game desktop companions. The launcher imports this
+       file only when the sibling rook-games checkout exists; all game companion names stay here. -->
+  <PropertyGroup>
+    <MinecraftDesktopProject>$(MSBuildThisFileDirectory)..\games\minecraft\Desktop\Re.Module.Minecraft.Desktop.csproj</MinecraftDesktopProject>
+  </PropertyGroup>
+  <!-- Each game companion is included only when its desktop project exists, and its registration
+       file is compiled with it. A standalone launcher without the sibling checkout keeps the
+       neutral partial declarations and registers no game companions. -->
+  <ItemGroup Condition="Exists('$(MinecraftDesktopProject)')">
+    <ProjectReference Include="$(MinecraftDesktopProject)" />
+    <Compile Include="$(MSBuildThisFileDirectory)DesktopCompanions.Games.cs"
+             Link="Composition\DesktopCompanions.Games.cs" />
+  </ItemGroup>
+</Project>

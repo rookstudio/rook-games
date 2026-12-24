@@ -4,6 +4,7 @@ using Re.Eco.Minecraft;
 using Re.Eco.Minecraft.Mods;
 using Re.Module.Sdk;
 using Re.Product;
+using ReLib.Meta.Abstractions;
 
 namespace Re.Module.Minecraft.Tests;
 
@@ -81,6 +82,120 @@ public sealed class MinecraftCapabilityTests
     }
 
     [Fact]
+    public async Task WorkspaceLayoutMatchesMinecraftMatrix()
+    {
+        await using var fixture = await MinecraftModuleFixture.StartAsync();
+        var game = (await fixture.Host.ListGamesAsync())
+            .Single(status => status.Id == MinecraftPlugin.EcosystemId);
+        var status = await game.InspectAsync();
+        var workspace = status.Capabilities.Workspace;
+        workspace.Should().NotBeNull();
+        var layout = workspace!;
+        layout.HomeTitle.Should().Be("Instances");
+        layout.TargetKind.Should().Be(GameTargetKind.Instance);
+        layout.Shelf.Should().Be(GameShelfStyle.Tiles);
+        layout.Emblem.Should().Be(GameEmblemStyle.Terrain);
+        layout.Pages.Should().Equal(
+            GameWorkspacePage.Targets,
+            GameWorkspacePage.Content,
+            GameWorkspacePage.Extensions,
+            GameWorkspacePage.Advanced);
+        layout.Groupings.Select(grouping => grouping.Title)
+            .Should().Equal("Groups", "Version", "Loader");
+        layout.Groupings.Select(grouping => grouping.Key)
+            .Should().Equal("group", "$version", "loaderName");
+        layout.SubtitleKeys.Should().Equal("loaderName", "$version");
+
+        var fields = layout.CreateFields;
+        fields.Select(field => field.Key)
+            .Should().Equal("group", "version", "loaderUid", "loaderVersion");
+        var group = fields[0];
+        group.Required.Should().BeFalse();
+        group.Choices.Should().BeNull();
+        group.WhenSet.Should().BeNull();
+        group.SeedKey.Should().Be(MinecraftLauncherView.GroupFact);
+        var version = fields[1];
+        version.Required.Should().BeTrue();
+        version.Choices.Should().BeNull();
+        version.SeedKey.Should().Be("$version");
+        var loader = fields[2];
+        loader.Required.Should().BeFalse();
+        loader.EmptyLabel.Should().Be("Vanilla");
+        loader.WhenSet.Should().BeNull();
+        loader.SeedKey.Should().Be(MinecraftLauncherView.LoaderUidFact);
+        loader.Choices.Should().NotBeNull();
+        var choices = loader.Choices!;
+        choices.Should().ContainKey(WellKnownUids.Fabric)
+            .WhoseValue.Should().Be("Fabric");
+        choices.Should().ContainKey(WellKnownUids.Quilt)
+            .WhoseValue.Should().Be("Quilt");
+        choices.Should().ContainKey(WellKnownUids.Forge)
+            .WhoseValue.Should().Be("Forge");
+        choices.Should().ContainKey(WellKnownUids.NeoForge)
+            .WhoseValue.Should().Be("NeoForge");
+        choices.Should().ContainKey(WellKnownUids.LiteLoader)
+            .WhoseValue.Should().Be("LiteLoader");
+        choices.Should().NotContainValue("Vanilla");
+        var loaderVersion = fields[3];
+        loaderVersion.Required.Should().BeTrue();
+        loaderVersion.WhenSet.Should().Be("loaderUid");
+        loaderVersion.SeedKey.Should().Be(MinecraftLauncherView.LoaderVersionFact);
+        loaderVersion.Choices.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(WellKnownUids.Fabric, "0.16.9")]
+    [InlineData(WellKnownUids.Quilt, "0.26.4")]
+    [InlineData(WellKnownUids.Forge, "47.2.0")]
+    [InlineData(WellKnownUids.NeoForge, "21.1.0")]
+    [InlineData(WellKnownUids.LiteLoader, "1.0.0")]
+    [InlineData(null, null)]
+    public async Task CreationFieldsSeedLoaderFactsPerLoaderAndVanilla(
+        string? loaderUid,
+        string? loaderVersion)
+    {
+        await using var fixture = await MinecraftModuleFixture.StartAsync();
+        var game = fixture.Host.Games.Single();
+        var options = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["version"] = "1.21.4",
+            ["group"] = "Friends",
+        };
+        if (loaderUid is not null)
+        {
+            options["loaderUid"] = loaderUid;
+            options["loaderVersion"] = loaderVersion!;
+        }
+        var created = await ((IGameTargetLifecycle)game).CreateTargetAsync(
+            new GameTargetCreateRequest("Seed Target", GameTargetKind.Instance, options));
+        var status = await game.InspectAsync();
+        var target = status.Targets.Single(candidate => candidate.Id == created.Id);
+        var fields = status.Capabilities.Workspace!.CreateFields
+            .ToDictionary(field => field.Key, StringComparer.Ordinal);
+
+        fields["group"].SeedKey.Should().Be("group");
+        target.Facts["group"].Should().Be("Friends");
+        fields["version"].SeedKey.Should().Be("$version");
+        target.Version.Should().Be("1.21.4");
+        fields["loaderUid"].SeedKey.Should().Be("loaderUid");
+        fields["loaderVersion"].SeedKey.Should().Be("loaderVersion");
+        if (loaderUid is null)
+        {
+            target.Facts.Should().NotContainKey("loaderUid");
+            target.Facts.Should().NotContainKey("loaderVersion");
+            target.Facts["loaderName"].Should().Be("Vanilla");
+            fields["loaderUid"].Choices!.Should().NotContainKey("vanilla");
+        }
+        else
+        {
+            target.Facts["loaderUid"].Should().Be(loaderUid);
+            target.Facts["loaderVersion"].Should().Be(loaderVersion);
+            target.Facts["loaderUid"].Should().NotBe(target.Facts["loaderName"]);
+            fields["loaderUid"].Choices!.Should().ContainKey(loaderUid);
+        }
+    }
+
+    [Fact]
     public async Task ContributionDeclaresTruthfulCapabilitiesSourceAndConflictMap()
     {
         await using var fixture = await MinecraftModuleFixture.StartAsync();
@@ -107,7 +222,11 @@ public sealed class MinecraftCapabilityTests
             MinecraftContentGame.ConflictInvalidPackage,
             MinecraftContentGame.ConflictMissingVersion,
             MinecraftContentGame.ConflictInstance,
-            MinecraftContentGame.ConflictResolution);
+            MinecraftContentGame.ConflictResolution,
+            MinecraftContentGame.ConflictMissing,
+            MinecraftContentGame.ConflictIncompatible,
+            MinecraftContentGame.ConflictCycle,
+            MinecraftContentGame.ConflictDuplicate);
         source.ConflictKindMap.Aliases.Values.Should()
             .OnlyContain(kind => ContentSortConflictKinds.IsKnown(kind));
         source.ConflictKindMap.Map(MinecraftContentGame.ConflictInvalidPackage)
@@ -118,6 +237,14 @@ public sealed class MinecraftCapabilityTests
             .Should().Be(ContentSortConflictKinds.MissingMaster);
         source.ConflictKindMap.Map(MinecraftContentGame.ConflictResolution)
             .Should().Be(ContentSortConflictKinds.Other);
+        source.ConflictKindMap.Map(MinecraftContentGame.ConflictMissing)
+            .Should().Be(ContentSortConflictKinds.Missing);
+        source.ConflictKindMap.Map(MinecraftContentGame.ConflictIncompatible)
+            .Should().Be(ContentSortConflictKinds.Incompatible);
+        source.ConflictKindMap.Map(MinecraftContentGame.ConflictCycle)
+            .Should().Be(ContentSortConflictKinds.Cycle);
+        source.ConflictKindMap.Map(MinecraftContentGame.ConflictDuplicate)
+            .Should().Be(ContentSortConflictKinds.Duplicate);
 
         var content = game.Should().BeAssignableTo<IContentGame>().Subject;
         var unsupported = await content.ResolveAsync(

@@ -196,7 +196,8 @@
       ],
       "usage": "http",
       "header": "x-api-key",
-      "setting": "RELIB_CURSEFORGE_API_KEY"
+      "setting": "RELIB_CURSEFORGE_API_KEY",
+      "optional": true
     }
   ],
   "launchables": []

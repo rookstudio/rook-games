@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ModuleProject>true</ModuleProject>
+    <AssemblyName>Re.Module.Minecraft.Desktop</AssemblyName>
+    <RootNamespace>Re.Module.Minecraft.Desktop</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Rook.Desktop.App.Headless.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="..\modules\Re.Module.Minecraft\EditorContracts.cs" Link="EditorContracts.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(RookRoot)\apps\desktop\Rook.Desktop.Sdk\Rook.Desktop.Sdk.csproj" />
+    <ProjectReference Include="$(RookRoot)\apps\desktop\Respect.Avalonia.UI\Respect.Avalonia.UI.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Avalonia" />
+  </ItemGroup>
+</Project>

@@ -9,7 +9,7 @@ namespace Re.Eco.Minecraft.Packs;
 internal static class PackDesiredStatePlanner
 {
     private static readonly string[] UserOwnedPrefixes =
-        ["saves/", "config/", "screenshots/", "resourcepacks/"];
+        ["saves/", "config/", "screenshots/", "resourcepacks/", "shaderpacks/"];
 
     // The pack formats this planner understands, on both the import and the export path: each
     // resolves to the same InspectedPack shape a plan consumes, and each has a deterministic writer.
@@ -54,6 +54,10 @@ internal static class PackDesiredStatePlanner
         var downloads = pack.Downloads.Select(download =>
         {
             var target = Confined(download.Target);
+            if (Custody(target) == PackOverrideCustody.UserOwned
+                && PackGenerationSteps.AssetKind(target) is null)
+                throw new PackResolutionException(
+                    $"Download '{target}' cannot be installed in protected storage.");
             Claim(targets, target);
             var mirrors = ValidateMirrors(download.Mirrors);
             return new PlannedPackDownload(
@@ -486,6 +490,7 @@ internal static class PackDesiredStatePlanner
     private static string Confined(string path)
     {
         if (string.IsNullOrWhiteSpace(path) || Path.IsPathRooted(path)
+            || path.StartsWith("pack-assets/", StringComparison.OrdinalIgnoreCase)
             || path.Contains('\\') || path.Split('/').Any(segment =>
                 segment.Length == 0 || segment is "." or ".."))
             throw new PackResolutionException($"Pack path '{path}' is not confined.");

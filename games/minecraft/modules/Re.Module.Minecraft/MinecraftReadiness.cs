@@ -4,6 +4,7 @@ using Re.Eco.Minecraft;
 using Re.Eco.Minecraft.Instances;
 using Re.Module.Sdk;
 using Re.Product;
+using ReLib.Meta.Abstractions;
 
 namespace Re.Module.Minecraft;
 
@@ -114,7 +115,8 @@ internal sealed class MinecraftReadiness(
     Func<MinecraftInstance, CancellationToken, Task>? deleteStorage = null,
     IGameVersions? versions = null,
     IAccountSessionBroker? accountSessions = null,
-    IContentPackLifecycle? packLifecycle = null)
+    IContentPackLifecycle? packLifecycle = null,
+    MinecraftArchiveImporter? archiveImporter = null)
     : IGameStatus, IBackupGame, IContentGame, IContentApply, IContentEdit, ISaveGame, IDiagnostics,
         ICaptureSource, IContentUpdate, IGameTargetSwitch, IGameTargetLifecycle, IGameVersions,
         IContentDeployment, IContentDeploymentIngest, IContentInstaller, IContentPackLifecycle,
@@ -134,12 +136,72 @@ internal sealed class MinecraftReadiness(
 
     private static readonly GameBranding Branding = new() { Lettering = GameLettering.Block };
 
+    /// <summary>Loader uids and display names offered by the instance creation form, in the
+    /// launcher's fixed family order. Omitting the loader creates a vanilla instance.</summary>
+    private static readonly IReadOnlyDictionary<string, string> LoaderChoices =
+        new[]
+        {
+            WellKnownUids.Fabric,
+            WellKnownUids.Quilt,
+            WellKnownUids.Forge,
+            WellKnownUids.NeoForge,
+            WellKnownUids.LiteLoader,
+        }.ToDictionary(uid => uid, MinecraftLauncherView.LoaderName);
+
+    /// <summary>The workspace shape Minecraft presents: launcher instances arranged as tiles, with
+    /// group, version and loader groupings, a loader/version subtitle, and the instance creation
+    /// options the lifecycle validates.</summary>
+    internal static readonly GameWorkspaceLayout Workspace =
+        new("Instances", GameTargetKind.Instance)
+        {
+            Shelf = GameShelfStyle.Tiles,
+            Emblem = GameEmblemStyle.Terrain,
+            Pages =
+            [
+                GameWorkspacePage.Targets,
+                GameWorkspacePage.Content,
+                GameWorkspacePage.Extensions,
+                GameWorkspacePage.Advanced,
+            ],
+            Groupings =
+            [
+                new GameTargetGrouping(MinecraftLauncherView.GroupFact, "Groups"),
+                new GameTargetGrouping("$version", "Version"),
+                new GameTargetGrouping(MinecraftLauncherView.LoaderNameFact, "Loader"),
+            ],
+            SubtitleKeys = [MinecraftLauncherView.LoaderNameFact, "$version"],
+            Import = new GameArchiveImport(
+                "Modrinth, CurseForge or Prism / MultiMC",
+                [".mrpack", ".zip"],
+                Downloads: true),
+            CreateFields =
+            [
+                new GameCreationField(
+                    "group", "Group", SeedKey: MinecraftLauncherView.GroupFact),
+                new GameCreationField(
+                    "version", "Minecraft version", Required: true, SeedKey: "$version"),
+                new GameCreationField(
+                    "loaderUid",
+                    "Mod loader",
+                    SeedKey: MinecraftLauncherView.LoaderUidFact,
+                    Choices: LoaderChoices,
+                    EmptyLabel: "Vanilla"),
+                new GameCreationField(
+                    "loaderVersion",
+                    "Loader version",
+                    Required: true,
+                    SeedKey: MinecraftLauncherView.LoaderVersionFact,
+                    WhenSet: "loaderUid"),
+            ],
+        };
+
     /// <summary>The sections Minecraft fills: launcher instances, the shared account broker, mods,
     /// and a launcher-managed install and supervised launch. Minecraft is launcher-owned and has
     /// no external store.</summary>
     internal static readonly GameCapabilities Capabilities = new()
     {
         ContributesInstances = true,
+        Workspace = Workspace,
         UsesAccounts = true,
         HasMods = true,
         ManagesInstall = true,
@@ -210,8 +272,8 @@ internal sealed class MinecraftReadiness(
         GameTargetCapabilities.Launch,
         GameTargetCapabilities.Diagnostics,
         GameTargetCapabilities.Capture,
-        GameTargetCapabilities.Backup,
     ];
+    private static readonly string[] RestorableCapabilities = [.. TargetCapabilities, GameTargetCapabilities.Backup];
 
     /// <inheritdoc />
     public async Task<GameStatus> InspectAsync(CancellationToken ct = default)
@@ -239,10 +301,14 @@ internal sealed class MinecraftReadiness(
                     : setup.Selected is null
                         ? "No instance"
                         : "Selected instance is not installed";
-        var instances = setup.Instances
-            .Select(instance => MinecraftLauncherView.Instance(
-                instance, instance.Id == setup.Selected?.Id))
-            .ToArray();
+        var instances = new LauncherInstanceView[setup.Instances.Count];
+        var targets = new GameTarget[instances.Length];
+        for (var index = 0; index < instances.Length; index++)
+        {
+            var source = setup.Instances[index];
+            instances[index] = MinecraftLauncherView.Instance(source, source.Id == setup.Selected?.Id);
+            targets[index] = await ProjectTargetAsync(instances[index], source, ct).ConfigureAwait(false);
+        }
         var facts = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["notice"] = MinecraftLicense.Notice,
@@ -270,12 +336,7 @@ internal sealed class MinecraftReadiness(
             EcosystemId, DisplayName, setup.Ready, summary, steps, setup.Next)
         {
             Instances = instances,
-            Targets = instances.Select(instance => GameTargetProjection.FromInstance(
-                instance,
-                DisplayName,
-                TargetCapabilities,
-                TargetRules))
-                .ToArray(),
+            Targets = targets,
             SelectedInstanceId = setup.Selected?.Id,
             SelectedAccountId = setup.Account?.Id,
             SelectedIdentity = setup.Account is { } account
@@ -303,11 +364,7 @@ internal sealed class MinecraftReadiness(
         var registry = new MinecraftInstanceRegistry(store());
         var instance = await registry.SelectAsync(targetId, ct).ConfigureAwait(false);
         var view = MinecraftLauncherView.Instance(instance, selected: true);
-        return GameTargetProjection.FromInstance(
-            view,
-            DisplayName,
-            TargetCapabilities,
-            TargetRules);
+        return await ProjectTargetAsync(view, instance, ct).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -315,43 +372,140 @@ internal sealed class MinecraftReadiness(
         GameTargetCreateRequest request, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        var name = request.Name.Trim();
+        var name = request.Name?.Trim() ?? string.Empty;
         if (string.IsNullOrWhiteSpace(name))
             throw new GameTargetException(
                 GameTargetErrorCodes.NoCreate, "An instance name is required.");
+        if (request.Kind != GameTargetKind.Instance)
+            throw new GameTargetException(
+                GameTargetErrorCodes.NoCreate, "Minecraft creates instances only.");
+        if (!string.IsNullOrWhiteSpace(request.ImportPath))
+        {
+            if (archiveImporter is null)
+            {
+                throw new GameTargetException(
+                    GameTargetErrorCodes.CreateFailed,
+                    "This Minecraft composition has no archive import adapter.");
+            }
+            MinecraftInstance imported;
+            try
+            {
+                imported = await archiveImporter
+                    .ImportAsync(name, request.ImportPath, request.AllowDownload, ct)
+                    .ConfigureAwait(false);
+            }
+            catch (GameTargetException)
+            {
+                throw;
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                throw new GameTargetException(
+                    GameTargetErrorCodes.CreateFailed, exception.Message);
+            }
+            var importedRegistry = new MinecraftInstanceRegistry(store());
+            var importedSelection = await importedRegistry.SelectedAsync(ct).ConfigureAwait(false);
+            if (importedSelection is null)
+            {
+                await importedRegistry.SelectAsync(imported.Id, ct).ConfigureAwait(false);
+                importedSelection = imported;
+            }
+            var importedView = MinecraftLauncherView.Instance(
+                imported, importedSelection.Id == imported.Id);
+            return await ProjectTargetAsync(importedView, imported, ct).ConfigureAwait(false);
+        }
         var options = request.Options
             ?? new Dictionary<string, string>(StringComparer.Ordinal);
-        if (!options.TryGetValue("version", out var version)
-            || string.IsNullOrWhiteSpace(version))
+        foreach (var key in options.Keys)
+        {
+            if (key is not ("version" or "loaderUid" or "loaderVersion" or "group"))
+            {
+                throw new GameTargetException(
+                    GameTargetErrorCodes.NoCreate,
+                    $"Unknown Minecraft instance option '{key}'.");
+            }
+        }
+        if (!options.TryGetValue("version", out var rawVersion)
+            || string.IsNullOrWhiteSpace(rawVersion))
         {
             throw new GameTargetException(
                 GameTargetErrorCodes.NoCreate,
-                "Creating a Minecraft instance needs --options version=<game-version>.");
+                "Enter a game version to create a Minecraft instance.");
         }
-        MinecraftLoader? loader = null;
-        if (options.TryGetValue("loaderUid", out var loaderUid)
-            && !string.IsNullOrWhiteSpace(loaderUid))
+        var version = rawVersion.Trim();
+        try
         {
-            if (!options.TryGetValue("loaderVersion", out var loaderVersion)
-                || string.IsNullOrWhiteSpace(loaderVersion))
+            MinecraftInstanceRules.MetadataId(version, "version");
+        }
+        catch (ArgumentException exception)
+        {
+            throw new GameTargetException(GameTargetErrorCodes.NoCreate, exception.Message);
+        }
+        options.TryGetValue("loaderUid", out var rawLoaderUid);
+        options.TryGetValue("loaderVersion", out var rawLoaderVersion);
+        var loaderUid = rawLoaderUid?.Trim();
+        var loaderVersion = rawLoaderVersion?.Trim();
+        MinecraftLoader? loader = null;
+        if (!string.IsNullOrWhiteSpace(loaderUid))
+        {
+            if (string.IsNullOrWhiteSpace(loaderVersion))
             {
                 throw new GameTargetException(
                     GameTargetErrorCodes.NoCreate,
                     "A loader needs both loaderUid and loaderVersion.");
             }
-            loader = new MinecraftLoader(loaderUid.Trim(), loaderVersion.Trim());
+            try
+            {
+                loader = MinecraftInstanceRules.Loader(
+                    new MinecraftLoader(loaderUid, loaderVersion), "loaderUid");
+            }
+            catch (ArgumentException exception)
+            {
+                throw new GameTargetException(GameTargetErrorCodes.NoCreate, exception.Message);
+            }
+        }
+        else if (!string.IsNullOrWhiteSpace(loaderVersion))
+            throw new GameTargetException(GameTargetErrorCodes.NoCreate, "Select a loader for this version.");
+        string? group;
+        try
+        {
+            group = MinecraftInstanceRules.Group(options.GetValueOrDefault("group"), "group");
+        }
+        catch (ArgumentException exception)
+        {
+            throw new GameTargetException(GameTargetErrorCodes.NoCreate, exception.Message);
         }
         var registry = new MinecraftInstanceRegistry(store());
-        var instance = await registry.CreateAsync(
-            new CreateMinecraftInstance(name, name, version.Trim(), loader), ct)
-            .ConfigureAwait(false);
+        // A display name is not a storage path. Preserve existing ids and use the CLI's
+        // by-name convention where possible. Entirely non-Latin names need a stable id too.
+        var id = MinecraftInstanceRules.CreateId(name, nameof(name));
+        MinecraftInstance instance;
+        try
+        {
+            instance = await registry.CreateAsync(
+                new CreateMinecraftInstance(id, name, version, loader, Group: group), ct)
+                .ConfigureAwait(false);
+        }
+        catch (MinecraftInstanceAlreadyExistsException exception)
+        {
+            throw new GameTargetException(GameTargetErrorCodes.CreateFailed, exception.Message);
+        }
+        catch (ArgumentException exception)
+        {
+            throw new GameTargetException(GameTargetErrorCodes.NoCreate, exception.Message);
+        }
         var selected = await registry.SelectedAsync(ct).ConfigureAwait(false);
         if (selected is null)
         {
             await registry.SelectAsync(instance.Id, ct).ConfigureAwait(false);
             selected = instance;
         }
-        return ProjectTarget(instance, selected.Id == instance.Id);
+        var view = MinecraftLauncherView.Instance(instance, selected.Id == instance.Id);
+        return await ProjectTargetAsync(view, instance, ct).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -367,12 +521,29 @@ internal sealed class MinecraftReadiness(
             await deleteStorage(instance, ct).ConfigureAwait(false);
     }
 
-    private GameTarget ProjectTarget(MinecraftInstance instance, bool selected) =>
-        GameTargetProjection.FromInstance(
-            MinecraftLauncherView.Instance(instance, selected),
+    private async ValueTask<GameTarget> ProjectTargetAsync(
+        LauncherInstanceView instance, MinecraftInstance source, CancellationToken ct)
+    {
+        var content = await MinecraftInstanceContent.ReadAsync(store(), source.Id, ct).ConfigureAwait(false);
+        var restorable = backups.HasBackupData(source, content.Mods);
+        var target = GameTargetProjection.FromInstance(
+            instance,
             DisplayName,
-            TargetCapabilities,
-            TargetRules);
+            restorable ? RestorableCapabilities : TargetCapabilities,
+            TargetRules,
+            contentCount: content.ShareCount);
+        var facts = new Dictionary<string, string>(target.Facts, StringComparer.Ordinal)
+        {
+            ["launch.kind"] = MinecraftPlugin.Kind,
+            [MinecraftLauncherView.LoaderNameFact] =
+                MinecraftLauncherView.LoaderDisplayName(source.Loader),
+        };
+        if (source.Group is { Length: > 0 } group)
+            facts[MinecraftLauncherView.GroupFact] = group;
+        else
+            facts.Remove(MinecraftLauncherView.GroupFact);
+        return target with { Facts = facts, CheckpointSets = [source.Id] };
+    }
 
     /// <inheritdoc />
     public Task<IReadOnlyList<BackupSet>> DescribeBackupAsync(CancellationToken ct = default) =>

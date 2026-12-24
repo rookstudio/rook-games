@@ -84,7 +84,7 @@ internal sealed class PackProductPlugin(
     // Reports whether an instance-relative fs target already holds bytes in the materialized world,
     // so a pack import can require --replace for an override that would overwrite a real file rather
     // than only one the archive itself declares present. Null when this build has no world to read.
-    private static Func<string, bool>? InstanceFileProbe(KernelWorkspace? workspace) =>
+    internal static Func<string, bool>? InstanceFileProbe(KernelWorkspace? workspace) =>
         workspace is null ? null : logical => WorldFileExists(workspace.World, logical);
 
     private static bool WorldFileExists(string world, string logicalTarget)
@@ -116,9 +116,12 @@ internal sealed class PackOperationsAdapter(
     CurseForgePackBrowser? curseForgeBrowser = null,
     MinecraftPackLifecycle? lifecycle = null,
     ISelectedFileAccess? selectedFiles = null,
-    string? scratchDirectory = null) : IPackOperations
+    string? scratchDirectory = null,
+    Func<string, CancellationToken, Task>? rollbackCreatedInstance = null) : IPackOperations
 {
     private readonly ISelectedFileAccess? _selectedFiles = selectedFiles;
+    private readonly Func<string, CancellationToken, Task>? _rollbackCreatedInstance =
+        rollbackCreatedInstance;
     private readonly string _scratchDirectory = string.IsNullOrWhiteSpace(scratchDirectory)
         ? Path.Combine(workspace?.Root ?? ".", ".rook-minecraft-scratch")
         : Path.GetFullPath(scratchDirectory);
@@ -272,6 +275,83 @@ internal sealed class PackOperationsAdapter(
     /// governed downloads instead of failing on a manifest that names only numeric ids.</summary>
     private async Task<ProductCommandResult> InstallAsync(
         PackInstallInput input,
+        CancellationToken ct) =>
+        await InstallCoreAsync(input, createNewOnly: false, tracker: null, ct: ct)
+            .ConfigureAwait(false);
+
+    /// <summary>Creates one entirely new instance from a provider pack. An existing instance name
+    /// is refused before any request, the verified provider archive is downloaded and imported
+    /// through the same staged path as <c>pack install</c>, and a created instance is rolled back
+    /// when the import does not complete. Returns the actual durable instance id.</summary>
+    internal async Task<(string? InstanceId, ProductCommandResult Result)> InstallNewInstanceAsync(
+        PackInstallInput input,
+        CancellationToken ct)
+    {
+        var displayName = (input.Instance ?? string.Empty).Trim();
+        if (displayName.Length == 0)
+            return (null, ProductCommandResult.Failure("Enter a name for the new instance."));
+        string id;
+        try
+        {
+            MinecraftInstanceRules.DisplayName(displayName, nameof(input.Instance));
+            id = MinecraftInstanceRules.CreateId(displayName, nameof(input.Instance));
+        }
+        catch (ArgumentException exception)
+        {
+            return (null, ProductCommandResult.Failure(exception.Message));
+        }
+        try
+        {
+            var existing = await instances.GetAsync(displayName, ct).ConfigureAwait(false);
+            existing ??= await instances.GetAsync(id, ct).ConfigureAwait(false);
+            if (existing is not null)
+            {
+                return (null, ProductCommandResult.Failure(
+                    $"Minecraft instance '{existing.Id}' already exists; choose a different name "
+                    + "for the new instance."));
+            }
+        }
+        catch (MinecraftInstanceAmbiguousException exception)
+        {
+            return (null, ProductCommandResult.Failure(exception.Message));
+        }
+        if (workspace is not null)
+        {
+            var storageRoot = PathSafety.CombineWithin(
+                workspace.World, $"eco.minecraft/instance/{id}");
+            if (Directory.Exists(storageRoot) || File.Exists(storageRoot))
+            {
+                return (null, ProductCommandResult.Failure(
+                    $"A Minecraft storage folder already exists for '{id}'; choose a different "
+                    + "name for the new instance."));
+            }
+        }
+
+        var tracker = new PackInstallTracker();
+        try
+        {
+            var result = await InstallCoreAsync(
+                input with { Instance = displayName }, createNewOnly: true, tracker: tracker, ct: ct)
+                .ConfigureAwait(false);
+            if (!result.Succeeded && tracker.CreatedInstanceId is { } failedId)
+            {
+                await RollbackCreatedAsync(failedId, CancellationToken.None).ConfigureAwait(false);
+                return (null, result);
+            }
+            return (result.Succeeded ? tracker.CreatedInstanceId : null, result);
+        }
+        catch
+        {
+            if (tracker.CreatedInstanceId is { } createdId)
+                await RollbackCreatedAsync(createdId, CancellationToken.None).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private async Task<ProductCommandResult> InstallCoreAsync(
+        PackInstallInput input,
+        bool createNewOnly,
+        PackInstallTracker? tracker,
         CancellationToken ct)
     {
         var provider = input.Provider ?? PackProvider.Modrinth;
@@ -354,7 +434,11 @@ internal sealed class PackOperationsAdapter(
                 input.AllowUserData,
                 input.Background),
             provenance,
-            ct).ConfigureAwait(false);
+            stagedArchivePath: null,
+            digestArchivePath: null,
+            ct: ct,
+            tracker: tracker,
+            createNewOnly: createNewOnly).ConfigureAwait(false);
 
         var fields = new List<ResultField>
         {
@@ -520,7 +604,27 @@ internal sealed class PackOperationsAdapter(
     private Task<ProductCommandResult> ImportAsync(
         PackImportInput input,
         CancellationToken ct) =>
-        ImportCoreAsync(input, resolvedProvenance: null, ct);
+        ImportCoreAsync(
+            input,
+            resolvedProvenance: null,
+            stagedArchivePath: null,
+            digestArchivePath: null,
+            ct: ct);
+
+    /// <summary>Imports an archive the caller has already staged (and possibly re-rooted from a
+    /// nested archive folder). <paramref name="digestArchivePath"/> names the original archive whose
+    /// digest becomes the recorded provenance when normalization wrote a derived copy.</summary>
+    internal Task<ProductCommandResult> ImportStagedAsync(
+        PackImportInput input,
+        string stagedArchivePath,
+        string? digestArchivePath,
+        CancellationToken ct) =>
+        ImportCoreAsync(
+            input,
+            resolvedProvenance: null,
+            stagedArchivePath,
+            digestArchivePath,
+            ct: ct);
 
     /// <summary>Inspects the archive, records a pending pack revision, stages its overrides from the
     /// archive, applies its downloads through reconciliation, and confirms the exact revision and
@@ -533,7 +637,11 @@ internal sealed class PackOperationsAdapter(
     private async Task<ProductCommandResult> ImportCoreAsync(
         PackImportInput input,
         MinecraftPackProvenance? resolvedProvenance,
-        CancellationToken ct)
+        string? stagedArchivePath,
+        string? digestArchivePath,
+        CancellationToken ct,
+        PackInstallTracker? tracker = null,
+        bool createNewOnly = false)
     {
         var registry = Registry();
         if (reconciliation is null)
@@ -548,16 +656,24 @@ internal sealed class PackOperationsAdapter(
                 "Background operations are not available in this build."));
         }
 
-        using var stagedInput = resolvedProvenance is null
+        using var stagedInput = resolvedProvenance is null && stagedArchivePath is null
             ? await MinecraftStagedInput.StageAsync(
                 Path.GetFullPath(input.File), _selectedFiles, _scratchDirectory, ct)
                 .ConfigureAwait(false)
             : null;
-        var archivePath = stagedInput?.Path ?? Path.GetFullPath(input.File);
+        var archivePath = stagedArchivePath ?? stagedInput?.Path ?? Path.GetFullPath(input.File);
         var pack = await InspectPackAsync(archivePath, input.AllowSources, ct);
+        if (pack.Downloads.Count > 0 && !SourceConsent.GrantsAny(input.AllowSources))
+        {
+            return ProductCommandResult.Failure(
+                $"Pack '{pack.Name}' {pack.Version} declares {pack.Downloads.Count} download(s); "
+                + "re-run with --allow-sources all (or the declared host prefixes) to permit them.");
+        }
         var provenance = resolvedProvenance
-            ?? await LocalProvenanceAsync(pack, archivePath, ct).ConfigureAwait(false);
-        var instance = await ImportTargetAsync(input.Instance, pack, provenance, ct);
+            ?? await LocalProvenanceAsync(pack, digestArchivePath ?? archivePath, ct)
+                .ConfigureAwait(false);
+        var instance = await ImportTargetAsync(
+            input.Instance, pack, provenance, ct, tracker, createNewOnly);
 
         // Adopt the modpack's own bundled icon for the instance's terminal preview, overwriting any
         // prior one. Best-effort and only when an icon store is wired (never under --json); a pack
@@ -700,6 +816,14 @@ internal sealed class PackOperationsAdapter(
                     Error = new ProductError(ContentErrorCodes.NoApply, exception.Message),
                 };
             }
+        }
+        if (pending.Recipe.Downloads.Any(d => PackGenerationSteps.AssetKind(d.Target) is not null))
+        {
+            var target = await instances.GetAsync(instance, ct).ConfigureAwait(false);
+            if (workspace is null || target is null)
+                return ProductCommandResult.Failure("The instance folder is unavailable.");
+            await PackAssetDelivery.SeedAsync(workspace, target.StorageRoot, pending.Recipe, ct)
+                .ConfigureAwait(false);
         }
         var active = await registry.ConfirmAppliedAsync(
             instance, pending.State.Revision, pending.Recipe.Generation, ct).ConfigureAwait(false);
@@ -941,16 +1065,21 @@ internal sealed class PackOperationsAdapter(
         string? requested,
         InspectedPack pack,
         MinecraftPackProvenance provenance,
-        CancellationToken ct)
+        CancellationToken ct,
+        PackInstallTracker? tracker = null,
+        bool createNewOnly = false)
     {
-        var existing = requested is null
-            ? await instances.SelectedAsync(ct).ConfigureAwait(false)
-            : await instances.GetAsync(requested, ct).ConfigureAwait(false);
-        if (existing is not null)
+        if (!createNewOnly)
         {
-            EnsureCompatible(pack, existing);
-            await ApplyExtraComponentsAsync(existing.Id, pack, ct).ConfigureAwait(false);
-            return existing.Id;
+            var existing = requested is null
+                ? await instances.SelectedAsync(ct).ConfigureAwait(false)
+                : await instances.GetAsync(requested, ct).ConfigureAwait(false);
+            if (existing is not null)
+            {
+                EnsureCompatible(pack, existing);
+                await ApplyExtraComponentsAsync(existing.Id, pack, ct).ConfigureAwait(false);
+                return existing.Id;
+            }
         }
         if (requested is null)
             throw new InvalidOperationException(
@@ -961,13 +1090,15 @@ internal sealed class PackOperationsAdapter(
                 $"Pack '{pack.Name}' declares no Minecraft version, so instance '{requested}' "
                 + "cannot be created from it.");
         var loaderRoot = pack.ComponentRoots.FirstOrDefault(root => IsLoaderUid(root.Uid));
+        var displayName = requested.Trim();
         var created = await instances.CreateAsync(new CreateMinecraftInstance(
-            MinecraftInstanceRules.Canonicalize(requested, "instance"),
-            requested,
+            MinecraftInstanceRules.CreateId(displayName, "instance"),
+            displayName,
             minecraft.Version,
             loaderRoot is null ? null : new MinecraftLoader(loaderRoot.Uid, loaderRoot.Version),
             Pack: provenance), ct)
             .ConfigureAwait(false);
+        tracker?.MarkCreated(created.Id);
         if (await instances.SelectedAsync(ct).ConfigureAwait(false) is null)
             await instances.SelectAsync(created.Id, ct).ConfigureAwait(false);
         await ApplyExtraComponentsAsync(created.Id, pack, ct).ConfigureAwait(false);
@@ -1058,6 +1189,54 @@ internal sealed class PackOperationsAdapter(
     private static bool IsLoaderUid(string uid) => uid is
         WellKnownUids.Fabric or WellKnownUids.Quilt or WellKnownUids.Forge
         or WellKnownUids.NeoForge or WellKnownUids.LiteLoader;
+
+    private async Task RollbackCreatedAsync(string instanceId, CancellationToken ct)
+    {
+        try
+        {
+            if (_rollbackCreatedInstance is not null)
+            {
+                await _rollbackCreatedInstance(instanceId, ct).ConfigureAwait(false);
+                return;
+            }
+            var instance = await instances.GetAsync(instanceId, ct).ConfigureAwait(false);
+            await instances.DeleteAsync(instanceId, ct).ConfigureAwait(false);
+            icons?.Remove(instanceId);
+            if (instance is null)
+                return;
+            if (deployment is not null)
+            {
+                try
+                {
+                    await deployment.ForgetAsync(instance, ct).ConfigureAwait(false);
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException)
+                {
+                }
+            }
+            if (workspace is not null)
+            {
+                try
+                {
+                    await InstanceStorageDeletion.DeleteAsync(workspace, instance, ct)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException)
+                {
+                }
+            }
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+        }
+    }
+
+    private sealed class PackInstallTracker
+    {
+        public string? CreatedInstanceId { get; private set; }
+
+        public void MarkCreated(string instanceId) => CreatedInstanceId = instanceId;
+    }
 
     private static string DescribeLoader(MinecraftLoader? loader) => loader is null
         ? "vanilla"

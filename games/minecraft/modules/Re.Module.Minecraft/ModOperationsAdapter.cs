@@ -497,39 +497,31 @@ internal sealed class ModOperationsAdapter(
     /// here and must refuse with a stable code when it is false.</summary>
     internal bool CanApply => reconciliation is not null;
 
-    /// <summary>Records every requested root in one pending revision and applies it once through the
-    /// same reconciliation-and-confirm flow a <c>mod add</c> uses. The content capability calls this
-    /// instead of opening a second mutation path.</summary>
+    /// <summary>Adds the selected roots to the existing requested set in one pending revision and
+    /// applies it once through the same reconciliation-and-confirm flow a <c>mod add</c> uses. The
+    /// content capability calls this instead of opening a second mutation path.</summary>
     internal Task<ProductCommandResult> ApplySelectionsAsync(
         string instance,
         IReadOnlyList<RequestedModRoot> roots,
-        CancellationToken ct) =>
-        ApplyAsync(
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(roots);
+        if (roots.Count == 0)
+        {
+            return Task.FromResult(ProductCommandResult.Failure(
+                "A content apply needs at least one package selection."));
+        }
+
+        return ApplyAsync(
             "add",
             instance,
-            async (registry, token) =>
-            {
-                PendingModRevision? pending = null;
-                foreach (var root in roots)
-                {
-                    pending = await registry.AddAsync(
-                        instance, root.Provider, root.ProjectId, root.PinnedFileId, token)
-                        .ConfigureAwait(false);
-                    if (!root.Enabled)
-                    {
-                        pending = await registry.DisableAsync(
-                            instance, root.Provider, root.ProjectId, token).ConfigureAwait(false);
-                    }
-                }
-
-                return pending ?? throw new InvalidOperationException(
-                    "A content apply needs at least one package selection.");
-            },
+            (registry, token) => registry.MergeAsync(instance, roots, token),
             background: false,
             // The platform content workflow already obtained its own source consent before it
             // reached this capability; there is no CLI flag to re-read here.
             allowSources: "all",
             ct);
+    }
 
     /// <summary>Enables or disables the named requested roots through the same desired-revision and
     /// reconciliation workflow a <c>mod enable</c> or <c>mod disable</c> uses. An instance whose
@@ -548,27 +540,13 @@ internal sealed class ModOperationsAdapter(
                 "Select at least one provider:project entry id from the profile.");
         }
 
-        var selectors = entryIds.Select(Selector).ToArray();
+        var selectors = entryIds.Select(Selector).Distinct().ToArray();
         var subject = await instances.GetAsync(instance, ct).ConfigureAwait(false)
             ?? throw new MinecraftInstanceNotFoundException(instance);
         return await ApplyAsync(
             enabled ? "enable" : "disable",
             instance,
-            async (registry, token) =>
-            {
-                PendingModRevision? pending = null;
-                foreach (var (provider, projectId) in selectors)
-                {
-                    pending = enabled
-                        ? await registry.EnableAsync(instance, provider, projectId, token)
-                            .ConfigureAwait(false)
-                        : await registry.DisableAsync(instance, provider, projectId, token)
-                            .ConfigureAwait(false);
-                }
-
-                return pending ?? throw new InvalidOperationException(
-                    "A mod edit needs at least one entry id.");
-            },
+            (registry, token) => registry.SetEnabledAsync(instance, selectors, enabled, token),
             background: false,
             // The platform content workflow already obtained its own source consent before it
             // reached this capability; there is no CLI flag to re-read here.

@@ -1,0 +1,132 @@
+<UserControl xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="using:Respect.Avalonia.UI" x:Class="Re.Module.Minecraft.Desktop.InstanceEditor" x:ClassModifier="internal">
+  <UserControl.Styles>
+    <Style Selector="Button.nav">
+      <Setter Property="HorizontalAlignment" Value="Stretch" /><Setter Property="HorizontalContentAlignment" Value="Left" />
+      <Setter Property="CornerRadius" Value="10" /><Setter Property="Padding" Value="13,11" />
+    </Style>
+    <Style Selector="Button.nav.selected /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource RespectAccentTintBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource RespectAccentBrush}" />
+    </Style>
+    <Style Selector="TextBlock.caption">
+      <Setter Property="FontSize" Value="13" /><Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="TextBlock.title">
+      <Setter Property="FontSize" Value="17" /><Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="TextBlock.hint">
+      <Setter Property="FontSize" Value="13" /><Setter Property="TextWrapping" Value="Wrap" />
+      <Setter Property="Foreground" Value="{DynamicResource RespectMutedTextBrush}" />
+    </Style>
+    <Style Selector="Border.rule">
+      <Setter Property="Height" Value="1" /><Setter Property="Background" Value="{DynamicResource RespectBorderBrush}" />
+    </Style>
+    <Style Selector="Button.memory.selected /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource RespectAccentTintBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource RespectAccentBrush}" />
+    </Style>
+    <Style Selector="ComboBox"><Setter Property="HorizontalAlignment" Value="Stretch" /></Style>
+  </UserControl.Styles>
+  <Grid x:Name="Frame" ColumnDefinitions="Auto,*,Auto" RowDefinitions="*,Auto" Margin="0,2,0,0" MaxWidth="1200">
+    <Border x:Name="Rail" Width="226" Grid.RowSpan="2" BorderThickness="0,0,1,0" BorderBrush="{DynamicResource RespectBorderBrush}" Padding="0,4,20,0">
+      <ScrollViewer>
+        <StackPanel Spacing="18">
+          <StackPanel Spacing="5" Margin="12,3,2,3">
+            <TextBlock x:Name="InstanceName" FontWeight="Bold" FontSize="19" TextTrimming="CharacterEllipsis" />
+            <TextBlock x:Name="BuildName" Classes="hint" />
+          </StackPanel>
+          <StackPanel x:Name="Nav" Spacing="4" />
+        </StackPanel>
+      </ScrollViewer>
+    </Border>
+    <Grid Grid.Column="1" x:Name="Page" RowDefinitions="Auto,*" Margin="32,0,0,0">
+      <DockPanel Margin="0,0,0,19">
+        <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" Spacing="8">
+          <Button x:Name="ImportWorld" IsVisible="False" Click="Import" Content="Import ZIP" />
+          <Button x:Name="Reload" Classes="quiet icon" Click="Refresh" ToolTip.Tip="Reload from disk" AutomationProperties.Name="Reload from disk"><ui:Glyph Kind="Refresh" Width="17" Height="17" /></Button>
+        </StackPanel>
+        <ComboBox x:Name="CompactNav" IsVisible="False" AutomationProperties.Name="Editor section" />
+        <TextBlock x:Name="Heading" FontWeight="Bold" FontSize="23" VerticalAlignment="Center" />
+      </DockPanel>
+      <ScrollViewer x:Name="Scroll" Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
+        <Panel x:Name="Pages" Margin="0,0,12,22" VerticalAlignment="Top">
+          <StackPanel x:Name="General" Spacing="19">
+            <Grid ColumnDefinitions="3*,2*" ColumnSpacing="16">
+              <StackPanel Spacing="7"><TextBlock Classes="caption" Text="Instance name" /><TextBox x:Name="DisplayName" AutomationProperties.Name="Instance name" /></StackPanel>
+              <StackPanel Grid.Column="1" Spacing="7"><TextBlock Classes="caption" Text="Group" /><TextBox x:Name="GroupName" PlaceholderText="Ungrouped" AutomationProperties.Name="Group" /></StackPanel>
+            </Grid>
+            <StackPanel Spacing="7"><TextBlock Classes="caption" Text="Notes" /><TextBox x:Name="Notes" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="68" MaxHeight="136" VerticalContentAlignment="Top" PlaceholderText="What makes this instance different?" AutomationProperties.Name="Notes" /></StackPanel>
+            <Border Classes="rule" />
+            <StackPanel Spacing="7"><TextBlock Classes="title" Text="Memory" /><TextBlock Classes="hint" Text="Set a limit for Java. Leave some memory for your system and other apps." /></StackPanel>
+            <Grid ColumnDefinitions="*,*" ColumnSpacing="16">
+              <StackPanel Spacing="7"><TextBlock Classes="caption" Text="Minimum  ·  MiB" /><TextBox x:Name="Minimum" AutomationProperties.Name="Minimum memory in MiB" /></StackPanel>
+              <StackPanel Grid.Column="1" Spacing="7"><TextBlock Classes="caption" Text="Maximum  ·  MiB" /><TextBox x:Name="Maximum" AutomationProperties.Name="Maximum memory in MiB" /></StackPanel>
+            </Grid>
+            <WrapPanel x:Name="Limits" Margin="0,-8,0,0" />
+          </StackPanel>
+          <StackPanel x:Name="Versions" Spacing="18" IsVisible="False">
+            <StackPanel Spacing="7">
+              <TextBlock Classes="caption" Text="Minecraft" />
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                <TextBox x:Name="GameVersion" AutomationProperties.Name="Minecraft version" />
+                <Button Grid.Column="1" Content="Browse versions" Click="BrowseVersions" />
+              </Grid>
+            </StackPanel>
+            <Grid ColumnDefinitions="*,*,Auto" ColumnSpacing="10">
+              <StackPanel Spacing="7"><TextBlock Classes="caption" Text="Mod loader" /><ComboBox x:Name="Loader" AutomationProperties.Name="Mod loader" /></StackPanel>
+              <StackPanel x:Name="ReleaseField" Grid.Column="1" Spacing="7"><TextBlock Classes="caption" Text="Loader version" /><TextBox x:Name="Release" AutomationProperties.Name="Loader version" PlaceholderText="Version" /></StackPanel>
+              <Button Grid.Column="2" x:Name="BrowseLoader" Content="Compatible" Click="BrowseReleases" VerticalAlignment="Bottom" />
+            </Grid>
+            <Border x:Name="Chooser" IsVisible="False" Classes="sheet" Padding="14">
+              <StackPanel Spacing="9">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8"><TextBox x:Name="FindVersion" Classes="search" PlaceholderText="Filter versions" /><Button Grid.Column="1" Classes="quiet icon" Click="CloseChoices" AutomationProperties.Name="Close versions"><ui:Glyph Kind="Close" /></Button></Grid>
+                <ListBox x:Name="Choices" MaxHeight="192" AutomationProperties.Name="Available versions" />
+              </StackPanel>
+            </Border>
+            <TextBlock Classes="hint" Text="Changing versions keeps your mods and worlds. Prepare the instance again and check mod compatibility before playing." />
+            <Border Classes="rule" />
+            <TextBlock Classes="title" Text="Components" />
+            <StackPanel x:Name="Components" Spacing="12" />
+          </StackPanel>
+          <StackPanel x:Name="Runtime" IsVisible="False" Spacing="18">
+            <StackPanel Spacing="7"><TextBlock Classes="caption" Text="Java runtime" /><ComboBox x:Name="JavaMode" AutomationProperties.Name="Java runtime" /><TextBlock Classes="hint" x:Name="JavaHint" /></StackPanel>
+            <Grid x:Name="Executable" ColumnDefinitions="*,Auto" ColumnSpacing="9"><TextBox x:Name="JavaPath" PlaceholderText="Path to java" AutomationProperties.Name="Java executable" /><Button Grid.Column="1" Content="Browse" Click="PickJava" /></Grid>
+            <Border Classes="rule" />
+            <StackPanel Spacing="8"><TextBlock Classes="title" Text="JVM arguments" /><TextBlock Classes="hint" Text="One argument per line. Set heap sizes under General instead of using -Xms or -Xmx." /></StackPanel>
+            <TextBox x:Name="Arguments" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="126" MaxHeight="280" VerticalContentAlignment="Top" AutomationProperties.Name="JVM arguments" />
+          </StackPanel>
+          <StackPanel x:Name="Launch" IsVisible="False" Spacing="18">
+            <Grid ColumnDefinitions="*,Auto"><TextBlock Classes="title" Text="Game window" VerticalAlignment="Center" /><CheckBox x:Name="Fullscreen" Grid.Column="1" Content="Fullscreen" /></Grid>
+            <Grid x:Name="Dimensions" ColumnDefinitions="*,*" ColumnSpacing="15">
+              <StackPanel Spacing="7"><TextBlock Classes="caption" Text="Width  ·  px" /><TextBox x:Name="GameWidth" AutomationProperties.Name="Window width" /></StackPanel>
+              <StackPanel Grid.Column="1" Spacing="7"><TextBlock Classes="caption" Text="Height  ·  px" /><TextBox x:Name="GameHeight" AutomationProperties.Name="Window height" /></StackPanel>
+            </Grid>
+            <Border Classes="rule" />
+            <StackPanel Spacing="10"><TextBlock Classes="title" Text="When the game starts" /><ComboBox x:Name="Destination" AutomationProperties.Name="Startup destination" /></StackPanel>
+            <Grid x:Name="ServerFields" ColumnDefinitions="*,110" ColumnSpacing="12"><TextBox x:Name="Server" PlaceholderText="Server address" AutomationProperties.Name="Server address" /><TextBox Grid.Column="1" x:Name="Port" PlaceholderText="Port" AutomationProperties.Name="Port" /></Grid>
+            <Grid x:Name="WorldFields" ColumnDefinitions="*,Auto" ColumnSpacing="10">
+              <TextBox x:Name="World" PlaceholderText="World folder name" AutomationProperties.Name="World folder name" />
+              <Button Grid.Column="1" Content="Browse worlds" Click="BrowseWorlds" />
+            </Grid>
+          </StackPanel>
+          <StackPanel x:Name="Worlds" Spacing="12" IsVisible="False">
+            <Border x:Name="NewWorld" Classes="sheet" Padding="16" IsVisible="False">
+              <StackPanel Spacing="10">
+                <TextBlock x:Name="WorldAction" Classes="caption" TextWrapping="Wrap" />
+                <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8"><TextBox x:Name="WorldName" PlaceholderText="New folder name" /><Button Grid.Column="1" Classes="quiet" Content="Cancel" Click="CancelWorld" /><Button Grid.Column="2" Classes="primary" x:Name="CreateWorld" Click="AddWorld" /></Grid>
+              </StackPanel>
+            </Border>
+            <StackPanel x:Name="WorldList" Spacing="12" />
+          </StackPanel>
+          <StackPanel x:Name="Folders" IsVisible="False" Spacing="14" />
+        </Panel>
+      </ScrollViewer>
+    </Grid>
+    <Grid x:Name="Actions" Grid.Row="1" Grid.Column="1" Margin="32,8,0,8" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
+      <TextBlock x:Name="Status" Classes="hint" VerticalAlignment="Center" />
+      <Button x:Name="Discard" Grid.Column="1" Classes="quiet" Content="Discard" Click="Undo" IsVisible="False" />
+      <Button x:Name="Save" Grid.Column="2" Classes="primary" Content="Save changes" Click="Apply" IsVisible="False" />
+    </Grid>
+  </Grid>
+</UserControl>

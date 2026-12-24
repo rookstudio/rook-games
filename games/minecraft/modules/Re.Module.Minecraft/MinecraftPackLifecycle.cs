@@ -679,12 +679,15 @@ internal sealed class MinecraftPackLifecycle(
 
         try
         {
+            await PackAssetDelivery.SeedAsync(workspace, instance.StorageRoot, pending.Recipe, ct)
+                .ConfigureAwait(false);
             await Registry()
                 .ConfirmAppliedAsync(
                     instance.Id, pending.State.Revision, pending.Recipe.Generation, ct)
                 .ConfigureAwait(false);
         }
-        catch (PackActivationException exception)
+        catch (Exception exception) when (exception is PackActivationException
+            or IOException or UnauthorizedAccessException or InvalidDataException)
         {
             throw new ContentPackException(failureCode, exception.Message);
         }

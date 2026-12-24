@@ -117,6 +117,10 @@ public sealed class MinecraftShareNetplayTests
 
         capture.Manifest.Should().NotBeNull();
         var entry = capture.Manifest!.Entries.Should().ContainSingle().Subject;
+        var game = (await fixture.Host.ListGamesAsync()).Single(row => row.Id == share.GameId);
+        var instance = (await game.InspectAsync()).Targets.Single(row => row.Id == instanceId);
+        instance.ContentCount.Should().Be(capture.Manifest.Entries.Count,
+            "the share action for an instance must count its active mods, not advertise an empty profile");
         entry.Id.Should().Be("mods/sodium.jar");
         entry.Kind.Should().Be(ShareContentKinds.Mod);
         entry.Required.Should().BeTrue();

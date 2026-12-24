@@ -175,6 +175,52 @@ internal sealed class MinecraftInstanceRegistry
         return updated;
     }
 
+    /// <summary>Atomically replaces the editable organization, launch and Java policy of one
+    /// existing instance in a single durable write. Everything is validated through the ecosystem
+    /// rules before the write, so a refused edit changes nothing; fields outside the editor
+    /// (components, pack provenance, install state, account, storage root, hooks and environment)
+    /// and the active selection stay as stored.</summary>
+    public async Task<MinecraftInstance> SetEditorAsync(
+        string id,
+        string displayName,
+        string? group,
+        string? notes,
+        MinecraftLaunchSettings launch,
+        MinecraftJavaPolicy java,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(displayName);
+        ArgumentNullException.ThrowIfNull(launch);
+        ArgumentNullException.ThrowIfNull(java);
+        var name = MinecraftInstanceRules.DisplayName(displayName, nameof(displayName));
+        var nextGroup = MinecraftInstanceRules.Group(group, nameof(group));
+        var nextNotes = MinecraftInstanceRules.Notes(notes, nameof(notes));
+        MinecraftInstanceRules.Launch(launch, nameof(launch));
+        MinecraftInstanceRules.Java(java, nameof(java));
+        if (java.Mode == MinecraftJavaMode.Explicit)
+        {
+            var target = java.Target ?? string.Empty;
+            if (target.Length == 0
+                || target.Any(char.IsControl)
+                || !Path.IsPathFullyQualified(target))
+                throw new ArgumentException(
+                    "An explicit Java path must be an absolute path without control characters.",
+                    nameof(java));
+        }
+
+        var current = await RequiredAsync(id, ct).ConfigureAwait(false);
+        var updated = current with
+        {
+            DisplayName = name,
+            Group = nextGroup,
+            Notes = nextNotes,
+            Launch = launch,
+            Java = java,
+        };
+        await _store.SetAsync(Entity(current.Id), updated, ct).ConfigureAwait(false);
+        return updated;
+    }
+
     public async Task<bool> DeleteAsync(string id, CancellationToken ct = default)
     {
         var instance = await ResolveAsync(id, ct);
@@ -232,8 +278,18 @@ internal sealed class MinecraftInstanceRegistry
             && await _store.GetAsync<MinecraftInstance>(Entity(id), ct) is { } exact)
             return exact;
 
-        var canonical = MinecraftInstanceRules.Canonicalize(id, nameof(id));
-        if (await _store.GetAsync<MinecraftInstance>(Entity(canonical), ct) is { } slugged)
+        string? canonical = null;
+        try
+        {
+            canonical = MinecraftInstanceRules.Canonicalize(id, nameof(id));
+        }
+        catch (ArgumentException)
+        {
+            // A name with no ASCII letter or digit cannot canonicalize to a slug; fall through to
+            // the display-name lookup so instances created with a hashed id stay reachable.
+        }
+        if (canonical is not null
+            && await _store.GetAsync<MinecraftInstance>(Entity(canonical), ct) is { } slugged)
             return slugged;
 
         // A rename changes only the display name; the durable id and storage root stay put. Without

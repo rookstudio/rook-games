@@ -7,6 +7,7 @@ using Re.Eco.Minecraft.Instances;
 using Re.Module.Sdk;
 using Re.Module.Testing;
 using Re.Product;
+using ReLib.Meta.Abstractions;
 
 namespace Re.Module.Minecraft.Tests;
 
@@ -48,6 +49,139 @@ public sealed class MinecraftModuleTests
             "the module registers no daemon submit handlers");
         fixture.Host.ShareGames.Find("eco:minecraft").Should().NotBeNull();
         fixture.Host.Services.Find<NetplayGameRegistry>()!.Find("minecraft").Should().NotBeNull();
+    }
+
+    [Theory]
+    [InlineData("North Mods", "north-mods")]
+    [InlineData("my_build.1", "my_build.1")]
+    [InlineData("С друзьями", null)]
+    public async Task WorkspaceBuildKeepsDisplayNameSeparateFromStorage(string name, string? expectedId)
+    {
+        await using var fixture = await MinecraftModuleFixture.StartAsync();
+        var game = fixture.Host.Games.Single();
+        var lifecycle = (IGameTargetLifecycle)game;
+        var created = await lifecycle.CreateTargetAsync(new GameTargetCreateRequest(
+            name, GameTargetKind.Instance, new Dictionary<string, string> { ["version"] = "1.21.4" }));
+        var status = await game.InspectAsync();
+        status.SelectedInstanceId.Should().Be(created.Id);
+        var target = status.Targets.Single();
+        target.Name.Should().Be(name);
+        created.Facts["launch.kind"].Should().Be(MinecraftPlugin.Kind);
+        created.Facts.Should().NotContainKey("launch.subject");
+        target.Facts["launch.kind"].Should().Be(MinecraftPlugin.Kind);
+        target.Facts["loader"].Should().Be("vanilla");
+        target.Facts["loaderName"].Should().Be("Vanilla");
+        target.Facts.Should().NotContainKey("group");
+        Subtitle(target, status.Capabilities.Workspace!).Should().Equal("Vanilla", "1.21.4");
+        MinecraftInstanceRules.IsSlug(created.Id).Should().BeTrue();
+        if (expectedId is not null) created.Id.Should().Be(expectedId);
+    }
+
+    [Fact]
+    public async Task WorkspaceCreatesGroupedModdedInstanceWithoutReplacingDefault()
+    {
+        await using var fixture = await MinecraftModuleFixture.StartAsync();
+        var game = fixture.Host.Games.Single();
+        var original = await fixture.CreateInstanceAsync("Home");
+        await ((IGameTargetSwitch)game).SelectTargetAsync(original);
+        var capabilities = (await game.InspectAsync()).Capabilities;
+        var workspace = capabilities.Workspace!;
+        var uid = workspace.CreateFields
+            .Single(field => field.Key == "loaderUid")
+            .Choices!.Single(pair => pair.Value == "Fabric").Key;
+        var created = await ((IGameTargetLifecycle)game).CreateTargetAsync(new GameTargetCreateRequest(
+            "North", GameTargetKind.Instance, new Dictionary<string, string>
+            {
+                ["version"] = "1.21.4", ["loaderUid"] = uid, ["loaderVersion"] = "0.16.9",
+                ["group"] = "  Friends  ",
+            }));
+        var ungrouped = await ((IGameTargetLifecycle)game).CreateTargetAsync(new GameTargetCreateRequest(
+            "Plain", GameTargetKind.Instance, new Dictionary<string, string>
+            {
+                ["version"] = "1.21.1", ["group"] = "   ",
+            }));
+        var status = await game.InspectAsync();
+        status.SelectedInstanceId.Should().Be(original);
+        var instance = status.Targets.Single(t => t.Id == created.Id);
+        instance.Facts["group"].Should().Be("Friends");
+        instance.Facts["loader"].Should().Be("fabric");
+        instance.Facts["loaderUid"].Should().Be(WellKnownUids.Fabric);
+        instance.Facts["loaderVersion"].Should().Be("0.16.9");
+        instance.Facts["loaderName"].Should().Be("Fabric");
+        instance.Facts["loaderSummary"].Should().Be("Fabric 0.16.9");
+        Subtitle(instance, workspace).Should().Equal("Fabric", "1.21.4");
+        var plain = status.Targets.Single(t => t.Id == ungrouped.Id);
+        plain.Facts.Should().NotContainKey("group");
+        plain.Facts.Should().NotContainKey("loaderUid");
+        plain.Facts.Should().NotContainKey("loaderVersion");
+        plain.Facts["loader"].Should().Be("vanilla");
+        plain.Facts["loaderName"].Should().Be("Vanilla");
+        Subtitle(plain, workspace).Should().Equal("Vanilla", "1.21.1");
+    }
+
+    [Fact]
+    public async Task WorkspaceCreateValidatesOptionsAtProvider()
+    {
+        await using var fixture = await MinecraftModuleFixture.StartAsync();
+        var game = fixture.Host.Games.Single();
+        var lifecycle = (IGameTargetLifecycle)game;
+        var requests = new (string Description, GameTargetCreateRequest Request)[]
+        {
+            ("blank name", new GameTargetCreateRequest("   ", GameTargetKind.Instance,
+                new Dictionary<string, string> { ["version"] = "1.21.4" })),
+            ("wrong kind", new GameTargetCreateRequest("Profile Target", GameTargetKind.Profile,
+                new Dictionary<string, string> { ["version"] = "1.21.4" })),
+            ("missing version", new GameTargetCreateRequest("No Version", GameTargetKind.Instance,
+                new Dictionary<string, string>())),
+            ("blank version", new GameTargetCreateRequest("Blank Version", GameTargetKind.Instance,
+                new Dictionary<string, string> { ["version"] = "   " })),
+            ("invalid version", new GameTargetCreateRequest("Bad Version", GameTargetKind.Instance,
+                new Dictionary<string, string> { ["version"] = "1.21 bad" })),
+            ("unknown option", new GameTargetCreateRequest("Unknown Option", GameTargetKind.Instance,
+                new Dictionary<string, string>
+                {
+                    ["version"] = "1.21.4", ["loader"] = WellKnownUids.Fabric,
+                })),
+            ("loader uid without version",
+                new GameTargetCreateRequest("No Loader Version", GameTargetKind.Instance,
+                    new Dictionary<string, string>
+                    {
+                        ["version"] = "1.21.4", ["loaderUid"] = WellKnownUids.Fabric,
+                    })),
+            ("loader version without uid",
+                new GameTargetCreateRequest("No Loader Uid", GameTargetKind.Instance,
+                    new Dictionary<string, string>
+                    {
+                        ["version"] = "1.21.4", ["loaderVersion"] = "0.16.9",
+                    })),
+            ("unsupported loader", new GameTargetCreateRequest("Unsupported Loader", GameTargetKind.Instance,
+                new Dictionary<string, string>
+                {
+                    ["version"] = "1.21.4", ["loaderUid"] = "rift", ["loaderVersion"] = "1.0",
+                })),
+            ("invalid loader version",
+                new GameTargetCreateRequest("Bad Loader Version", GameTargetKind.Instance,
+                    new Dictionary<string, string>
+                    {
+                        ["version"] = "1.21.4", ["loaderUid"] = WellKnownUids.Fabric,
+                        ["loaderVersion"] = "0.16 bad",
+                    })),
+            ("long group", new GameTargetCreateRequest("Long Group", GameTargetKind.Instance,
+                new Dictionary<string, string>
+                {
+                    ["version"] = "1.21.4", ["group"] = new string('x', 65),
+                })),
+        };
+        foreach (var (description, request) in requests)
+        {
+            var refusal = await FluentActions
+                .Awaiting(() => lifecycle.CreateTargetAsync(request))
+                .Should().ThrowAsync<GameTargetException>(
+                    $"the provider must refuse {description}");
+            refusal.Which.Code.Should().Be(GameTargetErrorCodes.NoCreate, description);
+        }
+        (await game.InspectAsync()).Targets.Should().BeEmpty(
+            "refused creations must not leave an instance behind");
     }
 
     [Fact]
@@ -144,8 +278,10 @@ public sealed class MinecraftModuleTests
         after.Targets.Single().Rules.AllowsAutoApply.Should().BeTrue();
         after.Targets.Single().Rules.CanCreate.Should().BeTrue();
         after.Targets.Single().Rules.CanDelete.Should().BeTrue();
-        after.Targets.Single().HasCapability(GameTargetCapabilities.Backup).Should().BeTrue();
+        after.Targets.Single().HasCapability(GameTargetCapabilities.Backup).Should().BeFalse();
         after.Targets.Single().HasCapability(GameTargetCapabilities.Share).Should().BeTrue();
+        after.Targets.Single().Facts["launch.kind"].Should().Be(MinecraftPlugin.Kind);
+        after.Targets.Single().Facts.Should().NotContainKey("launch.subject");
         after.SelectedIdentity.DisplayName.Should().Be("Steve");
         after.Next.Should().Be("rl account login-capability minecraft:java-session",
             "an offline account is not proof of a Minecraft licence");
@@ -158,6 +294,28 @@ public sealed class MinecraftModuleTests
         licensed.Next.Should().Be("rl minecraft play");
         licensed.NextCommand!.Route.Should().Be("minecraft play");
         licensed.NextCommand.Arguments.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task FirstModInstallNeedsNoCheckpointUntilThatInstanceHasFiles()
+    {
+        await using var fixture = await MinecraftModuleFixture.StartAsync();
+        var game = (await fixture.Host.ListGamesAsync()).Single(status => status.Id == MinecraftPlugin.EcosystemId);
+        var existing = await fixture.CreateInstanceAsync("Existing");
+        var fresh = await fixture.CreateInstanceAsync("Fresh");
+        var config = Directory.CreateDirectory(Path.Combine(fixture.StorageRoot(existing), "config", "client"));
+        await File.WriteAllTextAsync(Path.Combine(config.FullName, "settings.json"), "{}");
+        var mods = Directory.CreateDirectory(Path.Combine(fixture.StorageRoot(fresh), "mods"));
+        Directory.CreateDirectory(Path.Combine(fixture.StorageRoot(fresh), "saves"));
+
+        var before = (await game.InspectAsync()).Targets;
+        before.Single(t => t.Id == existing).HasCapability(GameTargetCapabilities.Backup).Should().BeTrue();
+        before.Single(t => t.Id == fresh).HasCapability(GameTargetCapabilities.Backup).Should().BeFalse();
+
+        await File.WriteAllBytesAsync(Path.Combine(mods.FullName, "client.jar.disabled"), [1, 2]);
+        var after = (await game.InspectAsync()).Targets.Single(t => t.Id == fresh);
+        after.HasCapability(GameTargetCapabilities.Backup).Should().BeTrue();
+        after.CheckpointSets.Should().Equal(fresh);
     }
 
     [Fact]
@@ -617,6 +775,17 @@ public sealed class MinecraftModuleTests
             request => request.RequestUri!.AbsolutePath == "/v1/versions/1.20.1.json",
             _ => JavaBytes(versionJson));
     }
+
+    private static string[] Subtitle(GameTarget target, GameWorkspaceLayout workspace) =>
+        workspace.SubtitleKeys
+            .Select(key => key switch
+            {
+                "$version" => target.Version ?? string.Empty,
+                "$detail" => target.Detail ?? string.Empty,
+                _ => target.Facts.GetValueOrDefault(key) ?? string.Empty,
+            })
+            .Where(value => !string.IsNullOrWhiteSpace(value))
+            .ToArray();
 
     private static HttpResponseMessage JavaBytes(byte[] body) =>
         new(System.Net.HttpStatusCode.OK) { Content = new ByteArrayContent(body) };

@@ -1,8 +1,21 @@
+Status: current · Owner: rook-games · Read next: [Prism compatibility](docs/parity.md)
+
 # Minecraft, as a first-party game module
 
 > Unofficial module. **NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.** Minecraft is a trademark of Mojang Synergies AB.
 
 This directory owns the Minecraft Java ecosystem and startup module; the module packages separately from `rl` and adds `rl minecraft` without launcher changes. It carries no official game logo; status/JSON carry the non-affiliation notice.
+
+In **Instances**, choose **Import** or drop a Modrinth `.mrpack`, CurseForge `.zip` or
+Prism/MultiMC `.zip` on the shelf. Enter a new name. The archive supplies the game version
+and loader. Importing a pack does not grant ownership of the game or sign you in.
+
+Choose **Edit instance** on the selected instance or in its context menu. **General** sets name,
+group, notes and memory. **Versions** lists components and lets you enter game and loader versions
+offline or browse releases online. Prepare the instance again after changing versions.
+**Java & JVM** and **Launch** set the runtime, arguments, window and startup destination.
+**Worlds** imports ZIPs and copies saves without replacing existing folders. **Folders** opens
+local files. Editing an instance does not make it the default.
 
 ## Accounts and licensing
 

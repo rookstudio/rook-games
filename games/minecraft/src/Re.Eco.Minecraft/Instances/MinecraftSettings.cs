@@ -25,6 +25,12 @@ internal sealed class MinecraftSettings : IPresentable
             ?? throw new InvalidOperationException("The Minecraft settings provider is not active.");
         var instance = await store.GetAsync<MinecraftInstance>(subject, ct).ConfigureAwait(false)
             ?? throw new MinecraftInstanceNotFoundException(subject.Id);
+        return Project(instance);
+    }
+
+    internal static IReadOnlyList<SettingField> Project(MinecraftInstance instance)
+    {
+        ArgumentNullException.ThrowIfNull(instance);
         var launch = instance.Launch;
 
         return

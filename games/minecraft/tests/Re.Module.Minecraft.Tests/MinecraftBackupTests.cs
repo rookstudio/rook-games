@@ -54,6 +54,10 @@ public sealed class MinecraftBackupTests
             new EntityRef(MinecraftModDesiredState.ComponentId, instance), state);
 
         WriteBytes(storage, $"mod-generations/{generation}/mods/remote.jar", remoteBytes);
+        var game = (await fixture.Host.ListGamesAsync()).Single(status => status.Id == MinecraftPlugin.EcosystemId);
+        var target = (await game.InspectAsync()).Targets.Single(row => row.Id == instance);
+        target.HasCapability(GameTargetCapabilities.Backup).Should().BeTrue(
+            "a loader can use the generation directly without a top-level mods directory");
         WriteBytes(storage, $"mod-generations/{generation}/mods/modified.jar", modifiedActual);
         WriteBytes(
             storage,

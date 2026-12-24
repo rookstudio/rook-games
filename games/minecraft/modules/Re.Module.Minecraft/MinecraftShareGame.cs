@@ -15,6 +15,23 @@ using Re.Product.Sharing;
 
 namespace Re.Module.Minecraft;
 
+// Both the game menu and the sharing page describe what CaptureAsync will export.
+// Pending mods can be shown in the editor but must not inflate the shared count.
+internal readonly record struct MinecraftInstanceContent(
+    MinecraftPackDesiredState? Pack, MinecraftModDesiredState? Mods)
+{
+    public int ShareCount => Pack?.Active is { } pack
+        ? pack.Downloads.Count + pack.Overrides.Count
+        : Mods?.Active?.Recipe.Items.Count ?? 0;
+
+    public static async ValueTask<MinecraftInstanceContent> ReadAsync(
+        IStore store, string instanceId, CancellationToken ct) => new(
+        await store.GetAsync<MinecraftPackDesiredState>(
+            new EntityRef(MinecraftPackDesiredState.ComponentId, instanceId), ct).ConfigureAwait(false),
+        await store.GetAsync<MinecraftModDesiredState>(
+            new EntityRef(MinecraftModDesiredState.ComponentId, instanceId), ct).ConfigureAwait(false));
+}
+
 /// <summary>Minecraft's contribution to game-neutral shared profiles. A target is one local
 /// instance; a capture writes its active pack generation (or a projection of a hand-built instance)
 /// as a deterministic <c>.mrpack</c> attachment and names the hosts a later import may reach. An
@@ -64,22 +81,11 @@ internal sealed class MinecraftShareGame(
         CancellationToken ct = default)
     {
         var instances = await Instances().ListAsync(ct).ConfigureAwait(false);
-        var packs = Packs();
-        var mods = Mods();
+        var source = store();
         var targets = new List<ShareLocalTarget>(instances.Count);
         foreach (var instance in instances)
         {
-            var packState = await packs.GetAsync(instance.Id, ct).ConfigureAwait(false);
-            int contentCount;
-            if (packState?.Active is { } active)
-            {
-                contentCount = active.Downloads.Count + active.Overrides.Count;
-            }
-            else
-            {
-                var modState = await mods.GetAsync(instance.Id, ct).ConfigureAwait(false);
-                contentCount = modState?.Active?.Recipe.Items.Count ?? 0;
-            }
+            var content = await MinecraftInstanceContent.ReadAsync(source, instance.Id, ct).ConfigureAwait(false);
             targets.Add(new ShareLocalTarget(
                 GameId,
                 DisplayName,
@@ -87,7 +93,7 @@ internal sealed class MinecraftShareGame(
                 instance.DisplayName,
                 instance.GameVersion,
                 LoaderDetail(instance.Loader),
-                contentCount));
+                content.ShareCount));
         }
         return targets;
     }
@@ -198,6 +204,23 @@ internal sealed class MinecraftShareGame(
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        if (request.PreserveLocalAdditions)
+        {
+            return new SharePreview(
+                false,
+                "Minecraft pack generations are exact desired state, so local extra mods cannot "
+                + "be preserved safely across an update.",
+                [],
+                request.Profile.Sources,
+                0,
+                ["This Minecraft adapter cannot safely preserve local additions; turn the "
+                    + "option off or apply the exact pack."],
+                [])
+            {
+                PreserveLocalAdditionsSupported = false,
+                RefusalCode = ShareCodes.PreserveUnsupported,
+            };
+        }
         var steps = new List<string>();
         var conflicts = new List<string>();
         var warnings = new List<string>();
@@ -335,6 +358,13 @@ internal sealed class MinecraftShareGame(
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        if (request.PreserveLocalAdditions)
+        {
+            throw new ShareException(
+                ShareCodes.PreserveUnsupported,
+                "Minecraft pack generations are exact desired state, so local extra mods cannot "
+                + "be preserved safely across an update.");
+        }
         if (!request.AllowWrite)
         {
             return Failed(
@@ -463,6 +493,8 @@ internal sealed class MinecraftShareGame(
                         progress: null,
                         ct).ConfigureAwait(false);
                 }
+                await PackAssetDelivery.SeedAsync(workspace, instance.StorageRoot, pending.Recipe, ct)
+                    .ConfigureAwait(false);
                 await packs.ConfirmAppliedAsync(
                     instance.Id,
                     pending.State.Revision,

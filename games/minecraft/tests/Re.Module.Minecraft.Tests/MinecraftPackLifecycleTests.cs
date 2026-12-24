@@ -21,6 +21,30 @@ namespace Re.Module.Minecraft.Tests;
 /// canned HTTP route, so a wrong field or a lost write fails here rather than against a live service.</summary>
 public sealed class MinecraftPackLifecycleTests
 {
+    [Theory]
+    [InlineData("resourcepacks")]
+    [InlineData("shaderpacks")]
+    public async Task PackSeedsMissingZipsWithoutGivingRepairOwnershipOfPlayerFiles(string folder)
+    {
+        await using var fixture = await MinecraftModuleFixture.StartAsync();
+        var id = await fixture.CreateInstanceAsync("Demo", "1.20.1", "fabric", "0.15.11");
+        var relative = $"eco.minecraft/instance/{id}";
+        var target = $"{folder}/sky.zip";
+        var recipe = new PackGenerationRecipe("gen", [],
+            [new(target, [new Uri("https://cdn.modrinth.com/data/sky.zip")],
+                "sha512:" + new string('a', 128), 4)], []);
+        var step = PackGenerationSteps.Build(recipe, relative).Single();
+        var staged = step.Step.Effects.Single(effect => effect.Write).Target;
+        staged.Should().NotStartWith($"{relative}/{folder}/");
+        WriteFile(fixture.Workspace.World, staged, "pack"u8.ToArray());
+        await PackAssetDelivery.SeedAsync(fixture.Workspace, relative, recipe, default);
+        var live = Path.Combine(fixture.StorageRoot(id), target);
+        File.ReadAllText(live).Should().Be("pack");
+        File.WriteAllText(live, "local");
+        await PackAssetDelivery.SeedAsync(fixture.Workspace, relative, recipe, default);
+        File.ReadAllText(live).Should().Be("local");
+    }
+
     [Fact]
     public async Task MismatchedPackIsRefusedBeforeAnyPackStateIsWritten()
     {

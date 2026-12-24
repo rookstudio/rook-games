@@ -58,7 +58,8 @@ public sealed class MinecraftGrantsTests
         credential.Header.Should().Be("x-api-key");
         credential.Prefix.Should().BeNull();
         credential.Setting.Should().Be("RELIB_CURSEFORGE_API_KEY");
-        credential.Optional.Should().BeFalse();
+        credential.Optional.Should().BeTrue(
+            "a clean install must register and play without a CurseForge key; the host injects the header only when configured, and keyed CurseForge operations defer authentication to that grant");
         parsed.Launchables.Should().BeEmpty();
 
         var manifestPath = Path.Combine(directory, "module.json");

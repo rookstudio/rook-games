@@ -3,14 +3,17 @@ using FluentAssertions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Re.Abi;
 using Re.Accounts;
+using Re.Application.Reconciliation;
 using Re.Eco.Minecraft;
 using Re.Eco.Minecraft.Instances;
 using Re.GameKit;
 using Re.Kernel;
+using Re.Kernel.Contracts;
 using Re.Module.Sdk;
 using Re.Module.Testing;
 using Re.Platform.Local;
 using Re.Product;
+using Re.Vocab.Core;
 
 namespace Re.Module.Minecraft.Tests;
 
@@ -67,7 +70,8 @@ internal sealed class MinecraftModuleFixture : IAsyncDisposable
         IReadOnlyDictionary<string, string>? configuration = null,
         Func<Account, string?, AccountHealth>? accountHealth = null,
         IGameLaunchGate? launchGate = null,
-        IContentUpdateGate? updateGate = null)
+        IContentUpdateGate? updateGate = null,
+        bool routeModuleReconciliationThroughTestHttp = false)
     {
         var root = Path.Combine(
             Path.GetTempPath(), "re-minecraft-module-tests", Guid.NewGuid().ToString("n"));
@@ -84,6 +88,12 @@ internal sealed class MinecraftModuleFixture : IAsyncDisposable
 
         var http = new TestHttpHandler();
         services.Provide(http.CreateClient());
+        DeferredReconciliation? deferredReconciliation = null;
+        if (routeModuleReconciliationThroughTestHttp)
+        {
+            deferredReconciliation = new DeferredReconciliation();
+            services.Provide<IReconciliationWorkflow>(deferredReconciliation);
+        }
         if (launchGate is not null)
             services.Provide<IGameLaunchGate>(launchGate);
         if (updateGate is not null)
@@ -128,6 +138,11 @@ internal sealed class MinecraftModuleFixture : IAsyncDisposable
                 Configuration = configuration
                     ?? new Dictionary<string, string>(StringComparer.Ordinal),
             });
+        if (deferredReconciliation is not null)
+        {
+            deferredReconciliation.Inner = new ReconciliationWorkflow(
+                fixture.Host.Host, workspace, new TestHttpFetcher(http));
+        }
         return fixture;
     }
 
@@ -361,6 +376,82 @@ internal sealed class MinecraftModuleFixture : IAsyncDisposable
 
         public AccountHealth GetHealth(Account account, string? capability = null) =>
             health(account, capability);
+    }
+
+    /// <summary>A workflow proxy the module receives before the real host
+    /// exists; the fixture binds it to a real <see cref="ReconciliationWorkflow"/> over the test
+    /// HTTP handler as soon as the host is up.</summary>
+    private sealed class DeferredReconciliation : IReconciliationWorkflow
+    {
+        private IReconciliationWorkflow? _inner;
+
+        public IReconciliationWorkflow Inner
+        {
+            set => _inner = value;
+        }
+
+        private IReconciliationWorkflow Target =>
+            _inner ?? throw new InvalidOperationException("The test reconciliation is not bound.");
+
+        public Task<ReconciliationPlan> PlanAsync(
+            ReconciliationTarget target,
+            CancellationToken ct = default) =>
+            Target.PlanAsync(target, ct);
+
+        public Task<ReconciliationApplyResult> InstallAsync(
+            ReconciliationApplyRequest request,
+            CancellationToken ct = default,
+            IProgress<ReconcileProgress>? progress = null) =>
+            Target.InstallAsync(request, ct, progress);
+
+        public Task<ReconciliationApplyResult> RepairAsync(
+            ReconciliationApplyRequest request,
+            CancellationToken ct = default,
+            IProgress<ReconcileProgress>? progress = null) =>
+            Target.RepairAsync(request, ct, progress);
+
+        public Task<ReconciliationApplyResult> StageOverridesAsync(
+            ReconciliationTarget target,
+            string archivePath,
+            IReadOnlyList<PlannedStep> steps,
+            CancellationToken ct = default) =>
+            Target.StageOverridesAsync(target, archivePath, steps, ct);
+
+        public Task<ReconciliationInspection> InspectAsync(
+            ReconciliationTarget target,
+            CancellationToken ct = default) =>
+            Target.InspectAsync(target, ct);
+    }
+
+    /// <summary>A fetcher that answers reconciliation downloads from the fixture's canned HTTP
+    /// routes instead of the process network, so a CurseForge file resolution and its download can
+    /// be proven end to end without leaving the test.</summary>
+    private sealed class TestHttpFetcher : IFetcher
+    {
+        private readonly HttpClient _http;
+
+        public TestHttpFetcher(TestHttpHandler handler) => _http = new HttpClient(handler);
+
+        public string Kind => "net";
+
+        public IFetcher Within(IReadOnlyList<string> consented) => this;
+
+        public async Task FetchAsync(
+            ICapability capability, Effect source, Stream sink, CancellationToken ct)
+        {
+            if (!string.Equals(source.Kind, Kind, StringComparison.Ordinal) || source.Write)
+                throw new ArgumentException("Only a network read can be served by the test fetcher.");
+            CapabilityGuard.DemandExact(capability, source);
+            using var response = await _http.GetAsync(
+                source.Target, HttpCompletionOption.ResponseHeadersRead, ct);
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new IOException(
+                    $"'{source.Target}' answered {(int)response.StatusCode} {response.ReasonPhrase}");
+            }
+            await using var body = await response.Content.ReadAsStreamAsync(ct);
+            await body.CopyToAsync(sink, ct);
+        }
     }
 
     private sealed class TestContext(IPrompt prompt) : IExecutionContext

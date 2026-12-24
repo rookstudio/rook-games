@@ -32,6 +32,53 @@ internal sealed class MinecraftBackupGame
 
     private static readonly string[] UserFiles = ["options.txt", "servers.dat"];
 
+    private static readonly EnumerationOptions UserTree = new()
+    {
+        RecurseSubdirectories = true,
+        AttributesToSkip = FileAttributes.ReparsePoint,
+        IgnoreInaccessible = false,
+    };
+
+    // A new instance has metadata but no files. Advertise a checkpoint only once
+    // there is state to protect, without hashing the entire generation on every inspect.
+    internal bool HasBackupData(MinecraftInstance instance, MinecraftModDesiredState? state)
+    {
+        var root = Path.Combine(_workspace.World, instance.StorageRoot);
+        try
+        {
+            if (!Directory.Exists(root)) return false;
+            if (IsLink(root)) return true;
+            foreach (var file in UserFiles)
+                if (File.Exists(Path.Combine(root, file))) return true;
+            var mods = Path.Combine(root, "mods");
+            if (Directory.Exists(mods) && (IsLink(mods) || Directory.EnumerateFiles(mods).Any(IsModJar)))
+                return true;
+            foreach (var directory in UserDirectories)
+            {
+                var path = Path.Combine(root, directory);
+                if (Directory.Exists(path) && (IsLink(path) || Directory.EnumerateFiles(path, "*", UserTree).Any()))
+                    return true;
+            }
+            // Some loaders run directly from an immutable generation, with no mods/
+            // projection. Old generations may remain on disk after disabling all mods.
+            if ((state?.Pending ?? state?.Active) is { } current)
+            {
+                foreach (var item in current.Recipe.Items)
+                {
+                    if (PathSafety.TryRelative(item.Target, out var relative)
+                        && File.Exists(PathSafety.CombineWithin(root, relative)))
+                        return true;
+                }
+            }
+            return false;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            // Unreadable state is not an empty instance. Let the checkpoint report the failure.
+            return true;
+        }
+    }
+
     // Generated install state is rebuilt by install/repair, so a backup must never bundle it. The
     // exclusion is recorded with a reason so an omission is visible in the manifest.
     private static readonly (string Name, string Reason)[] GeneratedTrees =

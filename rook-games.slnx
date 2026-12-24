@@ -39,6 +39,9 @@
     <Project Path="games/hytale/tests/Re.Eco.Hytale.Tests/Re.Eco.Hytale.Tests.csproj" />
   </Folder>
   <Folder Name="/games/minecraft/" />
+  <Folder Name="/games/minecraft/desktop/">
+    <Project Path="games/minecraft/Desktop/Re.Module.Minecraft.Desktop.csproj" />
+  </Folder>
   <Folder Name="/games/minecraft/modules/">
     <Project Path="games/minecraft/modules/Re.Module.Minecraft/Re.Module.Minecraft.csproj" />
   </Folder>

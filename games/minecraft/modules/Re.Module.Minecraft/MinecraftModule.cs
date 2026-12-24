@@ -8,6 +8,7 @@ using Re.Application.Reconciliation;
 using Re.Eco.Minecraft;
 using Re.Eco.Minecraft.Instances;
 using Re.Eco.Minecraft.Java;
+using Re.Eco.Minecraft.Mods;
 using Re.Eco.Minecraft.Packs;
 using Re.GameKit;
 using Re.Kernel;
@@ -100,7 +101,7 @@ public sealed class MinecraftModule : ILauncherModule
             icons);
         var mods = new ModProductPlugin(
             minecraft, reconciliation, options.Progress, deployment);
-        var content = new MinecraftContentGame(minecraft, mods);
+        var content = new MinecraftContentGame(minecraft, mods, workspace);
         var diagnostics = new MinecraftDiagnosticGame(minecraft, workspace);
         var captures = new MinecraftCaptureSource(minecraft, workspace);
         var updates = new MinecraftContentUpdateGame(minecraft, () => minecraft.ActiveStore, reconciliation);
@@ -122,12 +123,116 @@ public sealed class MinecraftModule : ILauncherModule
             await deployment.ForgetAsync(instance, ct).ConfigureAwait(false);
             await InstanceStorageDeletion.DeleteAsync(workspace, instance, ct).ConfigureAwait(false);
         }
+        // A provider-driven pack add creates its instance before the pack is applied. When any
+        // later step fails, roll the new instance and every durable trace of it back so a retry
+        // starts clean instead of finding a half-materialized instance.
+        async Task RollbackPackInstanceAsync(string instanceId, CancellationToken ct)
+        {
+            var store = minecraft.ActiveStore;
+            var registry = new MinecraftInstanceRegistry(store);
+            MinecraftInstance? instance = null;
+            try
+            {
+                instance = await registry.GetAsync(instanceId, ct).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+            }
+            try
+            {
+                await registry.DeleteAsync(instanceId, ct).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+            }
+            icons?.Remove(instanceId);
+            if (instance is not null)
+            {
+                try
+                {
+                    await deployment.ForgetAsync(instance, ct).ConfigureAwait(false);
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException)
+                {
+                }
+                try
+                {
+                    await InstanceStorageDeletion.DeleteAsync(workspace, instance, ct)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException)
+                {
+                }
+            }
+            try
+            {
+                await store.DeleteAsync<MinecraftPackDesiredState>(
+                    new EntityRef(MinecraftPackDesiredState.ComponentId, instanceId), ct)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+            }
+            try
+            {
+                await store.DeleteAsync<MinecraftModDesiredState>(
+                    new EntityRef(MinecraftModDesiredState.ComponentId, instanceId), ct)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+            }
+            try
+            {
+                await store.DeleteAsync<MinecraftManagedJavaState>(
+                    new EntityRef(MinecraftManagedJavaState.ComponentId, instanceId), ct)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+            }
+        }
+        var curseForgeBrowser = minecraft.CreateCurseForgePackBrowser();
+        var archiveImporter = new MinecraftArchiveImporter(
+            () => minecraft.ActiveStore,
+            minecraft,
+            reconciliation,
+            workspace,
+            icons: icons,
+            browser: packBrowser,
+            packCache: packCache,
+            deployment: deployment,
+            curseForgeBrowser: curseForgeBrowser,
+            lifecycle: packLifecycle,
+            selectedFiles: selectedFiles,
+            scratchDirectory: scratch,
+            deleteStorage: DeleteStorage);
+        PackOperationsAdapter CreatePackExchangeAdapter() => new(
+            new MinecraftInstanceRegistry(minecraft.ActiveStore),
+            minecraft.PackRegistry(PackProductPlugin.InstanceFileProbe(workspace)),
+            reconciliation,
+            workspace,
+            minecraft.CurseForgePackResolver(),
+            minecraft.CreateModRegistry(minecraft.ActiveStore),
+            null,
+            icons,
+            packBrowser,
+            packCache,
+            deployment,
+            curseForgeBrowser,
+            packLifecycle,
+            selectedFiles,
+            scratch,
+            RollbackPackInstanceAsync);
+        var packExchange = new MinecraftPackExchange(
+            packBrowser, curseForgeBrowser, CreatePackExchangeAdapter);
         var readiness = new MinecraftReadiness(
             accounts, () => minecraft.ActiveStore, content, saves, diagnostics, captures, updates,
             backups, deployment, installer, DeleteStorage,
             new MinecraftGameVersions(() => minecraft.ActiveStore, minecraft.CreateVersionCatalog),
             accountSessions,
-            packLifecycle);
+            packLifecycle,
+            archiveImporter);
         builder.AddGame(readiness, MinecraftProductPlugin.Id);
         var browsers = services.Find<ServerBrowserRegistry>();
         if (browsers is not null)
@@ -176,6 +281,10 @@ public sealed class MinecraftModule : ILauncherModule
             deployment: deployment,
             accountLaunch: accountLaunch);
         builder.AddPlugin(MinecraftProductPlugin.Id, product);
+        var surfaceRegistry = builder.Services.Find<IModuleSurfaceRegistry>();
+        if (surfaceRegistry is not null)
+            surfaceRegistry.Register(new MinecraftSurfaceProvider(
+                minecraft, product, new InstanceFileEditor(workspace), packExchange));
         var netplay = services.Require<NetplayGameRegistry>();
         var registered = netplay.Find(MinecraftNetplayGame.Id);
         if (registered is null)
@@ -204,7 +313,7 @@ public sealed class MinecraftModule : ILauncherModule
                 packBrowser,
                 packCache,
                 deployment,
-                minecraft.CreateCurseForgePackBrowser(),
+                curseForgeBrowser,
                 packLifecycle,
                 selectedFiles,
                 scratch));

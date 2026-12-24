@@ -2,6 +2,8 @@ using Re.Abi;
 using Re.Eco.Minecraft;
 using Re.Eco.Minecraft.Instances;
 using Re.Eco.Minecraft.Mods;
+using Re.Eco.Minecraft.Packs;
+using Re.Kernel;
 using Re.Product;
 
 namespace Re.Module.Minecraft;
@@ -10,15 +12,49 @@ namespace Re.Module.Minecraft;
 /// instance requests and which exact artifact the active or pending lock resolved, searches the
 /// same providers the mod command uses, plans a desired set through the pure planner, and applies a
 /// consented set through the same mod adapter the <c>mod add</c> command exports.</summary>
-internal sealed class MinecraftContentGame(
+internal sealed partial class MinecraftContentGame(
     MinecraftPlugin minecraft,
-    ModProductPlugin? mods = null)
+    ModProductPlugin? mods = null,
+    KernelWorkspace? workspace = null)
     : IContentGame, IContentApply, IContentEdit, IContentConflictKindSource
 {
     internal const string ConflictInvalidPackage = "invalid-package";
     internal const string ConflictMissingVersion = "missing-version";
     internal const string ConflictInstance = "instance";
     internal const string ConflictResolution = "resolution";
+    internal const string ConflictMissing = "missing";
+    internal const string ConflictIncompatible = "incompatible";
+    internal const string ConflictCycle = "cycle";
+    internal const string ConflictDuplicate = "duplicate";
+    internal const string DependencyBadgeLabel = "Dependency";
+    internal const string PackBadgeLabel = "Pack";
+    internal const string DependencyManagedBy = "dependency";
+    internal const string PackManagedBy = "pack";
+    internal const string DependencyReadOnlyReason =
+        "Managed by required dependency resolution: another enabled mod needs it, so enable or "
+        + "disable the mods that require it instead.";
+    internal const string PackReadOnlyReason =
+        "Managed by the installed modpack: it changes when the pack is updated or removed, not by "
+        + "editing this entry directly.";
+    internal const string ShaderOptionsReadOnlyReason =
+        "No Iris or OptiFine shader options file exists; launch the instance once with Iris or "
+        + "OptiFine, then change the selected shader pack.";
+    internal const string UnsafePackNameReadOnlyReason =
+        "This pack's file name cannot be edited safely.";
+
+    /// <summary>An automatic dependency cannot be toggled directly; the mods that require it own
+    /// that decision, and the exact file stays in the resolved lock either way.</summary>
+    private static readonly ContentBadge DependencyBadge = new(
+        DependencyBadgeLabel,
+        DependencyReadOnlyReason,
+        ContentBadgeTone.Neutral);
+
+    /// <summary>An entry owned by the installed modpack follows the pack generation, not a row
+    /// toggle; updating or removing the pack is the only safe way to change it.</summary>
+    private static readonly ContentBadge PackBadge = new(
+        PackBadgeLabel,
+        PackReadOnlyReason,
+        ContentBadgeTone.Neutral);
 
     /// <summary>The explicit map from this adapter's conflict codes to the platform's stable
     /// neutral kinds. Every code this adapter emits is listed; conformance requires the map.</summary>
@@ -29,6 +65,10 @@ internal sealed class MinecraftContentGame(
             new(ConflictMissingVersion, ContentSortConflictKinds.Missing),
             new(ConflictInstance, ContentSortConflictKinds.MissingMaster),
             new(ConflictResolution, ContentSortConflictKinds.Other),
+            new(ConflictMissing, ContentSortConflictKinds.Missing),
+            new(ConflictIncompatible, ContentSortConflictKinds.Incompatible),
+            new(ConflictCycle, ContentSortConflictKinds.Cycle),
+            new(ConflictDuplicate, ContentSortConflictKinds.Duplicate),
         });
 
     public string GameId => MinecraftReadiness.EcosystemId;
@@ -52,63 +92,56 @@ internal sealed class MinecraftContentGame(
         {
             ct.ThrowIfCancellationRequested();
             var state = await registry.GetAsync(instance.Id, ct).ConfigureAwait(false);
-            var active = Artifacts(state.Active);
-            var pending = Artifacts(state.Pending);
+            var resolvedPins = MergedPins(state);
             var entries = new List<ContentEntry>();
-            if (instance.Pack is { } pack)
-            {
-                entries.Add(new ContentEntry(
-                    $"{pack.Format}:{pack.ProjectId}:{pack.Version}",
-                    $"{pack.ProjectId} {pack.Version}",
-                    ContentKinds.Modpack,
-                    pack.Version,
-                    pack.Format,
-                    Enabled: true,
-                    Pinned: true)
-                {
-                    Facts = new Dictionary<string, string>(StringComparer.Ordinal)
-                    {
-                        ["projectId"] = pack.ProjectId,
-                        ["digest"] = pack.Digest,
-                    },
-                });
-            }
-
+            var usedIds = new HashSet<string>(StringComparer.Ordinal);
+            var requestedKeys = new HashSet<(string Provider, string ProjectId)>();
             foreach (var root in state.Requested)
             {
-                active.TryGetValue((root.Provider, root.ProjectId), out var artifact);
-                pending.TryGetValue((root.Provider, root.ProjectId), out var pendingArtifact);
-                var resolved = artifact ?? pendingArtifact;
-                var facts = new Dictionary<string, string>(StringComparer.Ordinal)
-                {
-                    ["provider"] = root.Provider,
-                    ["projectId"] = root.ProjectId,
-                };
-                if (resolved is not null)
-                {
-                    facts["fileId"] = resolved.FileId;
-                    facts["size"] = resolved.ExactSize.ToString(
-                        System.Globalization.CultureInfo.InvariantCulture);
-                    if (Digest(resolved) is { } digest)
-                        facts["sha256"] = digest;
-                }
-
-                entries.Add(new ContentEntry(
-                    $"{root.Provider}:{root.ProjectId}",
-                    root.ProjectId,
-                    ContentKinds.Mod,
-                    resolved?.Version,
-                    root.Provider,
-                    root.Enabled,
-                    root.PinnedFileId is not null)
-                {
-                    Dependencies = resolved?.Dependencies
-                        .Where(dependency => dependency.Relation == ModRelation.Required)
-                        .Select(dependency => $"{dependency.Provider}:{dependency.ProjectId}")
-                        .ToArray() ?? [],
-                    Facts = facts,
-                });
+                requestedKeys.Add((root.Provider, root.ProjectId));
+                resolvedPins.TryGetValue((root.Provider, root.ProjectId), out var pin);
+                var id = $"{root.Provider}:{root.ProjectId}";
+                if (!usedIds.Add(id))
+                    continue;
+                entries.Add(RootEntry(root, pin?.Artifact, id));
             }
+
+            foreach (var pin in resolvedPins.Values
+                .OrderBy(pin => $"{pin.Artifact.Provider}:{pin.Artifact.ProjectId}", StringComparer.Ordinal))
+            {
+                ct.ThrowIfCancellationRequested();
+                var artifact = pin.Artifact;
+                if (requestedKeys.Contains((artifact.Provider, artifact.ProjectId)))
+                    continue;
+                var id = $"{artifact.Provider}:{artifact.ProjectId}";
+                if (usedIds.Add(id))
+                    entries.Add(DependencyEntry(artifact, pin.Enabled, id));
+            }
+
+            var packState = await minecraft.PackRegistry()
+                .GetAsync(instance.Id, ct)
+                .ConfigureAwait(false);
+            var activePack = ActivePackProvenance(instance, packState);
+            if (instance.Pack is { } pack)
+            {
+                var id = $"{pack.Format}:{pack.ProjectId}:{pack.Version}";
+                if (usedIds.Add(id))
+                    entries.Add(PackEntry(pack, id));
+            }
+
+            var modTargets = resolvedPins.Values
+                .Where(pin => pin.Enabled)
+                .Select(pin => "mods/" + pin.Artifact.FileName)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var packRecipe = packState?.Active ?? packState?.Pending;
+            if (packRecipe is not null)
+            {
+                foreach (var entry in PackModEntries(packRecipe, activePack, usedIds, modTargets))
+                    entries.Add(entry);
+            }
+
+            entries.AddRange(
+                await ReadPackEntriesAsync(instance.Id, ct).ConfigureAwait(false));
 
             profiles.Add(new ContentProfile(
                 GameId,
@@ -116,7 +149,7 @@ internal sealed class MinecraftContentGame(
                 instance.DisplayName,
                 instance.GameVersion,
                 entries
-                    .OrderBy(entry => entry.Kind == ContentKinds.Modpack ? 0 : 1)
+                    .OrderBy(entry => KindOrder(entry.Kind))
                     .ThenBy(entry => entry.Id, StringComparer.Ordinal)
                     .ToArray(),
                 new ContentPolicy(
@@ -126,6 +159,8 @@ internal sealed class MinecraftContentGame(
                     CheckUpdates: true))
             {
                 Sources = sources,
+                Categories = ContentCategories(instance.Pack is not null, instance.Loader is not null),
+                Conflicts = ProfileConflicts(entries),
             });
         }
 
@@ -136,35 +171,30 @@ internal sealed class MinecraftContentGame(
         ContentQuery query,
         CancellationToken ct = default)
     {
+        var kind = string.IsNullOrWhiteSpace(query.Kind)
+            ? ContentKinds.Mod
+            : query.Kind.Trim();
         if (string.IsNullOrWhiteSpace(query.InstanceId)
-            || string.IsNullOrWhiteSpace(query.Query)
-            || (query.Kind is { } kind
-                && !string.Equals(kind, ContentKinds.Mod, StringComparison.OrdinalIgnoreCase)))
+            || !string.Equals(kind, ContentKinds.Mod, StringComparison.OrdinalIgnoreCase))
         {
             return [];
         }
 
+        var limit = Math.Clamp(query.Limit, 1, 100);
+        var page = Math.Max(query.Page, 1);
+        var text = string.IsNullOrWhiteSpace(query.Query) ? string.Empty : query.Query.Trim();
         try
         {
             var hits = await minecraft.CreateModSearch(minecraft.ActiveStore)
-                .SearchAsync(query.InstanceId!, query.Query, ct)
+                .SearchAsync(
+                    query.InstanceId!,
+                    text,
+                    string.IsNullOrWhiteSpace(query.Source) ? null : query.Source.Trim(),
+                    limit,
+                    page,
+                    ct)
                 .ConfigureAwait(false);
-            return hits
-                .Take(Math.Clamp(query.Limit, 1, 100))
-                .Select(hit => new ContentPackage(
-                    $"{hit.Provider}:{hit.ProjectId}",
-                    hit.Title,
-                    ContentKinds.Mod,
-                    Source: hit.Provider,
-                    Summary: hit.Summary)
-                {
-                    Facts = new Dictionary<string, string>(StringComparer.Ordinal)
-                    {
-                        ["provider"] = hit.Provider,
-                        ["projectId"] = hit.ProjectId,
-                    },
-                })
-                .ToArray();
+            return hits.Select(SearchPackage).ToArray();
         }
         catch (ModSearchUnsupportedException)
         {
@@ -172,36 +202,37 @@ internal sealed class MinecraftContentGame(
         }
     }
 
+    private static ContentPackage SearchPackage(ModSearchHit hit)
+    {
+        var facts = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["provider"] = hit.Provider,
+            ["projectId"] = hit.ProjectId,
+        };
+        AddDisplayFacts(
+            facts,
+            hit.Author,
+            hit.Downloads,
+            hit.Summary,
+            hit.Provider,
+            hit.ProjectId,
+            hit.ProjectUrl);
+        return new ContentPackage(
+            $"{hit.Provider}:{hit.ProjectId}",
+            hit.Title,
+            ContentKinds.Mod,
+            Source: hit.Provider,
+            Summary: hit.Summary)
+        {
+            Facts = facts,
+        };
+    }
+
     public async Task<ContentResolution> ResolveAsync(
         ContentPlanRequest request,
         CancellationToken ct = default)
     {
-        var conflicts = new List<ContentConflict>();
-        var roots = new List<RequestedModRoot>();
-        foreach (var selection in request.Selections)
-        {
-            if (!TrySplit(selection.PackageId, out var provider, out var projectId))
-            {
-                conflicts.Add(ConflictKinds.Conflict(
-                    selection.PackageId, ConflictInvalidPackage,
-                    $"'{selection.PackageId}' does not name a provider and a project."));
-                continue;
-            }
-
-            if (string.Equals(
-                    request.Policy, ContentVersionPolicies.Exact, StringComparison.Ordinal)
-                && string.IsNullOrWhiteSpace(selection.Version))
-            {
-                conflicts.Add(ConflictKinds.Conflict(
-                    selection.PackageId, ConflictMissingVersion,
-                    "An exact policy requires a version for every selection."));
-                continue;
-            }
-
-            roots.Add(new RequestedModRoot(
-                provider, projectId, selection.Enabled, selection.Version));
-        }
-
+        var (roots, conflicts) = BuildRoots(request.Selections, request.Policy);
         if (conflicts.Count != 0)
         {
             return new ContentResolution(false, [])
@@ -249,6 +280,12 @@ internal sealed class MinecraftContentGame(
                 return new ContentResolution(true, packages);
             }
 
+            var state = await registry.GetAsync(instance.Id, ct).ConfigureAwait(false);
+            if (AlreadyActive(state, roots))
+            {
+                return new ContentResolution(true, Closure(state.Active));
+            }
+
             var pending = await registry.PlanAsync(instance.Id, roots, ct)
                 .ConfigureAwait(false);
             var resolved = pending.Lock.Mods
@@ -262,11 +299,7 @@ internal sealed class MinecraftContentGame(
         {
             return new ContentResolution(false, [])
             {
-                Conflicts =
-                [
-                    ConflictKinds.Conflict(
-                        request.InstanceId, ConflictResolution, exception.Message),
-                ],
+                Conflicts = ResolutionConflicts(exception, roots),
             };
         }
     }
@@ -321,7 +354,7 @@ internal sealed class MinecraftContentGame(
         var registry = minecraft.CreateModRegistry(minecraft.ActiveStore);
         progress?.Report(new ContentApplyProgress(ContentApplyStages.Resolve));
         var current = await registry.GetAsync(instance.Id, ct).ConfigureAwait(false);
-        if (AlreadyActive(current.Active, roots))
+        if (AlreadyActive(current, roots))
         {
             var existing = Closure(current.Active);
             progress?.Report(new ContentApplyProgress(
@@ -414,6 +447,17 @@ internal sealed class MinecraftContentGame(
                 "Add at least one provider:project entry id from the profile.");
         }
 
+        var packIds = request.EntryIds.Count(id => IsPackEntryId(id));
+        if (packIds == request.EntryIds.Count)
+            return await SetPackEnabledAsync(request, ct).ConfigureAwait(false);
+        if (packIds != 0)
+        {
+            throw new ContentCapabilityException(
+                ContentErrorCodes.InvalidPackage,
+                "Toggle Minecraft mods and resourcepack:/shaderpack: entries in separate requests; "
+                + "a mod edit cannot mix them.");
+        }
+
         if (mods is null || !mods.Operations.CanApply)
         {
             throw new ContentCapabilityException(
@@ -422,26 +466,61 @@ internal sealed class MinecraftContentGame(
         }
 
         var before = await ProfileAsync(request.InstanceId, ct).ConfigureAwait(false);
-        var known = before.Entries
-            .Where(entry => string.Equals(entry.Kind, ContentKinds.Mod, StringComparison.Ordinal))
-            .Select(entry => entry.Id)
-            .ToHashSet(StringComparer.Ordinal);
+        var byId = before.Entries
+            .GroupBy(entry => entry.Id, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
+        var selectors = new List<(string Provider, string ProjectId)>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var id in request.EntryIds)
         {
-            if (!known.Contains(id))
+            if (!byId.TryGetValue(id, out var entry))
             {
                 throw new ContentCapabilityException(
                     ContentErrorCodes.InvalidPackage,
                     $"'{id}' is not an installed Minecraft entry id; run 'rl content show "
                     + $"--instance {request.InstanceId}' for the ids this instance lists.");
             }
+
+            if (!string.Equals(entry.Kind, ContentKinds.Mod, StringComparison.Ordinal))
+            {
+                throw new ContentCapabilityException(
+                    ContentErrorCodes.EditUnsupported,
+                    $"'{id}' is a {entry.Kind} entry, not a requested mod that can be toggled here.");
+            }
+
+            if (string.Equals(
+                    entry.Facts.GetValueOrDefault("editable"),
+                    "false",
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ContentCapabilityException(
+                    ContentErrorCodes.EditUnsupported,
+                    entry.Facts.GetValueOrDefault("readOnlyReason")
+                    ?? entry.Badge?.Description
+                    ?? $"'{id}' is managed by the game and cannot be toggled directly.");
+            }
+
+            if (!seen.Add(id))
+                continue;
+            if (!TrySplit(id, out var provider, out var projectId))
+            {
+                throw new ContentCapabilityException(
+                    ContentErrorCodes.InvalidPackage,
+                    $"'{id}' does not name a provider and a project.");
+            }
+            selectors.Add((provider, projectId));
         }
 
         ProductCommandResult result;
         try
         {
             result = await mods.Operations
-                .SetEnabledAsync(request.InstanceId, request.EntryIds, request.Enabled, ct)
+                .SetEnabledAsync(
+                    request.InstanceId,
+                    selectors.Select(selector => $"{selector.Provider}:{selector.ProjectId}")
+                        .ToArray(),
+                    request.Enabled,
+                    ct)
                 .ConfigureAwait(false);
         }
         catch (MinecraftInstanceNotFoundException)
@@ -521,49 +600,143 @@ internal sealed class MinecraftContentGame(
                 "Add at least one provider:project selection.");
         }
 
+        var (roots, conflicts) = BuildRoots(selections, policy);
+        if (conflicts.Count != 0)
+            throw new ContentCapabilityException(
+                ContentErrorCodes.InvalidPackage, conflicts[0].Message);
+        return roots;
+    }
+
+    /// <summary>Validates and de-duplicates selections into requested roots. An identical repeated
+    /// selection is collapsed; the same id with a different version or enablement is a conflict
+    /// mapped to that id, so the caller can fix one row before any resolution or write.</summary>
+    private static (List<RequestedModRoot> Roots, List<ContentConflict> Conflicts) BuildRoots(
+        IReadOnlyList<ContentSelection> selections,
+        string policy)
+    {
         var exact = string.Equals(policy, ContentVersionPolicies.Exact, StringComparison.Ordinal);
         var roots = new List<RequestedModRoot>(selections.Count);
+        var conflicts = new List<ContentConflict>();
+        var seen = new Dictionary<
+            (string Provider, string ProjectId),
+            (string? Version, bool Enabled)>();
         foreach (var selection in selections)
         {
             if (!TrySplit(selection.PackageId, out var provider, out var projectId))
             {
-                throw new ContentCapabilityException(
-                    ContentErrorCodes.InvalidPackage,
-                    $"'{selection.PackageId}' does not name a provider and a project.");
+                conflicts.Add(ConflictKinds.Conflict(
+                    selection.PackageId, ConflictInvalidPackage,
+                    $"'{selection.PackageId}' does not name a provider and a project."));
+                continue;
             }
 
-            if (exact && string.IsNullOrWhiteSpace(selection.Version))
+            if (IsPackEntryId(selection.PackageId))
             {
-                throw new ContentCapabilityException(
-                    ContentErrorCodes.InvalidPackage,
-                    "An exact policy requires a version for every selection.");
+                conflicts.Add(ConflictKinds.Conflict(
+                    selection.PackageId, ConflictInvalidPackage,
+                    $"'{selection.PackageId}' names an installed resource or shader pack entry, "
+                    + "not a mod selection; use the profile edit toggle for packs."));
+                continue;
             }
 
-            roots.Add(new RequestedModRoot(
-                provider, projectId, selection.Enabled, selection.Version));
+            var version = string.IsNullOrWhiteSpace(selection.Version)
+                ? null
+                : selection.Version.Trim();
+            if (exact && version is null)
+            {
+                conflicts.Add(ConflictKinds.Conflict(
+                    selection.PackageId, ConflictMissingVersion,
+                    "An exact policy requires a version for every selection."));
+                continue;
+            }
+
+            var key = (provider, projectId);
+            if (seen.TryGetValue(key, out var prior))
+            {
+                if (prior.Enabled == selection.Enabled && prior.Version == version)
+                    continue;
+                conflicts.Add(ConflictKinds.Conflict(
+                    selection.PackageId, ConflictDuplicate,
+                    $"'{selection.PackageId}' is selected more than once with different versions or "
+                    + "enablement; keep one selection."));
+                continue;
+            }
+
+            seen[key] = (version, selection.Enabled);
+            roots.Add(new RequestedModRoot(provider, projectId, selection.Enabled, version));
         }
 
-        return roots;
+        return (roots, conflicts);
     }
 
-    /// <summary>True when the active lock already contains every selected root at the requested
-    /// pin and enablement, so a consenting apply is a no-op that still returns the exact closure.</summary>
-    private static bool AlreadyActive(
-        ResolvedModLock? active,
+    /// <summary>Attributes a planner refusal to the requested ids involved, or to every selection
+    /// when the refusal concerns a shared dependency or a pre-existing root the message names.</summary>
+    private static IReadOnlyList<ContentConflict> ResolutionConflicts(
+        ModResolutionException exception,
         IReadOnlyList<RequestedModRoot> roots)
     {
-        if (active is null)
+        var requested = roots
+            .Select(root => $"{root.Provider}:{root.ProjectId}")
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        var requestedSet = requested.ToHashSet(StringComparer.Ordinal);
+        var involved = exception.InvolvedIds
+            .Where(requestedSet.Contains)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        if (involved.Length == 0)
+            involved = requested;
+        var code = exception.Kind switch
+        {
+            ModConflictKind.Missing => ConflictMissing,
+            ModConflictKind.Incompatible => ConflictIncompatible,
+            ModConflictKind.Cycle => ConflictCycle,
+            ModConflictKind.Duplicate => ConflictDuplicate,
+            _ => ConflictResolution,
+        };
+        return involved
+            .OrderBy(id => id, StringComparer.Ordinal)
+            .Select(id => ConflictKinds.Conflict(id, code, exception.Message))
+            .ToArray();
+    }
+
+    /// <summary>True when the active generation already satisfies the merged desired roots at the
+    /// requested pins and enablement and no newer pending revision awaits apply, so a consenting
+    /// apply is a no-op that still returns the exact active closure.</summary>
+    private static bool AlreadyActive(
+        MinecraftModDesiredState current,
+        IReadOnlyList<RequestedModRoot> roots)
+    {
+        if (current.Active is not { } active || current.Pending is not null)
             return false;
+        var requestedKeys = current.Requested
+            .Select(root => $"{root.Provider}:{root.ProjectId}")
+            .ToHashSet(StringComparer.Ordinal);
         foreach (var root in roots)
+        {
+            // A newly requested root must be recorded even when its artifact is already in the lock
+            // as another root's required dependency.
+            if (!requestedKeys.Contains($"{root.Provider}:{root.ProjectId}"))
+                return false;
+        }
+
+        foreach (var root in MinecraftModRegistry.MergeRoots(current.Requested, roots))
         {
             var pin = active.Mods.FirstOrDefault(candidate =>
                 string.Equals(candidate.Artifact.Provider, root.Provider, StringComparison.Ordinal)
                 && string.Equals(
                     candidate.Artifact.ProjectId, root.ProjectId, StringComparison.Ordinal));
-            if (pin is null || pin.Enabled != root.Enabled)
+            if (!root.Enabled)
+            {
+                if (pin is not null && pin.Enabled)
+                    return false;
+                continue;
+            }
+            if (pin is null || !pin.Enabled)
                 return false;
             if (!string.IsNullOrWhiteSpace(root.PinnedFileId)
-                && !string.Equals(root.PinnedFileId, pin.Artifact.FileId, StringComparison.Ordinal))
+                && !string.Equals(root.PinnedFileId, pin.Artifact.FileId, StringComparison.Ordinal)
+                && !string.Equals(root.PinnedFileId, pin.Artifact.Version, StringComparison.Ordinal))
             {
                 return false;
             }
@@ -581,40 +754,194 @@ internal sealed class MinecraftContentGame(
 
     private static ContentPackage Package(ModArtifact artifact)
     {
-        var facts = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            ["provider"] = artifact.Provider,
-            ["projectId"] = artifact.ProjectId,
-            ["fileId"] = artifact.FileId,
-            ["size"] = artifact.ExactSize.ToString(
-                System.Globalization.CultureInfo.InvariantCulture),
-            ["provenance"] = artifact.ProvenanceUrl.ToString(),
-        };
-        if (Digest(artifact) is { } digest)
-            facts["sha256"] = digest;
+        var facts = ArtifactFacts(artifact);
 
         return new ContentPackage(
-            $"{artifact.Provider}:{artifact.ProjectId}",
-            artifact.ProjectId,
+            CatalogId(artifact.Provider, artifact.ProjectId),
+            DisplayName(artifact),
             ContentKinds.Mod,
             artifact.Version,
             artifact.Provider)
         {
-            Dependencies = artifact.Dependencies
-                .Where(dependency => dependency.Relation == ModRelation.Required)
-                .Select(dependency => new ContentPackageDependency(
-                    $"{dependency.Provider}:{dependency.ProjectId}", Required: true))
+            Dependencies = RequiredDependencies(artifact)
+                .Select(id => new ContentPackageDependency(id, Required: true))
                 .ToArray(),
             Facts = facts,
         };
     }
 
-    private static Dictionary<(string Provider, string ProjectId), ModArtifact> Artifacts(
+    private static ContentEntry RootEntry(RequestedModRoot root, ModArtifact? resolved, string id)
+    {
+        var facts = ArtifactFacts(resolved);
+        facts["provider"] = root.Provider;
+        facts["projectId"] = root.ProjectId;
+        facts["catalogId"] = resolved is null
+            ? CatalogId(root.Provider, root.ProjectId)
+            : CatalogId(resolved.Provider, resolved.ProjectId);
+        facts["editable"] = "true";
+        return new ContentEntry(
+            id,
+            resolved is null ? root.ProjectId : DisplayName(resolved),
+            ContentKinds.Mod,
+            resolved?.Version,
+            root.Provider,
+            root.Enabled,
+            root.PinnedFileId is not null)
+        {
+            Dependencies = RequiredDependencies(resolved),
+            Facts = facts,
+        };
+    }
+
+    private static ContentEntry DependencyEntry(ModArtifact artifact, bool enabled, string id)
+    {
+        var facts = ArtifactFacts(artifact);
+        facts["catalogId"] = CatalogId(artifact.Provider, artifact.ProjectId);
+        facts["editable"] = "false";
+        facts["managedBy"] = DependencyManagedBy;
+        facts["readOnlyReason"] = DependencyReadOnlyReason;
+        return new ContentEntry(
+            id,
+            DisplayName(artifact),
+            ContentKinds.Mod,
+            artifact.Version,
+            artifact.Provider,
+            Enabled: enabled,
+            Pinned: false)
+        {
+            Badge = DependencyBadge,
+            Dependencies = RequiredDependencies(artifact),
+            Facts = facts,
+        };
+    }
+
+    /// <summary>Human-readable display name from metadata already in hand: a published project
+    /// title, then a provider display name, then the artifact file name's stem over the opaque
+    /// project id, never a second network lookup. The stable provider:project id, catalog id and
+    /// facts still carry the project id for selection and comparison.</summary>
+    private static string DisplayName(ModArtifact artifact)
+    {
+        if (!string.IsNullOrWhiteSpace(artifact.Title))
+            return artifact.Title.Trim();
+        if (!string.IsNullOrWhiteSpace(artifact.DisplayName))
+            return artifact.DisplayName.Trim();
+        var stem = System.IO.Path.GetFileNameWithoutExtension(artifact.FileName);
+        return string.IsNullOrWhiteSpace(stem) ? artifact.ProjectId : stem;
+    }
+
+    private static Dictionary<string, string> ArtifactFacts(ModArtifact? artifact)
+    {
+        var facts = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (artifact is null)
+            return facts;
+        facts["provider"] = artifact.Provider;
+        facts["projectId"] = artifact.ProjectId;
+        facts["fileId"] = artifact.FileId;
+        facts["size"] = artifact.ExactSize.ToString(
+            System.Globalization.CultureInfo.InvariantCulture);
+        facts["provenance"] = artifact.ProvenanceUrl.ToString();
+        if (Digest(artifact) is { } digest)
+            facts["sha256"] = digest;
+        if (!string.IsNullOrWhiteSpace(artifact.Author))
+            facts["author"] = artifact.Author.Trim();
+        if (artifact.Downloads is { } downloads && downloads >= 0)
+            facts["downloads"] = downloads.ToString(
+                System.Globalization.CultureInfo.InvariantCulture);
+        if (!string.IsNullOrWhiteSpace(artifact.Description))
+            facts["description"] = artifact.Description.Trim();
+        if (ModProjectUrls.Resolve(artifact.Provider, artifact.ProjectId, artifact.ProjectUrl)
+            is { } projectUrl)
+        {
+            facts["projectUrl"] = projectUrl.AbsoluteUri;
+        }
+        return facts;
+    }
+
+    private static void AddDisplayFacts(
+        Dictionary<string, string> facts,
+        string? author,
+        long? downloads,
+        string? description,
+        string? provider,
+        string? projectId,
+        string? projectUrl)
+    {
+        if (!string.IsNullOrWhiteSpace(author))
+            facts["author"] = author.Trim();
+        if (downloads is { } count && count >= 0)
+            facts["downloads"] = count.ToString(
+                System.Globalization.CultureInfo.InvariantCulture);
+        if (!string.IsNullOrWhiteSpace(description))
+            facts["description"] = description.Trim();
+        if (ModProjectUrls.Resolve(provider, projectId, projectUrl) is { } url)
+            facts["projectUrl"] = url.AbsoluteUri;
+    }
+
+    private static string CatalogId(string provider, string projectId) =>
+        $"{provider}:{projectId}";
+
+    /// <summary>Exact required dependency ids from resolved publisher metadata, ordered and unique.
+    /// A missing or incomplete metadata closure publishes no edges rather than inventing conflicts;
+    /// an artifact the resolver validated always has a complete closure.</summary>
+    private static string[] RequiredDependencies(ModArtifact? artifact) =>
+        artifact is null || !artifact.DependencyClosureKnown
+            ? []
+            : artifact.Dependencies
+                .Where(dependency => dependency.Relation == ModRelation.Required)
+                .Select(dependency => $"{dependency.Provider}:{dependency.ProjectId}")
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(id => id, StringComparer.Ordinal)
+                .ToArray();
+
+    /// <summary>An enabled entry whose required dependency is missing or disabled is a real,
+    /// row-level conflict; entries without resolved metadata have no edges and no conflict.</summary>
+    private static IReadOnlyList<ContentConflict> ProfileConflicts(
+        IReadOnlyList<ContentEntry> entries)
+    {
+        var byId = new Dictionary<string, ContentEntry>(StringComparer.Ordinal);
+        foreach (var entry in entries)
+            byId.TryAdd(entry.Id, entry);
+        var conflicts = new List<ContentConflict>();
+        foreach (var entry in entries)
+        {
+            if (!entry.Enabled || entry.Dependencies.Count == 0)
+                continue;
+            foreach (var dependencyId in entry.Dependencies)
+            {
+                if (!byId.TryGetValue(dependencyId, out var dependency))
+                {
+                    conflicts.Add(new ContentConflict(
+                        entry.Id,
+                        ContentSortConflictKinds.Missing,
+                        $"'{entry.Id}' requires '{dependencyId}', which is not installed."));
+                }
+                else if (!dependency.Enabled)
+                {
+                    conflicts.Add(new ContentConflict(
+                        entry.Id,
+                        ContentSortConflictKinds.Missing,
+                        $"'{entry.Id}' requires '{dependencyId}', which is disabled."));
+                }
+            }
+        }
+        return conflicts;
+    }
+
+    private static Dictionary<(string Provider, string ProjectId), ModPin> MergedPins(
+        MinecraftModDesiredState state)
+    {
+        var result = Pins(state.Active);
+        foreach (var pair in Pins(state.Pending))
+            result.TryAdd(pair.Key, pair.Value);
+        return result;
+    }
+
+    private static Dictionary<(string Provider, string ProjectId), ModPin> Pins(
         ResolvedModLock? state)
     {
-        var result = new Dictionary<(string, string), ModArtifact>();
+        var result = new Dictionary<(string, string), ModPin>();
         foreach (var pin in state?.Mods ?? [])
-            result[(pin.Artifact.Provider, pin.Artifact.ProjectId)] = pin.Artifact;
+            result[(pin.Artifact.Provider, pin.Artifact.ProjectId)] = pin;
         return result;
     }
 
@@ -622,6 +949,50 @@ internal sealed class MinecraftContentGame(
         artifact.Hashes
             .FirstOrDefault(pair => string.Equals(pair.Key, "sha256", StringComparison.OrdinalIgnoreCase))
             .Value;
+
+    private IReadOnlyList<ContentCategory> ContentCategories(bool hasPack, bool hasLoader)
+    {
+        var needsLoader = hasLoader ? null : "Mod search requires an instance with a mod loader.";
+        var modCatalogs = new ContentCatalog[]
+        {
+            new(
+                ModSearchSources.Modrinth,
+                ModSearchSources.ModrinthTitle, needsLoader),
+            new(
+                ModSearchSources.CurseForge,
+                ModSearchSources.CurseForgeTitle,
+                minecraft.CurseForgeSearchAvailable
+                    ? needsLoader
+                    : ModSearchSources.CurseForgeUnavailableReason),
+        };
+        var categories = new List<ContentCategory>
+        {
+            new(ContentKinds.Mod, "Mods", modCatalogs),
+            new(ContentKinds.ResourcePack, "Resource packs", []),
+            new(ContentKinds.ShaderPack, "Shaders", []),
+        };
+        if (hasPack)
+            categories.Add(new ContentCategory(ContentKinds.Modpack, "Modpack", []));
+        return categories;
+    }
+
+    private static int KindOrder(string kind)
+    {
+        if (string.Equals(kind, ContentKinds.Modpack, StringComparison.OrdinalIgnoreCase))
+            return 0;
+        if (string.Equals(kind, ContentKinds.Mod, StringComparison.OrdinalIgnoreCase))
+            return 1;
+        if (string.Equals(kind, ContentKinds.ResourcePack, StringComparison.OrdinalIgnoreCase))
+            return 2;
+        if (string.Equals(kind, ContentKinds.ShaderPack, StringComparison.OrdinalIgnoreCase))
+            return 3;
+        return 4;
+    }
+
+    private static bool IsPackEntryId(string? id) =>
+        id is not null
+        && (id.StartsWith("resourcepack:", StringComparison.Ordinal)
+            || id.StartsWith("shaderpack:", StringComparison.Ordinal));
 
     private static bool TrySplit(string value, out string provider, out string projectId)
     {
