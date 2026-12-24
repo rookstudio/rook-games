@@ -86,7 +86,13 @@ public sealed record DrgProfileMod(
     long? ModIoModId = null,
     long? ModIoFileId = null,
     string? ModIoVersion = null,
-    IReadOnlyList<long>? ModIoDependencies = null)
+    IReadOnlyList<long>? ModIoDependencies = null,
+    string? ModIoApproval = null,
+    string? ModIoNameId = null,
+    string? ModIoAuthor = null,
+    long? ModIoDownloads = null,
+    string? ModIoDescription = null,
+    string? ModIoProjectUrl = null)
 {
     /// <summary>The library file name, derived from the content hash.</summary>
     [JsonIgnore]
@@ -99,6 +105,11 @@ public sealed record DrgProfileMod(
     /// <summary>Declared mod.io dependencies, never null.</summary>
     [JsonIgnore]
     public IReadOnlyList<long> Dependencies => ModIoDependencies ?? [];
+
+    /// <summary>The persisted approval category normalized from mod.io tags, or Unknown when the
+    /// entry predates approval metadata or no category was published.</summary>
+    [JsonIgnore]
+    public DrgModApproval Approval => DrgModApprovalTags.Parse(ModIoApproval);
 }
 
 /// <summary>The durable document for one named mod profile.</summary>

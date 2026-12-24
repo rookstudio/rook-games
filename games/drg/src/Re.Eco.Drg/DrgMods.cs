@@ -2,6 +2,27 @@ using Re.GameKit;
 
 namespace Re.Eco.Drg;
 
+/// <summary>One exact mod.io file a shared DRG profile pins. The sharing adapter validates the
+/// payload; the mod store fetches and verifies the content through the same bounded mod.io and
+/// pak paths an interactive add uses.</summary>
+internal sealed record DrgSharedModPin(
+    string Name,
+    bool Enabled,
+    long ModIoModId,
+    long ModIoFileId,
+    string NameId,
+    string? Version,
+    string Sha256,
+    long Size,
+    IReadOnlyList<long> ModIoDependencies);
+
+/// <summary>The profile entries one shared-profile materialization produced, plus the library
+/// files it newly created so a failed profile save can remove them again.</summary>
+internal sealed record DrgSharedModMaterialization(
+    IReadOnlyList<DrgProfileMod> Mods,
+    IReadOnlyList<string> Warnings,
+    IReadOnlyList<string> CreatedLibraryFiles);
+
 /// <summary>The DRG mod library and the profile entries that point into it. Sources are local
 /// <c>.pak</c>/<c>.zip</c> files, direct HTTP(S) URLs, or DRG mod.io catalogue links. A mod.io link
 /// resolves through the public web API the mod.io site uses, so no account or token is needed, and
@@ -46,6 +67,42 @@ public sealed class DrgMods
     /// <summary>The layout these mods belong to.</summary>
     public DrgLayout Layout => _layout;
 
+    /// <summary>Reads the installed integration marker for the active profile without writing
+    /// game or library state; the extension point snapshot is refreshed first so Current/Stale
+    /// reflects any installed provider.</summary>
+    internal async Task<DrgIntegrationState> InspectIntegrationAsync(
+        string activeProfile,
+        CancellationToken ct = default)
+    {
+        await _integrator.RefreshProviderAsync(ct).ConfigureAwait(false);
+        return await _integrator.InspectAsync(activeProfile, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Resolves an installed entry's published approval from the isolated check cache
+    /// first and then the profile's persisted normalized token. No network or file outside the
+    /// cache is read, so a legacy profile never triggers a catalogue request on listing.</summary>
+    internal DrgModApproval ResolveApproval(
+        DrgProfileMod mod,
+        DrgModIoApprovalCache? cache = null)
+    {
+        if (mod.ModIoModId is { } modId)
+        {
+            if ((cache ?? DrgModIoApprovalCache.Load(_layout)).TryFind(modId, out var observed))
+                return observed;
+        }
+        return mod.Approval;
+    }
+
+    private void RecordApprovals(IEnumerable<DrgFetchedSource> sources)
+    {
+        var values = sources
+            .Where(source => source.ModIo is not null)
+            .Select(source => (source.ModIo!.ModId, source.ModIo.Approval))
+            .ToArray();
+        if (values.Length > 0)
+            DrgModIoApprovalCache.Load(_layout).Record(values);
+    }
+
     /// <summary>True when a DRG client is visible, so <c>mods_P.pak</c> cannot be rebuilt.</summary>
     public bool IsGameRunning => _isGameRunning();
 
@@ -84,6 +141,7 @@ public sealed class DrgMods
                     allowNetwork,
                     id => modIds.TryGetValue(id, out var existingName) ? existingName : null,
                     active,
+                    warnings,
                     ct).ConfigureAwait(false);
                 fetchedSources.AddRange(fetchedList);
                 foreach (var fetched in fetchedList)
@@ -110,7 +168,7 @@ public sealed class DrgMods
                                 && string.Equals(existingEntry.Sha256, info.Sha256,
                                     StringComparison.Ordinal))
                             {
-                                var adopted = existingEntry with
+                                var adopted = WithModIoMetadata(existingEntry with
                                 {
                                     Enabled = true,
                                     Source = fetched.Url ?? existingEntry.Source,
@@ -119,7 +177,10 @@ public sealed class DrgMods
                                     ModIoFileId = fetched.ModIo?.FileId,
                                     ModIoVersion = fetched.ModIo?.Version,
                                     ModIoDependencies = fetched.ModIoDependencies,
-                                };
+                                    ModIoApproval = fetched.ModIo is { } adoptedApproval
+                                        ? DrgModApprovalTags.Token(adoptedApproval.Approval)
+                                        : existingEntry.ModIoApproval,
+                                }, fetched.ModIo);
                                 adoptions.Add((existingEntry.Name, adopted));
                                 if (fetched.ModIo is { } adoptedIdentity)
                                     modIds[adoptedIdentity.ModId] = existingEntry.Name;
@@ -146,7 +207,7 @@ public sealed class DrgMods
                     }
                     if (fetched.ModIo is { } identity)
                         modIds[identity.ModId] = name;
-                    var entry = new DrgProfileMod(
+                    var entry = WithModIoMetadata(new DrgProfileMod(
                         name,
                         true,
                         info.Sha256,
@@ -161,7 +222,10 @@ public sealed class DrgMods
                         fetched.ModIo?.ModId,
                         fetched.ModIo?.FileId,
                         fetched.ModIo?.Version,
-                        fetched.ModIoDependencies);
+                        fetched.ModIoDependencies,
+                        fetched.ModIo is { } approval
+                            ? DrgModApprovalTags.Token(approval.Approval)
+                            : DrgModApprovalTags.UnknownToken), fetched.ModIo);
                     staged.Add((entry, fetched));
                     warnings.AddRange(fetched.Warnings);
                     warnings.AddRange(info.Warnings ?? []);
@@ -183,12 +247,146 @@ public sealed class DrgMods
                 added.Add(entry);
             }
             _profiles.Save(document with { Mods = working });
+            RecordApprovals(fetchedSources);
             return new DrgModAddResult(added, warnings);
         }
         finally
         {
             foreach (var fetched in fetchedSources)
                 fetched.Dispose();
+        }
+    }
+
+    /// <summary>Fetches and verifies every exact mod.io pin for a shared DRG profile without
+    /// touching any profile document. Callers hold <see cref="DrgProfiles.Lock"/> around this
+    /// call and the profile save that follows, so library garbage collection cannot drop a blob
+    /// before the profile references it. A library file that already matches the pin is reused
+    /// without network access. On failure every library file this call created is removed.</summary>
+    internal async Task<DrgSharedModMaterialization> MaterializeSharedModsLockedAsync(
+        IReadOnlyList<DrgSharedModPin> pins,
+        bool allowNetwork,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(pins);
+        var codec = DrgPak.RequireCodec(_codec);
+        var entries = new List<DrgProfileMod>(pins.Count);
+        var warnings = new List<string>();
+        var created = new List<string>();
+        var cache = DrgModIoApprovalCache.Load(_layout);
+        var observed = new List<(long ModId, DrgModApproval Approval)>();
+        var now = DateTimeOffset.UtcNow;
+        try
+        {
+            foreach (var pin in pins)
+            {
+                ct.ThrowIfCancellationRequested();
+                var sha = pin.Sha256.ToLowerInvariant();
+                var library = _layout.LibraryFile(sha);
+                DrgPakInfo info;
+                var approval = cache.Find(pin.ModIoModId);
+                DrgModIoFile? resolvedMain = null;
+                if (LibraryMatches(library, pin.Size))
+                {
+                    info = await DrgPak.InspectAsync(
+                        codec, _layout, library, sha, ct).ConfigureAwait(false);
+                    if (!string.Equals(info.Sha256, sha, StringComparison.OrdinalIgnoreCase)
+                        || info.Size != pin.Size)
+                    {
+                        throw new InvalidDataException(
+                            $"The local library file for '{pin.Name}' does not match the pinned "
+                            + "SHA-256 and size.");
+                    }
+                }
+                else
+                {
+                    if (!allowNetwork)
+                    {
+                        throw new InvalidOperationException(
+                            $"Downloading '{pin.Name}' requires network consent.");
+                    }
+
+                    var link = new DrgModIoLink(pin.NameId, pin.ModIoModId, pin.ModIoFileId);
+                    var resolution = await _modIo.ResolveAsync(link, ct).ConfigureAwait(false);
+                    var main = resolution.Main;
+                    if (main.ModId != pin.ModIoModId || main.FileId != pin.ModIoFileId)
+                    {
+                        throw new InvalidDataException(
+                            $"mod.io resolved '{pin.Name}' to mod {main.ModId} file {main.FileId}, "
+                            + $"not the pinned mod {pin.ModIoModId} file {pin.ModIoFileId}.");
+                    }
+                    approval = main.Approval;
+                    resolvedMain = main;
+                    observed.Add((main.ModId, main.Approval));
+
+                    using var fetched = await _fetcher.FetchModIoAsync(
+                        main,
+                        pin.Name,
+                        isDependency: false,
+                        resolution.Warnings,
+                        resolution.DependenciesOf(main.ModId),
+                        ct).ConfigureAwait(false);
+                    warnings.AddRange(fetched.Warnings);
+                    info = await DrgPak.InspectAsync(
+                        codec, _layout, fetched.PakPath, sha, ct).ConfigureAwait(false);
+                    if (!string.Equals(info.Sha256, sha, StringComparison.OrdinalIgnoreCase)
+                        || info.Size != pin.Size)
+                    {
+                        throw new InvalidDataException(
+                            $"The mod.io file for '{pin.Name}' does not match the profile's pinned "
+                            + "SHA-256 and size; refusing to install different content.");
+                    }
+
+                    var existed = File.Exists(library);
+                    var relative = DrgConfinement.Relative(_layout.LauncherRoot, library);
+                    DrgConfinement.CopyFile(
+                        _layout.LauncherRoot, relative, fetched.PakPath, replace: true);
+                    if (!existed)
+                        created.Add(library);
+                }
+
+                var source = new DrgModIoLink(pin.NameId, pin.ModIoModId, pin.ModIoFileId).PageUrl;
+                entries.Add(WithModIoMetadata(new DrgProfileMod(
+                    pin.Name,
+                    pin.Enabled,
+                    info.Sha256,
+                    info.Size,
+                    source,
+                    source,
+                    info.PakVersion,
+                    info.MountPoint,
+                    info.InitSpacerig,
+                    info.InitCave,
+                    now,
+                    pin.ModIoModId,
+                    pin.ModIoFileId,
+                    pin.Version,
+                    pin.ModIoDependencies,
+                    DrgModApprovalTags.Token(approval),
+                    pin.NameId), resolvedMain));
+            }
+            if (observed.Count > 0)
+                cache.Record(observed);
+            return new DrgSharedModMaterialization(entries, warnings, created);
+        }
+        catch
+        {
+            foreach (var path in created)
+                DrgConfinement.TryDeleteFile(_layout.LauncherRoot, path);
+            throw;
+        }
+    }
+
+    private static bool LibraryMatches(string path, long size)
+    {
+        try
+        {
+            return size > 0 && File.Exists(path) && new FileInfo(path).Length == size;
+        }
+        catch (Exception exception) when (exception is IOException
+            or UnauthorizedAccessException
+            or NotSupportedException)
+        {
+            return false;
         }
     }
 
@@ -338,6 +536,33 @@ public sealed class DrgMods
         using var mutation = _profiles.Lock();
         var active = _profiles.EnsureDefaultActive();
         var document = _profiles.Read(active);
+        var updatedDocument = SetEnabledDocument(document, names, enabled);
+        _profiles.Save(updatedDocument);
+        return await ListingAsync(active, updatedDocument, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Enables or disables entries in one exact named profile without activating it,
+    /// auditing or touching any other profile or the deployed pak. The caller has already
+    /// validated the names; enabling a mod.io entry still enables its installed dependencies.</summary>
+    internal void SetEnabledExact(
+        string profile,
+        IReadOnlyCollection<string> names,
+        bool enabled,
+        CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(profile);
+        ArgumentNullException.ThrowIfNull(names);
+        ct.ThrowIfCancellationRequested();
+        using var mutation = _profiles.Lock();
+        var document = _profiles.Read(profile);
+        _profiles.Save(SetEnabledDocument(document, names, enabled));
+    }
+
+    private static DrgProfileDocument SetEnabledDocument(
+        DrgProfileDocument document,
+        IReadOnlyCollection<string> names,
+        bool enabled)
+    {
         var wanted = Expand(document, names);
         var updated = document.Mods
             .Select(mod => wanted.Contains(mod.Name) ? mod with { Enabled = enabled } : mod)
@@ -379,8 +604,7 @@ public sealed class DrgMods
                 .Select(mod => enabledNames.Contains(mod.Name) ? mod with { Enabled = true } : mod)
                 .ToList();
         }
-        _profiles.Save(document with { Mods = updated });
-        return await ListAsync(ct).ConfigureAwait(false);
+        return document with { Mods = updated };
     }
 
     /// <summary>Removes profile entries by name. Library files stay for other profiles.</summary>
@@ -456,6 +680,7 @@ public sealed class DrgMods
         var updated = new List<DrgProfileMod>();
         var unchanged = new List<string>();
         var warnings = new List<string>();
+        var approvals = new List<(long ModId, DrgModApproval Approval)>();
         var working = document.Mods.ToList();
         for (var index = 0; index < working.Count; index++)
         {
@@ -483,8 +708,10 @@ public sealed class DrgMods
                         "Downloading a mod requires --allow-network.");
                 }
                 resolved = await _modIo.ResolveAsync(link, ct).ConfigureAwait(false);
+                approvals.Add((resolved.Main.ModId, resolved.Main.Approval));
                 foreach (var dependency in resolved.Dependencies)
                 {
+                    approvals.Add((dependency.ModId, dependency.Approval));
                     if (working.Any(existing => existing.ModIoModId == dependency.ModId))
                         continue;
                     ct.ThrowIfCancellationRequested();
@@ -511,7 +738,7 @@ public sealed class DrgMods
                         || working.Any(existing => existing.Enabled
                             && existing.Dependencies.Contains(dependency.ModId));
                     StoreInLibrary(depFetched.PakPath, depInfo.Sha256);
-                    var depEntry = new DrgProfileMod(
+                    var depEntry = WithModIoMetadata(new DrgProfileMod(
                         depName,
                         shouldEnable,
                         depInfo.Sha256,
@@ -526,7 +753,8 @@ public sealed class DrgMods
                         dependency.ModId,
                         dependency.FileId,
                         dependency.Version,
-                        resolved.DependenciesOf(dependency.ModId));
+                        resolved.DependenciesOf(dependency.ModId),
+                        DrgModApprovalTags.Token(dependency.Approval)), dependency);
                     working.Add(depEntry);
                     updated.Add(depEntry);
                     warnings.AddRange(depFetched.Warnings);
@@ -539,17 +767,22 @@ public sealed class DrgMods
                 {
                     warnings.AddRange(resolved.Warnings);
                     var dependencies = resolved.DependenciesOf(resolved.Main.ModId);
+                    var approvalToken = DrgModApprovalTags.Token(resolved.Main.Approval);
+                    var merged = WithModIoMetadata(mod with
+                    {
+                        ModIoModId = resolved.Main.ModId,
+                        ModIoFileId = resolved.Main.FileId,
+                        ModIoVersion = resolved.Main.Version,
+                        ModIoDependencies = dependencies,
+                        ModIoApproval = approvalToken,
+                    }, resolved.Main);
                     if (!dependencies.SequenceEqual(mod.Dependencies)
                         || !string.Equals(mod.ModIoVersion, resolved.Main.Version,
-                            StringComparison.Ordinal))
+                            StringComparison.Ordinal)
+                        || !string.Equals(mod.ModIoApproval, approvalToken, StringComparison.Ordinal)
+                        || MetadataChanged(mod, merged))
                     {
-                        working[index] = mod with
-                        {
-                            ModIoModId = resolved.Main.ModId,
-                            ModIoFileId = resolved.Main.FileId,
-                            ModIoVersion = resolved.Main.Version,
-                            ModIoDependencies = dependencies,
-                        };
+                        working[index] = merged;
                     }
                     unchanged.Add(mod.Name);
                     continue;
@@ -572,19 +805,21 @@ public sealed class DrgMods
             {
                 if (fetched.ModIo is { } current)
                 {
-                    working[index] = mod with
+                    warnings.AddRange(fetched.Warnings);
+                    working[index] = WithModIoMetadata(mod with
                     {
                         ModIoModId = current.ModId,
                         ModIoFileId = current.FileId,
                         ModIoVersion = current.Version,
                         ModIoDependencies = fetched.ModIoDependencies,
-                    };
+                        ModIoApproval = DrgModApprovalTags.Token(current.Approval),
+                    }, current);
                 }
                 unchanged.Add(mod.Name);
                 continue;
             }
             StoreInLibrary(fetched.PakPath, info.Sha256);
-            var replacement = mod with
+            var replacement = WithModIoMetadata(mod with
             {
                 Sha256 = info.Sha256,
                 Size = info.Size,
@@ -599,11 +834,16 @@ public sealed class DrgMods
                 ModIoDependencies = fetched.ModIo is not null
                     ? fetched.ModIoDependencies
                     : mod.ModIoDependencies,
-            };
+                ModIoApproval = fetched.ModIo is { } fetchedApproval
+                    ? DrgModApprovalTags.Token(fetchedApproval.Approval)
+                    : mod.ModIoApproval,
+            }, fetched.ModIo);
             working[index] = replacement;
             updated.Add(replacement);
         }
         _profiles.Save(document with { Mods = working });
+        if (approvals.Count > 0)
+            DrgModIoApprovalCache.Load(_layout).Record(approvals);
         return new DrgModAddResult(updated, warnings) { Unchanged = unchanged };
     }
 
@@ -637,6 +877,7 @@ public sealed class DrgMods
     {
         var entries = new List<DrgModIoUpdateEntry>();
         var warnings = new List<string>();
+        var approvals = new List<(long ModId, DrgModApproval Approval)>();
         if (document is not null)
         {
             var modIoMods = document.Mods
@@ -655,6 +896,9 @@ public sealed class DrgMods
                 {
                     var resolved = await _modIo.ResolveAsync(link, ct).ConfigureAwait(false);
                     warnings.AddRange(resolved.Warnings);
+                    approvals.Add((resolved.Main.ModId, resolved.Main.Approval));
+                    foreach (var dependency in resolved.Dependencies)
+                        approvals.Add((dependency.ModId, dependency.Approval));
                     var latest = resolved.Main;
                     var available = mod.ModIoFileId != latest.FileId;
                     entries.Add(new DrgModIoUpdateEntry(
@@ -677,6 +921,8 @@ public sealed class DrgMods
                 }
             }
         }
+        if (approvals.Count > 0)
+            DrgModIoApprovalCache.Load(_layout).Record(approvals);
         var listing = await ListingAsync(profile, document, ct).ConfigureAwait(false);
         return listing with
         {
@@ -927,6 +1173,31 @@ public sealed class DrgMods
         }
         return wanted;
     }
+
+    private static DrgProfileMod WithModIoMetadata(DrgProfileMod mod, DrgModIoFile? file)
+    {
+        if (file is null)
+            return mod;
+        return mod with
+        {
+            ModIoNameId = string.IsNullOrWhiteSpace(file.NameId)
+                ? mod.ModIoNameId
+                : file.NameId.Trim(),
+            ModIoAuthor = file.Author ?? mod.ModIoAuthor,
+            ModIoDownloads = file.Downloads ?? mod.ModIoDownloads,
+            ModIoDescription = file.Description ?? mod.ModIoDescription,
+            ModIoProjectUrl = file.ProjectUrl ?? mod.ModIoProjectUrl,
+        };
+    }
+
+    private static bool MetadataChanged(DrgProfileMod before, DrgProfileMod after) =>
+        !string.Equals(before.ModIoNameId, after.ModIoNameId, StringComparison.Ordinal)
+        || !string.Equals(before.ModIoAuthor, after.ModIoAuthor, StringComparison.Ordinal)
+        || before.ModIoDownloads != after.ModIoDownloads
+        || !string.Equals(
+            before.ModIoDescription, after.ModIoDescription, StringComparison.Ordinal)
+        || !string.Equals(
+            before.ModIoProjectUrl, after.ModIoProjectUrl, StringComparison.Ordinal);
 
     private void StoreInLibrary(string source, string sha256)
     {

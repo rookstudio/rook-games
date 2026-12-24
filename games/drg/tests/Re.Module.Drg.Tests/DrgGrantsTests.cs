@@ -85,6 +85,9 @@ public sealed class DrgGrantsTests
             "drg:launch",
             "drg:integration",
         ]);
+        root.GetProperty("contributes").GetProperty("commandRoots").EnumerateArray()
+            .Select(item => item.GetString())
+            .Should().Contain("library").And.Contain("share");
         root.GetProperty("contributes").GetProperty("games").EnumerateArray()
             .Select(game => game.GetProperty("id").GetString())
             .Should().Contain("eco:drg");

@@ -13,11 +13,27 @@ internal sealed class DrgGameStatus(
     IContentGame? content = null,
     IContentUpdate? updates = null,
     DrgContentDeployment? deployment = null)
-    : IGameStatus, IBackupGame, IExternalStoreGame, IContentGame, IContentApply, IContentUpdate,
-        IContentConflictKindSource, IGameTargetSwitch, IGameTargetLifecycle, IContentDeployment,
-        IContentDeploymentIngest
+    : IGameStatus, IBackupGame, IExternalStoreGame, IContentGame, IContentApply, IContentEdit,
+        IContentUpdate, IContentConflictKindSource, IGameTargetSwitch, IGameTargetLifecycle,
+        IContentDeployment, IContentDeploymentIngest
 {
     internal const string EcosystemId = "eco:drg";
+
+    /// <summary>The profiles shape the host workspace renders, including before the first profile
+    /// exists. Profiles are named desired states inside one install.</summary>
+    internal static readonly GameWorkspaceLayout Workspace = new("Profiles", GameTargetKind.Profile)
+    {
+        Shelf = GameShelfStyle.Compact,
+        Emblem = GameEmblemStyle.Layers,
+        Pages =
+        [
+            GameWorkspacePage.Targets,
+            GameWorkspacePage.Content,
+            GameWorkspacePage.Extensions,
+            GameWorkspacePage.Advanced,
+        ],
+        SubtitleKeys = ["$detail"],
+    };
 
     /// <summary>The content capability, implemented on this contribution.</summary>
     public string GameId => EcosystemId;
@@ -97,6 +113,32 @@ internal sealed class DrgGameStatus(
                 "This DRG composition has no content apply adapter.");
 
     /// <inheritdoc />
+    public ContentEditView Edits => content is IContentEdit edit ? edit.Edits : new ContentEditView();
+
+    /// <inheritdoc />
+    public Task<ContentProfile> SetEnabledAsync(
+        ContentToggleRequest request,
+        CancellationToken ct = default) =>
+        Edit.SetEnabledAsync(request, ct);
+
+    /// <inheritdoc />
+    public Task<ContentProfile> ReorderAsync(
+        ContentOrderRequest request,
+        CancellationToken ct = default) =>
+        Edit.ReorderAsync(request, ct);
+
+    /// <inheritdoc />
+    public Task<ContentProfile> SortAsync(
+        ContentSortRequest request,
+        CancellationToken ct = default) =>
+        Edit.SortAsync(request, ct);
+
+    private IContentEdit Edit => content as IContentEdit
+        ?? throw new ContentCapabilityException(
+            ContentErrorCodes.NoEdit,
+            "This DRG composition has no content edit adapter.");
+
+    /// <inheritdoc />
     public Task<ContentUpdateCheck> CheckAsync(
         string? instanceId,
         CancellationToken ct = default) =>
@@ -148,6 +190,7 @@ internal sealed class DrgGameStatus(
         HasMods = true,
         CanLaunch = true,
         SupervisesProcess = false,
+        Workspace = Workspace,
         ExternalStores = ["steam"],
     };
 
@@ -215,7 +258,13 @@ internal sealed class DrgGameStatus(
                             _ => integration.Detail ?? "The mod pak cannot be inspected",
                         };
         var install = InstallState(status);
-        var targets = game.Profiles.List()
+        var summaries = game.Profiles.List();
+        var activeName = game.Profiles.ActiveName ?? DrgProfiles.DefaultName;
+        var effectiveActive = summaries.Any(item =>
+            string.Equals(item.Name, activeName, StringComparison.Ordinal))
+            ? activeName
+            : null;
+        var targets = summaries
             .Select(item => new GameTarget(
                 Id,
                 DisplayName,
@@ -225,7 +274,8 @@ internal sealed class DrgGameStatus(
                 GameTargetIsolation.Switched,
                 null,
                 item.Mods,
-                item.Name == (status.ActiveProfile?.Name ?? DrgProfiles.DefaultName),
+                effectiveActive is not null
+                    && string.Equals(item.Name, effectiveActive, StringComparison.Ordinal),
                 item.Readable)
             {
                 Detail = $"{item.Enabled} of {item.Mods} mods enabled",
@@ -239,6 +289,7 @@ internal sealed class DrgGameStatus(
                 [
                     GameTargetCapabilities.Content,
                     GameTargetCapabilities.Backup,
+                    GameTargetCapabilities.Share,
                 ],
                 CheckpointSets = ["state"],
                 Rules = new GameTargetRules(
@@ -246,7 +297,34 @@ internal sealed class DrgGameStatus(
                     CanDelete: true,
                     AllowsAutoApply: false),
             })
-            .ToArray();
+            .ToList();
+        if (targets.Count == 0)
+        {
+            // The workspace advertises profile targets, but with no profile there is no profile
+            // row to carry creation. Keep one non-active fallback entry so the UI can create the
+            // first named profile without pretending a default profile exists.
+            targets.Add(new GameTarget(
+                Id,
+                DisplayName,
+                "install",
+                "Profiles",
+                GameTargetKind.Global,
+                GameTargetIsolation.Switched,
+                null,
+                0,
+                Active: false,
+                Installed: app.Installed)
+            {
+                Detail = "No profile yet; create a profile to manage DRG mods",
+                Capabilities = [],
+                CheckpointSets = ["state"],
+                Rules = new GameTargetRules(
+                    CanSelect: false,
+                    CanCreate: true,
+                    CanDelete: false,
+                    AllowsAutoApply: false),
+            });
+        }
         return new GameStatus(Id, DisplayName, ready, summary, steps, status.Next)
         {
             Targets = targets,
@@ -260,10 +338,12 @@ internal sealed class DrgGameStatus(
             InstallState = install.State,
             InstallDetail = install.Detail,
             InstallEvidence = install.Evidence,
-            SelectedSubject = new GameSubjectRef(
-                DrgPlugin.Kind,
-                profile?.Name ?? DrgProfiles.DefaultName,
-                profile?.Name ?? DrgProfiles.DefaultName),
+            SelectedSubject = profile is null
+                ? null
+                : new GameSubjectRef(
+                    DrgPlugin.Kind,
+                    profile.Name,
+                    profile.Name),
             SelectedIdentity = profile is null
                 ? null
                 : new LauncherIdentityView(
@@ -286,8 +366,25 @@ internal sealed class DrgGameStatus(
         string targetId, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
-        var result = game.Profiles.Use(targetId);
-        return Task.FromResult(FromProfile(result.Profile, active: true));
+        if (string.IsNullOrWhiteSpace(targetId)
+            || !game.Profiles.List().Any(profile =>
+                string.Equals(profile.Name, targetId, StringComparison.Ordinal)))
+        {
+            throw new GameTargetException(
+                GameTargetErrorCodes.NoTarget,
+                $"No DRG profile named '{targetId}' exists.");
+        }
+        try
+        {
+            var result = game.Profiles.Use(targetId);
+            return Task.FromResult(FromProfile(result.Profile, active: true));
+        }
+        catch (Exception exception) when (exception is ArgumentException
+            or IOException
+            or InvalidOperationException)
+        {
+            throw new GameTargetException(GameTargetErrorCodes.SelectFailed, exception.Message);
+        }
     }
 
     /// <inheritdoc />
@@ -296,15 +393,46 @@ internal sealed class DrgGameStatus(
     {
         ArgumentNullException.ThrowIfNull(request);
         ct.ThrowIfCancellationRequested();
-        var created = game.Profiles.Create(request.Name.Trim());
-        return Task.FromResult(FromProfile(created, active: false));
+        if (request.Kind is not GameTargetKind.Profile)
+        {
+            throw new GameTargetException(
+                GameTargetErrorCodes.NoCreate,
+                "DRG creates named profile targets only.");
+        }
+        var name = request.Name?.Trim() ?? string.Empty;
+        if (name.Length == 0)
+        {
+            throw new GameTargetException(
+                GameTargetErrorCodes.CreateFailed,
+                "A DRG profile needs a name.");
+        }
+        try
+        {
+            var created = game.Profiles.Create(name);
+            return Task.FromResult(FromProfile(created, active: false));
+        }
+        catch (Exception exception) when (exception is ArgumentException
+            or IOException
+            or InvalidOperationException)
+        {
+            throw new GameTargetException(GameTargetErrorCodes.CreateFailed, exception.Message);
+        }
     }
 
     /// <inheritdoc />
     public Task DeleteTargetAsync(string targetId, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
-        game.Profiles.Delete(targetId);
+        try
+        {
+            game.Profiles.Delete(targetId);
+        }
+        catch (Exception exception) when (exception is ArgumentException
+            or IOException
+            or InvalidOperationException)
+        {
+            throw new GameTargetException(GameTargetErrorCodes.DeleteFailed, exception.Message);
+        }
         return Task.CompletedTask;
     }
 
@@ -326,6 +454,7 @@ internal sealed class DrgGameStatus(
             [
                 GameTargetCapabilities.Content,
                 GameTargetCapabilities.Backup,
+                GameTargetCapabilities.Share,
             ],
             CheckpointSets = ["state"],
             Rules = new GameTargetRules(

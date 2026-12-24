@@ -117,6 +117,7 @@ public sealed class DrgModuleHostTests
         target.Kind.Should().Be(GameTargetKind.Profile);
         target.Active.Should().BeTrue();
         target.HasCapability(GameTargetCapabilities.Content).Should().BeTrue();
+        target.HasCapability(GameTargetCapabilities.Share).Should().BeTrue();
     }
 
     [Fact]

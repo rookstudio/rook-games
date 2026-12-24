@@ -12,7 +12,8 @@
       }
     ],
     "commandRoots": [
-      "library"
+      "library",
+      "share"
     ]
   },
   "distribution": "registry",

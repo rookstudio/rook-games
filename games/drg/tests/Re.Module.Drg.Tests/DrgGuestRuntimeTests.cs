@@ -63,6 +63,17 @@ public sealed class DrgGuestRuntimeTests
         var game = snapshot.Games.Should().ContainSingle(item => item.Id == "eco:drg").Subject;
         game.DisplayName.Should().Be("Deep Rock Galactic");
         game.OwnerPluginId.Should().Be("re.product.drg");
+        game.Capabilities.Should().Contain([
+            GuestCapabilityNames.Content,
+            GuestCapabilityNames.ContentApply,
+            GuestCapabilityNames.ContentEdit,
+            GuestCapabilityNames.ContentConflict,
+            GuestCapabilityNames.ContentUpdate,
+            GuestCapabilityNames.ContentDeployment,
+            GuestCapabilityNames.ContentDeploymentIngest,
+            GuestCapabilityNames.Backup,
+        ]);
+        game.ContentEdit.Should().Be(new ContentEditView(Enabled: true, Order: true, Sort: false));
 
         var product = snapshot.Plugins.Should().ContainSingle(plugin =>
             plugin.Id == "re.product.drg").Subject;
@@ -85,6 +96,11 @@ public sealed class DrgGuestRuntimeTests
         ecosystem.Exports.Should().Contain(GuestPluginExportNames.StorageBoundary);
         ecosystem.SubjectKinds.Should().ContainSingle(kind =>
             kind.Kind == DrgPlugin.Kind);
+        var share = snapshot.ShareGames.Should().ContainSingle().Subject;
+        share.GameId.Should().Be("eco:drg");
+        share.DisplayName.Should().Be("Deep Rock Galactic");
+        share.PayloadContract.Should().NotBeNull();
+        share.PayloadContract!.NormalizedReferences.Should().BeTrue();
         snapshot.UnsupportedContributions.Should().BeEmpty();
 
         using var document = JsonDocument.Parse(runtime.GetRegistrationSnapshotJson());
@@ -94,6 +110,108 @@ public sealed class DrgGuestRuntimeTests
         productJson.GetProperty("contractPoints").EnumerateArray()
             .Select(point => point.GetProperty("point").GetString())
             .Should().BeEquivalentTo([DrgIntegrationPoint.Id.Value, DrgPakCodecContract.Id.Value]);
+    }
+
+    [Fact]
+    public async Task GuestRuntime_ShareAdapterListsAndCapturesNamedProfiles()
+    {
+        using var temp = new TempRoot();
+        var transport = new FakeGuestHostTransport();
+        await using var runtime = await GuestModuleRuntime.StartAsync(
+            Config(temp).ToJson(), transport);
+
+        var created = SuccessValue(await runtime.InvokeCommandJsonAsync(
+            """{"commandId":"re.product/drg.profiles.create","input":{"name":"shared"}}"""));
+        created.GetProperty("succeeded").GetBoolean().Should().BeTrue();
+
+        var targets = SuccessValue(await runtime.InvokeShareListTargetsJsonAsync(
+            """{"index":0,"gameId":"eco:drg"}"""));
+        var target = targets.EnumerateArray().Should().ContainSingle(item =>
+            item.GetProperty("id").GetString() == "shared").Subject;
+        var captureRequest = $$"""
+            {
+              "index":0,
+              "gameId":"eco:drg",
+              "request":{
+                "target":{{target.GetRawText()}},
+                "name":"Shared",
+                "description":null,
+                "author":null,
+                "includeUserFiles":false
+              }
+            }
+            """;
+        var capture = SuccessValue(await runtime.InvokeShareCaptureJsonAsync(captureRequest));
+        capture.GetProperty("payload").GetProperty("kind").GetString()
+            .Should().Be(DrgShareGame.PayloadKind);
+    }
+
+    [Fact]
+    public async Task GuestRuntime_ContentEditCapabilityTogglesNamedProfile()
+    {
+        using var temp = new TempRoot();
+        var transport = new FakeGuestHostTransport();
+        await using var runtime = await GuestModuleRuntime.StartAsync(
+            Config(temp).ToJson(), transport);
+        var created = SuccessValue(await runtime.InvokeCommandJsonAsync(
+            """{"commandId":"re.product/drg.profiles.create","input":{"name":"guest-profile"}}"""));
+        created.GetProperty("succeeded").GetBoolean().Should().BeTrue();
+
+        var layout = DrgLayout.Create(temp.StateRoot, temp.Game);
+        var profiles = new DrgProfiles(layout);
+        var sha = new string('e', 64);
+        profiles.Save(profiles.Read("guest-profile") with
+        {
+            Mods =
+            [
+                new DrgProfileMod(
+                    "Guest Local",
+                    true,
+                    sha,
+                    64,
+                    "/tmp/Guest Local.pak",
+                    null,
+                    "V11",
+                    "../../../",
+                    [],
+                    [],
+                    DateTimeOffset.UtcNow),
+            ],
+        });
+
+        var listed = SuccessValue(await runtime.InvokeGameCapabilityJsonAsync(
+            """{"gameId":"eco:drg","capability":"content","method":"listProfiles","arguments":[]}"""));
+        listed.ValueKind.Should().Be(JsonValueKind.Array);
+        listed.GetArrayLength().Should().Be(1);
+        listed[0].GetProperty("instanceId").GetString().Should().Be("guest-profile");
+
+        var entryId = "local:" + sha;
+        var refused = GuestHostReplyCodec.Parse(await runtime.InvokeGameCapabilityJsonAsync(
+            $$"""
+            {
+              "gameId":"eco:drg",
+              "capability":"contentEdit",
+              "method":"setEnabled",
+              "arguments":[{"instanceId":"guest-profile","entryIds":["{{entryId}}"],"enabled":false}]
+            }
+            """));
+        refused.Ok.Should().BeFalse();
+        refused.ErrorCode.Should().Be(ContentErrorCodes.ConsentRequired);
+        profiles.Read("guest-profile").Mods.Should().ContainSingle(mod => mod.Enabled);
+
+        var edited = SuccessValue(await runtime.InvokeGameCapabilityJsonAsync(
+            $$"""
+            {
+              "gameId":"eco:drg",
+              "capability":"contentEdit",
+              "method":"setEnabled",
+              "arguments":[{"instanceId":"guest-profile","entryIds":["{{entryId}}"],"enabled":false,"confirmed":true}]
+            }
+            """));
+        edited.GetProperty("instanceId").GetString().Should().Be("guest-profile");
+        profiles.Read("guest-profile").Mods.Should().ContainSingle(mod => !mod.Enabled);
+        File.Exists(Path.Combine(temp.Game, "FSD", "Content", "Paks", "mods_P.pak"))
+            .Should().BeFalse("profile edits never deploy the pak");
     }
 
     [Fact]

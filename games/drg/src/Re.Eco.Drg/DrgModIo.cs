@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using Re.GameKit;
 
 namespace Re.Eco.Drg;
@@ -75,6 +76,32 @@ public sealed record DrgModIoLink(string NameId, long? ModId, long? FileId)
     public static bool IsHost(Uri uri) =>
         string.Equals(uri.Host, "mod.io", StringComparison.OrdinalIgnoreCase)
         || string.Equals(uri.Host, "www.mod.io", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Normalizes a published mod.io DRG project page URL to its HTTPS base URL. Values
+    /// that are not a mod.io DRG mod page are refused rather than passed through.</summary>
+    internal static string? CanonicalProjectUrl(string? value)
+    {
+        if (!TryParse(value, out var link))
+            return null;
+        var candidate = new DrgModIoLink(link.NameId, null, null).PageUrl;
+        if (!Uri.TryCreate(candidate, UriKind.Absolute, out var uri)
+            || !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+            || !IsHost(uri)
+            || !uri.IsDefaultPort
+            || !string.IsNullOrEmpty(uri.UserInfo))
+        {
+            return null;
+        }
+        var segments = uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length != 4
+            || !string.Equals(segments[0], "g", StringComparison.Ordinal)
+            || !string.Equals(segments[1], "drg", StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(segments[2], "m", StringComparison.Ordinal))
+        {
+            return null;
+        }
+        return uri.GetLeftPart(UriPartial.Path);
+    }
 }
 
 /// <summary>One downloadable mod.io file and the catalogue page that resolves it.</summary>
@@ -90,6 +117,24 @@ public sealed record DrgModIoFile(
     string? Version = null,
     string? Md5 = null)
 {
+    /// <summary>The published approval category normalized from the mod's mod.io tags.</summary>
+    public DrgModApproval Approval { get; init; }
+
+    /// <summary>The mod summary shown in the catalogue, when the provider published one.</summary>
+    public string? Summary { get; init; }
+
+    /// <summary>The mod author's published display name, when the provider published one.</summary>
+    public string? Author { get; init; }
+
+    /// <summary>Total published downloads, when mod.io reported stats for the project.</summary>
+    public long? Downloads { get; init; }
+
+    /// <summary>The project description as plain text, when the provider published one.</summary>
+    public string? Description { get; init; }
+
+    /// <summary>The canonical HTTPS mod.io project page, when safely known.</summary>
+    public string? ProjectUrl { get; init; }
+
     /// <summary>A profile-safe display name: separators, commas and characters a file stem rejects
     /// are folded to spaces, falling back to the mod.io name id.</summary>
     public string ProfileName => CleanName(Name, NameId);
@@ -125,6 +170,18 @@ public sealed record DrgModIoHit(
 {
     /// <summary>The provider-prefixed content selector.</summary>
     public string Key => "modio:" + NameId;
+
+    /// <summary>The published approval category normalized from the mod's mod.io tags.</summary>
+    public DrgModApproval Approval { get; init; }
+
+    /// <summary>The mod author's published display name, when the provider published one.</summary>
+    public string? Author { get; init; }
+
+    /// <summary>Total published downloads, when mod.io reported stats for the project.</summary>
+    public long? Downloads { get; init; }
+
+    /// <summary>The canonical HTTPS mod.io project page, when safely known.</summary>
+    public string? ProjectUrl { get; init; }
 }
 
 /// <summary>The resolved main file plus every dependency mod.io lists for it. The graph maps each
@@ -161,7 +218,8 @@ internal sealed class DrgModIoClient(HttpClient http)
             + "?_limit=" + Math.Clamp(limit, 1, 100).ToString(
                 System.Globalization.CultureInfo.InvariantCulture)
             + "&_offset=" + Math.Max(0, offset).ToString(
-                System.Globalization.CultureInfo.InvariantCulture);
+                System.Globalization.CultureInfo.InvariantCulture)
+            + "&_sort=-downloads_total";
         if (!string.IsNullOrWhiteSpace(query))
             url += "&_q=" + Uri.EscapeDataString(query.Trim());
         var found = await GetAsync<ListDto<ModDto>>(url, ct)
@@ -174,7 +232,13 @@ internal sealed class DrgModIoClient(HttpClient http)
                 string.IsNullOrWhiteSpace(mod.Summary) ? null : mod.Summary,
                 string.IsNullOrWhiteSpace(mod.ModFile?.Version) ? null : mod.ModFile.Version,
                 mod.ModFile?.Id,
-                mod.ModFile?.Size))
+                mod.ModFile?.Size)
+            {
+                Approval = ApprovalOf(mod),
+                Author = AuthorOf(mod),
+                Downloads = mod.Stats?.DownloadsTotal,
+                ProjectUrl = ProjectUrlOf(mod, null),
+            })
             .ToArray();
     }
 
@@ -303,8 +367,45 @@ internal sealed class DrgModIoClient(HttpClient http)
             file.Download.BinaryUrl,
             pageUrl ?? $"https://mod.io/g/drg/m/{mod.NameId}",
             string.IsNullOrWhiteSpace(file.Version) ? null : file.Version,
-            string.IsNullOrWhiteSpace(file.FileHash?.Md5) ? null : file.FileHash.Md5);
+            string.IsNullOrWhiteSpace(file.FileHash?.Md5) ? null : file.FileHash.Md5)
+        {
+            Approval = ApprovalOf(mod),
+            Summary = TextOrNull(mod.Summary),
+            Author = AuthorOf(mod),
+            Downloads = mod.Stats?.DownloadsTotal,
+            Description = DescriptionOf(mod),
+            ProjectUrl = ProjectUrlOf(mod, pageUrl),
+        };
     }
+
+    private static DrgModApproval ApprovalOf(ModDto mod) =>
+        DrgModApprovalTags.FromTags(mod.Tags?.Select(tag => tag.Name));
+
+    private static string? TextOrNull(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    private static string? AuthorOf(ModDto mod) =>
+        TextOrNull(mod.SubmittedBy?.Username) ?? TextOrNull(mod.SubmittedBy?.Name);
+
+    private static string? DescriptionOf(ModDto mod)
+    {
+        var plain = TextOrNull(mod.DescriptionPlaintext);
+        if (plain is not null)
+            return plain;
+        var html = TextOrNull(mod.Description);
+        if (html is null)
+            return null;
+        var stripped = WebUtility.HtmlDecode(Regex.Replace(html, "<[^>]*>", " "));
+        var collapsed = string.Join(
+            ' ',
+            stripped.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        return collapsed.Length == 0 ? null : collapsed;
+    }
+
+    private static string? ProjectUrlOf(ModDto mod, string? fallback) =>
+        DrgModIoLink.CanonicalProjectUrl(mod.ProfileUrl)
+        ?? DrgModIoLink.CanonicalProjectUrl(fallback)
+        ?? DrgModIoLink.CanonicalProjectUrl($"https://mod.io/g/drg/m/{mod.NameId}");
 
     private sealed class ModDto
     {
@@ -319,6 +420,35 @@ internal sealed class DrgModIoClient(HttpClient http)
         [JsonPropertyName("dependencies")] public bool Dependencies { get; init; }
 
         [JsonPropertyName("modfile")] public FileDto? ModFile { get; init; }
+
+        [JsonPropertyName("tags")] public List<TagDto>? Tags { get; init; }
+
+        [JsonPropertyName("submitted_by")] public UserDto? SubmittedBy { get; init; }
+
+        [JsonPropertyName("stats")] public StatsDto? Stats { get; init; }
+
+        [JsonPropertyName("profile_url")] public string? ProfileUrl { get; init; }
+
+        [JsonPropertyName("description")] public string? Description { get; init; }
+
+        [JsonPropertyName("description_plaintext")] public string? DescriptionPlaintext { get; init; }
+    }
+
+    private sealed class TagDto
+    {
+        [JsonPropertyName("name")] public string? Name { get; init; }
+    }
+
+    private sealed class UserDto
+    {
+        [JsonPropertyName("username")] public string? Username { get; init; }
+
+        [JsonPropertyName("name")] public string? Name { get; init; }
+    }
+
+    private sealed class StatsDto
+    {
+        [JsonPropertyName("downloads_total")] public long? DownloadsTotal { get; init; }
     }
 
     private sealed class FileDto

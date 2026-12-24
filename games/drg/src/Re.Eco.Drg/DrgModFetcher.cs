@@ -43,6 +43,7 @@ internal sealed class DrgModFetcher
         bool allowNetwork,
         Func<long, string?> existingMod,
         string profileName,
+        ICollection<string> warnings,
         CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(source);
@@ -89,6 +90,11 @@ internal sealed class DrgModFetcher
                     ct).ConfigureAwait(false));
                 foreach (var dependency in resolved.Dependencies)
                 {
+                    if (existingMod(dependency.ModId) is { } installed)
+                    {
+                        warnings.Add($"Dependency '{installed}' is already in profile '{profileName}'; skipped.");
+                        continue;
+                    }
                     fetched.Add(await FetchModIoAsync(
                         dependency,
                         null,
