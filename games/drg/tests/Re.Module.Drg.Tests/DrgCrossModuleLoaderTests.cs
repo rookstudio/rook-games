@@ -45,7 +45,7 @@ public sealed class DrgCrossModuleLoaderTests
           "assembly": "Re.Module.DrgMint.dll",
           "entry": "Re.Module.DrgMint.DrgMintModule",
           "minHostApi": 5,
-          "afterOptional": ["drg"],
+          "after": ["drg"],
           "capabilities": ["drg-mint:integration"]
         }
         """;

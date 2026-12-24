@@ -7,7 +7,7 @@
   "assembly": "Re.Module.DrgMint.dll",
   "entry": "Re.Module.DrgMint.DrgMintModule",
   "minHostApi": 5,
-  "afterOptional": [
+  "after": [
     "drg"
   ],
   "capabilities": [
