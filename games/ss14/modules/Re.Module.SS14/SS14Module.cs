@@ -131,6 +131,9 @@ public sealed class SS14Module : ILauncherModule
                 && ProcessProbe.IsRunning(processes, ["Robust.Client"]));
 
         builder.AddGame(new SS14GameStatus(game), SS14ProductPlugin.Id);
+        var surfaceRegistry = builder.Services.Find<IModuleSurfaceRegistry>();
+        if (surfaceRegistry is not null)
+            surfaceRegistry.Register(new SS14SurfaceProvider(game));
         builder.AddPlugin(SS14Kinds.PluginId, new SS14Plugin(game));
         builder.AddPlugin(
             SS14ProductPlugin.Id,

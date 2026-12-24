@@ -115,19 +115,31 @@ public sealed class SS14Settings(SS14Game game) : IPresentable
                 $"'{subject.Kind}' is not an SS14 subject.");
         }
         var status = await _game.StatusAsync(ct).ConfigureAwait(false);
+        return Project(_game, status);
+    }
+
+    internal static IReadOnlyList<SettingField> Project(SS14Game game, SS14LocalStatus status)
+    {
+        ArgumentNullException.ThrowIfNull(game);
+        ArgumentNullException.ThrowIfNull(status);
         return
         [
-            ReadOnly("root", "string", "SS14 data root", _game.Root),
+            ReadOnly("root", "string", "SS14 data root", game.Root),
             ReadOnly("server", "string", "Selected server", status.State.LastServerAddress),
             ReadOnly("account", "string", "Selected SS14 account", status.Account?.Username),
-            ReadOnly("engines", "int", "Installed engines",
-                status.Engines.Count.ToString(System.Globalization.CultureInfo.InvariantCulture)),
-            ReadOnly("content", "int", "Cached content versions",
-                status.Versions.Count.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+            .. ProjectCounts(status.Engines.Count, status.Versions.Count),
             ReadOnly("extraArguments", "string", "Extra engine arguments",
                 status.State.ExtraArguments),
         ];
     }
+
+    internal static IReadOnlyList<SettingField> ProjectCounts(int engines, int content) =>
+    [
+        ReadOnly("engines", "int", "Installed engines",
+            engines.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+        ReadOnly("content", "int", "Cached content versions",
+            content.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+    ];
 
     private static SettingField ReadOnly(string name, string type, string label, string? value) =>
         new(name, type, label, value, Choices: null, ReadOnly: true);

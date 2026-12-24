@@ -173,6 +173,8 @@ public sealed class SS14ModuleTests
             .Which.Kind.Should().Be(GameTargetKind.Global);
         status.Targets.Single().HasCapability(GameTargetCapabilities.Share).Should().BeTrue();
         status.Targets.Single().HasCapability(GameTargetCapabilities.Backup).Should().BeTrue();
+        status.Targets.Single().Facts.Should().NotContainKey("launch.kind");
+        status.Targets.Single().Facts.Should().NotContainKey("launch.subject");
         status.Targets.Single().Rules.AllowsAutoApply.Should().BeFalse();
         status.SelectedIdentity.Should().BeNull();
         status.NextCommand.Should().NotBeNull();
