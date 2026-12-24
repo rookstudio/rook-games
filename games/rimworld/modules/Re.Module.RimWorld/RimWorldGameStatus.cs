@@ -203,12 +203,12 @@ internal sealed class RimWorldGameStatus(
                 Installed: status.Found)
             {
                 Detail = "one install; profiles are separate load orders",
-                Capabilities =
-                [
-                    GameTargetCapabilities.Content,
-                    GameTargetCapabilities.Diagnostics,
-                    GameTargetCapabilities.Backup,
-                ],
+                Facts = status.Found
+                    ? LaunchFacts()
+                    : new Dictionary<string, string>(StringComparer.Ordinal),
+                Capabilities = status.Found
+                    ? PlayableInstallCapabilities
+                    : InstallCapabilities,
                 CheckpointSets = ["config"],
                 Rules = new GameTargetRules(CanSelect: false),
             },
@@ -253,11 +253,13 @@ internal sealed class RimWorldGameStatus(
                 Installed: status.Found)
             {
                 Detail = "current ModsConfig.xml order",
+                Facts = LaunchFacts(),
                 Capabilities =
                 [
                     GameTargetCapabilities.Share,
                     GameTargetCapabilities.Diagnostics,
                     GameTargetCapabilities.Backup,
+                    GameTargetCapabilities.Launch,
                 ],
                 CheckpointSets = ["config"],
                 Rules = new GameTargetRules(
@@ -296,6 +298,30 @@ internal sealed class RimWorldGameStatus(
                 : status.Detail,
         });
     }
+
+    private static readonly string[] InstallCapabilities =
+    [
+        GameTargetCapabilities.Content,
+        GameTargetCapabilities.Diagnostics,
+        GameTargetCapabilities.Backup,
+    ];
+
+    private static readonly string[] PlayableInstallCapabilities =
+    [
+        GameTargetCapabilities.Content,
+        GameTargetCapabilities.Diagnostics,
+        GameTargetCapabilities.Backup,
+        GameTargetCapabilities.Launch,
+    ];
+
+    /// <summary>The install target and the live load order target both start the one installed
+    /// game. Profiles are load orders that must be applied first, so they carry no launch binding;
+    /// the launch subject is always the install id rather than either target id.</summary>
+    private static Dictionary<string, string> LaunchFacts() => new(StringComparer.Ordinal)
+    {
+        ["launch.kind"] = RimWorldSubject.Kind,
+        ["launch.subject"] = RimWorldSubject.InstallId,
+    };
 
     /// <inheritdoc />
     public Task<GameTarget> SelectTargetAsync(

@@ -19,6 +19,7 @@ public sealed class RimWorldContentTests
         fixture.CreateMod("Beta", "author.beta", dependencies: ["author.alpha"]);
         fixture.WriteConfig(["author.beta", "author.alpha"]);
         var workspace = Workspace(fixture);
+        workspace.SaveProfile("demo", overwrite: false);
 
         var status = await new RimWorldGameStatus(workspace).InspectAsync(CancellationToken.None);
 
@@ -34,6 +35,17 @@ public sealed class RimWorldContentTests
             target.Id == "active"
             && target.HasCapability(GameTargetCapabilities.Share)
             && target.HasCapability(GameTargetCapabilities.Backup));
+        foreach (var id in new[] { "install", "active" })
+        {
+            var target = status.Targets.Single(item => item.Id == id);
+            target.Facts["launch.kind"].Should().Be(RimWorldSubject.Kind);
+            target.Facts["launch.subject"].Should().Be(RimWorldSubject.InstallId);
+            target.HasCapability(GameTargetCapabilities.Launch).Should().BeTrue();
+        }
+        var profile = status.Targets.Single(target => target.Id == "demo");
+        profile.Kind.Should().Be(GameTargetKind.Profile);
+        profile.Facts.Should().NotContainKey("launch.kind");
+        profile.Facts.Should().NotContainKey("launch.subject");
     }
 
     [Fact]
@@ -55,6 +67,9 @@ public sealed class RimWorldContentTests
         status.NextCommand.Should().NotBeNull();
         status.NextCommand!.Route.Should().Be("rimworld setup");
         status.NextCommand.Arguments.Should().Equal("--game-dir", "<path>");
+        status.Targets.Should().OnlyContain(target =>
+            !target.Facts.ContainsKey("launch.kind")
+            && !target.Facts.ContainsKey("launch.subject"));
     }
 
     [Fact]
