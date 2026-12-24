@@ -511,6 +511,8 @@ public sealed partial class HytaleModuleTests
             target.Rules.CanCreate.Should().BeTrue();
             target.Rules.CanDelete.Should().BeTrue();
             target.HasCapability(GameTargetCapabilities.Content).Should().BeTrue();
+            target.Facts["launch.kind"].Should().Be(HytalePlugin.Kind);
+            target.Facts.Should().NotContainKey("launch.subject");
             target.Rules.AllowsAutoApply.Should().BeFalse();
             status.SelectedIdentity.Should().NotBeNull();
             status.SelectedIdentity!.Kind.Should().Be(LauncherIdentityKinds.Profile);

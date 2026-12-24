@@ -130,6 +130,9 @@ public sealed class HytaleModule : ILauncherModule
             HytaleProductPlugin.Id);
         builder.AddShareGame(share);
         builder.AddPlugin(HytalePlugin.Id, ecosystem);
+        var surfaceRegistry = builder.Services.Find<IModuleSurfaceRegistry>();
+        if (surfaceRegistry is not null)
+            surfaceRegistry.Register(new HytaleSurfaceProvider(game));
         builder.AddPlugin(
             HytaleProductPlugin.Id,
             new HytaleProductPlugin(

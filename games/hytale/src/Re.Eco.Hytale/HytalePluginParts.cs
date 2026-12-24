@@ -91,6 +91,14 @@ public sealed class HytaleSettings(HytaleGame game) : IPresentable
         var document = await game.State.ReadAsync(ct).ConfigureAwait(false);
         var profile = document.Profiles.FirstOrDefault(item => string.Equals(
             item.Id, document.SelectedProfileId, StringComparison.Ordinal));
+        return Project(instance, profile);
+    }
+
+    internal static IReadOnlyList<SettingField> Project(
+        HytaleInstance instance,
+        HytaleProfile? profile)
+    {
+        ArgumentNullException.ThrowIfNull(instance);
         return
         [
             ReadOnly("name", "string", "Instance name", instance.Name),

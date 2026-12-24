@@ -342,12 +342,7 @@ internal sealed class HytaleGameStatus(
             status.Next)
         {
             Instances = instances,
-            Targets = instances.Select(instance => GameTargetProjection.FromInstance(
-                instance,
-                DisplayName,
-                TargetCapabilities,
-                TargetRules))
-                .ToArray(),
+            Targets = instances.Select(ProjectTarget).ToArray(),
             SelectedInstanceId = status.SelectedInstanceId,
             SelectedAccountId = account?.Id,
             SelectedIdentity = account is not null
@@ -378,11 +373,7 @@ internal sealed class HytaleGameStatus(
         var instance = await game.State.SelectInstanceAsync(targetId, ct).ConfigureAwait(false);
         var status = await game.StatusAsync(ct).ConfigureAwait(false);
         var view = Instance(instance, status, account: null);
-        return GameTargetProjection.FromInstance(
-            view,
-            DisplayName,
-            TargetCapabilities,
-            TargetRules);
+        return ProjectTarget(view);
     }
 
     /// <inheritdoc />
@@ -401,11 +392,7 @@ internal sealed class HytaleGameStatus(
             IsTrue(options.GetValueOrDefault("isolated")),
             ct).ConfigureAwait(false);
         var status = await game.StatusAsync(ct).ConfigureAwait(false);
-        return GameTargetProjection.FromInstance(
-            Instance(instance, status, account: null),
-            DisplayName,
-            TargetCapabilities,
-            TargetRules);
+        return ProjectTarget(Instance(instance, status, account: null));
     }
 
     /// <inheritdoc />
@@ -427,6 +414,20 @@ internal sealed class HytaleGameStatus(
     private static readonly GameTargetRules TargetRules = new(
         CanCreate: true,
         CanDelete: true);
+
+    private GameTarget ProjectTarget(LauncherInstanceView instance)
+    {
+        var target = GameTargetProjection.FromInstance(
+            instance,
+            DisplayName,
+            TargetCapabilities,
+            TargetRules);
+        var facts = new Dictionary<string, string>(target.Facts, StringComparer.Ordinal)
+        {
+            ["launch.kind"] = HytalePlugin.Kind,
+        };
+        return target with { Facts = facts };
+    }
 
     private LauncherInstanceView Instance(
         HytaleInstance instance,
