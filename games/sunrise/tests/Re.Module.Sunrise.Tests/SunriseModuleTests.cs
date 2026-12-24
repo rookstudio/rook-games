@@ -246,6 +246,49 @@ public sealed class SunriseModuleTests
     }
 
     [Fact]
+    public async Task InstanceTargetsBindOnlySunriseBuildsNotMinecraftInstances()
+    {
+        var root = Path.Combine(
+            Path.GetTempPath(), "re-sunrise-targets", Guid.NewGuid().ToString("n"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var layout = new SunriseLayout(root);
+            var buildHome = Path.Combine(root, "instances", "build");
+            var javaHome = Path.Combine(root, "instances", "java");
+            SunriseInstance[] instances =
+            [
+                new(
+                    "build", "Build", "own", buildHome, null, null, true, null, "v-test",
+                    null, 0, null),
+                new(
+                    "java", "Java", "port", javaHome, null, null, false, "1.21.1", "1.21.1",
+                    new SunriseJava("1.21.1", javaHome, 4096, string.Empty, null, null, null),
+                    0, null),
+            ];
+            var versions = new SunriseVersions(
+                [new SunriseVersion("v-test", null, null, Installed: true, AvailableHere: true, Prerelease: false)],
+                "v-test");
+            var status = new SunriseGameStatus(
+                new StatusLauncher(instances, versions),
+                new SessionSource(canProvide: false),
+                new SunriseBackupGame(layout));
+
+            var inspected = await status.InspectAsync();
+
+            var build = inspected.Targets.Single(target => target.Id == "build");
+            build.Facts["launch.kind"].Should().Be(SunrisePlugin.Kind);
+            build.Facts.Should().NotContainKey("launch.subject");
+            inspected.Targets.Single(target => target.Id == "java")
+                .Facts.Should().NotContainKey("launch.kind");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task TargetLifecycleCreatesAndDeletesAnInstance()
     {
         await using var fixture = await SunriseModuleFixture.StartAsync();
@@ -1083,6 +1126,38 @@ public sealed class SunriseModuleTests
                 $"https://resources.download.minecraft.net/{assetHash[..2]}/{assetHash}"),
             _ => SunriseModuleFixture.Bytes(asset));
         return manifestSha;
+    }
+
+    private sealed class StatusLauncher(
+        IReadOnlyList<SunriseInstance> instances,
+        SunriseVersions versions) : ISunriseLauncher
+    {
+        public string Executable => "/test/sunrise";
+
+        public Task<SunriseStatus> StatusAsync(CancellationToken ct) => Task.FromResult(
+            new SunriseStatus(
+                Executable, "test", instances, versions,
+                new SunriseAccounts([], SignInConfigured: false, Owner: false)));
+
+        public Task<IReadOnlyList<SunriseInstance>> InstancesAsync(CancellationToken ct) =>
+            Task.FromResult(instances);
+
+        public Task<SunriseVersions> VersionsAsync(bool includeAvailable, CancellationToken ct) =>
+            Task.FromResult(versions);
+
+        public Task<SunriseAccounts> AccountsAsync(CancellationToken ct) =>
+            Task.FromResult(new SunriseAccounts([], SignInConfigured: false, Owner: false));
+
+        public Task<IReadOnlyList<SunriseMod>> ModsAsync(
+            string instanceId, CancellationToken ct) => Task.FromResult<IReadOnlyList<SunriseMod>>([]);
+    }
+
+    private sealed class SessionSource(bool canProvide) : ISunriseSessionSource
+    {
+        public Task<bool> CanProvideAsync(CancellationToken ct) => Task.FromResult(canProvide);
+
+        public Task<SunriseSession?> GetAsync(CancellationToken ct) =>
+            Task.FromResult<SunriseSession?>(null);
     }
 
     private sealed class ScriptedLaunchGate(LaunchGateDecision decision) : IGameLaunchGate

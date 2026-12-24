@@ -205,6 +205,15 @@ internal sealed class SunriseGameStatus(
         var targets = status.Instances.Select(instance =>
         {
             var mods = SunriseMods.Read(instance.Home).Count;
+            var facts = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["kind"] = instance.Kind,
+                ["version"] = instance.SunriseVersion,
+                ["mods"] = mods.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            };
+            // Imported Java records belong to another runner, not the local Sunrise launcher.
+            if (instance.Java is null)
+                facts["launch.kind"] = SunrisePlugin.Kind;
             return new GameTarget(
                 Id,
                 DisplayName,
@@ -218,12 +227,7 @@ internal sealed class SunriseGameStatus(
                 Installed: tag is not null)
             {
                 Detail = $"{instance.Kind} · {instance.SunriseVersion}",
-                Facts = new Dictionary<string, string>(StringComparer.Ordinal)
-                {
-                    ["kind"] = instance.Kind,
-                    ["version"] = instance.SunriseVersion,
-                    ["mods"] = mods.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                },
+                Facts = facts,
                 Capabilities = TargetCapabilities,
                 Rules = new GameTargetRules(CanCreate: true, CanDelete: true),
             };
@@ -293,6 +297,11 @@ internal sealed class SunriseGameStatus(
                 "This Sunrise composition has no writable instance state.");
         }
         var instance = await state.SelectAsync(targetId, ct).ConfigureAwait(false);
+        var facts = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["kind"] = instance.Kind,
+            ["launch.kind"] = SunrisePlugin.Kind,
+        };
         var target = new GameTarget(
             Id,
             DisplayName,
@@ -306,10 +315,7 @@ internal sealed class SunriseGameStatus(
             Installed: true)
         {
             Detail = $"{instance.Kind} · selected",
-            Facts = new Dictionary<string, string>(StringComparer.Ordinal)
-            {
-                ["kind"] = instance.Kind,
-            },
+            Facts = facts,
             Capabilities = TargetCapabilities,
             Rules = new GameTargetRules(CanCreate: true, CanDelete: true),
         };
@@ -328,6 +334,11 @@ internal sealed class SunriseGameStatus(
                 "This Sunrise composition has no writable instance state.");
         }
         var instance = await state.CreateAsync(request.Name.Trim(), ct).ConfigureAwait(false);
+        var facts = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["kind"] = instance.Kind,
+            ["launch.kind"] = SunrisePlugin.Kind,
+        };
         var target = new GameTarget(
             Id,
             DisplayName,
@@ -341,10 +352,7 @@ internal sealed class SunriseGameStatus(
             Installed: true)
         {
             Detail = $"{instance.Kind} · selected",
-            Facts = new Dictionary<string, string>(StringComparer.Ordinal)
-            {
-                ["kind"] = instance.Kind,
-            },
+            Facts = facts,
             Capabilities = TargetCapabilities,
             Rules = new GameTargetRules(CanCreate: true, CanDelete: true),
         };

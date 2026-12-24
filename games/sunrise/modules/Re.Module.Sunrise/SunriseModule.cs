@@ -86,6 +86,9 @@ public sealed class SunriseModule : ILauncherModule
                 new SunriseGameLocator(layout.Root, layout.GameHome),
                 sessions,
                 store => activeStore = store));
+        var surfaceRegistry = builder.Services.Find<IModuleSurfaceRegistry>();
+        if (surfaceRegistry is not null)
+            surfaceRegistry.Register(new SunriseSurfaceProvider(launcher, state));
         builder.AddPlugin(
             SunriseProductPlugin.Id,
             new SunriseProductPlugin(

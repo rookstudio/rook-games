@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Text;
 using FluentAssertions;
+using Re.Eco.Sunrise;
 using Re.Product;
 
 namespace Re.Module.Sunrise.Tests;
@@ -194,6 +195,8 @@ public sealed class SunriseCapabilityTests
             .Targets.Should().ContainSingle().Subject;
         target.Facts.Should().NotContainKey("playedSeconds");
         target.Facts.Should().NotContainKey("lastPlayed");
+        target.Facts["launch.kind"].Should().Be(SunrisePlugin.Kind);
+        target.Facts.Should().NotContainKey("launch.subject");
         target.Activity.Should().NotBeNull();
         target.Activity!.PlayedSeconds.Should().Be(3725);
         target.Activity.LastPlayedAt.Should().Be(lastPlayed);

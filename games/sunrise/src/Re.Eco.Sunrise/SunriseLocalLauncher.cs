@@ -27,25 +27,27 @@ public sealed class SunriseLocalLauncher(
     public async Task<IReadOnlyList<SunriseInstance>> InstancesAsync(CancellationToken ct)
     {
         var local = await state.ListAsync(ct).ConfigureAwait(false);
-        return local
-            .Select(item => new SunriseInstance(
-                item.Id,
-                item.Name,
-                "own",
-                item.Home,
-                null,
-                null,
-                item.Selected,
-                null,
-                null,
-                null,
-                0,
-                null)
-            {
-                Kind = item.Kind,
-            })
-            .ToArray();
+        return local.Select(ToInstance).ToArray();
     }
+
+    /// <summary>Projects one non-writing local state row into the shared instance shape.</summary>
+    internal static SunriseInstance ToInstance(SunriseLocalInstance item) =>
+        new(
+            item.Id,
+            item.Name,
+            "own",
+            item.Home,
+            null,
+            null,
+            item.Selected,
+            null,
+            null,
+            null,
+            0,
+            null)
+        {
+            Kind = item.Kind,
+        };
 
     /// <inheritdoc />
     public async Task<SunriseVersions> VersionsAsync(

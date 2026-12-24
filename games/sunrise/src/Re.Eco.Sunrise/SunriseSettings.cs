@@ -16,6 +16,12 @@ internal sealed class SunriseSettings(ISunriseLauncher launcher) : IPresentable
 
         var instance = await SunriseResolver.ResolveAsync(launcher, subject.Id, ct)
             .ConfigureAwait(false);
+        return Project(instance);
+    }
+
+    internal static IReadOnlyList<SettingField> Project(SunriseInstance instance)
+    {
+        ArgumentNullException.ThrowIfNull(instance);
         var fields = new List<SettingField>
         {
             ReadOnly("name", "string", "Instance name", instance.Name),
