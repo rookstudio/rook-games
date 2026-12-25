@@ -4,6 +4,7 @@ using System.Text.Json;
 using FluentAssertions;
 using Re.Abi;
 using Re.Application.Doctor;
+using Re.Application.Launching;
 using Re.Eco.Terraria;
 using Re.Module.Sdk;
 using Re.Module.Testing;
@@ -162,7 +163,19 @@ public sealed class TerrariaModuleTests
         status.NextCommand.Should().NotBeNull();
         status.NextCommand!.Route.Should().Be("terraria play");
         status.NextCommand!.Arguments.Should().Equal("--allow-launch");
-        var target = status.Targets.Should().ContainSingle().Subject;
+        var vanilla = status.Targets.Single(t => t.Id == "vanilla");
+        vanilla.Facts["launch.subject"].Should().Be("105600");
+        vanilla.HasCapability(GameTargetCapabilities.Content).Should().BeFalse();
+        var target = status.Targets.Single(t => t.Active);
+        target.Facts["launch.subject"].Should().Be("1281930");
+        foreach (var edition in status.Targets)
+        {
+            var preview = await fixture.Host.Launch.LaunchAsync(new ApplicationLaunchRequest(
+                new LaunchTarget(edition.Facts["launch.subject"], edition.Facts["launch.kind"])));
+            preview.Refusal.Should().BeNull();
+            preview.Preview!.Description.Arguments.Should().Equal("steam://run/" + edition.Facts["launch.subject"]);
+        }
+        target.HasCapability(GameTargetCapabilities.Launch).Should().BeTrue();
         target.Id.Should().Be("install");
         target.Kind.Should().Be(GameTargetKind.Global);
         target.HasCapability(GameTargetCapabilities.Share).Should().BeTrue();

@@ -21,6 +21,8 @@ internal sealed record MinecraftSetup(
     /// account is an identity, not ownership proof.</summary>
     public bool Licensed => MinecraftLicense.Owns(AccountSessions, Account);
 
+    public bool CanDownload => MinecraftLicense.CanDownload(AccountSessions, Account);
+
     /// <summary>Whether an installed instance can start online with this identity. Ownership proof
     /// is sufficient, and a provider that advertises the generic Minecraft game-session capability
     /// can launch an already-installed instance; an offline account is not playable.</summary>
@@ -33,8 +35,7 @@ internal sealed record MinecraftSetup(
     public bool Installed => Selected?.Install.ActiveSeal is not null;
 
     /// <summary>Ready means an installed selected instance and an identity that can start it.
-    /// A download still needs the official Microsoft licence; a session-only provider can only
-    /// launch files that are already installed.</summary>
+    /// A session-only provider can launch files that are already installed.</summary>
     public bool Ready => Playable && Installed;
 
     /// <summary>The exact command that completes the account step.</summary>
@@ -63,20 +64,19 @@ internal sealed record MinecraftSetup(
         ? PlayCommand
         : $"rl minecraft instance launch {Selected.Id} --allow-launch";
 
-    /// <summary>The one command a person should run next, as prose for a terminal. Ownership comes
-    /// before every download or offline launch, so a missing licence names the Microsoft login.</summary>
+    /// <summary>Guide accounts with client download support straight to installation.</summary>
     public string Next => Ready
         ? LaunchCommand
-        : !Licensed ? AccountCommand : PlayCommand;
+        : !CanDownload ? AccountCommand : PlayCommand;
 
     /// <summary>The same next step as a typed route a surface can dispatch without parsing prose.
     /// The launch route carries the selected instance; the guided route needs no arguments.</summary>
     public LauncherNextCommand NextCommand => Ready && Selected is not null
         ? new LauncherNextCommand(
             "minecraft instance launch", [Selected.Id, "--allow-launch"])
-        : !Licensed
+        : !CanDownload
             ? new LauncherNextCommand(
-                "account login-capability", [MinecraftLaunch.JavaSessionCapability])
+                "account login-capability", [MinecraftLicense.DownloadCapability])
             : new LauncherNextCommand("minecraft play", []);
 }
 
@@ -116,7 +116,9 @@ internal sealed class MinecraftReadiness(
     IGameVersions? versions = null,
     IAccountSessionBroker? accountSessions = null,
     IContentPackLifecycle? packLifecycle = null,
-    MinecraftArchiveImporter? archiveImporter = null)
+    MinecraftArchiveImporter? archiveImporter = null,
+    string? worldRoot = null,
+    InstanceIconStore? icons = null)
     : IGameStatus, IBackupGame, IContentGame, IContentApply, IContentEdit, ISaveGame, IDiagnostics,
         ICaptureSource, IContentUpdate, IGameTargetSwitch, IGameTargetLifecycle, IGameVersions,
         IContentDeployment, IContentDeploymentIngest, IContentInstaller, IContentPackLifecycle,
@@ -266,6 +268,8 @@ internal sealed class MinecraftReadiness(
 
     private static readonly string[] TargetCapabilities =
     [
+        GameTargetCapabilities.Rename,
+        GameTargetCapabilities.Duplicate,
         GameTargetCapabilities.Share,
         GameTargetCapabilities.Content,
         GameTargetCapabilities.Saves,
@@ -283,8 +287,8 @@ internal sealed class MinecraftReadiness(
             .ConfigureAwait(false);
         var steps = new List<ReadinessStep>(4)
         {
-            new("Microsoft account", setup.Licensed,
-                setup.Licensed ? null : MinecraftSetup.AccountCommand),
+            new("Game account", setup.Playable,
+                setup.Playable ? null : MinecraftSetup.AccountCommand),
             new("Instance", setup.Selected is not null,
                 setup.Selected is null ? setup.InstanceCommand : null),
             new("Installed", setup.Installed,
@@ -295,23 +299,30 @@ internal sealed class MinecraftReadiness(
         var summary = setup.Ready
             ? $"Ready to play {setup.Selected!.DisplayName} as {setup.Account!.Username}"
             : setup.Account is null
-                ? "No Microsoft account; sign in or use the official demo"
-                : !setup.Licensed
-                    ? "Selected account does not prove a Minecraft: Java Edition licence"
+                ? "Sign in or play the official demo"
+                : !setup.CanDownload
+                    ? "Select an account that supports client downloads"
                     : setup.Selected is null
                         ? "No instance"
                         : "Selected instance is not installed";
         var instances = new LauncherInstanceView[setup.Instances.Count];
+        var fallback = setup.Selected?.SelectedAccountId is null ? setup.Account
+            : await MinecraftLicense.AccountForAsync(accounts, null, ct).ConfigureAwait(false);
         var targets = new GameTarget[instances.Length];
         for (var index = 0; index < instances.Length; index++)
         {
             var source = setup.Instances[index];
             instances[index] = MinecraftLauncherView.Instance(source, source.Id == setup.Selected?.Id);
-            targets[index] = await ProjectTargetAsync(instances[index], source, ct).ConfigureAwait(false);
+            var targetAccount = source.SelectedAccountId is null ? fallback : source.Id == setup.Selected?.Id ? setup.Account
+                : await MinecraftLicense.AccountForAsync(accounts, source, ct).ConfigureAwait(false);
+            targets[index] = await ProjectTargetAsync(instances[index], source, ct, targetAccount, resolved: true).ConfigureAwait(false);
         }
         var facts = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["notice"] = MinecraftLicense.Notice,
+            ["account.consumer"] = "minecraft",
+            ["account.session"] = MinecraftLaunch.SessionCapability,
+            ["account.download"] = $"{MinecraftLaunch.JavaSessionCapability},{MinecraftLicense.DownloadCapability}",
             ["ownership"] = setup.Licensed ? "verified" : "not-verified",
         };
         if (setup.Account is { } selectedAccount && accountSessions is not null)
@@ -379,6 +390,30 @@ internal sealed class MinecraftReadiness(
         if (request.Kind != GameTargetKind.Instance)
             throw new GameTargetException(
                 GameTargetErrorCodes.NoCreate, "Minecraft creates instances only.");
+        if (request.Source is { } origin)
+        {
+            var storage = store();
+            var instances = new MinecraftInstanceRegistry(storage);
+            var source = await instances.GetAsync(origin.TargetId, ct).ConfigureAwait(false);
+            if (source is null || source.Id != origin.TargetId)
+                throw new GameTargetException(GameTargetErrorCodes.NoTarget, "The original instance no longer exists.");
+            MinecraftInstance result;
+            if (origin.Action == GameTargetCapabilities.Rename)
+                result = await instances.RenameAsync(source.Id, name, ct).ConfigureAwait(false);
+            else if (origin.Action == GameTargetCapabilities.Duplicate && worldRoot is not null)
+            {
+                var copier = new MinecraftInstanceCopier(storage, instances);
+                var copy = await copier.CopyAsync(source, MinecraftInstanceRules.CreateId(name, nameof(name)),
+                    name, worldRoot, ct).ConfigureAwait(false);
+                result = copy.Instance;
+                icons?.Copy(source.Id, result.Id);
+            }
+            else
+                throw new GameTargetException(GameTargetErrorCodes.NoCreate, "This instance action is not available.");
+            var current = await instances.SelectedAsync(ct).ConfigureAwait(false);
+            return await ProjectTargetAsync(MinecraftLauncherView.Instance(result, current?.Id == result.Id),
+                result, ct).ConfigureAwait(false);
+        }
         if (!string.IsNullOrWhiteSpace(request.ImportPath))
         {
             if (archiveImporter is null)
@@ -522,7 +557,7 @@ internal sealed class MinecraftReadiness(
     }
 
     private async ValueTask<GameTarget> ProjectTargetAsync(
-        LauncherInstanceView instance, MinecraftInstance source, CancellationToken ct)
+        LauncherInstanceView instance, MinecraftInstance source, CancellationToken ct, Account? account = null, bool resolved = false)
     {
         var content = await MinecraftInstanceContent.ReadAsync(store(), source.Id, ct).ConfigureAwait(false);
         var restorable = backups.HasBackupData(source, content.Mods);
@@ -538,6 +573,35 @@ internal sealed class MinecraftReadiness(
             [MinecraftLauncherView.LoaderNameFact] =
                 MinecraftLauncherView.LoaderDisplayName(source.Loader),
         };
+        if (!resolved) account = await MinecraftLicense.AccountForAsync(accounts, source, ct).ConfigureAwait(false);
+        var demo = account is null || account.IsOffline || accountSessions?.Supports(account, MinecraftLaunch.SessionCapability) != true;
+        if (demo)
+        {
+            facts["launch.label"] = "Play demo";
+            facts["launch.identity"] = MinecraftLaunch.DemoIdentity("Player");
+            facts["launch.offline"] = "true";
+        }
+        else
+        {
+            facts["launch.identity"] = account!.Id;
+            facts["launch.session"] = MinecraftLaunch.SessionCapability;
+            facts["launch.preview"] = MinecraftSession.ProvisionalLaunchIdentity(account);
+            facts["launch.fields"] = "session|username|uuid|user-type";
+            facts["launch.placeholder"] = MinecraftLaunch.AccessToken;
+        }
+        if (source.Install.ActiveSeal is null || source.Install.PendingSeal is not null)
+        {
+            if (demo || MinecraftLicense.CanDownload(accountSessions, account))
+            {
+                facts["launch.prepare"] = MinecraftSurfaceProvider.SurfaceId;
+                facts["launch.item"] = MinecraftSurfaceProvider.ItemIdFor(source.Id);
+            }
+            else
+            {
+                facts.Remove("launch.kind");
+                target = target with { Detail = "This account can play an installed instance but cannot download it." };
+            }
+        }
         if (source.Group is { Length: > 0 } group)
             facts[MinecraftLauncherView.GroupFact] = group;
         else

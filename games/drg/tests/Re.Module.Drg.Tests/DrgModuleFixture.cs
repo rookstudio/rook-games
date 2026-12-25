@@ -89,7 +89,8 @@ internal sealed class DrgModuleFixture : IAsyncDisposable
         IGameLaunchGate? launchGate = null,
         bool withProvider = true,
         bool secondProvider = false,
-        ISelectedFileAccess? selectedFiles = null)
+        ISelectedFileAccess? selectedFiles = null,
+        bool discoverSteam = false)
     {
         var root = Path.Combine(
             Path.GetTempPath(), "re-drg-module-tests", Guid.NewGuid().ToString("n"));
@@ -99,7 +100,8 @@ internal sealed class DrgModuleFixture : IAsyncDisposable
             Path.Combine(root, "config"),
             Path.Combine(root, "cache"),
             Path.Combine(root, "run"));
-        var steamRoot = steam ? Path.Combine(root, "steam") : Path.Combine(root, "no-steam");
+        var steamRoot = discoverSteam ? Path.Combine(root, "data", "Steam")
+            : steam ? Path.Combine(root, "steam") : Path.Combine(root, "no-steam");
         var game = steam ? WriteSteam(steamRoot, appInstalled, mainPak) : null;
 
         var services = new ModuleServices();
@@ -115,10 +117,12 @@ internal sealed class DrgModuleFixture : IAsyncDisposable
         services.Provide<IExternalHandoff>(handoff);
         if (selectedFiles is not null)
             services.Provide<ISelectedFileAccess>(selectedFiles);
-        var configuration = new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            ["RELIB_STEAM_ROOT"] = steamRoot,
-        };
+        var configuration = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (discoverSteam)
+            services.Provide<IPlatformEnvironment>(new TestPlatformEnvironment()
+                .SetVariable("HOME", root).SetVariable("XDG_DATA_HOME", Path.GetDirectoryName(steamRoot)));
+        else
+            configuration["RELIB_STEAM_ROOT"] = steamRoot;
         services.Provide(new ModuleOptions(false, null, configuration).WithSettings(SettingNames));
         if (launchGate is not null)
             services.Provide<IGameLaunchGate>(launchGate);

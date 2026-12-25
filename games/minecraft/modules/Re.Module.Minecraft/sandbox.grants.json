@@ -24,6 +24,12 @@
       "access": "write"
     },
     {
+      "name": "system-jvms",
+      "role": "runtime",
+      "access": "read",
+      "optional": true
+    },
+    {
       "name": "prism-instances",
       "role": "library",
       "access": "read",

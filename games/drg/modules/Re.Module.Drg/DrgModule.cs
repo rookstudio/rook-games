@@ -42,19 +42,29 @@ public sealed class DrgModule : ILauncherModule
 
         var steamRoot = options.Setting("RELIB_STEAM_ROOT")
             ?? options.Setting("RL_STEAM_ROOT");
-        var steamOptions = new SteamDiscoveryOptions(Root: steamRoot);
-        // A guest can read only the roots its grants declare, so Steam discovery runs only from
-        // explicit relib/rl steam-root settings instead of ambient home or program directories.
-        var environment = string.IsNullOrWhiteSpace(steamRoot)
-            ? null
-            : SteamEnvironment.Discover([DrgSteam.AppId], steamOptions);
+        // Only use platform-provided discovery hints. Guests without them still require
+        // an explicit root; a configured root always takes precedence over discovery.
+        var platform = services.Find<IPlatformEnvironment>();
+        var home = platform?.GetEnvironmentVariable("HOME") ?? platform?.GetEnvironmentVariable("USERPROFILE");
+        var dataHome = platform?.GetEnvironmentVariable("XDG_DATA_HOME");
+        var canDiscover = !string.IsNullOrWhiteSpace(steamRoot) || !string.IsNullOrWhiteSpace(home)
+            || !string.IsNullOrWhiteSpace(dataHome);
+        var steamOptions = new SteamDiscoveryOptions(Root: steamRoot, Home: home, XdgDataHome: dataHome,
+            ProgramFiles: platform?.GetFolderPath(Environment.SpecialFolder.ProgramFiles));
+        var install = services.Find<IReadOnlyList<StoreApp>>()?.FirstOrDefault(candidate =>
+            candidate.Kind == "steam" && candidate.Id == DrgSteam.EnvironmentId);
+        var environment = install is { InstallDirectory: { } directory, LibraryRoot: { } library }
+            ? SteamEnvironment.FromInstall(new SteamApp(DrgSteam.AppId, install.Name, directory,
+                library, install.BuildId, install.UpdatedAt, install.Installed,
+                int.TryParse(install.Facts.GetValueOrDefault("stateFlags"), out var flags) ? flags : 0))
+            : canDiscover ? SteamEnvironment.Discover([DrgSteam.AppId], steamOptions) : null;
         var discovery = environment is not null
             ? new SteamDiscoveryReport(
                 environment.Root,
                 environment.SearchedRoots,
                 environment.Libraries.Select(library => library.Root).ToArray(),
                 environment.DiscoveryDetail)
-            : string.IsNullOrWhiteSpace(steamRoot)
+            : !canDiscover
                 ? new SteamDiscoveryReport(
                     null,
                     [],

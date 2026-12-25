@@ -43,6 +43,22 @@ public sealed class MinecraftLaunchOverrideTests
     }
 
     [Fact]
+    public async Task AlternativeProviderCanInstallAndLaunchWithoutClaimingJavaOwnership()
+    {
+        await using var fixture = await MinecraftModuleFixture.StartAsync(alternateDownloads: true);
+        await fixture.SelectAlternativeSessionAccountAsync("Alex");
+        await InstallInstanceAsync(fixture);
+        var status = await fixture.Host.Games.Single().InspectAsync();
+        status.Facts["ownership"].Should().Be("not-verified");
+        status.Targets.Single().Facts["launch.session"].Should().Be("minecraft:game-session");
+        var preview = await fixture.Ok("minecraft", "instance", "launch", "Demo");
+        preview.StandardOutput.Should().Contain("--username Alex").And.Contain("--userType custom")
+            .And.NotContain("alternate-token-Alex");
+        var offline = await fixture.Host.RunAsync("minecraft", "instance", "launch", "Demo", "--offline");
+        offline.Succeeded.Should().BeFalse();
+    }
+
+    [Fact]
     public async Task LaunchServerOverrideRefusesInvalidPortAndBlankAddressBeforeAnyEffect()
     {
         await using var fixture = await MinecraftModuleFixture.StartAsync();
@@ -62,8 +78,13 @@ public sealed class MinecraftLaunchOverrideTests
 
     private static async Task InstallLicensedInstanceAsync(MinecraftModuleFixture fixture)
     {
-        MapMojangMetadata(fixture);
         await fixture.SelectOfficialAccountAsync("Alex");
+        await InstallInstanceAsync(fixture);
+    }
+
+    private static async Task InstallInstanceAsync(MinecraftModuleFixture fixture)
+    {
+        MapMojangMetadata(fixture);
         var javaHome = Path.Combine(fixture.Paths.Data, "fake-jdk");
         Directory.CreateDirectory(Path.Combine(javaHome, "bin"));
         var java = Path.Combine(javaHome, "bin", "java");

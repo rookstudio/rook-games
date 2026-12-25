@@ -19,9 +19,9 @@ local files. Editing an instance does not make it the default.
 
 ## Accounts and licensing
 
-- Game-file downloads (`instance install`/`repair` and guided `play` that installs) work only while a selected Microsoft account owning Minecraft: Java Edition is bound to the instance or `minecraft` consumer. The provider stores an account only after Minecraft Services returns the player's profile, so the stored account is durable ownership proof.
+- Game-file downloads (`instance install`, `repair`, guided `play`) require a selected online account that proves Java Edition ownership or supports both `minecraft:game-session` and `minecraft:client-download`. Download support alone grants neither ownership nor access to official servers.
 - `play` never creates an offline account (identity is not licence proof); `--offline` is available only after the licensed account signed in and is the account launch resolves, using name/UUID with no online session. `--demo` downloads/starts official demo with no account (ordinary client in demo mode; no online/licensed session).
-- Any provider advertising generic `minecraft:game-session` can launch an installed instance online with provider session material; never the Minecraft default and never ownership proof.
+- Any provider advertising `minecraft:game-session` can launch an installed instance online with its own session. Server compatibility depends on the provider.
 
 ## Owned surface
 
@@ -56,13 +56,12 @@ rl content update policy|list|apply eco:minecraft
 rl party host --game minecraft --yes; rl party join RLPARTY1:... --launch --yes [--instance NAME]   # optional netplay
 ```
 
-`--allow-launch` is the process consent boundary (without it command describes and stops). Networked installs, mod writes, Modrinth pack search/install/update and Java installs also require `--allow-sources`. Microsoft ownership gate precedes every game-file download and offline launch; `--demo` is the only account-free download/launch. Netplay host reads LAN beacon and forwards discovered port, falling back to status-ping of local TCP listeners when multicast loopback is blocked; join launches selected instance at local proxy address. `logs follow` redacts credentials; without `--file` follows newest source and switches on rotation.
+`--allow-launch` is the process consent boundary (without it command describes and stops). Networked installs, mod writes, Modrinth pack search/install/update and Java installs also require `--allow-sources`. Netplay host reads LAN beacon and forwards discovered port, falling back to status-ping of local TCP listeners when multicast loopback is blocked; join launches selected instance at local proxy address. `logs follow` redacts credentials; without `--file` follows newest source and switches on rotation.
 
 ## Package and limits
 
 `./scripts/package-module.sh` publishes, strips platform assemblies, writes `provenance.json`, signs when `RL_MODULE_SIGNING_KEY` set, writes `artifacts/modules/`; `RID`/`--rid` selects runtime, `--portable`/`RL_MODULE_PORTABLE=1` omits `--runtime`; manifest version drives assembly/archive name and registry must match; contract 5/`minHostApi: 5`; older-contract binaries refused before load.
 
-- Downloads/offline play require selected Microsoft account owning Java Edition; no offline-account bootstrap; `--demo` only account-free path.
 - Live client/modpack behaviour proven only by opt-in checks in [`docs/live.md`](docs/live.md); hermetic gate uses fake metadata/Java.
 - CurseForge needs `RELIB_CURSEFORGE_API_KEY`; Modrinth or direct pack otherwise. Pack discovery: Modrinth + keyed CurseForge; FTB/Technic/ATLauncher/packwiz unrecognized; only `pack install` records provider identity `pack update` can follow.
 - Prism/MultiMC import handles `net.minecraft` + five loaders and preserves other metadata pins (`org.lwjgl3`, custom patch uids); intermediary mapping and Quilt hashed component re-derived. Local component round-trips via this launcher's `localJar` extension (Prism ignores extras). No `patches/*.json` interpreter; no OptiFine jar generation in hermetic gate (representable via `add-local ... --tweak-class`).

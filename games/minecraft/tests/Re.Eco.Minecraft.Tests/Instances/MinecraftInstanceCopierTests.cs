@@ -86,7 +86,8 @@ public sealed class MinecraftInstanceCopierTests
             new CreateMinecraftInstance("main", "Main", "1.20.1"));
 
         var copier = new MinecraftInstanceCopier(store, registry);
-        var act = () => copier.CopyAsync(source, "copy", "Copy", temp.Path);
+        var act = () => copier.CopyAsync(source with { Install = new(ActiveSeal: "installed") },
+            "copy", "Copy", temp.Path);
 
         await act.Should().ThrowAsync<DirectoryNotFoundException>();
         (await registry.GetAsync("copy")).Should().BeNull();

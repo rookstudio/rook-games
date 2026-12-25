@@ -201,9 +201,14 @@ internal sealed class DrgGameStatus(
         var app = status.App;
         var profile = status.ActiveProfile;
         var integration = status.Integration;
-        var integrationReady = status.EnabledMods == 0
-            ? integration.Kind == DrgIntegrationKind.None
-            : integration.IsCurrent;
+        var clean = DrgTargetLaunch.IsVanilla(status);
+        var installed = status.SteamFound && app.Installed && app.MainPakPresent;
+        // A recognized integration can be switched at launch. Only unknown game files
+        // require manual setup; a stale profile is not a reason to block Steam play.
+        var canSwitch = (!status.RuntimeFilePresent || status.RuntimeFileCurrent)
+            && integration.Kind is DrgIntegrationKind.None or DrgIntegrationKind.Current or DrgIntegrationKind.Stale;
+        var canStartMode = installed && canSwitch;
+        var integrationReady = canSwitch && profile is not { Readable: false };
         var steps = new List<ReadinessStep>
         {
             new("Steam detected", status.SteamFound, null),
@@ -211,119 +216,74 @@ internal sealed class DrgGameStatus(
                 app.Installed ? null : "rl drg install --allow-launch"),
             new("Main pak present", app.MainPakPresent,
                 app.MainPakPresent ? null : "rl drg status"),
-            new("Profile active", profile is { Readable: true },
-                profile switch
-                {
-                    null => "rl drg profiles use default --yes",
-                    { Readable: false } => "repair the active profile document",
-                    _ => null,
-                }),
-            new("Mod integration current", integrationReady,
-                integrationReady
-                    ? null
-                    : status.EnabledMods == 0
-                        ? "rl drg mods uninstall --yes"
-                        : "rl drg mods apply --allow-write"),
+            new("Mod integration ready", integrationReady, integrationReady ? null : "rl drg status"),
         };
-        var ready = status.SteamFound
-            && app.Installed
-            && app.MainPakPresent
-            && profile is { Readable: true }
-            && integrationReady;
+        var ready = installed && integrationReady;
         var summary = !status.SteamFound
             ? "Steam was not found; Deep Rock Galactic is installed and launched through Steam."
             : !app.Installed
                 ? "Steam found; Deep Rock Galactic is not installed"
                 : !app.MainPakPresent
                     ? "Deep Rock Galactic is installed; the main pak is missing"
-                    : profile is null
-                        ? "No DRG profile is active"
-                        : !profile.Readable
+                    : ready && (clean || !integration.IsCurrent || status.EnabledMods == 0)
+                        ? "Ready to play · Steam"
+                        : profile is { Readable: false }
                             ? $"The active DRG profile '{profile.Name}' cannot be read"
                             : integration.Kind switch
                         {
-                            DrgIntegrationKind.Current =>
-                                $"Ready; {status.EnabledMods} mod(s) active in '{profile.Name}'"
+                            DrgIntegrationKind.Current when ready =>
+                                $"Ready; {status.EnabledMods} mod(s) active in '{profile?.Name}'"
                                 + (status.Running ? " (game running)" : string.Empty),
-                            DrgIntegrationKind.None =>
-                                $"Vanilla; '{profile.Name}' has {status.EnabledMods} mod(s) ready"
-                                + (status.Running ? " (game running)" : string.Empty),
-                            DrgIntegrationKind.Stale when status.EnabledMods == 0 =>
-                                "No mods are enabled, but a stale mod pak is still installed; "
-                                + "uninstall it for vanilla play",
-                            DrgIntegrationKind.Stale =>
-                                $"'{profile.Name}' is installed but stale; apply it again",
+                            DrgIntegrationKind.None or DrgIntegrationKind.Current or DrgIntegrationKind.Stale =>
+                                "An unrecognized mod runtime is installed",
                             DrgIntegrationKind.Foreign =>
                                 "A foreign mods_P.pak is installed",
                             _ => integration.Detail ?? "The mod pak cannot be inspected",
                         };
         var install = InstallState(status);
-        var summaries = game.Profiles.List();
-        var activeName = game.Profiles.ActiveName ?? DrgProfiles.DefaultName;
-        var effectiveActive = summaries.Any(item =>
-            string.Equals(item.Name, activeName, StringComparison.Ordinal))
-            ? activeName
-            : null;
-        var targets = summaries
-            .Select(item => new GameTarget(
-                Id,
-                DisplayName,
-                item.Name,
-                item.Name,
-                GameTargetKind.Profile,
-                GameTargetIsolation.Switched,
-                null,
-                item.Mods,
-                effectiveActive is not null
-                    && string.Equals(item.Name, effectiveActive, StringComparison.Ordinal),
-                item.Readable)
-            {
-                Detail = $"{item.Enabled} of {item.Mods} mods enabled",
-                Facts = new Dictionary<string, string>(StringComparer.Ordinal)
-                {
-                    ["enabled"] = item.Enabled.ToString(
-                        System.Globalization.CultureInfo.InvariantCulture),
-                    ["readable"] = item.Readable ? "yes" : "no",
-                },
-                Capabilities =
-                [
-                    GameTargetCapabilities.Content,
-                    GameTargetCapabilities.Backup,
-                    GameTargetCapabilities.Share,
-                ],
-                CheckpointSets = ["state"],
-                Rules = new GameTargetRules(
-                    CanCreate: true,
-                    CanDelete: true,
-                    AllowsAutoApply: false),
-            })
-            .ToList();
-        if (targets.Count == 0)
+        var targets = new List<GameTarget>();
+        // Steam's ordinary launch is the safe default. Disabling native modding can
+        // remove local mod downloads, so it must be an explicit choice.
+        var blocked = !installed ? summary : "Remove the installed mod pak or runtime first";
+        GameTarget Mode(string id, string name, string detail, bool official)
         {
-            // The workspace advertises profile targets, but with no profile there is no profile
-            // row to carry creation. Keep one non-active fallback entry so the UI can create the
-            // first named profile without pretending a default profile exists.
-            targets.Add(new GameTarget(
-                Id,
-                DisplayName,
-                "install",
-                "Profiles",
-                GameTargetKind.Global,
-                GameTargetIsolation.Switched,
-                null,
-                0,
-                Active: false,
-                Installed: app.Installed)
+            var facts = new Dictionary<string, string>(StringComparer.Ordinal) { ["launch.mode"] = "builtin" };
+            if (canStartMode) facts["launch.kind"] = DrgTargetLaunch.Kind;
+            if (canStartMode && !clean) facts["launch.deploy"] = "true";
+            if (official)
             {
-                Detail = "No profile yet; create a profile to manage DRG mods",
-                Capabilities = [],
-                CheckpointSets = ["state"],
-                Rules = new GameTargetRules(
-                    CanSelect: false,
-                    CanCreate: true,
-                    CanDelete: false,
-                    AllowsAutoApply: false),
-            });
+                facts["content.url"] = "https://mod.io/g/drg";
+                facts["content.description"] = "Sign in with Steam to manage subscriptions. Enable mods in the game’s Modding menu. Your Rook profiles stay separate.";
+            }
+            return new GameTarget(Id, DisplayName, id, name, GameTargetKind.Global,
+                GameTargetIsolation.Switched, null, 0, Active: official && profile is null, Installed: app.Installed)
+            {
+                Detail = canStartMode ? detail : blocked,
+                Capabilities = canStartMode ? [GameTargetCapabilities.Launch] : [],
+                Facts = facts,
+                Rules = new GameTargetRules(CanSelect: false, CanCreate: true),
+            };
+        }
+        targets.Add(Mode(DrgTargetLaunch.OfficialId, "Official mod.io", "In-game mod manager", true));
+        targets.Add(Mode(DrgTargetLaunch.VanillaId, "Vanilla", "Modding off · May remove downloaded mods", false));
+        foreach (var item in game.Profiles.List())
+        {
+            var active = item.Name == profile?.Name;
+            var target = FromProfile(item, active);
+            var facts = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["enabled"] = item.Enabled.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                ["readable"] = item.Readable ? "yes" : "no",
+            };
+            if (canStartMode && item.Readable)
+            {
+                facts["launch.kind"] = DrgTargetLaunch.Kind;
+                if (!active) facts["launch.select"] = "true";
+                if (item.Enabled == 0 ? !clean : !active || !integration.IsCurrent)
+                    facts["launch.deploy"] = "true";
+                target = target with { Capabilities = [.. target.Capabilities, GameTargetCapabilities.Launch] };
+            }
+            targets.Add(target with { Facts = facts });
         }
         return new GameStatus(Id, DisplayName, ready, summary, steps, status.Next)
         {
@@ -343,11 +303,11 @@ internal sealed class DrgGameStatus(
                 : new GameSubjectRef(
                     DrgPlugin.Kind,
                     profile.Name,
-                    profile.Name),
+                    profile.DisplayName),
             SelectedIdentity = profile is null
                 ? null
                 : new LauncherIdentityView(
-                    LauncherIdentityKinds.Profile, profile.Name, profile.Name),
+                    LauncherIdentityKinds.Profile, profile.Name, profile.DisplayName),
             NextCommand = DrgNext.TypedCommand(status),
             Facts = new Dictionary<string, string>(StringComparer.Ordinal)
             {
@@ -408,8 +368,14 @@ internal sealed class DrgGameStatus(
         }
         try
         {
-            var created = game.Profiles.Create(name);
-            return Task.FromResult(FromProfile(created, active: false));
+            var created = request.Source switch
+            {
+                null => game.Profiles.Create(name),
+                { Action: GameTargetCapabilities.Rename } source => game.Profiles.Rename(source.TargetId, name),
+                { Action: GameTargetCapabilities.Duplicate } source => game.Profiles.Clone(source.TargetId, name),
+                _ => throw new GameTargetException(GameTargetErrorCodes.NoCreate, "Unknown profile action."),
+            };
+            return Task.FromResult(FromProfile(created, created.Active));
         }
         catch (Exception exception) when (exception is ArgumentException
             or IOException
@@ -441,7 +407,7 @@ internal sealed class DrgGameStatus(
             Id,
             DisplayName,
             profile.Name,
-            profile.Name,
+            profile.DisplayName,
             GameTargetKind.Profile,
             GameTargetIsolation.Switched,
             null,
@@ -455,11 +421,12 @@ internal sealed class DrgGameStatus(
                 GameTargetCapabilities.Content,
                 GameTargetCapabilities.Backup,
                 GameTargetCapabilities.Share,
+                .. profile.Readable ? new[] { GameTargetCapabilities.Rename, GameTargetCapabilities.Duplicate } : [],
             ],
             CheckpointSets = ["state"],
             Rules = new GameTargetRules(
                 CanCreate: true,
-                CanDelete: true,
+                CanDelete: !profile.Active,
                 AllowsAutoApply: false),
         };
 

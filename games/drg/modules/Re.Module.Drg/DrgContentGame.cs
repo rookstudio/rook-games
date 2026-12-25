@@ -1165,7 +1165,7 @@ internal sealed class DrgContentGame(
         return new ContentProfile(
             GameId,
             summary.Name,
-            summary.Name,
+            summary.DisplayName,
             null,
             entries,
             Policy)

@@ -16,6 +16,10 @@ public sealed class MinecraftInstanceArchiveTests
     [InlineData(".minecraft/../escape.txt")]
     [InlineData("/absolute.txt")]
     [InlineData("C:/drive.txt")]
+    [InlineData("~icons.png")]
+    [InlineData("minecraft/~icons/../../escape.txt")]
+    [InlineData("/~icons.png")]
+    [InlineData("C:/~icons.png")]
     public async Task Hostile_entry_path_is_refused_before_anything_is_written(string hostile)
     {
         var world = NewDirectory();
@@ -354,6 +358,85 @@ public sealed class MinecraftInstanceArchiveTests
             using var copy = new MemoryStream();
             await stream.CopyToAsync(copy);
             copy.ToArray().Should().Equal(bytes);
+        }
+        finally
+        {
+            Delete(world);
+        }
+    }
+
+    [Theory]
+    [InlineData("minecraft")]
+    [InlineData(".minecraft")]
+    public async Task Legitimate_tilde_named_entries_import_and_export_round_trip(string gameRoot)
+    {
+        var world = NewDirectory();
+        try
+        {
+            var archivePath = CreateArchive(
+                world,
+                ("instance.cfg", "name=Tilde\n", 0),
+                ($"{gameRoot}/resourcepacks/HoxLand Unique Dark/assets/appleskin/textures/~icons.png",
+                    "tilde-icon", 0),
+                ($"{gameRoot}/journeymap/server/5.10/journeymap.server.minecraft~the_nether.config",
+                    "journeymap", 0));
+            var registry = new MinecraftInstanceRegistry(new MemoryStore());
+            var archive = new MinecraftInstanceArchive(registry, world);
+
+            var imported = await archive.ImportAsync(archivePath, "Tilde");
+            var root = Path.Combine(world, imported.Instance.StorageRoot);
+            File.ReadAllText(Path.Combine(
+                    root, "resourcepacks", "HoxLand Unique Dark", "assets", "appleskin",
+                    "textures", "~icons.png"))
+                .Should().Be("tilde-icon");
+            File.ReadAllText(Path.Combine(
+                    root, "journeymap", "server", "5.10",
+                    "journeymap.server.minecraft~the_nether.config"))
+                .Should().Be("journeymap");
+
+            var exportedPath = Path.Combine(world, "exported.zip");
+            await archive.ExportAsync(imported.Instance, exportedPath);
+            using (var zip = ZipFile.OpenRead(exportedPath))
+            {
+                zip.GetEntry(
+                        ".minecraft/resourcepacks/HoxLand Unique Dark/assets/appleskin/"
+                        + "textures/~icons.png")
+                    .Should().NotBeNull();
+            }
+        }
+        finally
+        {
+            Delete(world);
+        }
+    }
+
+    [Fact]
+    public async Task Merge_import_copies_legitimate_tilde_entries_into_existing_instance()
+    {
+        var world = NewDirectory();
+        try
+        {
+            var registry = new MinecraftInstanceRegistry(new MemoryStore());
+            var existing = await registry.CreateAsync(
+                new CreateMinecraftInstance("existing", "Existing", "1.20.1"));
+            var root = Path.Combine(world, existing.StorageRoot);
+            Directory.CreateDirectory(Path.Combine(root, "saves"));
+            File.WriteAllText(Path.Combine(root, "saves", "keep.txt"), "keep");
+            var archivePath = CreateArchive(
+                world,
+                ("instance.cfg", "name=Existing\n", 0),
+                ("minecraft/resourcepacks/HoxLand Unique Dark/textures/~icons.png", "merged", 0));
+            var archive = new MinecraftInstanceArchive(registry, world);
+
+            var merged = await archive.ImportAsync(archivePath, "Existing", replace: true);
+
+            merged.Merged.Should().BeTrue();
+            File.ReadAllText(Path.Combine(
+                    root, "saves", "keep.txt"))
+                .Should().Be("keep");
+            File.ReadAllText(Path.Combine(
+                    root, "resourcepacks", "HoxLand Unique Dark", "textures", "~icons.png"))
+                .Should().Be("merged");
         }
         finally
         {

@@ -38,6 +38,12 @@ internal static class TerrariaSteamHandoff
     {
         if (arguments is null or { Count: 0 })
             return Uri(appId, "run");
+        return StoreLaunch(environment, appId, arguments);
+    }
+
+    internal static ExternalHandoffRequest StoreLaunch(
+        SteamEnvironment environment, uint appId, IReadOnlyList<string> arguments)
+    {
         var args = new List<string>(2 + arguments.Count)
         {
             "-applaunch",

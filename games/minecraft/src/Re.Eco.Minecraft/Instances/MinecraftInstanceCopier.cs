@@ -60,28 +60,31 @@ internal sealed class MinecraftInstanceCopier(IStore store, MinecraftInstanceReg
                 source.Notes),
             ct).ConfigureAwait(false);
 
-        // The directory copy includes the game files the source's seal was written for, so the
-        // copied descriptor must carry the same install evidence. Without this a copy of a ready
-        // instance would report "not installed" and demand a full reinstall of identical bytes.
-        if (source.Install != target.Install)
-        {
-            target = target with { Install = source.Install };
-            await _store.SetAsync(
-                new EntityRef(MinecraftInstance.ComponentId, target.Id), target, ct)
-                .ConfigureAwait(false);
-        }
-
-        var sourceRoot = PathSafety.CombineWithin(worldRoot, source.StorageRoot);
-        var targetRoot = PathSafety.CombineWithin(worldRoot, target.StorageRoot);
+        string? ownedRoot = null;
         var copied = false;
         try
         {
-            if (!Directory.Exists(sourceRoot))
+            var sourceRoot = PathSafety.CombineWithin(worldRoot, source.StorageRoot);
+            var targetRoot = PathSafety.CombineWithin(worldRoot, target.StorageRoot);
+            if (Directory.Exists(targetRoot) || File.Exists(targetRoot))
+                throw new IOException($"'{targetRoot}' already exists.");
+            // A fresh instance is only a descriptor until first install. Never silently
+            // turn a missing installed instance into an empty copy.
+            var directory = new DirectoryCopyResult(0, 0, 0);
+            if (Directory.Exists(sourceRoot))
+            {
+                ownedRoot = targetRoot;
+                directory = await MinecraftWorlds.CopyAsync(sourceRoot, targetRoot, ct).ConfigureAwait(false);
+            }
+            else if (source.Install.ActiveSeal is not null || source.Install.PendingSeal is not null)
                 throw new DirectoryNotFoundException(
                     $"Instance '{source.Id}' has no game directory at its storage root; repair it before copying.");
-
-            var directory = await MinecraftWorlds.CopyAsync(sourceRoot, targetRoot, ct)
-                .ConfigureAwait(false);
+            if (source.Install != target.Install || source.Components.Count != 0)
+            {
+                target = target with { Install = source.Install, Components = source.Components };
+                await _store.SetAsync(new EntityRef(MinecraftInstance.ComponentId, target.Id), target, ct)
+                    .ConfigureAwait(false);
+            }
 
             var mods = await CopyModsAsync(source.Id, target.Id, ct).ConfigureAwait(false);
             var pack = await CopyPackAsync(source.Id, target.Id, ct).ConfigureAwait(false);
@@ -104,14 +107,14 @@ internal sealed class MinecraftInstanceCopier(IStore store, MinecraftInstanceReg
             {
                 try
                 {
-                    await _registry.DeleteAsync(target.Id, ct).ConfigureAwait(false);
+                    await _registry.DeleteAsync(target.Id, CancellationToken.None).ConfigureAwait(false);
                 }
                 catch (Exception exception) when (exception is not OperationCanceledException)
                 {
                 }
-                if (Directory.Exists(targetRoot))
-                    MinecraftWorlds.DeleteTree(targetRoot);
-                await CleanupStateAsync(target.Id, ct).ConfigureAwait(false);
+                if (ownedRoot is not null && Directory.Exists(ownedRoot))
+                    MinecraftWorlds.DeleteTree(ownedRoot);
+                await CleanupStateAsync(target.Id, CancellationToken.None).ConfigureAwait(false);
             }
         }
     }

@@ -1,3 +1,7 @@
+Status: Experimental
+Owner: DRG module
+Read next: [Game integration](../../docs/adding-a-game.md)
+
 # Deep Rock Galactic
 
 Steam-owned DRG (app `548430`) with named Rook mod profiles and a local mod library. Steam owns install, updates and process; on Linux Steam runs the Windows build through Proton, so Steam handoff is the only launch path. The official package manages intent, mod library and profile pak: it builds/installs `mods_P.pak` from enabled profile mods without touching the base game pak. It does not patch cooked assets, install a proxy DLL/emblem or alter Steam launch options. It carries one required host-trusted component `drg-codec` for pak building; optional integration providers (e.g. Mint) are independent packages contributing through public `drg/integration@2`.
@@ -7,7 +11,8 @@ Steam-owned DRG (app `548430`) with named Rook mod profiles and a local mod libr
 - Discovers Steam install, reads `FSD-WindowsNoEditor.pak`, builds/installs `mods_P.pak` atomically from enabled profile entries and current registry; stores named profiles, content-addressed mod library, backups and profile audit.
 - Mod sources: local `--file` `.pak`/`.zip` (one pak; host-staged through `ISelectedFileAccess` in guest placement, raw paths in `sources` rejected there), direct HTTP(S) URL, or DRG mod.io catalogue link (resolves public web API, pulls declared dependencies; no account/token). Downloads capped at 2 GiB; duplicates refused; dependencies added/enabled together; missing/disabled dependency reported by `mods lint`.
 - Published approval: mod.io `Verified`, `Approved` and `Sandbox` tags become normalized badges/facts (type tags such as `Auto-Verified` and requested `[AimedFor…]` tags are not approval); missing, conflicting or local/URL entries show `Unknown`. Enabled Sandbox and unconfirmed entries add profile-level warnings about Sandbox saves, achievements/multiplayer and Rook not changing or bypassing saves; Mint runtime is independent and never changes published approval.
-- Content surface: named profiles appear as workspace targets (with a create-only fallback before the first profile) and one `Mods` category over the `modio` catalog. `IContentEdit` toggles exact entry ids and rewrites the real active order with confirmation; inactive profiles never affect deployment, edits never rewrite `mods_P.pak`, and stale active profiles warn and require apply before launching. No computed sort exists; `Facts["editable"]` is not used to hide any DRG entry.
+- The launch picker offers **Official mod.io** (normal Steam launch, subscriptions managed on [mod.io](https://mod.io/g/drg)) and **Vanilla** (`-disablemodding`, which [can remove local mod downloads](https://www.deeprockgalactic.com/faq)). Neither creates a profile. Switching away from a managed integration can require applying a clean state first. Unrecognized integration files block launch. The Steam provider locates the game for guest mode without granting write access to the rest of the library.
+- Profiles lists only your named sets. Their Mods page edits entries and load order, not official subscriptions. Inactive profiles never affect deployment. Edits do not rewrite `mods_P.pak`; a stale active profile needs applying before launch.
 - Unsupported: other mod.io games, Workshop URLs, account-gated listings, `FSD/Mods`; no background update loop; never modifies `FSD/Saved` or Steam launch options.
 
 ```text

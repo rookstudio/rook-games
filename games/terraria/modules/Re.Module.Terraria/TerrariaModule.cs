@@ -47,11 +47,16 @@ public sealed class TerrariaModule : ILauncherModule
 
         var steamRoot = options.Setting("RELIB_STEAM_ROOT")
             ?? options.Setting("RL_STEAM_ROOT");
+        var platform = services.Find<IPlatformEnvironment>();
+        var discoveryOptions = new SteamDiscoveryOptions(Root: steamRoot,
+            Home: platform?.GetEnvironmentVariable("HOME") ?? platform?.GetEnvironmentVariable("USERPROFILE"),
+            XdgDataHome: platform?.GetEnvironmentVariable("XDG_DATA_HOME"),
+            ProgramFiles: platform?.GetFolderPath(Environment.SpecialFolder.ProgramFiles));
         var environment = SteamEnvironment.Discover(
             [TerrariaSteam.VanillaAppId, TerrariaSteam.TModLoaderAppId],
-            new SteamDiscoveryOptions(Root: steamRoot));
+            discoveryOptions);
         var discovery = environment is null
-            ? SteamEnvironment.Describe(new SteamDiscoveryOptions(Root: steamRoot))
+            ? SteamEnvironment.Describe(discoveryOptions)
             : new SteamDiscoveryReport(
                 environment.Root,
                 environment.SearchedRoots,

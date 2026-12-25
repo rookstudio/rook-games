@@ -21,11 +21,11 @@ public sealed class MinecraftRefusalPayloadTests
 
         var error = MinecraftModuleFixture.Error(run.StandardOutput);
         error.GetProperty("code").GetString().Should().Be("minecraft.license-required");
-        error.GetProperty("message").GetString().Should().Contain("Microsoft account")
+        error.GetProperty("message").GetString().Should().Contain("No online Minecraft account")
             .And.NotContain("rl ").And.NotContain("Run");
         var payload = MinecraftModuleFixture.Payload(run.StandardOutput);
         payload.GetProperty("next").GetString().Should()
-            .Be("rl account login-capability minecraft:java-session");
+            .Be("rl account login-capability minecraft:client-download");
         payload.GetProperty("accountId").GetString().Should().BeEmpty();
         payload.GetProperty("instanceId").GetString().Should().BeEmpty();
         fixture.Http.Requests.Should().BeEmpty();
@@ -45,7 +45,7 @@ public sealed class MinecraftRefusalPayloadTests
         error.GetProperty("message").GetString().Should().Contain("Account 'Missing' does not exist.")
             .And.NotContain("rl ").And.NotContain("Run");
         MinecraftModuleFixture.Payload(run.StandardOutput).GetProperty("next").GetString()
-            .Should().Be("rl account login-capability minecraft:java-session");
+            .Should().Be("rl account login-capability minecraft:client-download");
     }
 
     [Fact]
@@ -104,7 +104,7 @@ public sealed class MinecraftRefusalPayloadTests
         var payload = MinecraftModuleFixture.Payload(run.StandardOutput);
         payload.GetProperty("instanceId").GetString().Should().Be("demo");
         payload.GetProperty("next").GetString().Should()
-            .Be("rl account login-capability minecraft:java-session");
+            .Be("rl account login-capability minecraft:client-download");
         fixture.Http.Requests.Should().BeEmpty();
     }
 

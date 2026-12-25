@@ -109,6 +109,9 @@ internal sealed class MinecraftProductPlugin(
         return _instanceOperations;
     }
 
+    internal Task<ProductCommandResult> InstallForLaunchAsync(string id, bool demo, CancellationToken ct) =>
+        ((InstanceOperationsAdapter)InstanceOperations()).ApplyAsync(id, "all", repair: false, demo, ct);
+
     internal Task<ProductCommandResult> ConfigureInstanceAsync(
         InstanceConfigureInput input,
         CancellationToken ct) =>
@@ -664,7 +667,7 @@ internal sealed class InstanceOperationsAdapter(
         {
             return ProductCommandResult.Failure(
                 "--demo starts the account-free official demo and does not take --account. "
-                + "Choose a licensed Microsoft account or the demo, not both.");
+                + "Choose an online account or the demo, not both.");
         }
 
         Account? account = null;
@@ -673,8 +676,7 @@ internal sealed class InstanceOperationsAdapter(
             if (input.Detach)
             {
                 return ProductCommandResult.Failure(
-                    "A demo launch cannot be detached; run it in the foreground or use a "
-                    + "licensed Microsoft account.");
+                    "A demo launch cannot be detached; run it in the foreground.");
             }
         }
         else
@@ -684,8 +686,7 @@ internal sealed class InstanceOperationsAdapter(
                 account = await MinecraftLicense.AccountForAsync(accounts, instance, ct);
                 if (account is null)
                 {
-                    const string message =
-                        "No Microsoft account that owns Minecraft: Java Edition is selected.";
+                    const string message = MinecraftLicense.MissingAccount;
                     return WithLaunchRefusal(
                         new ProductCommandResult(false,
                         [
@@ -718,8 +719,7 @@ internal sealed class InstanceOperationsAdapter(
             {
                 var offlineRefusal = new ProductError(
                     "minecraft.license-required",
-                    "An offline account cannot start Minecraft. Sign in with a Microsoft account "
-                    + "that owns Minecraft: Java Edition, use --offline with that licensed account, "
+                    "An offline account cannot start Minecraft. Sign in with an online account "
                     + "or start the official demo with --demo.",
                     MinecraftLicense.CapabilityLoginCommand);
                 return WithWarnings(
@@ -952,8 +952,7 @@ internal sealed class InstanceOperationsAdapter(
         if (instanceAccount is not null)
             return await RequiredAccountAsync(instanceAccount, "instance-selected", ct);
         return await MinecraftLicense.AccountForAsync(accounts, instance: null, ct)
-            ?? throw new InvalidOperationException(
-                "No Microsoft account that owns Minecraft: Java Edition is selected.");
+            ?? throw new InvalidOperationException(MinecraftLicense.MissingAccount);
     }
 
     private async Task<Account?> OptionalAccountAsync(
@@ -1033,8 +1032,8 @@ internal sealed class InstanceOperationsAdapter(
         return Result(instance, instance.Id == alreadySelected.Id);
     }
 
-    /// <summary>The guided first run: resolve a Microsoft account that owns Minecraft: Java
-    /// Edition (or the account-free demo), resolve or create the instance, install what is missing
+    /// <summary>The guided first run: resolve a compatible account (or the account-free demo),
+    /// resolve or create the instance, install what is missing
     /// under explicit consent, then launch under explicit consent. It never creates an offline
     /// account. Every intermediate refusal names the exact command that continues.</summary>
     private async Task<ProductCommandResult> PlayAsync(
@@ -1113,7 +1112,7 @@ internal sealed class InstanceOperationsAdapter(
             || instance.Install.PendingSeal is not null;
         if (needsInstall)
         {
-            if (!input.Demo && !MinecraftLicense.Owns(accountSessions, account))
+            if (!input.Demo && !MinecraftLicense.CanDownload(accountSessions, account))
             {
                 var refusal = MinecraftLicense.Refusal(allowDemo: true);
                 var error = refusal.Error!;
@@ -1304,8 +1303,7 @@ internal sealed class InstanceOperationsAdapter(
             return (selected, null);
         }
 
-        const string missing =
-            "No Microsoft account that owns Minecraft: Java Edition is selected.";
+        const string missing = MinecraftLicense.MissingAccount;
         fields.Add(new ResultField("Error", missing));
         fields.Add(new ResultField("Next", MinecraftLicense.CapabilityLoginCommand));
         fields.Add(new ResultField("Or", MinecraftLicense.DemoCommand));
@@ -2412,7 +2410,7 @@ internal sealed class InstanceOperationsAdapter(
                     stage.RefusalCodes)).ToArray()));
     }
 
-    private async Task<ProductCommandResult> ApplyAsync(
+    internal async Task<ProductCommandResult> ApplyAsync(
         string instance,
         string? allowedSources,
         bool repair,
@@ -2425,7 +2423,7 @@ internal sealed class InstanceOperationsAdapter(
             ?? throw new MinecraftInstanceNotFoundException(instance);
         instance = subject.Id;
         if (!demo
-            && !MinecraftLicense.Owns(
+            && !MinecraftLicense.CanDownload(
                 accountSessions,
                 await MinecraftLicense.AccountForAsync(accounts, subject, ct).ConfigureAwait(false)))
         {

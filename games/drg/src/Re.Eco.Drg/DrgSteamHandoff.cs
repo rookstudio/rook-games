@@ -35,6 +35,13 @@ public static class DrgSteamHandoff
     {
         if (arguments is null or { Count: 0 })
             return UriRequest($"steam://run/{appId.ToString(CultureInfo.InvariantCulture)}");
+        return StoreLaunch(environment, appId, arguments);
+    }
+
+    /// <summary>Builds the exact Steam process for a host-reviewed store launch, even without flags.</summary>
+    public static ExternalHandoffRequest StoreLaunch(
+        SteamEnvironment? environment, uint appId, IReadOnlyList<string> arguments)
+    {
         ArgumentNullException.ThrowIfNull(environment);
         var args = new List<string>(arguments.Count + 4);
         if (environment.IsFlatpak)
@@ -48,7 +55,7 @@ public static class DrgSteamHandoff
         return new ExternalHandoffRequest(
             ResolveExecutable(environment),
             Arguments: args,
-            Name: StoreAppLaunchable);
+            Name: arguments is ["-disablemodding"] ? "drg-steam-unmodded" : StoreAppLaunchable);
     }
 
     /// <summary>Renders the request's preview command shape.</summary>

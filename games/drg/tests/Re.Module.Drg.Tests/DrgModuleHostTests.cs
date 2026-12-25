@@ -112,7 +112,7 @@ public sealed class DrgModuleHostTests
         status.NextCommand.Should().NotBeNull();
         status.NextCommand!.Route.Should().Be("drg mods add");
         status.NextCommand.Arguments.Should().Equal("--file", "<path>");
-        var target = status.Targets.Should().ContainSingle().Subject;
+        var target = status.Targets.Single(item => item.Kind == GameTargetKind.Profile);
         target.Id.Should().Be("default");
         target.Kind.Should().Be(GameTargetKind.Profile);
         target.Active.Should().BeTrue();
@@ -130,6 +130,14 @@ public sealed class DrgModuleHostTests
         var created = await lifecycle.CreateTargetAsync(new GameTargetCreateRequest("second"));
         var after = await game.InspectAsync();
         after.Targets.Should().Contain(target => target.Id == created.Id);
+        var renamed = await lifecycle.CreateTargetAsync(new GameTargetCreateRequest("Friends")
+            { Source = new(created.Id, GameTargetCapabilities.Rename) });
+        renamed.Id.Should().Be(created.Id);
+        renamed.Name.Should().Be("Friends");
+        var copy = await lifecycle.CreateTargetAsync(new GameTargetCreateRequest("Solo")
+            { Source = new(renamed.Id, GameTargetCapabilities.Duplicate) });
+        copy.Id.Should().NotBe(renamed.Id);
+        (await game.InspectAsync()).Targets.Single(t => t.Id == copy.Id).Name.Should().Be("Solo");
 
         await lifecycle.DeleteTargetAsync(created.Id);
         (await game.InspectAsync()).Targets

@@ -253,7 +253,7 @@ internal sealed partial class MinecraftSurfaceProvider(
         return "v1:" + Convert.ToHexStringLower(hash);
     }
 
-    private static string ItemIdFor(string instanceId) => ItemIdPrefix + instanceId;
+    internal static string ItemIdFor(string instanceId) => ItemIdPrefix + instanceId;
 
     private static bool TryInstanceId(string? itemId, out string instanceId)
     {

@@ -43,11 +43,15 @@
   "launchables": [
     {
       "name": "terraria-vanilla-steam",
-      "target": "store-app"
+      "target": "store-app",
+      "store": "steam",
+      "appId": "105600"
     },
     {
       "name": "terraria-tmodloader-steam",
-      "target": "store-app"
+      "target": "store-app",
+      "store": "steam",
+      "appId": "1281930"
     },
     {
       "name": "steam-uri",

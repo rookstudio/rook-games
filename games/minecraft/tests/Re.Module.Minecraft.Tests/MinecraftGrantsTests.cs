@@ -31,6 +31,7 @@ public sealed class MinecraftGrantsTests
             {
                 ("kernel-world", "game", "write", false),
                 ("kernel-store", "content-store", "write", false),
+                ("system-jvms", "runtime", "read", true),
                 ("prism-instances", "library", "read", true),
             });
         parsed.Origins.Should().Contain(origin =>

@@ -70,6 +70,7 @@ public sealed class MinecraftModule : ILauncherModule
             http,
             metadata: null,
             metadataCache: metadataCache,
+            javaLocator: isGuest ? new Re.Eco.Minecraft.Java.GuestJavaLocator() : null,
             curseForgeApiKey: curseForgeApiKey,
             worldRoot: workspace.World,
             curseForgeHostAuth: isGuest);
@@ -232,7 +233,7 @@ public sealed class MinecraftModule : ILauncherModule
             new MinecraftGameVersions(() => minecraft.ActiveStore, minecraft.CreateVersionCatalog),
             accountSessions,
             packLifecycle,
-            archiveImporter);
+            archiveImporter, workspace.World, icons);
         builder.AddGame(readiness, MinecraftProductPlugin.Id);
         var browsers = services.Find<ServerBrowserRegistry>();
         if (browsers is not null)

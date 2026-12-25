@@ -23,6 +23,7 @@ internal sealed partial class MinecraftSurfaceProvider
             [EditorWire.PackSources] = [],
             [EditorWire.PackSearch] = [SurfaceFormEffects.Network],
             [EditorWire.PackAdd] = [SurfaceFormEffects.Write, SurfaceFormEffects.Network],
+            ["launch.prepare"] = [SurfaceFormEffects.Write, SurfaceFormEffects.Network],
         };
 
     public async Task<SurfaceExchangeResult> ExchangeAsync(SurfaceExchangeRequest request, CancellationToken ct = default)
@@ -59,6 +60,14 @@ internal sealed partial class MinecraftSurfaceProvider
             var instance = await LoadAsync().ConfigureAwait(false);
             switch (request.Action)
             {
+                case "launch.prepare":
+                    if (instance.Install.ActiveSeal is null || instance.Install.PendingSeal is not null)
+                    {
+                        var result = await product.InstallForLaunchAsync(id,
+                            request.Options?.GetValueOrDefault("offline") == "true", ct).ConfigureAwait(false);
+                        if (!result.Succeeded) throw Refusal(result.Error?.Message ?? "The client could not be installed.");
+                    }
+                    return new SurfaceExchangeResult();
                 case EditorWire.Read:
                     return Snapshot(instance);
                 case EditorWire.Files:

@@ -128,6 +128,36 @@ public sealed class MinecraftArchiveImportTests
     }
 
     [Fact]
+    public async Task PrismArchiveWithLegitimateTildeNamedFilesImports()
+    {
+        await using var fixture = await MinecraftModuleFixture.StartAsync();
+        var archive = Path.Combine(fixture.Paths.Data, "tilde-prism.zip");
+        WriteZip(archive,
+            ("mmc-pack.json", MmcPack("1.20.1")),
+            ("instance.cfg", "name=Tilde\n"),
+            ("minecraft/resourcepacks/HoxLand Unique Dark/assets/appleskin/textures/~icons.png",
+                "tilde-icon"),
+            ("minecraft/journeymap/server/5.10/journeymap.server.minecraft~the_end.config",
+                "journeymap"));
+        var game = fixture.Host.Games.Single();
+
+        var created = await ((IGameTargetLifecycle)game).CreateTargetAsync(
+            new GameTargetCreateRequest("Tilde", GameTargetKind.Instance)
+            {
+                ImportPath = archive,
+            });
+
+        created.Id.Should().Be("tilde");
+        Read(fixture.StorageRoot("tilde"),
+                "resourcepacks/HoxLand Unique Dark/assets/appleskin/textures/~icons.png")
+            .Should().Be("tilde-icon");
+        Read(fixture.StorageRoot("tilde"),
+                "journeymap/server/5.10/journeymap.server.minecraft~the_end.config")
+            .Should().Be("journeymap");
+        fixture.Http.Requests.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task ImportRefusesAnExistingInstanceWithoutTouchingItsFiles()
     {
         await using var fixture = await MinecraftModuleFixture.StartAsync();
@@ -277,6 +307,29 @@ public sealed class MinecraftArchiveImportTests
             new EntityRef(MinecraftInstance.ComponentId, "wrapped"));
         descriptor!.Pack!.Digest.Should().Be(
             "sha256:" + Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(archive))));
+    }
+
+    [Fact]
+    public async Task NestedMrpackRootWithTildeOverrideIsNormalizedAndImported()
+    {
+        await using var fixture = await MinecraftModuleFixture.StartAsync();
+        MapMojangMetadata(fixture);
+        var archive = Path.Combine(fixture.Paths.Data, "tilde-wrapped.zip");
+        WriteZip(archive,
+            ("Wrapper/modrinth.index.json", MrpackIndex("1.0.0", "Wrapped Tilde", [])),
+            ("Wrapper/overrides/scripts/~wrapped.js", "wrapped-tilde"));
+        var game = fixture.Host.Games.Single();
+
+        var created = await ((IGameTargetLifecycle)game).CreateTargetAsync(
+            new GameTargetCreateRequest("Wrapped Tilde", GameTargetKind.Instance)
+            {
+                ImportPath = archive,
+                AllowDownload = true,
+            });
+
+        created.Id.Should().Be("wrapped-tilde");
+        Read(fixture.StorageRoot("wrapped-tilde"), "scripts/~wrapped.js")
+            .Should().Be("wrapped-tilde");
     }
 
     [Fact]

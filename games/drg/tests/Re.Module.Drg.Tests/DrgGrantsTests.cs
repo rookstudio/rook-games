@@ -28,7 +28,7 @@ public sealed class DrgGrantsTests
             {
                 ("drg-dir", "game", "write", true),
                 ("relib-steam-root", "runtime", "read", true),
-                ("rl-steam-root", "runtime", "read", true),
+                ("steam-root", "library", "read", true),
             });
         parsed.Origins.Select(origin => (origin.Name, origin.Host, origin.Port, origin.PathPrefix))
             .Should().BeEquivalentTo(new[]
@@ -48,6 +48,7 @@ public sealed class DrgGrantsTests
             .Should().BeEquivalentTo(new[]
             {
                 ("drg-steam", "store-app", Array.Empty<string>()),
+                ("drg-steam-unmodded", "store-app", Array.Empty<string>()),
                 ("steam-uri", "external-uri", new[] { "steam" }),
             });
 

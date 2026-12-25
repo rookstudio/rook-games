@@ -121,6 +121,9 @@ public sealed record DrgProfileDocument(
 {
     /// <summary>The current document schema.</summary>
     public const int CurrentSchema = 1;
+
+    /// <summary>User-facing label; the directory name remains the integration and sharing key.</summary>
+    public string? DisplayName { get; init; }
 }
 
 /// <summary>A profile as listed to a person.</summary>
@@ -135,6 +138,9 @@ public sealed record DrgProfileSummary(
     /// directory exists but its document is malformed, so commands must refuse rather than treat
     /// the profile as an empty one.</summary>
     public bool Readable { get; init; } = true;
+
+    /// <summary>The current label, independent of the profile key.</summary>
+    public string DisplayName { get; init; } = Name;
 }
 
 /// <summary>One profile operation's result.</summary>

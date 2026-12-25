@@ -17,25 +17,33 @@ internal sealed partial class InstanceEditor : UserControl
     private static readonly string[] Titles = ["General", "Versions", "Java & JVM", "Launch", "Worlds", "Folders"];
     private static readonly GlyphKind[] Icons = [GlyphKind.Filter, GlyphKind.Layers, GlyphKind.Activity, GlyphKind.Play, GlyphKind.Compass, GlyphKind.Folder];
     private static readonly string[] Modes = ["automatic", "managed", "explicit"];
-    private readonly DesktopSurfaceContext _context = null!;
+    private DesktopSurfaceContext _context = null!;
     private readonly string _item = null!;
     private readonly Action<int> _remember = null!;
     private EditorSnapshot? _snapshot;
     private string? _revision;
     private CancellationTokenSource? _pending;
+    private CancellationTokenSource? _backgroundRead;
     private int _page;
     private bool _filling;
     private bool _versionsChanged;
     private bool _refreshing;
 
-    internal bool RetainOnRefresh(string item) => item == _item && (_refreshing || Save.IsVisible || NewWorld.IsVisible);
+    internal bool Rebind(DesktopSurfaceContext context, string item)
+    {
+        if (item != _item) return false;
+        _context = context;
+        if (!_refreshing && !Save.IsVisible && !NewWorld.IsVisible && _pending is null)
+            ReloadInstance(background: _snapshot is not null);
+        return true;
+    }
 
     public InstanceEditor() => InitializeComponent();
 
-    internal InstanceEditor(DesktopSurfaceContext context, string item, int page, Action<int> remember) : this()
+    internal InstanceEditor(DesktopSurfaceContext context, SurfaceItem item, int page, Action<int> remember) : this()
     {
         _context = context;
-        _item = item;
+        _item = item.Id;
         _remember = remember;
         _page = page;
         for (var i = 0; i < Titles.Length; i++)
@@ -74,8 +82,8 @@ internal sealed partial class InstanceEditor : UserControl
             var compact = e.NewSize.Width < 790;
             Rail.IsVisible = Heading.IsVisible = !compact;
             CompactNav.IsVisible = compact;
-            Page.Margin = new Thickness(compact ? 0 : 32, 0, 0, 0);
-            Actions.Margin = new Thickness(compact ? 0 : 32, 8, 0, 8);
+            Page.Margin = new Thickness(compact ? 0 : 24, 0, 0, 0);
+            Actions.Margin = new Thickness(compact ? 0 : 24, 8, 0, 8);
         };
         KeyDown += (_, e) =>
         {
@@ -83,13 +91,33 @@ internal sealed partial class InstanceEditor : UserControl
             e.Handled = true;
             SaveDraft();
         };
-        Pages.IsVisible = false;
+        // Lay out the actual page immediately using the public form. The private
+        // read supplies notes, launch details and the revision required for edits.
+        _filling = true;
+        string? Field(string name) => item.Form?.Fields.FirstOrDefault(f => f.Name == name)?.Default;
+        InstanceName.Text = DisplayName.Text = item.Subtitle;
+        GroupName.Text = Field("group") is { } group && group != "(none)" ? group : "";
+        Minimum.Text = Field("minMemoryMiB");
+        Maximum.Text = Field("maxMemoryMiB");
+        GameWidth.Text = Field("width");
+        GameHeight.Text = Field("height");
+        Fullscreen.IsChecked = Field("fullscreen") == "true";
+        GameVersion.Text = Field("gameVersion");
+        BuildName.Text = $"{GameVersion.Text}  ·  {Field("loader")}";
+        _filling = false;
+        Pages.IsEnabled = false;
+        ShowPage();
         AttachedToVisualTree += (_, _) =>
         {
             if (_snapshot is null) ReloadInstance();
             else if (_page >= 4) ReadFiles();
         };
-        DetachedFromVisualTree += (_, _) => _pending?.Cancel();
+        DetachedFromVisualTree += (_, _) =>
+        {
+            _pending?.Cancel();
+            _backgroundRead?.Cancel();
+            _fileRead?.Cancel();
+        };
     }
 
     private static Glyph Icon(GlyphKind kind) => new() { Kind = kind, Width = 18, Height = 18, VerticalAlignment = VerticalAlignment.Center };
@@ -102,7 +130,7 @@ internal sealed partial class InstanceEditor : UserControl
         _page = page;
         _remember(page);
         ShowPage();
-        if (page >= 4) ReadFiles();
+        if (page >= 4 && WorldList.Children.Count == 0) ReadFiles();
     }
 
     private void ShowPage()
@@ -125,29 +153,40 @@ internal sealed partial class InstanceEditor : UserControl
         else ReloadInstance();
     }
 
-    private void ReloadInstance() => Run("Opening instance…", async ct =>
+    private void ReloadInstance(bool background = false) => Run("Opening instance…", async ct =>
     {
-        Accept(await Exchange(EditorWire.Read, ct));
-        if (_page >= 4) await PopulateFiles(ct);
-    });
+        var response = await Exchange(EditorWire.Read, ct);
+        ct.ThrowIfCancellationRequested();
+        if (background && (Save.IsVisible || NewWorld.IsVisible)) return;
+        if (!background || response.Revision != _revision) Accept(response);
+        if (_page >= 4) ReadFiles();
+    }, background);
 
     private Task<SurfaceExchangeResult> Exchange(string action, CancellationToken ct, string? input = null,
         IReadOnlyDictionary<string, string>? options = null) =>
         _context.ExchangeAsync!(new(_context.Surface.Id, action, _item, input, options, _revision), ct);
 
-    private async void Run(string status, Func<CancellationToken, Task> action)
+    private async void Run(string status, Func<CancellationToken, Task> action, bool background = false)
     {
         if (_pending is not null) return;
         using var request = new CancellationTokenSource();
-        _pending = request;
-        Frame.IsEnabled = false;
-        Status.Text = status;
+        _backgroundRead?.Cancel();
+        if (background)
+            _backgroundRead = request;
+        else
+            _pending = request;
+        if (!background) _fileRead?.Cancel();
+        if (!background)
+        {
+            Pages.IsEnabled = Actions.IsEnabled = false;
+            Status.Text = status;
+        }
         try
         {
             await action(request.Token);
             if (Status.Text == status) Status.Text = string.Empty;
         }
-        catch (OperationCanceledException) { Status.Text = string.Empty; }
+        catch (OperationCanceledException) { if (!background) Status.Text = string.Empty; }
         catch (ApiException error) { Status.Text = error.Message; }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException or System.Text.Json.JsonException)
         {
@@ -155,8 +194,16 @@ internal sealed partial class InstanceEditor : UserControl
         }
         finally
         {
-            Frame.IsEnabled = true;
-            _pending = null;
+            if (background)
+            {
+                if (_backgroundRead == request) _backgroundRead = null;
+            }
+            else
+            {
+                Pages.IsEnabled = _snapshot is not null;
+                Actions.IsEnabled = true;
+                _pending = null;
+            }
         }
     }
 
@@ -165,7 +212,6 @@ internal sealed partial class InstanceEditor : UserControl
         _snapshot = EditorWire.Decode<EditorSnapshot>(response.Output);
         _revision = response.Revision;
         Fill();
-        Pages.IsVisible = true;
         ShowPage();
     }
 

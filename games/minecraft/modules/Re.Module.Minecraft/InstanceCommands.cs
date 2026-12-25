@@ -147,7 +147,7 @@ public sealed record InstancePlanInput(
     Preflight = "re.product/minecraft.instance.plan",
     Description =
         "Download and assemble everything an instance needs to run. Minecraft game files may only "
-        + "be downloaded for a selected Microsoft account that owns Minecraft: Java Edition; "
+        + "be downloaded with a provider supporting client downloads or proving Java Edition ownership; "
         + "--demo permits the official account-free demo instead. Network fetches are refused "
         + "unless --allow-sources permits them.",
     Examples = new[]
@@ -169,9 +169,7 @@ public sealed record InstanceInstallInput(
         + "refused without consent.", Effect = ParamEffect.Network)]
     string? AllowSources = null,
     [property: Flag("--demo", help:
-        "Permit the account-free official demo when no Microsoft account that owns Minecraft: "
-        + "Java Edition is selected. The same client files are installed and launched with "
-        + "--demo.")]
+        "Install the official demo without signing in. Launch it with --demo.")]
     bool Demo = false,
     [property: Flag("--background", help:
         "Not available in this build; background operations are refused.")]
@@ -241,7 +239,7 @@ public sealed record InstanceLaunchInput(
     Preflight = "re.product/minecraft.instance.plan",
     Description =
         "Re-verify an instance and restore anything missing or corrupt. Minecraft game files may "
-        + "only be downloaded for a selected Microsoft account that owns Minecraft: Java Edition; "
+        + "only be downloaded with a provider supporting client downloads or proving Java Edition ownership; "
         + "--demo permits the official account-free demo. Network fetches are refused unless "
         + "--allow-sources permits them.",
     Examples = new[]
@@ -262,8 +260,7 @@ public sealed record InstanceRepairInput(
         + "refused without consent.", Effect = ParamEffect.Network)]
     string? AllowSources = null,
     [property: Flag("--demo", help:
-        "Permit the account-free official demo when no Microsoft account that owns Minecraft: "
-        + "Java Edition is selected.")]
+        "Permit repair of the official demo without signing in.")]
     bool Demo = false,
     [property: Flag("--background", help:
         "Not available in this build; background operations are refused.")]

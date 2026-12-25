@@ -5,6 +5,7 @@ using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
+using Re.Product.Api;
 using Respect.Avalonia.UI;
 
 namespace Re.Module.Minecraft.Desktop;
@@ -58,11 +59,28 @@ internal sealed partial class InstanceEditor
         World.Focus();
     }
 
-    private void ReadFiles() => Run("Reading folders…", PopulateFiles);
+    private CancellationTokenSource? _fileRead;
+
+    // Worlds and Folders share a snapshot. Reading it never locks the editor or its navigation.
+    private async void ReadFiles()
+    {
+        if (_fileRead is { IsCancellationRequested: false }) return;
+        using var read = new CancellationTokenSource();
+        _fileRead = read;
+        try { await PopulateFiles(read.Token); }
+        catch (OperationCanceledException) when (read.IsCancellationRequested) { }
+        catch (ApiException error) { if (!read.IsCancellationRequested) Status.Text = error.Message; }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException or System.Text.Json.JsonException)
+        {
+            if (!read.IsCancellationRequested) Status.Text = "Couldn't read folders. Check file access and try again.";
+        }
+        finally { if (ReferenceEquals(_fileRead, read)) _fileRead = null; }
+    }
 
     private async Task PopulateFiles(CancellationToken ct)
     {
         var files = EditorWire.Decode<EditorFiles>((await Exchange(EditorWire.Files, ct)).Output);
+        ct.ThrowIfCancellationRequested();
         WorldList.Children.Clear();
         Folders.Children.Clear();
         if (files.Worlds.Length == 0)

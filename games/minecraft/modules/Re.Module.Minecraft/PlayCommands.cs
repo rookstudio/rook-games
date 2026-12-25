@@ -4,19 +4,15 @@ using Re.Product;
 
 namespace Re.Module.Minecraft;
 
-/// <summary>One guided command from an installed instance to a running game: it resolves a
-/// Microsoft account that owns Minecraft: Java Edition, resolves or creates the selected instance,
-/// installs it when needed and launches it when consented to. Without that proof the only
-/// account-free path is the official demo behind <c>--demo</c>; a guided run never creates an
-/// offline account.</summary>
+/// <summary>Resolves an account and instance, installs missing files with a download-capable
+/// account and launches with consent. The official demo requires no account.</summary>
 [Payload(typeof(LauncherPlayView))]
 [Command("re.product/minecraft.play", Summary = "Set up and launch Minecraft in one step",
     Execution = CommandExecution.ExternalHandoff,
     Description =
-        "A guided first run. It uses the selected account, which must be a Microsoft account that "
-        + "owns Minecraft: Java Edition, or the account --account names; an offline account is not "
-        + "proof of ownership. Without that proof it refuses and names "
-        + "'rl account login-capability minecraft:java-session' and the account-free official demo "
+        "A guided first run. It uses the selected account or the one --account names. "
+        + "Downloads need a provider that supports client downloads or proves Java Edition "
+        + "ownership. An offline account cannot download the game. Try the account-free demo "
         + "('rl minecraft play --demo'). It uses the selected instance, or creates one named Main "
         + "(or the given NAME). On a terminal, creating an instance asks for the Minecraft version "
         + "and mod loader (and the loader version when one is chosen); flags answer the same "
@@ -59,8 +55,8 @@ public sealed record PlayInput(
         + "Player.")]
     string? OfflineName = null,
     [property: Option("--account", help:
-        "Existing account to play as (id or username). It must be a Microsoft account that owns "
-        + "Minecraft: Java Edition when a download or an offline launch is involved."),
+        "Existing account (id or username). Downloads require client download support or Java "
+        + "Edition ownership; offline play requires ownership."),
         Completer(typeof(AccountCompleter))]
     string? Account = null,
     [property: Option("--allow-sources", help:

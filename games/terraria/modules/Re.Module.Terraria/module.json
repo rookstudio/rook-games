@@ -23,6 +23,7 @@
   "assembly": "Re.Module.Terraria.dll",
   "entry": "Re.Module.Terraria.TerrariaModule",
   "minHostApi": 5,
+  "afterOptional": ["steam"],
   "settings": [
     "RELIB_STEAM_ROOT",
     "RL_STEAM_ROOT",

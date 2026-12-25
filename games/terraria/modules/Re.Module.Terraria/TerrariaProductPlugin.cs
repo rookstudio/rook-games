@@ -27,6 +27,11 @@ internal sealed class TerrariaProductPlugin(
 
     public void Configure(IPluginBuilder builder)
     {
+        var runner = new TerrariaTargetLaunch(game, launchGate);
+        builder.Contribute(VocabularyPoints.SubjectKinds,
+            new SubjectKindDeclaration(TerrariaTargetLaunch.Kind, [Aspects.Launchable], "Terraria via Steam"));
+        builder.Export<ILaunchable>(_ => runner);
+        builder.Export<IStorageBoundaryProvider>(_ => runner);
         builder.Export<ITerrariaOperations>(_ => new TerrariaOperations(
             game, mods, catalog, operationProgress, externalPlays, launchGate,
             selectedFiles, stagingRoot));

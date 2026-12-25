@@ -16,6 +16,9 @@ public sealed class MinecraftDesktop : IDesktopGameTab, IDesktopTargetCatalog
     public string SurfaceId => "minecraft.game";
 
     /// <inheritdoc />
+    public string InitialReadAction => EditorWire.Read;
+
+    /// <inheritdoc />
     public string GameId => "eco:minecraft";
 
     /// <inheritdoc />
@@ -64,14 +67,12 @@ public sealed class MinecraftDesktop : IDesktopGameTab, IDesktopTargetCatalog
         var item = context.Surface.Sections.FirstOrDefault(s => s.Id == mount.SectionId)?.Items
             .FirstOrDefault(i => i.GameId == gameId && i.TargetId == targetId);
         if (item is null) return null;
-        // Shell refresh replaces mount descriptors. Keep a live draft (or the just-saved
-        // snapshot) on screen instead of detaching it and flashing a second loading state.
         if (_target == targetId && _active?.TryGetTarget(out var current) == true &&
-            current.IsAttachedToVisualTree() && current.RetainOnRefresh(item.Id))
+            current.IsAttachedToVisualTree() && current.Rebind(context, item.Id))
             return current;
         if (_target != targetId) _page = 0;
         _target = targetId;
-        var editor = new InstanceEditor(context, item.Id, _page, page => _page = page);
+        var editor = new InstanceEditor(context, item, _page, page => _page = page);
         _active = new(editor);
         return editor;
     }

@@ -33,6 +33,11 @@ internal sealed class DrgProductPlugin(
     public void Configure(IPluginBuilder builder)
     {
         ArgumentNullException.ThrowIfNull(builder);
+        var runner = new DrgTargetLaunch(game, launch, launchGate);
+        builder.Contribute(VocabularyPoints.SubjectKinds,
+            new SubjectKindDeclaration(DrgTargetLaunch.Kind, [Aspects.Launchable], "Deep Rock Galactic via Steam"));
+        builder.Export<ILaunchable>(_ => runner);
+        builder.Export<IStorageBoundaryProvider>(_ => runner);
         // The owner declares both contract points; providers contribute bounded operations and
         // the runtime resolves them regardless of module registration order.
         builder.DefineExtensionPoint(

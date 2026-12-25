@@ -5,7 +5,7 @@
       <Setter Property="HorizontalAlignment" Value="Stretch" /><Setter Property="HorizontalContentAlignment" Value="Left" />
       <Setter Property="CornerRadius" Value="10" /><Setter Property="Padding" Value="13,11" />
     </Style>
-    <Style Selector="Button.nav.selected /template/ ContentPresenter">
+    <Style Selector="Button.nav.selected /template/ ContentPresenter#PART_ContentPresenter">
       <Setter Property="Background" Value="{DynamicResource RespectAccentTintBrush}" />
       <Setter Property="Foreground" Value="{DynamicResource RespectAccentBrush}" />
     </Style>
@@ -28,19 +28,19 @@
     </Style>
     <Style Selector="ComboBox"><Setter Property="HorizontalAlignment" Value="Stretch" /></Style>
   </UserControl.Styles>
-  <Grid x:Name="Frame" ColumnDefinitions="Auto,*,Auto" RowDefinitions="*,Auto" Margin="0,2,0,0" MaxWidth="1200">
-    <Border x:Name="Rail" Width="226" Grid.RowSpan="2" BorderThickness="0,0,1,0" BorderBrush="{DynamicResource RespectBorderBrush}" Padding="0,4,20,0">
+  <Grid x:Name="Frame" ColumnDefinitions="Auto,*" RowDefinitions="*,Auto" Margin="0,14,0,0">
+    <Border x:Name="Rail" Width="244" Grid.RowSpan="2" BorderThickness="0,0,1,0" BorderBrush="{DynamicResource RespectBorderBrush}" Padding="0,0,18,0">
       <ScrollViewer>
         <StackPanel Spacing="18">
           <StackPanel Spacing="5" Margin="12,3,2,3">
-            <TextBlock x:Name="InstanceName" FontWeight="Bold" FontSize="19" TextTrimming="CharacterEllipsis" />
+            <TextBlock x:Name="InstanceName" FontWeight="Bold" FontSize="17" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" />
             <TextBlock x:Name="BuildName" Classes="hint" />
           </StackPanel>
           <StackPanel x:Name="Nav" Spacing="4" />
         </StackPanel>
       </ScrollViewer>
     </Border>
-    <Grid Grid.Column="1" x:Name="Page" RowDefinitions="Auto,*" Margin="32,0,0,0">
+    <Grid Grid.Column="1" x:Name="Page" RowDefinitions="Auto,*" Margin="24,0,0,0">
       <DockPanel Margin="0,0,0,19">
         <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" Spacing="8">
           <Button x:Name="ImportWorld" IsVisible="False" Click="Import" Content="Import ZIP" />
@@ -50,7 +50,7 @@
         <TextBlock x:Name="Heading" FontWeight="Bold" FontSize="23" VerticalAlignment="Center" />
       </DockPanel>
       <ScrollViewer x:Name="Scroll" Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
-        <Panel x:Name="Pages" Margin="0,0,12,22" VerticalAlignment="Top">
+        <Panel x:Name="Pages" Margin="0,0,0,20" VerticalAlignment="Top">
           <StackPanel x:Name="General" Spacing="19">
             <Grid ColumnDefinitions="3*,2*" ColumnSpacing="16">
               <StackPanel Spacing="7"><TextBlock Classes="caption" Text="Instance name" /><TextBox x:Name="DisplayName" AutomationProperties.Name="Instance name" /></StackPanel>
@@ -123,7 +123,7 @@
         </Panel>
       </ScrollViewer>
     </Grid>
-    <Grid x:Name="Actions" Grid.Row="1" Grid.Column="1" Margin="32,8,0,8" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
+    <Grid x:Name="Actions" Grid.Row="1" Grid.Column="1" Margin="24,8,0,8" MinHeight="38" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
       <TextBlock x:Name="Status" Classes="hint" VerticalAlignment="Center" />
       <Button x:Name="Discard" Grid.Column="1" Classes="quiet" Content="Discard" Click="Undo" IsVisible="False" />
       <Button x:Name="Save" Grid.Column="2" Classes="primary" Content="Save changes" Click="Apply" IsVisible="False" />

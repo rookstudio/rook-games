@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Http;
 using System.Text.Json;
 using FluentAssertions;
+using Re.Application.Launching;
 using Re.Eco.Drg;
 using Re.Module.Drg;
 using Re.Product;
@@ -443,6 +444,58 @@ public sealed class DrgContentApprovalTests
         profiles.Read("default").Mods.Should().ContainSingle(mod => !mod.Enabled);
     }
 
+    [Theory]
+    [InlineData(DrgTargetLaunch.VanillaId)]
+    [InlineData(DrgTargetLaunch.OfficialId)]
+    public async Task BuiltInModeParksRecognizedUntrackedPakOnlyAfterApproval(string mode)
+    {
+        await using var fixture = await DrgModuleFixture.StartAsync();
+        fixture.WriteStaleIntegrationPak();
+        var original = await File.ReadAllBytesAsync(fixture.ModsPak!);
+        var game = fixture.Host.Games.Single(g => g.Id == "eco:drg");
+        var status = await game.InspectAsync();
+        status.Ready.Should().BeTrue("the selected Steam mode can safely park the old integration on launch");
+        var target = status.Targets.Single(t => t.Id == mode);
+        target.Facts["launch.deploy"].Should().Be("true");
+        var deployment = (IContentDeployment)game;
+        var plan = await deployment.PlanAsync(mode);
+        plan.Operations.Should().Contain(o => o.Kind == ContentDeploymentOperationKinds.Backup);
+        var stale = () => deployment.ApplyAsync(new ContentDeploymentRequest(mode, true, ExpectedPlanHash: "wrong"));
+        await stale.Should().ThrowAsync<ContentCapabilityException>();
+        File.Exists(fixture.ModsPak).Should().BeTrue();
+        var result = await deployment.ApplyAsync(new ContentDeploymentRequest(mode, true, ExpectedPlanHash: plan.PlanHash));
+        result.BackedUp.Should().Be(1);
+        File.Exists(fixture.ModsPak).Should().BeFalse();
+        var copy = Directory.GetFiles(Path.Combine(fixture.GameDirectory!, ".rook-backups"), "mods_P.pak",
+            SearchOption.AllDirectories).Single();
+        (await File.ReadAllBytesAsync(copy)).Should().Equal(original);
+        var launch = await fixture.Host.Launch.LaunchAsync(new ApplicationLaunchRequest(
+            new LaunchTarget(mode, DrgTargetLaunch.Kind), AllowLaunch: false));
+        launch.Refusal.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Discovery_finds_steam_but_neither_mode_can_launch_over_an_external_runtime()
+    {
+        await using var fixture = await DrgModuleFixture.StartAsync(discoverSteam: true);
+        var game = fixture.Host.Games.Single(g => g.Id == "eco:drg");
+        var modes = (await game.InspectAsync()).Targets;
+        modes.Should().NotBeEmpty().And.OnlyContain(t => t.Capabilities.Contains(GameTargetCapabilities.Launch));
+        var runtime = fixture.RuntimeFile!;
+        Directory.CreateDirectory(Path.GetDirectoryName(runtime)!);
+        await File.WriteAllTextAsync(runtime, "external");
+        var blocked = (await game.InspectAsync()).Targets;
+        blocked.Select(t => t.Id).Should().BeEquivalentTo(modes.Select(t => t.Id));
+        blocked.Should().OnlyContain(t => !t.Capabilities.Contains(GameTargetCapabilities.Launch));
+        foreach (var mode in modes)
+        {
+            var preview = await fixture.Host.Launch.LaunchAsync(new ApplicationLaunchRequest(
+                new LaunchTarget(mode.Id, DrgTargetLaunch.Kind), AllowLaunch: false));
+            preview.Refusal.Should().NotBeNull();
+        }
+        (await File.ReadAllTextAsync(runtime)).Should().Be("external");
+    }
+
     [Fact]
     public async Task ZeroOneAndTwoProfilesReportActiveStateHonestlyAndAllowFirstCreation()
     {
@@ -454,12 +507,29 @@ public sealed class DrgContentApprovalTests
         var zero = await game.InspectAsync();
         zero.Capabilities.Workspace.Should().NotBeNull();
         zero.Capabilities.Workspace!.TargetKind.Should().Be(GameTargetKind.Profile);
-        zero.Targets.Should().ContainSingle();
-        var fallback = zero.Targets.Single();
+        zero.Targets.Should().OnlyContain(t => t.Kind == GameTargetKind.Global && t.Facts["launch.mode"] == "builtin");
+        var fallback = zero.Targets.Single(t => t.Active);
+        fallback.Id.Should().Be(DrgTargetLaunch.OfficialId);
+        fallback.Facts["content.url"].Should().Be("https://mod.io/g/drg");
         fallback.Kind.Should().Be(GameTargetKind.Global);
-        fallback.Active.Should().BeFalse();
+        zero.Ready.Should().BeTrue();
+        fallback.Active.Should().BeTrue();
+        fallback.HasCapability(GameTargetCapabilities.Launch).Should().BeTrue();
+        fallback.Facts["launch.kind"].Should().NotBeNullOrEmpty();
         fallback.Rules.CanCreate.Should().BeTrue();
         fallback.Rules.CanSelect.Should().BeFalse();
+        var official = await fixture.Host.Launch.LaunchAsync(new ApplicationLaunchRequest(
+            new LaunchTarget(fallback.Id, fallback.Facts["launch.kind"]), AllowLaunch: false));
+        official.Refusal.Should().BeNull();
+        official.Preview!.Description.Arguments.Should().Equal("steam://run/" + DrgSteam.EnvironmentId);
+        var clean = zero.Targets.Single(t => t.Id == DrgTargetLaunch.VanillaId);
+        clean.Facts.Should().NotContainKey("content.url");
+        var vanilla = await fixture.Host.Launch.LaunchAsync(new ApplicationLaunchRequest(
+            new LaunchTarget(clean.Id, clean.Facts["launch.kind"]), AllowLaunch: false));
+        vanilla.Refusal.Should().BeNull();
+        vanilla.Preview!.Description.Arguments.Should().Equal("-applaunch", DrgSteam.EnvironmentId, "-disablemodding");
+        vanilla.Preview.Description.Play!.InstanceId.Should().Be(clean.Id);
+        (await Content(fixture).ListProfilesAsync()).Should().BeEmpty();
 
         var first = await lifecycle.CreateTargetAsync(new GameTargetCreateRequest("first"));
         first.Kind.Should().Be(GameTargetKind.Profile);
@@ -484,7 +554,16 @@ public sealed class DrgContentApprovalTests
         var second = await lifecycle.CreateTargetAsync(new GameTargetCreateRequest("second"));
         second.Active.Should().BeFalse();
         var two = await game.InspectAsync();
-        two.Targets.Should().HaveCount(2);
+        two.Targets.Where(target => target.Kind == GameTargetKind.Profile).Should().HaveCount(2);
+        two.Targets.Where(t => t.Kind == GameTargetKind.Global).Should().OnlyContain(t => !t.Active);
+        two.Targets.Single(target => target.Id == "second").Facts["launch.select"].Should().Be("true");
+        var inactive = await fixture.Host.Launch.LaunchAsync(new ApplicationLaunchRequest(
+            new LaunchTarget("second", DrgTargetLaunch.Kind), AllowLaunch: false));
+        inactive.Refusal.Should().NotBeNull();
+        var selected = await fixture.Host.Launch.LaunchAsync(new ApplicationLaunchRequest(
+            new LaunchTarget("first", DrgTargetLaunch.Kind), AllowLaunch: false));
+        selected.Refusal.Should().BeNull();
+        selected.Preview!.Description.Play!.InstanceId.Should().Be("first");
         two.Targets.Single(target => target.Id == "first").Active.Should().BeTrue();
         two.Targets.Single(target => target.Id == "second").Active.Should().BeFalse();
         var contentProfiles = await Content(fixture).ListProfilesAsync();

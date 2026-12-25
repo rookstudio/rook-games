@@ -22,6 +22,7 @@
   "assembly": "Re.Module.Drg.dll",
   "entry": "Re.Module.Drg.DrgModule",
   "minHostApi": 5,
+  "afterOptional": ["steam"],
   "settings": [
     "RELIB_STEAM_ROOT",
     "RL_STEAM_ROOT",

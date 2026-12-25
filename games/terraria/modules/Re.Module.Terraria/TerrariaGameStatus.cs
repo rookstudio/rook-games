@@ -197,8 +197,8 @@ internal sealed class TerrariaGameStatus(
                 status.TModLoader.Installed
                     ? null
                     : TerrariaGame.InstallCommand(TerrariaEdition.TModLoader)),
-            new("Ready to play", tmodReady,
-                tmodReady ? null : TerrariaGame.PlayCommand(TerrariaEdition.TModLoader)),
+            new("Ready to play", status.Vanilla.Installed,
+                status.Vanilla.Installed ? null : TerrariaGame.InstallCommand(TerrariaEdition.Vanilla)),
         };
         var summary = !status.SteamFound
             ? "Steam was not found; Terraria is supported only through Steam. "
@@ -213,40 +213,50 @@ internal sealed class TerrariaGameStatus(
                         : "Steam found; neither game app is installed";
         var next = status.Next;
         var install = InstallState(status);
-        return new GameStatus(
-            Id, DisplayName, status.SteamFound && tmodReady, summary, steps, next)
+        var playable = status.Vanilla.Installed;
+        var modded = status.TModLoader.Installed;
+        var targets = new List<GameTarget>(2)
         {
-            Targets =
-            [
-                new GameTarget(
-                    Id,
-                    DisplayName,
-                    "install",
-                    "tModLoader enabled set",
-                    GameTargetKind.Global,
-                    GameTargetIsolation.GlobalMutation,
-                    null,
-                    status.Mods.Count,
-                    Active: true,
-                    Installed: install.State
-                        is not LauncherGameInstallState.NotInstalled)
-                {
-                    Detail = $"{enabled} of {status.Mods.Count} installed mods enabled",
-                    Capabilities =
-                    [
-                        GameTargetCapabilities.Share,
-                        GameTargetCapabilities.Content,
-                        GameTargetCapabilities.Saves,
-                        GameTargetCapabilities.Capture,
-                        GameTargetCapabilities.Diagnostics,
-                        GameTargetCapabilities.Backup,
-                    ],
-                    CheckpointSets = ["state"],
-                    Rules = new GameTargetRules(
-                        CanSelect: false,
-                        RequiresClosedGame: true),
-                },
-            ],
+            new(Id, DisplayName, "vanilla", "Terraria", GameTargetKind.Global,
+                GameTargetIsolation.GlobalMutation, null, 0, Active: !modded, Installed: playable)
+            {
+                Detail = playable ? "Vanilla · Steam" : "Install Terraria in Steam",
+                Facts = LaunchFacts(TerrariaEdition.Vanilla),
+                Capabilities = playable ? [GameTargetCapabilities.Launch] : [],
+                Rules = new GameTargetRules(CanSelect: false),
+            },
+        };
+        if (modded)
+        {
+            targets.Add(new GameTarget(Id, DisplayName, "install", "tModLoader", GameTargetKind.Global,
+                GameTargetIsolation.GlobalMutation, null, status.Mods.Count, Active: true, Installed: playable)
+            {
+                Detail = !playable ? "Install Terraria in Steam first" : status.Bootstrap.Pending
+                    ? "Steam will finish setup on first launch" : $"{enabled} of {status.Mods.Count} mods enabled",
+                Facts = LaunchFacts(TerrariaEdition.TModLoader),
+                Capabilities = [
+                    .. playable ? new[] { GameTargetCapabilities.Launch } : Array.Empty<string>(),
+                    GameTargetCapabilities.Share, GameTargetCapabilities.Content, GameTargetCapabilities.Saves,
+                    GameTargetCapabilities.Capture, GameTargetCapabilities.Diagnostics, GameTargetCapabilities.Backup,
+                ],
+                CheckpointSets = ["state"],
+                Rules = new GameTargetRules(CanSelect: false, RequiresClosedGame: true),
+            });
+        }
+        static Dictionary<string, string> LaunchFacts(TerrariaEdition edition) => new()
+        {
+            ["launch.mode"] = "builtin",
+            ["launch.kind"] = TerrariaTargetLaunch.Kind,
+            ["launch.subject"] = TerrariaSteam.AppId(edition).ToString(CultureInfo.InvariantCulture),
+        };
+        return new GameStatus(
+            Id, DisplayName, playable, summary, steps, next)
+        {
+            Targets = targets,
+            Facts = new Dictionary<string, string>
+            {
+                ["library.companion"] = TerrariaSteam.TModLoaderAppId.ToString(CultureInfo.InvariantCulture),
+            },
             Capabilities = Capabilities,
             OwningStore = "steam",
             Source = GameCardSources.Module,

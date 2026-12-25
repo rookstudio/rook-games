@@ -26,8 +26,8 @@
       "optional": true
     },
     {
-      "name": "rl-steam-root",
-      "role": "runtime",
+      "name": "steam-root",
+      "role": "library",
       "access": "read",
       "optional": true
     }
@@ -49,7 +49,17 @@
   "launchables": [
     {
       "name": "drg-steam",
-      "target": "store-app"
+      "target": "store-app",
+      "store": "steam",
+      "appId": "548430",
+      "gameRoot": "drg-dir"
+    },
+    {
+      "name": "drg-steam-unmodded",
+      "target": "store-app",
+      "store": "steam",
+      "appId": "548430",
+      "arguments": ["-disablemodding"]
     },
     {
       "name": "steam-uri",

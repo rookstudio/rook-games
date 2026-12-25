@@ -16,8 +16,9 @@ internal static class MinecraftLicense
     internal const string Notice =
         "NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.";
 
-    /// <summary>The account step that proves ownership.</summary>
-    internal const string CapabilityLoginCommand =
+    internal const string MissingAccount = "No online Minecraft account is selected.";
+    internal const string CapabilityLoginCommand = "rl account login-capability " + DownloadCapability;
+    private const string OwnershipLoginCommand =
         "rl account login-capability " + MinecraftLaunch.JavaSessionCapability;
 
     /// <summary>The explicit account-free path: the official client in demo mode.</summary>
@@ -30,6 +31,14 @@ internal static class MinecraftLicense
         account is { IsOffline: false }
         && accountSessions is not null
         && accountSessions.Supports(account, MinecraftLaunch.JavaSessionCapability);
+
+    internal const string DownloadCapability = "minecraft:client-download";
+
+    // Client distribution is independent of Java ownership and offline play.
+    internal static bool CanDownload(IAccountSessionBroker? sessions, Account? account) =>
+        Owns(sessions, account) || account is { IsOffline: false } && sessions is not null
+            && sessions.Supports(account, MinecraftLaunch.SessionCapability)
+            && sessions.Supports(account, DownloadCapability);
 
     /// <summary>The account an instance install or launch would use: its own binding first, then
     /// the Minecraft consumer selection, then the launcher-wide selection.</summary>
@@ -48,15 +57,13 @@ internal static class MinecraftLicense
             ?? await accounts.GetSelectedAsync("default", ct).ConfigureAwait(false);
     }
 
-    /// <summary>The refusal every download path returns when no licensed Microsoft account is
-    /// selected. It names the login command and, when the path has a demo form, the demo command.</summary>
+    /// <summary>A session by itself does not authorize an install.</summary>
     internal static ProductCommandResult Refusal(bool allowDemo)
     {
         var error = new ProductError(
             "minecraft.license-required",
-            "Minecraft game files can only be downloaded for a Microsoft account that owns "
-            + "Minecraft: Java Edition. An offline account does not prove ownership. Sign in with "
-            + "an account that proves that ownership and select it for Minecraft.",
+            "To download Minecraft game files, select an online account with client download "
+            + "support or proof of Java Edition ownership.",
             CapabilityLoginCommand);
         var fields = new List<ResultField>
         {
@@ -78,12 +85,12 @@ internal static class MinecraftLicense
             "Offline play is available only after a Microsoft account that owns Minecraft: Java "
             + "Edition signed in. Sign in with an account that proves that ownership and select "
             + "it, then launch with --offline.",
-            CapabilityLoginCommand);
+            OwnershipLoginCommand);
         return new ProductCommandResult(false,
         [
             new ResultField("Error code", error.Code),
             new ResultField("Refusal", error.Message),
-            new ResultField("Next", CapabilityLoginCommand),
+            new ResultField("Next", OwnershipLoginCommand),
         ])
         {
             Error = error,

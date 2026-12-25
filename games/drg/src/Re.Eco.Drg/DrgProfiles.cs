@@ -85,6 +85,7 @@ public sealed class DrgProfiles
                 directory)
             {
                 Readable = document is not null,
+                DisplayName = document?.DisplayName ?? name,
             });
         }
         return result;
@@ -158,6 +159,19 @@ public sealed class DrgProfiles
             JsonSerializer.SerializeToUtf8Bytes(document, Json));
     }
 
+    /// <summary>Relabel a profile without moving its deployment, backups or active marker.</summary>
+    public DrgProfileSummary Rename(string source, string label)
+    {
+        DrgLayout.ValidateProfileName(label);
+        using var mutation = Lock();
+        var document = Read(source);
+        if (List().Any(p => p.Name != source && string.Equals(p.DisplayName, label, StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidOperationException($"Profile '{label}' already exists.");
+        Save(document with { DisplayName = label });
+        return new DrgProfileSummary(source, ActiveName == source, document.Mods.Count,
+            document.Mods.Count(mod => mod.Enabled), _layout.ProfileRoot(source)) { DisplayName = label };
+    }
+
     /// <summary>Copies one profile's document and enabled states under a new name.</summary>
     public DrgProfileSummary Clone(string source, string target)
     {
@@ -165,18 +179,16 @@ public sealed class DrgProfiles
         DrgLayout.ValidateProfileName(target);
         using var mutation = Lock();
         var document = Read(source);
-        var created = Create(target);
+        var root = _layout.ProfileRoot(target);
+        if (Directory.Exists(root) || List().Any(p => string.Equals(p.DisplayName, target, StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidOperationException($"Profile '{target}' already exists.");
         Save(document with
         {
             Name = target,
+            DisplayName = null,
             CreatedAt = DateTimeOffset.UtcNow,
-            Mods = document.Mods.ToList(),
         });
-        return created with
-        {
-            Mods = document.Mods.Count,
-            Enabled = document.Mods.Count(mod => mod.Enabled),
-        };
+        return new DrgProfileSummary(target, false, document.Mods.Count, document.Mods.Count(mod => mod.Enabled), root);
     }
 
     /// <summary>Switches the active profile. The installed pak is not rebuilt here.</summary>
@@ -191,7 +203,7 @@ public sealed class DrgProfiles
         return new DrgProfileResult(
             new DrgProfileSummary(
                 name, true, document.Mods.Count, document.Mods.Count(mod => mod.Enabled),
-                _layout.ProfileRoot(name)),
+                _layout.ProfileRoot(name)) { DisplayName = document.DisplayName ?? name },
             previous,
             []);
     }

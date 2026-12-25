@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
 using Re.Eco.Drg;
 using Re.GameKit;
 using Re.Product;
@@ -35,8 +37,11 @@ internal sealed class DrgContentDeployment(
         CancellationToken ct = default)
     {
         var desired = await DesiredAsync(instanceId, ct).ConfigureAwait(false);
-        return await Engine(instanceId).PlanAsync(InstallId, desired, method, ct)
-            .ConfigureAwait(false);
+        var engine = Engine(instanceId);
+        var plan = await engine.PlanAsync(InstallId, desired, method, ct).ConfigureAwait(false);
+        if (desired.Count != 0 || !plan.CanApply) return plan;
+        var state = await engine.InspectAsync(InstallId, deep: false, ct).ConfigureAwait(false);
+        return (await WithLegacyBackupsAsync(instanceId, state, plan, ct).ConfigureAwait(false)).Plan;
     }
 
     /// <inheritdoc />
@@ -103,6 +108,17 @@ internal sealed class DrgContentDeployment(
         var state = await engine.InspectAsync(InstallId, deep: false, ct).ConfigureAwait(false);
         if (!force)
             await RefuseForeignTargetsAsync(profile, state, ct).ConfigureAwait(false);
+        IReadOnlyList<ContentOperation> backups = [];
+        if (request is not null && desired.Count == 0)
+        {
+            var enginePlan = await engine.PlanAsync(InstallId, desired, request.Method, ct).ConfigureAwait(false);
+            var reviewed = await WithLegacyBackupsAsync(profile, state, enginePlan, ct).ConfigureAwait(false);
+            if (!request.Confirmed || request.ExpectedPlanHash != reviewed.Plan.PlanHash)
+                throw new ContentCapabilityException(ContentDeploymentErrorCodes.PlanMismatch,
+                    "The installed files changed. Check the game again before switching.");
+            backups = reviewed.Backups;
+            request = request with { ExpectedPlanHash = enginePlan.PlanHash };
+        }
         if (request is null)
         {
             var method = ContentDeploymentMethods.Copy;
@@ -118,8 +134,10 @@ internal sealed class DrgContentDeployment(
         {
             request = request with { InstanceId = InstallId };
         }
-        return await engine.ApplyAsync(InstallId, desired, request, progress, ct)
-            .ConfigureAwait(false);
+        var applied = await engine.ApplyAsync(InstallId, desired, request, progress, ct).ConfigureAwait(false);
+        if (!applied.Applied || backups.Count == 0) return applied;
+        ParkLegacyFiles(backups);
+        return applied with { BackedUp = applied.BackedUp + backups.Count };
     }
 
     /// <inheritdoc />
@@ -220,6 +238,7 @@ internal sealed class DrgContentDeployment(
             throw new InvalidOperationException(
                 "FSD-WindowsNoEditor.pak is missing; verify the Steam install first.");
         }
+        if (instanceId is DrgTargetLaunch.VanillaId or DrgTargetLaunch.OfficialId) return [];
         var active = layout.ActiveProfileName();
         if (active is null || !string.Equals(active, instanceId, StringComparison.Ordinal))
         {
@@ -270,6 +289,59 @@ internal sealed class DrgContentDeployment(
         return files;
     }
 
+    // A previous launcher profile can leave a marked pak and a known runtime without this
+    // installation's ownership record. Never claim these as engine-owned or delete them.
+    private async Task<(ContentDeploymentPlan Plan, IReadOnlyList<ContentOperation> Backups)> WithLegacyBackupsAsync(
+        string profile, ContentDeploymentState state, ContentDeploymentPlan plan, CancellationToken ct)
+    {
+        if (profile is not (DrgTargetLaunch.VanillaId or DrgTargetLaunch.OfficialId)
+            && profile != layout.ActiveProfileName()) return (plan, []);
+        var backups = new List<ContentOperation>(2);
+        void Include(string root, string? path)
+        {
+            if (path is null || !File.Exists(path)) return;
+            var target = new ContentFileTarget(root, Path.GetFileName(path));
+            if (state.Files.Any(file => file.EntryId is not null && file.Target == target)) return;
+            DrgConfinement.EnsureNoLinks(layout.GameDirectory!, path);
+            backups.Add(new ContentOperation(ContentDeploymentOperationKinds.Backup, target, null,
+                "previous-integration", AtomicFile.Sha256File(path)));
+        }
+        Include(PaksRoot, layout.ModsPak);
+        Include(BinRoot, layout.RuntimeFile);
+        if (backups.Count == 0) return (plan, []);
+        await integrator.RefreshProviderAsync(ct).ConfigureAwait(false);
+        await RefuseForeignTargetsAsync(profile, state, ct).ConfigureAwait(false);
+        var fingerprint = string.Join('|', backups.Select(b => $"{b.Target.RootId}:{b.ExpectedSha256}"));
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes($"{plan.PlanHash}|{profile}|{fingerprint}"));
+        return (plan with
+        {
+            PlanHash = Convert.ToHexStringLower(hash),
+            Operations = [.. plan.Operations, .. backups],
+            Warnings = [.. plan.Warnings, "Move the existing integration to .rook-backups in the game folder before playing."],
+        }, backups);
+    }
+
+    private void ParkLegacyFiles(IReadOnlyList<ContentOperation> backups)
+    {
+        var root = layout.GameDirectory!;
+        var folder = ".rook-backups/" + Guid.NewGuid().ToString("N");
+        using var files = DrgConfinement.Files(root);
+        files.CreateDirectory(folder);
+        foreach (var backup in backups)
+        {
+            var path = backup.Target.RootId == PaksRoot ? layout.ModsPak! : layout.RuntimeFile!;
+            DrgConfinement.EnsureNoLinks(root, path);
+            using var input = File.OpenRead(path);
+            if (!string.Equals(Convert.ToHexString(SHA256.HashData(input)), backup.ExpectedSha256,
+                StringComparison.OrdinalIgnoreCase))
+                throw new ContentCapabilityException(ContentDeploymentErrorCodes.PlanMismatch, "The integration changed.");
+            input.Position = 0;
+            files.Write(folder + "/" + Path.GetFileName(path), input, DrgConfinement.DefaultMode, false);
+            files.Remove(DrgConfinement.Relative(root, path));
+        }
+        files.Commit();
+    }
+
     private async Task RefuseForeignTargetsAsync(
         string profile,
         ContentDeploymentState state,
@@ -282,7 +354,9 @@ internal sealed class DrgContentDeployment(
         var pak = layout.ModsPak;
         if (pak is not null && File.Exists(pak) && !owned.Contains((PaksRoot, "mods_P.pak")))
         {
-            var current = await integrator.InspectAsync(profile, ct).ConfigureAwait(false);
+            var active = profile is DrgTargetLaunch.VanillaId or DrgTargetLaunch.OfficialId
+                ? layout.ActiveProfileName() ?? DrgProfiles.DefaultName : profile;
+            var current = await integrator.InspectAsync(active, ct).ConfigureAwait(false);
             if (current.Kind is DrgIntegrationKind.Foreign or DrgIntegrationKind.Invalid)
             {
                 throw new ContentCapabilityException(

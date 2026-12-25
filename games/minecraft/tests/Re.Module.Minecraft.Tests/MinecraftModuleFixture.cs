@@ -71,7 +71,8 @@ internal sealed class MinecraftModuleFixture : IAsyncDisposable
         Func<Account, string?, AccountHealth>? accountHealth = null,
         IGameLaunchGate? launchGate = null,
         IContentUpdateGate? updateGate = null,
-        bool routeModuleReconciliationThroughTestHttp = false)
+        bool routeModuleReconciliationThroughTestHttp = false,
+        bool alternateDownloads = false)
     {
         var root = Path.Combine(
             Path.GetTempPath(), "re-minecraft-module-tests", Guid.NewGuid().ToString("n"));
@@ -109,7 +110,8 @@ internal sealed class MinecraftModuleFixture : IAsyncDisposable
             "alternate",
             "custom",
             "Alternate",
-            [MinecraftLaunch.SessionCapability]));
+            alternateDownloads ? [MinecraftLaunch.SessionCapability, MinecraftLicense.DownloadCapability]
+                : [MinecraftLaunch.SessionCapability]));
         accounts.ProvideTo(services);
         if (accountHealth is not null)
             services.Provide<IAccountSessionBroker>(

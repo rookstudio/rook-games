@@ -195,8 +195,7 @@ public sealed class MinecraftShareNetplayTests
         var noAccount = await netplay.LaunchJoinAsync(
             "demo", "127.0.0.1", 25565, fixture.Context(), CancellationToken.None);
         noAccount.Started.Should().BeFalse();
-        noAccount.Error.Should().Contain(
-            "No Microsoft account that owns Minecraft: Java Edition");
+        noAccount.Error.Should().Contain("No online Minecraft account");
         fixture.Http.Requests.Should().BeEmpty();
     }
 
